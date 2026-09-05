@@ -13,9 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use ::polyasm_format::{
     Section,
     executable::{AbiParam, Extension, Purpose, ScalarType},
-    work::{
-        Role, Symbol, Table, Work, compiler_id, encode, verify_functions,
-    },
+    work::{Role, Symbol, Table, Work, compiler_id, encode, verify_functions},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;

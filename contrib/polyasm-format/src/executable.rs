@@ -1490,6 +1490,34 @@ mod tests {
     }
 
     #[test]
+    fn fixed_copy_frames_round_trip_their_tags_and_operands() {
+        let stream = InstructionStream::try_encoded(&[
+            InstructionRecord {
+                advance: 3,
+                opcode: Opcode::MemoryCopy8,
+                operand_offset: 1,
+                operands: vec![3, 7],
+            },
+            InstructionRecord {
+                advance: 3,
+                opcode: Opcode::MemoryCopy64,
+                operand_offset: 1,
+                operands: vec![7, 3],
+            },
+        ])
+        .unwrap();
+        let decoded = instructions(stream.bytes(), stream.code_size())
+            .unwrap()
+            .collect::<Vec<_>>();
+
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].opcode(), Opcode::MemoryCopy8);
+        assert_eq!(decoded[0].operands(), [3, 7]);
+        assert_eq!(decoded[1].opcode(), Opcode::MemoryCopy64);
+        assert_eq!(decoded[1].operands(), [7, 3]);
+    }
+
+    #[test]
     fn decoder_rejects_magic_and_instruction_tag_damage() {
         let section = encode(&image()).unwrap();
         for offset in [

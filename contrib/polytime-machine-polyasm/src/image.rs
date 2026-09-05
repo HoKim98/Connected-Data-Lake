@@ -52,8 +52,9 @@
 use ::alloc::string::String;
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
-    Header, encode_container,
+    Header,
     container::Container,
+    encode_container,
     executable::{
         self, CallingConvention, DefinedFunction, Function, Image,
         InstructionRecord, InstructionStream, Linkage, Opcode, OperandSite,
@@ -247,7 +248,16 @@ fn declared<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
         .opened()
         .iter()
         .map(|opened| opened.record)
-        .chain(machine.relocations().iter().map(|called| called.record));
+        .chain(machine.relocations().iter().map(|called| called.record))
+        .chain(
+            machine
+                .address_relocations()
+                .iter()
+                .filter(|relocation| {
+                    relocation.target == RelocationTarget::Function
+                })
+                .map(|relocation| relocation.target_index),
+        );
     for ordinal in named {
         let Some(past) = ordinal.checked_add(1) else {
             bail!(OutOfMemory, "a record is named at an ordinal with no next")
@@ -354,6 +364,29 @@ fn relocations<
     };
     let mut placed = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
+        if let Some(address) =
+            machine.address_relocations().iter().find(|relocation| {
+                relocation.within == ordinal && relocation.at == frame.operands
+            })
+        {
+            let Some(offset) = stream.operand_wire_offset(OperandSite {
+                instruction: index,
+                operand: address.operand,
+            }) else {
+                bail!(InvalidData, "a relocation names no emitted operand")
+            };
+            placed.push(Relocation {
+                addend: 0,
+                kind: address.kind,
+                name: String::new(),
+                offset,
+                place_offset: address.origin,
+                target: address.target,
+                target_index: address.target_index,
+                target_offset: address.target_offset,
+            });
+            continue;
+        }
         if let Some(registers) = called_registers(frame.opcode) {
             let Some(offset) = stream.operand_wire_offset(OperandSite {
                 instruction: index,
@@ -420,7 +453,10 @@ fn relocations<
 /// to compile rather than falling to an arm that answered for it.
 fn called_registers(opcode: Opcode) -> Option<usize> {
     match opcode {
-        Opcode::Call | Opcode::Call1 | Opcode::Call2 | Opcode::Call3
+        Opcode::Call
+        | Opcode::Call1
+        | Opcode::Call2
+        | Opcode::Call3
         | Opcode::Call4 => match opcode.operand_layout() {
             executable::OperandLayout::Record => Some(0),
             executable::OperandLayout::OneRegisterRecord => Some(1),

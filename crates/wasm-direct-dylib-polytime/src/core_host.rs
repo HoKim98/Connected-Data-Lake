@@ -450,7 +450,10 @@ mod tests {
                 Id::RuntimeCurrentId,
                 &[],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(2, 3)),
+                Some(::polytime_core::portable::site::Site {
+                    function: 2,
+                    pc: 3,
+                }),
             )
             .unwrap_err();
         assert_eq!(
@@ -470,7 +473,10 @@ mod tests {
                 Id::RuntimeCurrentId,
                 &[],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(2, 3))
+                Some(::polytime_core::portable::site::Site {
+                    function: 2,
+                    pc: 3,
+                })
             )
             .unwrap(),
             7
@@ -484,7 +490,10 @@ mod tests {
                 Id::EdmaRead,
                 &[0, 0, 0, 0],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(2, 4)),
+                Some(::polytime_core::portable::site::Site {
+                    function: 2,
+                    pc: 4,
+                }),
             )
             .unwrap_err();
         assert_eq!(
@@ -504,7 +513,10 @@ mod tests {
                 Id::RuntimeCurrentId,
                 &[0],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(5, 6)),
+                Some(::polytime_core::portable::site::Site {
+                    function: 5,
+                    pc: 6,
+                }),
             )
             .unwrap_err();
         assert_eq!(
@@ -516,7 +528,10 @@ mod tests {
                 Id::RuntimeAbort,
                 &[u64::from(u32::MAX) + 1],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(5, 7)),
+                Some(::polytime_core::portable::site::Site {
+                    function: 5,
+                    pc: 7,
+                }),
             )
             .unwrap_err();
         assert_eq!(
@@ -528,7 +543,10 @@ mod tests {
                 Id::PipeReadRaw,
                 &[0, 0, 0, 0, 2],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(5, 8)),
+                Some(::polytime_core::portable::site::Site {
+                    function: 5,
+                    pc: 8,
+                }),
             )
             .unwrap_err();
         assert_eq!(
@@ -552,7 +570,10 @@ mod tests {
                 Id::RuntimeCurrentId,
                 &[],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(5, 9)),
+                Some(::polytime_core::portable::site::Site {
+                    function: 5,
+                    pc: 9,
+                }),
             )
             .unwrap_err();
         assert_eq!(
@@ -566,7 +587,10 @@ mod tests {
                 Id::RuntimeCurrentWake,
                 &[],
                 &mut memory,
-                Some(::polytime_core::portable::site::Site::new(5, 10)),
+                Some(::polytime_core::portable::site::Site {
+                    function: 5,
+                    pc: 10,
+                }),
             )
             .unwrap_err();
         assert_eq!(

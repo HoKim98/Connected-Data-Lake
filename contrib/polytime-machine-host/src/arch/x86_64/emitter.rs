@@ -36,13 +36,16 @@ use ::polyasm_format::{
     executable::Opcode,
     ir::Program,
     operands::carried,
+    register::Register as GuestRegister,
+    saved,
 };
 use ::polytime_core::{
     Result,
     capability::Capabilities,
     environment::{Calling, Environment},
     machine::{
-        Bounding, Called, Emitter, Finishing, Machine, Selecting, Trapped,
+        Bounding, Called, Emitter, Finishing, Labeled, Machine, Selecting,
+        Trapped,
     },
 };
 use ::wasm_direct_core::{
@@ -53,23 +56,23 @@ use ::wasm_direct_core::{
 use crate::{
     arch::x86_64::{
         Address, ArithmeticExtension, Assembler, Binary, Byte, Condition,
-        Conditioned,
-        Escaped, Extended, FenceExtension, FenceOperand, FloatPredicate,
-        FloatingSlot, Folded,
-        ImmediateByte,
+        Conditioned, Escaped, Extended, FenceExtension, FenceOperand,
+        FloatPredicate, FloatingSlot, Folded, ImmediateByte,
         ImmediateDoubleword, ImmediateQuadword, IndexedAddress, Memory, ModRm,
-        Mode, MoveExtension, OperandSize, Primary, Rex, RoundingImmediate,
-        RoundingMode, Scale, Selector,
-        SetExtension, ShiftExtension, Slot, Ternary, UnaryExtension,
-        VectorSlot,
-        address_scratch,
-        answer, counting, floating_slot, guest_frame, host_stack,
-        linear_memory, operand_word, product_high, quotient, register_file,
-        repeat, scratch, second_scratch,
-        shift_count, slot, string_count, string_destination, string_source,
-        vector_mask, vector_operand, vector_scratch, vector_slot,
+        Mode, MoveExtension, OperandSize, PackedShiftExtension, Primary,
+        Register, Rex, RoundingImmediate, RoundingMode, Scale, Selector,
+        SetExtension, ShiftExtension, Slot, Ternary, TransferExtension,
+        UnaryExtension, Vector, VectorSlot, address_scratch, answer, counting,
+        displacement_bytes, floating_slot, guest_frame, linear_memory,
+        operand_word, product_high, quotient, register_file, repeat, scratch,
+        second_scratch, shift_count, slot, string_count, string_destination,
+        string_source, vector_bytes, vector_mask, vector_operand,
+        vector_scratch, vector_slot, word_bytes,
     },
-    native::{Entered, Pending},
+    native::{
+        Entered, NativeMachineInput, NativeMachineOutput, NativeStubAbi,
+        Pending,
+    },
     options::NativeMachineOptions,
     record::{Resolved, Waiting},
 };
@@ -81,20 +84,19 @@ use crate::{
 /// neither, and an emitter that carried the byte alone would answer a length
 /// for a record nobody opened.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Opened {
+pub(crate) struct Opened {
     /// The record being written, as the program numbers its bodies.
-    pub record: u32,
+    pub(crate) record: u32,
 
     /// The byte of the lent bytes this record's code begins at.
-    pub code: usize,
+    pub(crate) code: usize,
 }
 
 /// This processor's emitter, writing into the bytes a caller lent it.
 ///
-/// Every slot is public and there is no `fn new`. A constructor would take the
-/// slots as a positional list, and six borrowed slices of three different
-/// element types accept each other's values often enough that a swapped pair
-/// compiles; written as a literal, each one is named where it is filled.
+/// [`Self::create`] accepts one [`NativeMachineInput`], so every borrowed slice
+/// is named at the call and none of the similarly typed buffers can trade
+/// places silently.
 ///
 /// The room for what emission records — where a step landed, which jumps are
 /// waiting on a landing, which entries have no address yet — is lent and never
@@ -105,31 +107,121 @@ pub struct Opened {
 #[derive(Debug)]
 pub struct Emission<'lent> {
     /// The bytes this emitter writes into, and how many it has spent.
-    pub assembler: Assembler<'lent>,
+    pub(crate) assembler: Assembler<'lent>,
 
     /// What this emitter is told about how to spell what it writes.
-    pub options: NativeMachineOptions,
+    pub(crate) options: NativeMachineOptions,
 
     /// What this machine can do, as whoever assembled it answers.
-    pub capabilities: Capabilities,
+    pub(crate) capabilities: Capabilities,
 
     /// The guest's linear memory.
-    pub linear: &'lent mut [u8],
+    pub(crate) linear: &'lent mut [u8],
 
     /// The guest's integer register file.
-    pub file: &'lent mut [u64],
+    pub(crate) file: &'lent mut [u64],
 
     /// The record standing open, where one stands.
-    pub opened: Option<Opened>,
+    pub(crate) opened: Option<Opened>,
 
     /// The byte each step of the open record landed at, by step.
-    pub landings: &'lent mut [Option<usize>],
+    pub(crate) landings: &'lent mut [Option<usize>],
 
     /// The jumps written before their landing was a byte.
-    pub transfers: &'lent mut [Option<Waiting>],
+    pub(crate) transfers: &'lent mut [Option<Waiting>],
 
     /// The entries written before their callee had an address.
-    pub pendings: &'lent mut [Option<Pending>],
+    pub(crate) pendings: &'lent mut [Option<Pending>],
+
+    /// The object-facing layout shared by every stub of this image.
+    pub(crate) stub_abi: NativeStubAbi,
+}
+
+impl<'lent> Emission<'lent> {
+    /// Creates this architecture's native machine from one named command.
+    #[inline]
+    pub fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
+        let NativeMachineInput {
+            code,
+            capabilities,
+            landings,
+            linear_memory,
+            options,
+            pending_relocations,
+            register_file,
+            waiting_transfers,
+        } = creating;
+        let dispatch_slot = usize::try_from(options.indirect_dispatch_slot)
+            .map_err(|_| {
+                error!(
+                    Unsupported,
+                    "the indirect dispatcher slot {} is wider than this host",
+                    options.indirect_dispatch_slot
+                )
+            })?;
+        let Some(dispatch_bytes) = dispatch_slot
+            .checked_add(1)
+            .and_then(|slots| slots.checked_mul(word_bytes()))
+        else {
+            bail!(
+                InvalidInput,
+                "the indirect dispatcher slot {} makes a register file wider \
+                 than this host",
+                options.indirect_dispatch_slot
+            )
+        };
+        let stub_abi = NativeStubAbi {
+            relative_relocation_addend: -i64::try_from(
+                displacement_bytes(),
+            )
+            .map_err(|_| {
+                error!(
+                    Unsupported,
+                    "a native displacement is wider than a relocation addend"
+                )
+            })?,
+            index_address_offset: word_bytes(),
+            index_alignment: u64::try_from(vector_bytes()).map_err(|_| {
+                error!(
+                    Unsupported,
+                    "a native index alignment is wider than an object format"
+                )
+            })?,
+            index_entry_bytes: vector_bytes(),
+            register_file_alignment:
+                ::polytime_core::geometry::guest_page_bytes(),
+            register_file_bytes: crate::file::register_file_bytes()
+                .max(dispatch_bytes),
+            text_alignment: vector_bytes().max(options.landing_window),
+        };
+        Ok(Self {
+            assembler: Assembler {
+                into: code,
+                written: 0,
+            },
+            options,
+            capabilities,
+            linear: linear_memory,
+            file: register_file,
+            opened: None,
+            landings,
+            transfers: waiting_transfers,
+            pendings: pending_relocations,
+            stub_abi,
+        })
+    }
+
+    /// Returns every native product emitted so far without exposing fields.
+    #[inline]
+    #[must_use]
+    pub fn output(&self) -> NativeMachineOutput<'_> {
+        NativeMachineOutput {
+            code: &self.assembler.into[..self.assembler.written],
+            current_offset: self.assembler.written,
+            pending_relocations: self.pendings,
+            stub_abi: self.stub_abi,
+        }
+    }
 }
 
 impl Environment for Emission<'_> {
@@ -310,7 +402,8 @@ impl Emitter for Emission<'_> {
 
     /// Marks the byte the named step of the open record lands at.
     #[inline]
-    fn emit_label(&mut self, step: u32) -> Result<()> {
+    fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
+        let Labeled { step } = labeled;
         let at = usize::try_from(step).map_err(|_| {
             error!(
                 Unsupported,
@@ -488,7 +581,37 @@ impl Emitter for Emission<'_> {
     /// write the named one back here before transferring.
     #[inline]
     fn emit_Call1(&mut self, operands: &carried::Call1<'_>) -> Result<()> {
-        let carried::Call1 { record, .. } = *operands;
+        let carried::Call1 { argument0, record } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: argument0.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R0,
+            })?,
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -515,7 +638,71 @@ impl Emitter for Emission<'_> {
     /// [`Self::emit_Call1`]'s does not.
     #[inline]
     fn emit_Call2(&mut self, operands: &carried::Call2<'_>) -> Result<()> {
-        let carried::Call2 { record, .. } = *operands;
+        let carried::Call2 {
+            argument0,
+            argument1,
+            record,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: argument0.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: shift_count().field(),
+            memory: slot(Slot {
+                guest: argument1.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R0,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: shift_count().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R1,
+            })?,
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -542,7 +729,102 @@ impl Emitter for Emission<'_> {
     /// [`Self::emit_Call1`]'s does not.
     #[inline]
     fn emit_Call3(&mut self, operands: &carried::Call3<'_>) -> Result<()> {
-        let carried::Call3 { record, .. } = *operands;
+        let carried::Call3 {
+            argument0,
+            argument1,
+            argument2,
+            record,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: argument0.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: shift_count().field(),
+            memory: slot(Slot {
+                guest: argument1.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: second_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: second_scratch().field(),
+            memory: slot(Slot {
+                guest: argument2.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R0,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: shift_count().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R1,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: second_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: second_scratch().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R2,
+            })?,
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -599,7 +881,133 @@ impl Emitter for Emission<'_> {
     /// [`Self::emit_Call1`]'s does not.
     #[inline]
     fn emit_Call4(&mut self, operands: &carried::Call4<'_>) -> Result<()> {
-        let carried::Call4 { record, .. } = *operands;
+        let carried::Call4 {
+            argument0,
+            argument1,
+            argument2,
+            argument3,
+            record,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: argument0.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: shift_count().field(),
+            memory: slot(Slot {
+                guest: argument1.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: second_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: second_scratch().field(),
+            memory: slot(Slot {
+                guest: argument2.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Register::R8.extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: Register::R8.field(),
+            memory: slot(Slot {
+                guest: argument3.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R0,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: shift_count().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R1,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: second_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: second_scratch().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R2,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Register::R8.extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: Register::R8.field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R3,
+            })?,
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -657,30 +1065,36 @@ impl Emitter for Emission<'_> {
             count,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
+            size: OperandSize::Quadword,
+            register: Register::R8.extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: register_file(),
-            }),
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: Register::R8.field(),
+            memory: register_file().field(),
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
+            size: OperandSize::Quadword,
+            register: Register::R9.extended(),
             index: Extended::Low,
             base: linear_memory().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: linear_memory(),
-            }),
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: Register::R9.field(),
+            memory: linear_memory().field(),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: scratch().extended(),
+            register: string_count().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
@@ -688,25 +1102,112 @@ impl Emitter for Emission<'_> {
             value: Primary::Load.byte(),
         })?;
         self.assembler.address(Address {
-            register: scratch().field(),
+            register: string_count().field(),
             memory: slot(Slot {
                 guest: count.register,
             })?,
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: string_count().extended(),
+            register: string_source().extended(),
             index: Extended::Low,
-            base: scratch().extended(),
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: string_source().field(),
+            memory: slot(Slot {
+                guest: source.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: string_source().extended(),
+            index: Extended::Low,
+            base: Register::R9.extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: string_source().field(),
+            memory: Register::R9.field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: string_destination().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: string_destination().field(),
+            memory: slot(Slot {
+                guest: destination.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: string_destination().extended(),
+            index: Extended::Low,
+            base: Register::R9.extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: string_destination().field(),
+            memory: Register::R9.field(),
+        })?;
+        self.assembler.byte(Byte { value: repeat() })?;
+        self.assembler.byte(Byte {
+            value: Primary::MoveStringByte.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: string_source().extended(),
+            index: Extended::Low,
+            base: Register::R9.extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::Load.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: string_count().field(),
-            memory: scratch().field(),
+            register: string_source().field(),
+            memory: Register::R9.field(),
         })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: string_destination().extended(),
+            index: Extended::Low,
+            base: Register::R8.extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: string_destination().field(),
+            memory: Register::R8.field(),
+        })
+    }
+
+    #[inline]
+    fn emit_MemoryCopy8(
+        &mut self,
+        operands: &carried::MemoryCopy8<'_>,
+    ) -> Result<()> {
+        let carried::MemoryCopy8 {
+            destination,
+            source,
+        } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -724,29 +1225,62 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: scratch().extended(),
+            register: second_scratch().extended(),
             index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: second_scratch().field(),
+            memory: slot(Slot {
+                guest: destination.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: scratch().extended(),
             base: linear_memory().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::AddIntoRegister.byte(),
+            value: Primary::Load.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
+        self.assembler.indexed_address(IndexedAddress {
             register: scratch().field(),
-            memory: linear_memory().field(),
+            base: linear_memory(),
+            index: scratch(),
+            scale: Scale::Byte,
+            displacement: 0,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: scratch().extended(),
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: second_scratch().extended(),
+            base: linear_memory().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: scratch(),
-            }),
+            value: Primary::Store.byte(),
         })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: scratch().field(),
+            base: linear_memory(),
+            index: second_scratch(),
+            scale: Scale::Byte,
+            displacement: 0,
+        })
+    }
+
+    #[inline]
+    fn emit_MemoryCopy64(
+        &mut self,
+        operands: &carried::MemoryCopy64<'_>,
+    ) -> Result<()> {
+        let carried::MemoryCopy64 {
+            destination,
+            source,
+        } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -759,78 +1293,160 @@ impl Emitter for Emission<'_> {
         self.assembler.address(Address {
             register: scratch().field(),
             memory: slot(Slot {
-                guest: destination.register,
+                guest: source.register,
             })?,
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: linear_memory().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::AddIntoRegister.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: scratch().field(),
-            memory: linear_memory().field(),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: string_destination().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: string_destination().field(),
-            memory: scratch().field(),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: string_source().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: string_source(),
-            }),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::ClearDirection.byte(),
-        })?;
-        self.assembler.byte(Byte { value: repeat() })?;
-        self.assembler.byte(Byte {
-            value: Primary::MoveStringByte.byte(),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: linear_memory().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: linear_memory(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
+            register: second_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: register_file(),
-            }),
+            value: Primary::Load.byte(),
         })?;
-        Ok(())
+        self.assembler.address(Address {
+            register: second_scratch().field(),
+            memory: slot(Slot {
+                guest: destination.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm0.extended(),
+            index: scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm0.field(),
+            base: linear_memory(),
+            index: scratch(),
+            scale: Scale::Byte,
+            displacement: 0,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm1.extended(),
+            index: scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm1.field(),
+            base: linear_memory(),
+            index: scratch(),
+            scale: Scale::Byte,
+            displacement: 16,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm2.extended(),
+            index: scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm2.field(),
+            base: linear_memory(),
+            index: scratch(),
+            scale: Scale::Byte,
+            displacement: 32,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm3.extended(),
+            index: scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm3.field(),
+            base: linear_memory(),
+            index: scratch(),
+            scale: Scale::Byte,
+            displacement: 48,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm0.extended(),
+            index: second_scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm0.field(),
+            base: linear_memory(),
+            index: second_scratch(),
+            scale: Scale::Byte,
+            displacement: 0,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm1.extended(),
+            index: second_scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm1.field(),
+            base: linear_memory(),
+            index: second_scratch(),
+            scale: Scale::Byte,
+            displacement: 16,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm2.extended(),
+            index: second_scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm2.field(),
+            base: linear_memory(),
+            index: second_scratch(),
+            scale: Scale::Byte,
+            displacement: 32,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Vector::Xmm3.extended(),
+            index: second_scratch().extended(),
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.indexed_address(IndexedAddress {
+            register: Vector::Xmm3.field(),
+            base: linear_memory(),
+            index: second_scratch(),
+            scale: Scale::Byte,
+            displacement: 48,
+        })
     }
 
     /// Copies a counted run of the guest's memory that may overlap the run it
@@ -1642,13 +2258,91 @@ impl Emitter for Emission<'_> {
         operands: &carried::CallIndirect<'_>,
     ) -> Result<()> {
         let carried::CallIndirect { target } = *operands;
-        bail!(
-            Unsupported,
-            "guest register {} carries the number of the record to enter, and \
-             this emitter is lent no table of placements a body could read an \
-             address out of",
-            target.register.number()
-        )
+        let Some(displacement) = self
+            .options
+            .indirect_dispatch_slot
+            .try_to_i32()
+            .and_then(|slot| {
+                i32::try_from_usize(word_bytes())
+                    .and_then(|word| slot.checked_mul(word))
+            })
+        else {
+            bail!(
+                Unsupported,
+                "the indirect dispatcher at slot {} sits further into the \
+                 file than an instruction reaches",
+                self.options.indirect_dispatch_slot
+            )
+        };
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: address_scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: address_scratch(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: address_scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: address_scratch(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: address_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: address_scratch().field(),
+            memory: slot(Slot {
+                guest: target.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Transfer.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: TransferExtension::CallNear.field(),
+            memory: Memory {
+                base: register_file(),
+                displacement,
+            },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: address_scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: address_scratch(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: address_scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: address_scratch(),
+            }),
+        })
     }
 
     /// Leaves for another step of this record where a guest register holds
@@ -9686,6 +10380,28 @@ impl Emitter for Emission<'_> {
         operands: &carried::CallIndirectHost<'_>,
     ) -> Result<()> {
         let carried::CallIndirectHost { syscall } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -9703,7 +10419,28 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Host(u32::from(syscall)),
         });
-        Ok(())
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })
     }
 
     /// Writes into one guest register the address a relocation resolved.
@@ -19150,15 +19887,15 @@ impl Emitter for Emission<'_> {
                  holds a float to one"
             )
         };
-        let high = u64::try_from(high).map(UnsignedPrimitive::to_signed).map_err(
-            |_| {
+        let high = u64::try_from(high)
+            .map(UnsignedPrimitive::to_signed)
+            .map_err(|_| {
                 error!(
                     Unsupported,
                     "the high end {high} of this row's destination is wider \
                      than the immediate it is written as"
                 )
-            },
-        )?;
+            })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -19785,15 +20522,15 @@ impl Emitter for Emission<'_> {
                  holds a float to one"
             )
         };
-        let high = u64::try_from(high).map(UnsignedPrimitive::to_signed).map_err(
-            |_| {
+        let high = u64::try_from(high)
+            .map(UnsignedPrimitive::to_signed)
+            .map_err(|_| {
                 error!(
                     Unsupported,
                     "the high end {high} of this row's destination is wider \
                      than the immediate it is written as"
                 )
-            },
-        )?;
+            })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -27127,15 +27864,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -27307,15 +28045,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -27487,15 +28226,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -27667,15 +28407,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -27846,15 +28587,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -28024,15 +28766,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -28207,15 +28950,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -28407,15 +29151,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -28610,15 +29355,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -28810,15 +29556,16 @@ impl Emitter for Emission<'_> {
             address,
             displacement,
         } = *operands;
-        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS))
-            .map_err(|_| {
+        let upper = u8::try_from(displacement.wrapping_shr(u8::BITS)).map_err(
+            |_| {
                 error!(
                     Unsupported,
                     "a guarded access carries {displacement} where this \
                      family spells two byte-wide displacements, and the \
                      access displacement does not fit a byte"
                 )
-            })?;
+            },
+        )?;
         let lower = u8::try_from(
             displacement.wrapping_sub(u32::from(upper).wrapping_shl(u8::BITS)),
         )
@@ -29022,17 +29769,18 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: host_stack().extended(),
+            register: guest_frame().extended(),
             index: Extended::Low,
-            base: guest_frame().extended(),
+            base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
+            value: Primary::Load.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: host_stack().field(),
-            memory: guest_frame().field(),
+        self.assembler.address(Address {
+            register: guest_frame().field(),
+            memory: slot(Slot {
+                guest: ::polyasm_format::register::Register::R30,
+            })?,
         })
     }
 
@@ -29053,15 +29801,16 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: guest_frame().extended(),
             index: Extended::Low,
-            base: host_stack().extended(),
+            base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::Store.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
+        self.assembler.address(Address {
             register: guest_frame().field(),
-            memory: host_stack().field(),
+            memory: slot(Slot {
+                guest: ::polyasm_format::register::Register::R30,
+            })?,
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -29110,14 +29859,21 @@ impl Emitter for Emission<'_> {
         &mut self,
         operands: &carried::PushFrameSave<'_>,
     ) -> Result<()> {
-        let carried::PushFrameSave { extent, .. } = *operands;
-        let Ok(reserved) = i32::try_from(extent) else {
+        let carried::PushFrameSave { extent, preserved } = *operands;
+        let Ok(extent) = i32::try_from(extent) else {
             bail!(
                 Unsupported,
                 "a record opens a frame of {extent} bytes, which is further \
                  than the immediate the subtraction carries reaches"
             )
         };
+        if !saved::preservable(preserved) {
+            bail!(
+                InvalidInput,
+                "a frame promises to preserve {preserved:#x}, which names a \
+                 register no body may preserve"
+            )
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -29131,34 +29887,88 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: host_stack().extended(),
+            register: guest_frame().extended(),
             index: Extended::Low,
-            base: guest_frame().extended(),
+            base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
+            value: Primary::Load.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: host_stack().field(),
-            memory: guest_frame().field(),
+        self.assembler.address(Address {
+            register: guest_frame().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R30,
+            })?,
         })?;
+        let mut ordinal = 0_u32;
+        for bit in 0..u32::BITS {
+            if preserved & (1_u32 << bit) == 0 {
+                continue;
+            }
+            let Some(register) = saved::named(bit) else {
+                bail!(
+                    InvalidInput,
+                    "a frame promises bit {bit}, which names no register a \
+                     body may preserve"
+                )
+            };
+            let Some(displacement) =
+                saved::slot(ordinal).and_then(|at| i32::try_from(at).ok())
+            else {
+                bail!(
+                    Unsupported,
+                    "preserved register {ordinal} sits further from the frame \
+                     than an instruction reaches"
+                )
+            };
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot { guest: register })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: guest_frame().extended(),
+                base: linear_memory().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Store.byte(),
+            })?;
+            self.assembler.indexed_address(IndexedAddress {
+                register: scratch().field(),
+                base: linear_memory(),
+                index: guest_frame(),
+                scale: Scale::Byte,
+                displacement,
+            })?;
+            ordinal = ordinal.wrapping_add(1);
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
             index: Extended::Low,
-            base: host_stack().extended(),
+            base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::ArithmeticByImmediateDoubleword.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
+        self.assembler.address(Address {
             register: ArithmeticExtension::Subtract.field(),
-            memory: host_stack().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R30,
+            })?,
         })?;
         self.assembler
-            .immediate_doubleword(ImmediateDoubleword { value: reserved })
+            .immediate_doubleword(ImmediateDoubleword { value: extent })
     }
 
     /// Closes the guest's frame, releasing the bytes the row names.
@@ -29173,30 +29983,105 @@ impl Emitter for Emission<'_> {
         &mut self,
         operands: &carried::PopFrameRestore<'_>,
     ) -> Result<()> {
-        let carried::PopFrameRestore { extent, .. } = *operands;
-        let Ok(released) = i32::try_from(extent) else {
+        let carried::PopFrameRestore { extent, preserved } = *operands;
+        let Ok(extent) = i32::try_from(extent) else {
             bail!(
                 Unsupported,
                 "a record closes a frame of {extent} bytes, which is further \
                  than the immediate the addition carries reaches"
             )
         };
+        if !saved::preservable(preserved) {
+            bail!(
+                InvalidInput,
+                "a frame promises to restore {preserved:#x}, which names a \
+                 register no body may preserve"
+            )
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
             index: Extended::Low,
-            base: host_stack().extended(),
+            base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::ArithmeticByImmediateDoubleword.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
+        self.assembler.address(Address {
             register: ArithmeticExtension::Add.field(),
-            memory: host_stack().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R30,
+            })?,
         })?;
         self.assembler
-            .immediate_doubleword(ImmediateDoubleword { value: released })?;
+            .immediate_doubleword(ImmediateDoubleword { value: extent })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: guest_frame().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: guest_frame().field(),
+            memory: slot(Slot {
+                guest: GuestRegister::R30,
+            })?,
+        })?;
+        let mut ordinal = 0_u32;
+        for bit in 0..u32::BITS {
+            if preserved & (1_u32 << bit) == 0 {
+                continue;
+            }
+            let Some(register) = saved::named(bit) else {
+                bail!(
+                    InvalidInput,
+                    "a frame restores bit {bit}, which names no register a \
+                     body may preserve"
+                )
+            };
+            let Some(displacement) =
+                saved::slot(ordinal).and_then(|at| i32::try_from(at).ok())
+            else {
+                bail!(
+                    Unsupported,
+                    "restored register {ordinal} sits further from the frame \
+                     than an instruction reaches"
+                )
+            };
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: guest_frame().extended(),
+                base: linear_memory().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.indexed_address(IndexedAddress {
+                register: scratch().field(),
+                base: linear_memory(),
+                index: guest_frame(),
+                scale: Scale::Byte,
+                displacement,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Store.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot { guest: register })?,
+            })?;
+            ordinal = ordinal.wrapping_add(1);
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -29210,10 +30095,6 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Takes room on the machine's stack.
-    ///
-    /// A stack that grows towards low addresses is taken from by subtracting,
-    /// which is why this row subtracts and the row beside it adds.
     #[inline]
     fn emit_StackAlloc32(
         &mut self,
@@ -29231,15 +30112,16 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: Extended::Low,
             index: Extended::Low,
-            base: host_stack().extended(),
+            base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::ArithmeticByImmediateDoubleword.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
+        self.assembler.address(Address {
             register: ArithmeticExtension::Subtract.field(),
-            memory: host_stack().field(),
+            memory: slot(Slot {
+                guest: ::polyasm_format::register::Register::R30,
+            })?,
         })?;
         self.assembler
             .immediate_doubleword(ImmediateDoubleword { value: extent })
@@ -29263,15 +30145,16 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: Extended::Low,
             index: Extended::Low,
-            base: host_stack().extended(),
+            base: register_file().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::ArithmeticByImmediateDoubleword.byte(),
         })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
+        self.assembler.address(Address {
             register: ArithmeticExtension::Add.field(),
-            memory: host_stack().field(),
+            memory: slot(Slot {
+                guest: ::polyasm_format::register::Register::R30,
+            })?,
         })?;
         self.assembler
             .immediate_doubleword(ImmediateDoubleword { value: extent })
@@ -52300,24 +53183,231 @@ impl Emitter for Emission<'_> {
     /// where an index reaches past the vector, and the processor's own rule
     /// is that a place answers nothing only where the index's highest bit is
     /// set. The two agree over half the indices and part over the other
-    /// half, so the row needs a saturating addition beside the
-    /// rearrangement, and that is a second opcode this alphabet does not
-    /// name either.
+    /// half, so the row needs the disagreement answered beside the
+    /// rearrangement rather than by it.
+    ///
+    /// # How the two rules are made one
+    ///
+    /// The processor's rearrangement answers nothing where the index's
+    /// highest bit is set, and the row answers nothing where the index
+    /// reaches past the vector. The second is the narrower rule, so the row
+    /// is the processor's rearrangement with the places the row would have
+    /// emptied emptied afterwards.
+    ///
+    /// Which places those are is asked without a table. Every bit of a
+    /// register compared against itself is set, so a vector of ones is one
+    /// instruction and needs nothing stored anywhere; shifting each word of
+    /// it down until only the index's own bits remain and packing the words
+    /// back to bytes with unsigned saturation leaves the highest place the
+    /// vector has in every byte. An unsigned minimum against the indices
+    /// answers each index or that highest place, whichever is smaller, and
+    /// comparing that against the indices answers which indices were already
+    /// no larger — exactly the places the row keeps. The conjunction of the
+    /// rearrangement with that answer is the row.
+    ///
+    /// Every count here is asked of the width rather than written down, so a
+    /// vector of another size answers a different shift rather than the
+    /// wrong one.
     #[inline]
     fn emit_VectorSwizzle8X128(
         &mut self,
         operands: &carried::VectorSwizzle8X128<'_>,
     ) -> Result<()> {
         let carried::VectorSwizzle8X128 { into, lhs, rhs } = *operands;
-        bail!(
-            Unsupported,
-            "rearranging vector register {} by vector register {} into \
-             vector register {} is spelled by an opcode of the three-byte \
-             space, which this alphabet does not name",
-            lhs.register.number(),
-            rhs.register.number(),
-            into.register.number()
-        )
+        let memory = vector_slot(VectorSlot {
+            guest: into.register,
+        })?;
+        let lanes = mem::size_of::<u128>();
+        let Some(remainder) = u16::BITS.checked_sub(lanes.ilog2()) else {
+            bail!(
+                Unsupported,
+                "a vector of {lanes} places indexes them with more bits than \
+                 a word of this processor holds"
+            )
+        };
+        let remainder = u8::try_from(remainder).map_err(|_| {
+            error!(
+                Unsupported,
+                "a shift of {remainder} places is further than the count this \
+                 instruction carries reaches"
+            )
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_mask().field(),
+            memory: vector_slot(VectorSlot {
+                guest: rhs.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedCompareEqualByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftRightLogicalWordByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: PackedShiftExtension::ShiftRightLogical.field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.byte(Byte { value: remainder })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedPackUnsignedWordToByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedMinimumUnsignedByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedCompareEqualByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::BinaryThreeByteSpace.byte(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Binary::PackedShuffleByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedAnd.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory,
+        })
     }
 
     /// Refuses to shift each byte of a guest vector register towards its
@@ -52367,15 +53457,181 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::VectorShiftRightUnsigned8X128 { into, lhs, rhs } =
             *operands;
-        bail!(
-            Unsupported,
-            "shifting each byte of vector register {} by integer register {} \
-             into vector register {}, filling with nothing, needs a packed \
-             byte shift, which this processor does not have",
-            lhs.register.number(),
-            rhs.register.number(),
-            into.register.number()
-        )
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedExclusiveOr.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_mask().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveLowByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveHighByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_mask().field(),
+            memory: slot(Slot {
+                guest: rhs.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftRightLogicalWord.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftRightLogicalWord.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedPackUnsignedWordToByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: into.register,
+            })?,
+        })
     }
 
     /// Refuses to shift each byte of a guest vector register towards its low
@@ -52387,8 +53643,7 @@ impl Emitter for Emission<'_> {
         &mut self,
         operands: &carried::VectorShiftRightSigned8X128<'_>,
     ) -> Result<()> {
-        let carried::VectorShiftRightSigned8X128 { into, lhs, rhs } =
-            *operands;
+        let carried::VectorShiftRightSigned8X128 { into, lhs, rhs } = *operands;
         bail!(
             Unsupported,
             "shifting each byte of vector register {} by integer register {} \
@@ -52419,15 +53674,359 @@ impl Emitter for Emission<'_> {
             rhs,
             mask,
         } = *operands;
-        bail!(
-            Unsupported,
-            "rearranging vector registers {} and {} into vector register {} \
-             by the mask {mask} needs a hundred and twenty-eight bits laid \
-             beside the code, and a record here holds instructions only",
-            lhs.register.number(),
-            rhs.register.number(),
-            into.register.number()
-        )
+        let places = mask.to_le_bytes();
+        let lanes = u8::try_from(places.len()).map_err(|_| {
+            error!(
+                Unsupported,
+                "a mask naming {} places names more lanes than one byte of it \
+                 indexes",
+                places.len()
+            )
+        })?;
+        let [
+            lhs_first,
+            lhs_second,
+            lhs_third,
+            lhs_fourth,
+            lhs_fifth,
+            lhs_sixth,
+            lhs_seventh,
+            lhs_eighth,
+            lhs_ninth,
+            lhs_tenth,
+            lhs_eleventh,
+            lhs_twelfth,
+            lhs_thirteenth,
+            lhs_fourteenth,
+            lhs_fifteenth,
+            lhs_sixteenth,
+        ] = places.map(|place| (place ^ lanes).wrapping_sub(lanes));
+        let [
+            rhs_first,
+            rhs_second,
+            rhs_third,
+            rhs_fourth,
+            rhs_fifth,
+            rhs_sixth,
+            rhs_seventh,
+            rhs_eighth,
+            rhs_ninth,
+            rhs_tenth,
+            rhs_eleventh,
+            rhs_twelfth,
+            rhs_thirteenth,
+            rhs_fourteenth,
+            rhs_fifteenth,
+            rhs_sixteenth,
+        ] = places.map(|place| place.wrapping_sub(lanes));
+        let lhs_low = i64::from_le_bytes([
+            lhs_first,
+            lhs_second,
+            lhs_third,
+            lhs_fourth,
+            lhs_fifth,
+            lhs_sixth,
+            lhs_seventh,
+            lhs_eighth,
+        ]);
+        let lhs_high = i64::from_le_bytes([
+            lhs_ninth,
+            lhs_tenth,
+            lhs_eleventh,
+            lhs_twelfth,
+            lhs_thirteenth,
+            lhs_fourteenth,
+            lhs_fifteenth,
+            lhs_sixteenth,
+        ]);
+        let rhs_low = i64::from_le_bytes([
+            rhs_first,
+            rhs_second,
+            rhs_third,
+            rhs_fourth,
+            rhs_fifth,
+            rhs_sixth,
+            rhs_seventh,
+            rhs_eighth,
+        ]);
+        let rhs_high = i64::from_le_bytes([
+            rhs_ninth,
+            rhs_tenth,
+            rhs_eleventh,
+            rhs_twelfth,
+            rhs_thirteenth,
+            rhs_fourteenth,
+            rhs_fifteenth,
+            rhs_sixteenth,
+        ]);
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory: vector_slot(VectorSlot {
+                guest: rhs.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded {
+                register: scratch(),
+            }),
+        })?;
+        self.assembler
+            .immediate_quadword(ImmediateQuadword { value: lhs_low })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_mask().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded {
+                register: scratch(),
+            }),
+        })?;
+        self.assembler
+            .immediate_quadword(ImmediateQuadword { value: lhs_high })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Vector::Xmm3.extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: Vector::Xmm3.field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: Vector::Xmm3.extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveLowQuadword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_mask().field(),
+            memory: Vector::Xmm3.field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::BinaryThreeByteSpace.byte(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Binary::PackedShuffleByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded {
+                register: scratch(),
+            }),
+        })?;
+        self.assembler
+            .immediate_quadword(ImmediateQuadword { value: rhs_low })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_mask().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded {
+                register: scratch(),
+            }),
+        })?;
+        self.assembler
+            .immediate_quadword(ImmediateQuadword { value: rhs_high })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Vector::Xmm3.extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: Vector::Xmm3.field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: Vector::Xmm3.extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveLowQuadword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_mask().field(),
+            memory: Vector::Xmm3.field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::BinaryThreeByteSpace.byte(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Binary::PackedShuffleByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedOr.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: into.register,
+            })?,
+        })
     }
 
     /// Answers, byte by byte, where the first guest vector register's byte
@@ -53098,8 +54697,7 @@ impl Emitter for Emission<'_> {
         &mut self,
         operands: &carried::VectorShiftRightSigned8X256<'_>,
     ) -> Result<()> {
-        let carried::VectorShiftRightSigned8X256 { into, lhs, rhs } =
-            *operands;
+        let carried::VectorShiftRightSigned8X256 { into, lhs, rhs } = *operands;
         bail!(
             Unsupported,
             "shifting each byte of vector register {} by integer register {} \
@@ -53343,8 +54941,7 @@ impl Emitter for Emission<'_> {
         &mut self,
         operands: &carried::VectorShiftRightSigned8X512<'_>,
     ) -> Result<()> {
-        let carried::VectorShiftRightSigned8X512 { into, lhs, rhs } =
-            *operands;
+        let carried::VectorShiftRightSigned8X512 { into, lhs, rhs } = *operands;
         bail!(
             Unsupported,
             "shifting each byte of vector register {} by integer register {} \
@@ -59516,6 +61113,105 @@ impl Emitter for Emission<'_> {
             value: Primary::PopRegister.folded(Folded {
                 register: address_scratch(),
             }),
+        })
+    }
+
+    #[inline]
+    fn emit_DataAddress(
+        &mut self,
+        operands: &carried::DataAddress<'_>,
+    ) -> Result<()> {
+        let carried::DataAddress {
+            into,
+            target_index,
+            target_offset: _,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded {
+                register: scratch(),
+            }),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_le_bytes(target_index.to_le_bytes()),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: into.register,
+            })?,
+        })
+    }
+
+    #[inline]
+    fn emit_FunctionAddress(
+        &mut self,
+        operands: &carried::FunctionAddress<'_>,
+    ) -> Result<()> {
+        let carried::FunctionAddress {
+            into,
+            target_index,
+            target_offset,
+        } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: Extended::Low,
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadAddress.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Indirect,
+            register: scratch().field(),
+            memory: Register::Rbp.field(),
+        })?;
+        let transfer = self.assembler.pending()?;
+        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(
+                OutOfMemory,
+                "a record is lent room for {} unwritten addresses and names \
+                 function {target_index} at offset {target_offset}",
+                self.pendings.len()
+            )
+        };
+        *cell = Some(Pending {
+            transfer,
+            entered: Entered::Function {
+                target_index,
+                target_offset,
+            },
+        });
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: into.register,
+            })?,
         })
     }
 }

@@ -18,19 +18,25 @@ mod fixture;
 
 use ::wasm_direct_core::primitive::BigPrimitive;
 
-use ::polyasm_format::ir::Program;
+use ::polyasm_format::{
+    bank::IntegerFile,
+    executable::{Data, Linkage, Opcode},
+    operands::{self, OpCode},
+    register::{Banked, Register},
+};
 use ::polytime_backend_interpret::{
-    Environment, InterpretBackend, Reach, Reacher,
+    Calling, Environment, InterpretBackend, Reach, Reacher,
 };
 use ::polytime_backend_jit::analysis::Bodies;
 use ::polytime_core::{
     Result,
+    backend::Extending,
     capability::{Capabilities, Windows},
-    plugin::Plugin,
+    machine::Emitter,
 };
 
 use crate::fixture::{
-    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, Reach as Lands,
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
     STACK_BASE, STACK_BYTES, WOKEN,
 };
 
@@ -88,12 +94,12 @@ impl Environment for Lent {
         Ok(0)
     }
 
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
+        let Calling {
+            ordinal,
+            arguments,
+            answers,
+        } = calling;
         self.ordinals.push(ordinal);
         self.widths.push(arguments.len());
         answers[0] = arguments.first().copied().unwrap_or_default() + 1;
@@ -135,11 +141,19 @@ const CHAIN: usize = 8;
 fn a_deep_run_reaches_the_end_of_the_chain_it_entered() {
     let mut guest = Guest::default();
     for frame in 0..CHAIN {
-        let mut body = Body::default();
+        let mut body = Body::new(OPERAND_OFFSET);
         if let Some(deeper) = frame.checked_add(1).filter(|at| *at < CHAIN) {
-            body.call(deeper);
+            Emitter::emit(
+                &mut body,
+                &OpCode::Call(operands::Call {
+                    record: u32::try_from(deeper)
+                        .expect("a record ordinal the format carries"),
+                }),
+            )
+            .expect("a direct call");
         }
-        body.ret();
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let at = guest.record(&format!("stepping/chain-{frame}"), body);
         assert_eq!(at, frame, "records are added in the order they call");
     }
@@ -164,11 +178,48 @@ fn a_deep_run_reaches_the_end_of_the_chain_it_entered() {
 /// Arithmetic is performed where it stands, and the answer is in the file.
 #[test]
 fn a_body_of_arithmetic_leaves_its_answer_in_the_file() {
-    let mut body = Body::default();
-    body.constant(1, 100);
-    body.add(2, 1, 5);
-    body.mov(3, 2);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 100,
+        }),
+    )
+    .expect("an integer constant");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xadd64U32(operands::Xadd64U32 {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 5,
+        }),
+    )
+    .expect("an immediate add");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an integer move");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -183,6 +234,132 @@ fn a_body_of_arithmetic_leaves_its_answer_in_the_file() {
     assert_eq!(lent.registers[1], 100);
     assert_eq!(lent.registers[2], 105);
     assert_eq!(lent.registers[3], 105);
+}
+
+#[test]
+fn a_data_address_places_the_linked_object_address_in_its_register() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::DataAddress(operands::DataAddress {
+            into: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+            target_index: 1,
+            target_offset: 3,
+        }),
+    )
+    .expect("a data address");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+
+    let mut guest = Guest::default();
+    let first = guest.data(Data {
+        alignment: Some(1),
+        bytes: vec![0; 5],
+        linkage: Linkage::Local,
+        name: "stepping/data-first".to_owned(),
+        relocations: Vec::new(),
+        tls: false,
+        writable: true,
+    });
+    let target = guest.data(Data {
+        alignment: Some(8),
+        bytes: vec![0; 16],
+        linkage: Linkage::Local,
+        name: "stepping/data-target".to_owned(),
+        relocations: Vec::new(),
+        tls: false,
+        writable: true,
+    });
+    assert_eq!(first, 0);
+    assert_eq!(target, 1);
+    let entry = guest.record("stepping/data-address", body);
+    guest.enter(entry);
+    let program = guest.build().expect("a guest that will not be written");
+    let bodies = Bodies::open(&program).expect("a program opened");
+    let addressed = bodies
+        .steps()
+        .iter()
+        .find(|step| step.opcode == Opcode::DataAddress)
+        .expect("the data-address step");
+    assert_eq!(addressed.target_index, 11);
+    assert_eq!(addressed.target_offset, 3);
+    assert_eq!(addressed.address, 0);
+    let mut lent = Lent::default();
+    InterpretBackend::default()
+        .perform::<Lent>(
+            &bodies,
+            Reach::Entered(bodies.entry().expect("an entry record")),
+            &mut lent,
+        )
+        .expect("a data address that will be placed");
+    assert_eq!(lent.registers[usize::from(Register::R5.number())], 11);
+}
+
+#[test]
+fn a_function_address_places_the_linked_body_address_in_its_register() {
+    let mut entry_body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut entry_body,
+        &OpCode::FunctionAddress(operands::FunctionAddress {
+            into: Banked {
+                register: Register::R6,
+                file: IntegerFile,
+            },
+            target_index: 2,
+            target_offset: 3,
+        }),
+    )
+    .expect("a function address");
+    Emitter::emit(&mut entry_body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return");
+
+    let mut middle_body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut middle_body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return");
+    let mut target_body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut target_body, &OpCode::Nop(operands::Nop {}))
+        .expect("a no-operation");
+    Emitter::emit(&mut target_body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return");
+
+    let mut guest = Guest::default();
+    let entry = guest.record("stepping/function-address-entry", entry_body);
+    let middle = guest.record("stepping/function-address-middle", middle_body);
+    let target = guest.record("stepping/function-address-target", target_body);
+    assert_eq!(entry, 0);
+    assert_eq!(middle, 1);
+    assert_eq!(target, 2);
+    guest.enter(entry);
+    let program = guest.build().expect("a guest that will not be written");
+    let bodies = Bodies::open(&program).expect("a program opened");
+    let target_start = bodies
+        .bodies()
+        .iter()
+        .find(|body| body.record == 2)
+        .map(|body| body.pc)
+        .expect("the addressed body");
+    let addressed = bodies
+        .steps()
+        .iter()
+        .find(|step| step.opcode == Opcode::FunctionAddress)
+        .expect("the function-address step");
+    assert_eq!(addressed.target_index, target_start + 3);
+    assert_eq!(addressed.target_offset, 3);
+    assert_eq!(addressed.address, 0);
+    let mut lent = Lent::default();
+    InterpretBackend::default()
+        .perform::<Lent>(
+            &bodies,
+            Reach::Entered(bodies.entry().expect("an entry record")),
+            &mut lent,
+        )
+        .expect("a function address that will be placed");
+    assert_eq!(
+        lent.registers[usize::from(Register::R6.number())],
+        u64::from(target_start + 3),
+    );
 }
 
 /// The value the caller below puts in the register it names first.
@@ -213,16 +390,78 @@ const SECOND: u32 = 9;
 /// says whether they are.
 #[test]
 fn a_call_that_carries_its_arguments_places_them_before_it_enters() {
-    let mut callee = Body::default();
-    callee.mov(2, 0);
-    callee.mov(3, 1);
-    callee.ret();
+    let mut callee = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut callee,
+        &OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("the first argument move");
+    Emitter::emit(
+        &mut callee,
+        &OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("the second argument move");
+    Emitter::emit(&mut callee, &OpCode::Ret(operands::Ret {}))
+        .expect("a return");
 
-    let mut caller = Body::default();
-    caller.constant(5, i64::from(FIRST));
-    caller.constant(0, i64::from(SECOND));
-    caller.call_two(5, 0, 1);
-    caller.ret();
+    let mut caller = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut caller,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+            immediate: i64::from(FIRST),
+        }),
+    )
+    .expect("the first argument constant");
+    Emitter::emit(
+        &mut caller,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: i64::from(SECOND),
+        }),
+    )
+    .expect("the second argument constant");
+    Emitter::emit(
+        &mut caller,
+        &OpCode::Call2(operands::Call2 {
+            argument0: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+            argument1: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            record: 1,
+        }),
+    )
+    .expect("a two-argument call");
+    Emitter::emit(&mut caller, &OpCode::Ret(operands::Ret {}))
+        .expect("a return");
 
     let mut guest = Guest::default();
     let entry = guest.record("stepping/caller", caller);
@@ -265,13 +504,75 @@ fn a_call_that_carries_its_arguments_places_them_before_it_enters() {
 /// A body that stores and loads reaches the memory it is lent.
 #[test]
 fn a_body_that_stores_reaches_the_memory_it_was_lent() {
-    let mut body = Body::default();
-    body.constant(1, 0);
-    body.constant(2, 0x0102_0304);
-    body.store(1, 64, 2);
-    body.load(3, 1, 64);
-    body.load_byte(4, 1, 64);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 0,
+        }),
+    )
+    .expect("an address constant");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            immediate: 0x0102_0304,
+        }),
+    )
+    .expect("a stored constant");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+            value: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            displacement: 64,
+        }),
+    )
+    .expect("a whole-word store");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+            value: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            displacement: 64,
+        }),
+    )
+    .expect("a whole-word load");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+            value: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            displacement: 64,
+        }),
+    )
+    .expect("a byte load");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -290,12 +591,48 @@ fn a_body_that_stores_reaches_the_memory_it_was_lent() {
 /// A loop runs until its branch stops taking, and no further.
 #[test]
 fn a_loop_runs_until_its_branch_stops_taking() {
-    let mut body = Body::default();
-    body.constant(1, 0);
-    let top = body.here();
-    body.add(1, 1, 1);
-    body.branch_if_below_constant(1, 10, Lands::Step(top));
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 0,
+        }),
+    )
+    .expect("a loop counter constant");
+    let top = body.label();
+    body.bind(top).expect("the loop landing");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xadd64U32(operands::Xadd64U32 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 1,
+        }),
+    )
+    .expect("a loop increment");
+    Emitter::emit(
+        &mut body,
+        &OpCode::BrIfXult64U32(operands::BrIfXult64U32 {
+            lhs: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            rhs: 10,
+            target: u32::try_from(top).expect("a label the format carries"),
+        }),
+    )
+    .expect("the loop branch");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -313,10 +650,26 @@ fn a_loop_runs_until_its_branch_stops_taking() {
 /// A host call is handed the registers the convention passes in.
 #[test]
 fn a_host_call_is_handed_the_registers_the_convention_passes_in() {
-    let mut body = Body::default();
-    body.constant(0, 41);
-    body.host_call(WOKEN);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 41,
+        }),
+    )
+    .expect("a host argument constant");
+    Emitter::emit(
+        &mut body,
+        &OpCode::CallIndirectHost(operands::CallIndirectHost {
+            syscall: WOKEN.to_byte(),
+        }),
+    )
+    .expect("a host call");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -346,10 +699,22 @@ const SENT: ::polyasm_format::syscall::Id =
 /// what makes the two sides one contract rather than two that happen to agree.
 #[test]
 fn a_host_call_is_handed_the_arity_its_own_operation_declares() {
-    let mut body = Body::default();
-    body.host_call(WOKEN);
-    body.host_call(SENT);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::CallIndirectHost(operands::CallIndirectHost {
+            syscall: WOKEN.to_byte(),
+        }),
+    )
+    .expect("the first host call");
+    Emitter::emit(
+        &mut body,
+        &OpCode::CallIndirectHost(operands::CallIndirectHost {
+            syscall: SENT.to_byte(),
+        }),
+    )
+    .expect("the second host call");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -416,14 +781,42 @@ fn no_branch_compares_an_operand_its_schema_leaves_out() {
 /// A frame opens, is read, and closes, without leaving the stack moved.
 #[test]
 fn a_frame_leaves_the_stack_where_it_found_it() {
-    let mut body = Body::default();
-    body.push_frame();
-    body.stack_alloc(64);
-    body.read_frame(1);
-    body.stack_free(64);
-    body.pop_frame();
-    body.read_frame(2);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &OpCode::PushFrame(operands::PushFrame {}))
+        .expect("a frame opening");
+    Emitter::emit(
+        &mut body,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 64 }),
+    )
+    .expect("a stack reservation");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XmovFp(operands::XmovFp {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a frame-pointer read");
+    Emitter::emit(
+        &mut body,
+        &OpCode::StackFree32(operands::StackFree32 { word: 64 }),
+    )
+    .expect("a stack release");
+    Emitter::emit(&mut body, &OpCode::PopFrame(operands::PopFrame {}))
+        .expect("a frame closing");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XmovFp(operands::XmovFp {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a frame-pointer read");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -439,11 +832,11 @@ fn a_frame_leaves_the_stack_where_it_found_it() {
 }
 
 /// Which slot of the integer file the guest stack pointer is.
-const POINTER: usize = ::polyasm_format::executable::STACK_POINTER;
+const POINTER: Register = ::polyasm_format::executable::STACK_POINTER;
 
 /// Answers that slot as the operand byte a step names it with.
-fn pointer() -> u8 {
-    u8::try_from(POINTER).expect("a stack pointer an operand byte carries")
+fn pointer() -> Register {
+    POINTER
 }
 
 /// The pointer a reservation moves is the register the contract names.
@@ -456,12 +849,39 @@ fn pointer() -> u8 {
 /// here.
 #[test]
 fn the_stack_pointer_a_reservation_moves_is_the_slot_the_contract_names() {
-    let mut body = Body::default();
-    body.push_frame();
-    body.stack_alloc(64);
-    body.read_frame(1);
-    body.mov(2, pointer());
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &OpCode::PushFrame(operands::PushFrame {}))
+        .expect("a frame opening");
+    Emitter::emit(
+        &mut body,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 64 }),
+    )
+    .expect("a stack reservation");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XmovFp(operands::XmovFp {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a frame-pointer read");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: pointer(),
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a stack-pointer read");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -473,7 +893,7 @@ fn the_stack_pointer_a_reservation_moves_is_the_slot_the_contract_names() {
         )
         .expect("a run that will not fail");
     let reserved = STACK_BASE + STACK_BYTES - 64;
-    assert_eq!(lent.registers[POINTER], reserved);
+    assert_eq!(lent.registers[usize::from(POINTER.number())], reserved);
     assert_eq!(lent.registers[1], reserved);
     assert_eq!(lent.registers[2], reserved);
 }
@@ -494,30 +914,58 @@ fn the_stack_pointer_a_reservation_moves_is_the_slot_the_contract_names() {
 /// its neighbour's marker. All three are the same failure here.
 #[test]
 fn every_register_a_frame_save_promises_comes_back_holding_what_it_held() {
-    let bank: Vec<usize> = (0..u32::BITS)
+    let bank: Vec<Register> = (0..u32::BITS)
         .filter(|bit| ::polyasm_format::saved::every() & (1 << bit) != 0)
         .filter_map(::polyasm_format::saved::named)
         .collect();
     assert!(!bank.is_empty(), "the bank a frame save promises is empty");
 
-    let marker = |register: usize| -> i64 {
-        i64::try_from(register).expect("a register a marker can be made of")
-            + 0x100
-    };
-    let mut body = Body::default();
+    let marker =
+        |register: Register| -> i64 { i64::from(register.number()) + 0x100 };
+    let mut body = Body::new(OPERAND_OFFSET);
     for register in &bank {
-        let name = u8::try_from(*register).expect("a register a step names");
-        body.constant(name, marker(*register));
+        Emitter::emit(
+            &mut body,
+            &OpCode::Xconst64(operands::Xconst64 {
+                into: Banked {
+                    register: *register,
+                    file: IntegerFile,
+                },
+                immediate: marker(*register),
+            }),
+        )
+        .expect("a saved-register marker");
     }
-    body.push_frame_save(128, ::polyasm_format::saved::every())
-        .expect("a frame the format packs");
+    Emitter::emit(
+        &mut body,
+        &OpCode::PushFrameSave(operands::PushFrameSave {
+            extent: 128,
+            preserved: ::polyasm_format::saved::every(),
+        }),
+    )
+    .expect("a frame the format packs");
     for register in &bank {
-        let name = u8::try_from(*register).expect("a register a step names");
-        body.constant(name, 0);
+        Emitter::emit(
+            &mut body,
+            &OpCode::Xconst64(operands::Xconst64 {
+                into: Banked {
+                    register: *register,
+                    file: IntegerFile,
+                },
+                immediate: 0,
+            }),
+        )
+        .expect("a saved-register overwrite");
     }
-    body.pop_frame_restore(128, ::polyasm_format::saved::every())
-        .expect("a frame the format packs");
-    body.ret();
+    Emitter::emit(
+        &mut body,
+        &OpCode::PopFrameRestore(operands::PopFrameRestore {
+            extent: 128,
+            preserved: ::polyasm_format::saved::every(),
+        }),
+    )
+    .expect("a frame the format packs");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let program = guest(body);
     let mut lent = Lent::default();
@@ -532,13 +980,13 @@ fn every_register_a_frame_save_promises_comes_back_holding_what_it_held() {
 
     for register in &bank {
         assert_eq!(
-            lent.registers.get(*register).copied(),
+            lent.registers.get(usize::from(register.number())).copied(),
             u64::try_from(marker(*register)).ok(),
-            "register {register} did not come back holding what it held",
+            "register {register:?} did not come back holding what it held",
         );
     }
     assert_eq!(
-        lent.registers[POINTER],
+        lent.registers[usize::from(POINTER.number())],
         STACK_BASE + STACK_BYTES,
         "a frame that saved and restored a bank left the stack moved",
     );
@@ -564,24 +1012,21 @@ fn a_frame_promising_the_stack_pointer_is_refused() {
         .expect("the bank's one hole");
     assert_eq!(
         ::polyasm_format::saved::named(hole.wrapping_add(1)),
-        Some(POINTER + 1),
+        POINTER.number().checked_add(1).and_then(Register::named),
         "the hole in the bank does not fall on the stack pointer",
     );
 
-    let mut body = Body::default();
-    body.push_frame_promising(128, 1 << hole);
-    body.ret();
-    let program = guest(body);
-    let mut lent = Lent::default();
-    let backend = InterpretBackend::default();
-    let answer = backend.perform::<Lent>(
-        &Bodies::open(&program).expect("a program opened"),
-        Reach::Entered(only(&program)),
-        &mut lent,
+    let mut body = Body::new(OPERAND_OFFSET);
+    let answer = Emitter::emit(
+        &mut body,
+        &OpCode::PushFrameSave(operands::PushFrameSave {
+            extent: 128,
+            preserved: 1 << hole,
+        }),
     );
     assert!(
         answer.is_err(),
-        "a frame promising the stack pointer was stepped rather than refused",
+        "a frame promising the stack pointer was emitted rather than refused",
     );
 }
 
@@ -596,15 +1041,63 @@ fn a_frame_promising_the_stack_pointer_is_refused() {
 #[test]
 fn a_local_addressed_off_the_stack_pointer_lands_in_the_frame() {
     let written = 0x5a5a_5a5a_i64;
-    let mut body = Body::default();
-    body.push_frame();
-    body.stack_alloc(64);
-    body.add(1, pointer(), 8);
-    body.constant(2, written);
-    body.store(1, 0, 2);
-    body.stack_free(64);
-    body.pop_frame();
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &OpCode::PushFrame(operands::PushFrame {}))
+        .expect("a frame opening");
+    Emitter::emit(
+        &mut body,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 64 }),
+    )
+    .expect("a stack reservation");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xadd64U32(operands::Xadd64U32 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: pointer(),
+                file: IntegerFile,
+            },
+            immediate: 8,
+        }),
+    )
+    .expect("a local address");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            immediate: written,
+        }),
+    )
+    .expect("a local value");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+            value: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            displacement: 0,
+        }),
+    )
+    .expect("a local store");
+    Emitter::emit(
+        &mut body,
+        &OpCode::StackFree32(operands::StackFree32 { word: 64 }),
+    )
+    .expect("a stack release");
+    Emitter::emit(&mut body, &OpCode::PopFrame(operands::PopFrame {}))
+        .expect("a frame closing");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let mut lent = Lent::default();
     let backend = InterpretBackend::default();
@@ -656,8 +1149,8 @@ fn ran(
 
 /// Answers a body that reaches its own end and asks nothing of the run.
 fn returns() -> Body {
-    let mut body = Body::default();
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     body
 }
 
@@ -670,8 +1163,9 @@ fn a_refusal_the_guest_placed_stops_the_run() {
         "a body that only returns is refused, so what follows holds over \
          nothing",
     );
-    let mut body = Body::default();
-    body.trap();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &OpCode::Trap(operands::Trap { site: 0 }))
+        .expect("a trap");
     assert!(
         !ran(body, policy),
         "a refusal the guest placed is stepped past",
@@ -693,13 +1187,13 @@ const CELL: usize = 64;
 const REACH: i32 = 32;
 
 /// The register every atomic fixture puts the base of its address in.
-const BASE: u8 = 1;
+const BASE: Register = Register::R1;
 
 /// The register every atomic fixture is answered its observed value in.
-const OBSERVED: u8 = 2;
+const OBSERVED: Register = Register::R2;
 
 /// The register every atomic fixture puts the value it folds in.
-const SOURCE: u8 = 3;
+const SOURCE: Register = Register::R3;
 
 /// A value carrying something above the four bytes an `I32` access names.
 ///
@@ -773,9 +1267,18 @@ fn refusal(body: Body) -> Option<::wasm_direct_core::error::Error> {
 /// which the compiler keeps.
 #[test]
 fn reading_the_link_register_is_refused_for_what_it_is() {
-    let mut body = Body::default();
-    body.one_register(::polyasm_format::executable::Opcode::XmovLr, 1);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::XmovLr(operands::XmovLr {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a link-register read");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let Some(refused) = refusal(body) else {
         assert!(false, "reading the link register is refused by this lane");
@@ -800,8 +1303,18 @@ fn cell_word(lent: &Lent) -> u32 {
 
 /// Seeds the base register and returns the body that reaches [`CELL`].
 fn addressed() -> Body {
-    let mut body = Body::default();
-    body.constant(BASE, i64::from(REACH));
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: BASE,
+                file: IntegerFile,
+            },
+            immediate: i64::from(REACH),
+        }),
+    )
+    .expect("an atomic base");
     body
 }
 
@@ -822,21 +1335,45 @@ fn addressed() -> Body {
 #[test]
 fn an_atomic_add_answers_what_it_observed_and_leaves_the_sum() {
     let mut body = addressed();
-    body.constant(SOURCE, 5);
-    body.atomic(
-        ::polyasm_format::executable::Opcode::AtomicAddI32Little,
-        OBSERVED,
-        BASE,
-        REACH,
-        SOURCE,
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: SOURCE,
+                file: IntegerFile,
+            },
+            immediate: 5,
+        }),
     )
-    .expect("an add is an atomic operation");
-    body.ret();
+    .expect("an atomic operand");
+    Emitter::emit(
+        &mut body,
+        &OpCode::AtomicAddI32Little(operands::AtomicAddI32Little {
+            into: Banked {
+                register: OBSERVED,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: BASE,
+                file: IntegerFile,
+            },
+            displacement: REACH,
+            operand: Banked {
+                register: SOURCE,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an atomic add");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let mut lent = Lent::default();
     lent.linear[CELL..CELL + 4].copy_from_slice(&100_u32.to_le_bytes());
-    assert!(walked(body, &mut lent), "an atomic add is a step this performs");
-    assert_eq!(lent.registers[usize::from(OBSERVED)], 100);
+    assert!(
+        walked(body, &mut lent),
+        "an atomic add is a step this performs"
+    );
+    assert_eq!(lent.registers[usize::from(OBSERVED.number())], 100);
     assert_eq!(cell_word(&lent), 105);
 }
 
@@ -855,21 +1392,47 @@ fn an_atomic_add_answers_what_it_observed_and_leaves_the_sum() {
 #[test]
 fn an_atomic_folds_the_bytes_its_width_names() {
     let mut body = addressed();
-    body.constant(SOURCE, ABOVE);
-    body.atomic(
-        ::polyasm_format::executable::Opcode::AtomicUnsignedMaxI32Little,
-        OBSERVED,
-        BASE,
-        REACH,
-        SOURCE,
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: SOURCE,
+                file: IntegerFile,
+            },
+            immediate: ABOVE,
+        }),
     )
-    .expect("an unsigned maximum is an atomic operation");
-    body.ret();
+    .expect("an atomic operand");
+    Emitter::emit(
+        &mut body,
+        &OpCode::AtomicUnsignedMaxI32Little(
+            operands::AtomicUnsignedMaxI32Little {
+                into: Banked {
+                    register: OBSERVED,
+                    file: IntegerFile,
+                },
+                base: Banked {
+                    register: BASE,
+                    file: IntegerFile,
+                },
+                displacement: REACH,
+                operand: Banked {
+                    register: SOURCE,
+                    file: IntegerFile,
+                },
+            },
+        ),
+    )
+    .expect("an atomic unsigned maximum");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let mut lent = Lent::default();
     lent.linear[CELL..CELL + 4].copy_from_slice(&100_u32.to_le_bytes());
-    assert!(walked(body, &mut lent), "an ordering is a step this performs");
-    assert_eq!(lent.registers[usize::from(OBSERVED)], 100);
+    assert!(
+        walked(body, &mut lent),
+        "an ordering is a step this performs"
+    );
+    assert_eq!(lent.registers[usize::from(OBSERVED.number())], 100);
     assert_eq!(cell_word(&lent), 100, "the high half is not ordered");
 }
 
@@ -882,22 +1445,46 @@ fn an_atomic_folds_the_bytes_its_width_names() {
 #[test]
 fn an_atomic_writes_the_bytes_its_width_names() {
     let mut body = addressed();
-    body.constant(SOURCE, 0x20);
-    body.atomic(
-        ::polyasm_format::executable::Opcode::AtomicAddI8,
-        OBSERVED,
-        BASE,
-        REACH,
-        SOURCE,
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: SOURCE,
+                file: IntegerFile,
+            },
+            immediate: 0x20,
+        }),
     )
-    .expect("an add is an atomic operation");
-    body.ret();
+    .expect("an atomic operand");
+    Emitter::emit(
+        &mut body,
+        &OpCode::AtomicAddI8(operands::AtomicAddI8 {
+            into: Banked {
+                register: OBSERVED,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: BASE,
+                file: IntegerFile,
+            },
+            displacement: REACH,
+            operand: Banked {
+                register: SOURCE,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an atomic byte add");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let mut lent = Lent::default();
     lent.linear[CELL] = 0xf0;
     lent.linear[CELL + 1] = 0x5a;
-    assert!(walked(body, &mut lent), "a byte-wide add is a step this performs");
-    assert_eq!(lent.registers[usize::from(OBSERVED)], 0xf0);
+    assert!(
+        walked(body, &mut lent),
+        "a byte-wide add is a step this performs"
+    );
+    assert_eq!(lent.registers[usize::from(OBSERVED.number())], 0xf0);
     assert_eq!(lent.linear[CELL], 0x10, "the carry is past the width");
     assert_eq!(lent.linear[CELL + 1], 0x5a, "the neighbour is not written");
 }
@@ -917,21 +1504,58 @@ fn an_atomic_writes_the_bytes_its_width_names() {
 fn a_compare_and_swap_takes_only_what_it_expected() {
     let taken = |expected: i64| {
         let mut body = addressed();
-        body.constant(OBSERVED, expected);
-        body.constant(SOURCE, 9);
-        body.atomic(
-            ::polyasm_format::executable::Opcode::AtomicCompareAndSwapI32Little,
-            OBSERVED,
-            BASE,
-            REACH,
-            SOURCE,
+        Emitter::emit(
+            &mut body,
+            &OpCode::Xconst64(operands::Xconst64 {
+                into: Banked {
+                    register: OBSERVED,
+                    file: IntegerFile,
+                },
+                immediate: expected,
+            }),
         )
-        .expect("a compare-and-swap is an atomic operation");
-        body.ret();
+        .expect("an expected value");
+        Emitter::emit(
+            &mut body,
+            &OpCode::Xconst64(operands::Xconst64 {
+                into: Banked {
+                    register: SOURCE,
+                    file: IntegerFile,
+                },
+                immediate: 9,
+            }),
+        )
+        .expect("a replacement value");
+        Emitter::emit(
+            &mut body,
+            &OpCode::AtomicCompareAndSwapI32Little(
+                operands::AtomicCompareAndSwapI32Little {
+                    into: Banked {
+                        register: OBSERVED,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: BASE,
+                        file: IntegerFile,
+                    },
+                    displacement: REACH,
+                    operand: Banked {
+                        register: SOURCE,
+                        file: IntegerFile,
+                    },
+                },
+            ),
+        )
+        .expect("a compare-and-swap");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::default();
         lent.linear[CELL..CELL + 4].copy_from_slice(&7_u32.to_le_bytes());
         assert!(walked(body, &mut lent), "a compare-and-swap is performed");
-        (lent.registers[usize::from(OBSERVED)], cell_word(&lent))
+        (
+            lent.registers[usize::from(OBSERVED.number())],
+            cell_word(&lent),
+        )
     };
 
     assert_eq!(
@@ -952,20 +1576,27 @@ fn a_compare_and_swap_takes_only_what_it_expected() {
 #[test]
 fn a_big_endian_atomic_reads_the_order_its_opcode_names() {
     let mut body = addressed();
-    body.atomic(
-        ::polyasm_format::executable::Opcode::AtomicLoadI32Big,
-        OBSERVED,
-        BASE,
-        REACH,
-        SOURCE,
+    Emitter::emit(
+        &mut body,
+        &OpCode::AtomicLoadI32Big(operands::AtomicLoadI32Big {
+            into: Banked {
+                register: OBSERVED,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: BASE,
+                file: IntegerFile,
+            },
+            displacement: REACH,
+        }),
     )
-    .expect("a load is an atomic operation");
-    body.ret();
+    .expect("a big-endian atomic load");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let mut lent = Lent::default();
     lent.linear[CELL..CELL + 4].copy_from_slice(&42_u32.to_be_bytes());
     assert!(walked(body, &mut lent), "a big-endian load is performed");
-    assert_eq!(lent.registers[usize::from(OBSERVED)], 42);
+    assert_eq!(lent.registers[usize::from(OBSERVED.number())], 42);
 }
 
 /// An atomic store names no destination and is still a step this performs.
@@ -978,16 +1609,33 @@ fn a_big_endian_atomic_reads_the_order_its_opcode_names() {
 #[test]
 fn an_atomic_store_reads_the_slot_its_operation_names() {
     let mut body = addressed();
-    body.constant(SOURCE, 0x1234);
-    body.atomic(
-        ::polyasm_format::executable::Opcode::AtomicStoreI32Little,
-        OBSERVED,
-        BASE,
-        REACH,
-        SOURCE,
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: SOURCE,
+                file: IntegerFile,
+            },
+            immediate: 0x1234,
+        }),
     )
-    .expect("a store is an atomic operation");
-    body.ret();
+    .expect("an atomic store operand");
+    Emitter::emit(
+        &mut body,
+        &OpCode::AtomicStoreI32Little(operands::AtomicStoreI32Little {
+            base: Banked {
+                register: BASE,
+                file: IntegerFile,
+            },
+            displacement: REACH,
+            operand: Banked {
+                register: SOURCE,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an atomic store");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let mut lent = Lent::default();
     assert!(walked(body, &mut lent), "an atomic store is performed");
@@ -1003,14 +1651,25 @@ fn an_atomic_store_reads_the_slot_its_operation_names() {
 /// between.
 #[test]
 fn a_fence_orders_what_the_run_already_ordered() {
-    let mut body = Body::default();
-    body.constant(BASE, 3);
-    body.fence();
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: BASE,
+                file: IntegerFile,
+            },
+            immediate: 3,
+        }),
+    )
+    .expect("a base constant");
+    Emitter::emit(&mut body, &OpCode::AtomicFence(operands::AtomicFence {}))
+        .expect("an atomic fence");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     let mut lent = Lent::default();
     assert!(walked(body, &mut lent), "a fence is a step this performs");
-    assert_eq!(lent.registers[usize::from(BASE)], 3);
+    assert_eq!(lent.registers[usize::from(BASE.number())], 3);
 }
 
 /// Where the counted-run fixtures below put the run they read.
@@ -1030,16 +1689,16 @@ const RUN_WRITE_AT: usize = 320;
 const RUN_BYTES: usize = 24;
 
 /// The register a counted-run fixture forms the run it writes in.
-const RUN_DESTINATION: u8 = 1;
+const RUN_DESTINATION: Register = Register::R1;
 
 /// The register a counted-run fixture forms the run it reads in.
-const RUN_SOURCE: u8 = 2;
+const RUN_SOURCE: Register = Register::R2;
 
 /// The register a counted-run fixture counts its run in.
-const RUN_COUNT: u8 = 3;
+const RUN_COUNT: Register = Register::R3;
 
 /// The register a comparison answers into.
-const RUN_ANSWER: u8 = 4;
+const RUN_ANSWER: Register = Register::R4;
 
 /// The byte a fill fixture writes throughout its run.
 ///
@@ -1069,14 +1728,231 @@ fn run_at(lent: &Lent, at: usize) -> &[u8] {
 
 /// Seeds the three registers every counted-run row reads and answers the body.
 fn counted_run() -> Body {
-    let mut body = Body::default();
-    body.constant(
-        RUN_DESTINATION,
-        i64::try_from(RUN_WRITE_AT).unwrap_or_default(),
-    );
-    body.constant(RUN_SOURCE, i64::try_from(RUN_READ_AT).unwrap_or_default());
-    body.constant(RUN_COUNT, i64::try_from(RUN_BYTES).unwrap_or_default());
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_WRITE_AT).unwrap_or_default(),
+        }),
+    )
+    .expect("a destination address");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_READ_AT).unwrap_or_default(),
+        }),
+    )
+    .expect("a source address");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_COUNT,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_BYTES).unwrap_or_default(),
+        }),
+    )
+    .expect("a run extent");
     body
+}
+
+#[test]
+fn memory_copy8_moves_exactly_eight_disjoint_bytes() {
+    const SOURCE_AT: usize = 256;
+    const DESTINATION_AT: usize = 512;
+    const COPIED_BYTES: usize = 8;
+
+    let mut lent = Lent::default();
+    for offset in 0..COPIED_BYTES {
+        lent.linear[SOURCE_AT + offset] =
+            u8::try_from(offset + 1).expect("an eight-byte pattern");
+    }
+    lent.linear[DESTINATION_AT - 1] = 0xa5;
+    lent.linear[DESTINATION_AT + COPIED_BYTES] = 0x5a;
+    lent.registers[usize::from(RUN_DESTINATION.number())] =
+        u64::try_from(DESTINATION_AT).expect("a destination address");
+    lent.registers[usize::from(RUN_SOURCE.number())] =
+        u64::try_from(SOURCE_AT).expect("a source address");
+
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::MemoryCopy8(operands::MemoryCopy8 {
+            destination: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an eight-byte copy");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+
+    assert!(walked(body, &mut lent), "an eight-byte copy is performed");
+    assert_eq!(
+        &lent.linear[DESTINATION_AT..DESTINATION_AT + COPIED_BYTES],
+        &lent.linear[SOURCE_AT..SOURCE_AT + COPIED_BYTES],
+    );
+    assert_eq!(lent.linear[DESTINATION_AT - 1], 0xa5);
+    assert_eq!(lent.linear[DESTINATION_AT + COPIED_BYTES], 0x5a);
+}
+
+#[test]
+fn memory_copy64_moves_exactly_sixty_four_disjoint_bytes() {
+    const SOURCE_AT: usize = 256;
+    const DESTINATION_AT: usize = 512;
+    const COPIED_BYTES: usize = 64;
+
+    let mut lent = Lent::default();
+    for offset in 0..COPIED_BYTES {
+        lent.linear[SOURCE_AT + offset] =
+            u8::try_from(offset + 1).expect("a sixty-four-byte pattern");
+    }
+    lent.linear[DESTINATION_AT - 1] = 0xa5;
+    lent.linear[DESTINATION_AT + COPIED_BYTES] = 0x5a;
+    lent.registers[usize::from(RUN_DESTINATION.number())] =
+        u64::try_from(DESTINATION_AT).expect("a destination address");
+    lent.registers[usize::from(RUN_SOURCE.number())] =
+        u64::try_from(SOURCE_AT).expect("a source address");
+
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::MemoryCopy64(operands::MemoryCopy64 {
+            destination: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a sixty-four-byte copy");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+
+    assert!(
+        walked(body, &mut lent),
+        "a sixty-four-byte copy is performed"
+    );
+    assert_eq!(
+        &lent.linear[DESTINATION_AT..DESTINATION_AT + COPIED_BYTES],
+        &lent.linear[SOURCE_AT..SOURCE_AT + COPIED_BYTES],
+    );
+    assert_eq!(lent.linear[DESTINATION_AT - 1], 0xa5);
+    assert_eq!(lent.linear[DESTINATION_AT + COPIED_BYTES], 0x5a);
+}
+
+#[test]
+fn memory_copy8_refuses_a_source_past_linear_memory() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_WRITE_AT)
+                .expect("a destination address"),
+        }),
+    )
+    .expect("a destination address");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(LINEAR - 7).expect("a source address"),
+        }),
+    )
+    .expect("a source address");
+    Emitter::emit(
+        &mut body,
+        &OpCode::MemoryCopy8(operands::MemoryCopy8 {
+            destination: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an eight-byte copy");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+
+    let refused = refusal(body).expect("an out-of-bounds source is refused");
+    assert_eq!(
+        *refused.kind(),
+        ::wasm_direct_core::error::ErrorKind::InvalidInput,
+    );
+}
+
+#[test]
+fn memory_copy64_refuses_a_destination_past_linear_memory() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(LINEAR - 63)
+                .expect("a destination address"),
+        }),
+    )
+    .expect("a destination address");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_READ_AT).expect("a source address"),
+        }),
+    )
+    .expect("a source address");
+    Emitter::emit(
+        &mut body,
+        &OpCode::MemoryCopy64(operands::MemoryCopy64 {
+            destination: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a sixty-four-byte copy");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+
+    let refused =
+        refusal(body).expect("an out-of-bounds destination is refused");
+    assert_eq!(
+        *refused.kind(),
+        ::wasm_direct_core::error::ErrorKind::InvalidInput,
+    );
 }
 
 /// A copy moves the whole run it counts, and moves no byte beside it.
@@ -1092,13 +1968,25 @@ fn a_counted_copy_moves_the_run_it_counts() {
     let mut lent = Lent::default();
     seeded(&mut lent, RUN_READ_AT);
     let mut body = counted_run();
-    body.three_registers(
-        ::polyasm_format::executable::Opcode::MemoryCopy,
-        RUN_DESTINATION,
-        RUN_SOURCE,
-        RUN_COUNT,
-    );
-    body.ret();
+    Emitter::emit(
+        &mut body,
+        &OpCode::MemoryCopy(operands::MemoryCopy {
+            destination: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            count: Banked {
+                register: RUN_COUNT,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a counted copy");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     assert!(walked(body, &mut lent), "a counted copy is performed");
 
@@ -1125,20 +2013,60 @@ fn a_counted_move_of_overlapping_runs_keeps_what_it_overwrote() {
     let mut lent = Lent::default();
     seeded(&mut lent, RUN_READ_AT);
     let before: Vec<u8> = run_at(&lent, RUN_READ_AT).to_vec();
-    let mut body = Body::default();
-    body.constant(
-        RUN_DESTINATION,
-        i64::try_from(RUN_READ_AT.saturating_add(APART)).unwrap_or_default(),
-    );
-    body.constant(RUN_SOURCE, i64::try_from(RUN_READ_AT).unwrap_or_default());
-    body.constant(RUN_COUNT, i64::try_from(RUN_BYTES).unwrap_or_default());
-    body.three_registers(
-        ::polyasm_format::executable::Opcode::MemoryMove,
-        RUN_DESTINATION,
-        RUN_SOURCE,
-        RUN_COUNT,
-    );
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_READ_AT.saturating_add(APART))
+                .unwrap_or_default(),
+        }),
+    )
+    .expect("an overlapping destination");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_READ_AT).unwrap_or_default(),
+        }),
+    )
+    .expect("an overlapping source");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_COUNT,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(RUN_BYTES).unwrap_or_default(),
+        }),
+    )
+    .expect("an overlapping extent");
+    Emitter::emit(
+        &mut body,
+        &OpCode::MemoryMove(operands::MemoryMove {
+            destination: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            count: Banked {
+                register: RUN_COUNT,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a counted move");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     assert!(walked(body, &mut lent), "a counted move is performed");
 
@@ -1150,14 +2078,36 @@ fn a_counted_move_of_overlapping_runs_keeps_what_it_overwrote() {
 fn a_counted_fill_writes_its_byte_throughout() {
     let mut lent = Lent::default();
     let mut body = counted_run();
-    body.constant(RUN_SOURCE, FILLED);
-    body.three_registers(
-        ::polyasm_format::executable::Opcode::MemorySet,
-        RUN_DESTINATION,
-        RUN_SOURCE,
-        RUN_COUNT,
-    );
-    body.ret();
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            immediate: FILLED,
+        }),
+    )
+    .expect("a fill byte");
+    Emitter::emit(
+        &mut body,
+        &OpCode::MemorySet(operands::MemorySet {
+            destination: Banked {
+                register: RUN_DESTINATION,
+                file: IntegerFile,
+            },
+            fill: Banked {
+                register: RUN_SOURCE,
+                file: IntegerFile,
+            },
+            count: Banked {
+                register: RUN_COUNT,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a counted fill");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
 
     assert!(walked(body, &mut lent), "a counted fill is performed");
 
@@ -1195,19 +2145,35 @@ fn a_counted_comparison_answers_the_sign_of_the_first_run() {
             }
         }
         let mut body = counted_run();
-        body.four_registers(
-            ::polyasm_format::executable::Opcode::MemoryCompare,
-            RUN_ANSWER,
-            RUN_DESTINATION,
-            RUN_SOURCE,
-            RUN_COUNT,
-        );
-        body.ret();
+        Emitter::emit(
+            &mut body,
+            &OpCode::MemoryCompare(operands::MemoryCompare {
+                answer: Banked {
+                    register: RUN_ANSWER,
+                    file: IntegerFile,
+                },
+                lhs: Banked {
+                    register: RUN_DESTINATION,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: RUN_SOURCE,
+                    file: IntegerFile,
+                },
+                count: Banked {
+                    register: RUN_COUNT,
+                    file: IntegerFile,
+                },
+            }),
+        )
+        .expect("a counted comparison");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
 
         assert!(walked(body, &mut lent), "a comparison is performed");
 
         assert_eq!(
-            lent.registers[usize::from(RUN_ANSWER)].cast_signed(),
+            lent.registers[usize::from(RUN_ANSWER.number())].cast_signed(),
             expected,
             "a comparison of runs differing at {raised:?} answered wrong",
         );
@@ -1221,18 +2187,45 @@ fn a_counted_comparison_answers_the_sign_of_the_first_run() {
 /// asymmetry stated as a number the test reads.
 #[test]
 fn this_backend_asks_a_machine_for_nothing() {
-    let mut body = Body::default();
-    body.constant(1, 100);
-    body.add(2, 1, 5);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 100,
+        }),
+    )
+    .expect("an integer constant");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xadd64U32(operands::Xadd64U32 {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 5,
+        }),
+    )
+    .expect("an immediate add");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let program = guest(body);
     let backend = InterpretBackend::default();
+    let capabilities = Capabilities::default();
     let extent = Reacher::extent(
         &backend,
-        &program,
-        Reach::Loaded,
-        &() as &dyn Plugin<dyn Program>,
-        &Capabilities::default(),
+        Extending {
+            program: &program,
+            reach: Reach::Loaded,
+            plugin: &(),
+            capabilities: &capabilities,
+        },
     )
     .expect("an extent that will not fail");
     assert_eq!(extent.records, 0);

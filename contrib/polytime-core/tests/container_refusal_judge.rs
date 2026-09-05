@@ -154,7 +154,10 @@ fn source_domain_payload_is_accepted() {
     let read = match decode(&bytes) {
         Ok(read) => read,
         Err(error) => {
-            panic!("{} bytes carrying source records were refused: {error}", bytes.len())
+            panic!(
+                "{} bytes carrying source records were refused: {error}",
+                bytes.len()
+            )
         }
     };
 
@@ -191,7 +194,10 @@ fn section_table_payload_is_accepted() {
     let read = match decode(&bytes) {
         Ok(read) => read,
         Err(error) => {
-            panic!("{} bytes of a bare section table were refused: {error}", bytes.len())
+            panic!(
+                "{} bytes of a bare section table were refused: {error}",
+                bytes.len()
+            )
         }
     };
 
@@ -217,11 +223,12 @@ fn envelope_refusal_names_the_wire_reader() {
         names_a_cause(&error),
         "an envelope refusal said only {sentence}",
     );
-    let ContainerRefusal::Envelope { error: wire } = error
-        .container()
-        .expect("the refusal names what it read")
+    let ContainerRefusal::Envelope { error: wire } =
+        error.container().expect("the refusal names what it read")
     else {
-        panic!("no bytes were refused as something other than an envelope: {sentence}")
+        panic!(
+            "no bytes were refused as something other than an envelope: {sentence}"
+        )
     };
     assert!(
         sentence.contains(&wire.to_string()),
@@ -288,9 +295,8 @@ fn unread_section_table_is_named_as_unread() {
         names_a_cause(&error),
         "a two-candidate refusal said only {sentence}",
     );
-    let ContainerRefusal::Neither(neither) = error
-        .container()
-        .expect("the refusal names what it read")
+    let ContainerRefusal::Neither(neither) =
+        error.container().expect("the refusal names what it read")
     else {
         panic!("both candidates failed and the refusal said {sentence}")
     };
@@ -339,9 +345,8 @@ fn read_section_table_is_named_as_refused() {
         names_a_cause(&error),
         "a two-candidate refusal said only {sentence}",
     );
-    let ContainerRefusal::Neither(neither) = error
-        .container()
-        .expect("the refusal names what it read")
+    let ContainerRefusal::Neither(neither) =
+        error.container().expect("the refusal names what it read")
     else {
         panic!("both candidates failed and the refusal said {sentence}")
     };

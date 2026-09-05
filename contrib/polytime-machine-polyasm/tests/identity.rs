@@ -33,19 +33,23 @@
 //! body for exactly that reason.
 
 use ::polyasm_format::{
-    bank::{Bank, banks},
+    bank::{Bank, FloatFile, IntegerFile, banks},
     decode_container, decode_sections,
     executable::Opcode,
     immediate::{Immediate, immediate},
     ir::Program,
-    operands,
+    operands::{self, OpCode},
+    register::{Banked, Register},
 };
 use ::polytime_core::portable::abi::REGISTER_SET_WIDTH;
 use ::polytime_core::portable::{
     decode::{Instruction, Program as Decoded, decode},
-    link::link,
+    link::{Linkable, link},
 };
-use ::polytime_core::{ir::Image, machine::Emitter};
+use ::polytime_core::{
+    ir::{Image, LinkedBytes},
+    machine::Emitter,
+};
 use ::polytime_machine_polyasm::{
     PolyasmMachine, PolyasmMachineOptions, identity, image, passes_through,
 };
@@ -87,27 +91,75 @@ fn plain() -> Box<Fixture> {
 /// come back out.
 fn body(machine: &mut Fixture) {
     Emitter::open(machine, 0).expect("a record opened");
-    Emitter::emit_Xconst64(machine, &operands::Xconst64 {
-        into: 0,
-        immediate: 9,
-    })
+    Emitter::emit(
+        machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 9,
+        }),
+    )
     .expect("an integer constant is placed");
-    Emitter::emit_FConst64(machine, &operands::FConst64 {
-        into: 2,
-        immediate: f64::to_bits(1.5).cast_signed(),
-    })
+    Emitter::emit(
+        machine,
+        &OpCode::FConst64(operands::FConst64 {
+            into: Banked {
+                register: Register::R2,
+                file: FloatFile,
+            },
+            immediate: f64::to_bits(1.5).cast_signed(),
+        }),
+    )
     .expect("a float constant is placed");
-    Emitter::emit_Xmov(machine, &operands::Xmov { into: 1, from: 0 })
-        .expect("an integer move is written");
-    Emitter::emit_Fmov(machine, &operands::Fmov { into: 3, from: 2 })
-        .expect("a float move is written");
-    Emitter::emit_Xadd64(machine, &operands::Xadd64 {
-        into: 1,
-        lhs: 0,
-        rhs: 0,
-    })
+    Emitter::emit(
+        machine,
+        &OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an integer move is written");
+    Emitter::emit(
+        machine,
+        &OpCode::Fmov(operands::Fmov {
+            into: Banked {
+                register: Register::R3,
+                file: FloatFile,
+            },
+            from: Banked {
+                register: Register::R2,
+                file: FloatFile,
+            },
+        }),
+    )
+    .expect("a float move is written");
+    Emitter::emit(
+        machine,
+        &OpCode::Xadd64(operands::Xadd64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
+    )
     .expect("a sum is written");
-    Emitter::emit_Ret(machine, &operands::Ret {})
+    Emitter::emit(machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(machine).expect("a record closed");
 }
@@ -163,8 +215,12 @@ fn loaded(bytes: &[u8]) -> Decoded {
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked =
-        link(&sections, header, NAMES_NO_HEAP).expect("the image links");
+    let linked = link(Linkable {
+        sections: &sections,
+        header,
+        heap_end: NAMES_NO_HEAP,
+    })
+    .expect("the image links");
     decode(&linked.functions).expect("the image decodes")
 }
 
@@ -176,38 +232,66 @@ fn loaded(bytes: &[u8]) -> Decoded {
 /// this fixture writes is a decoder answering something the emitter never
 /// wrote, which fails here by name.
 fn direct(machine: &mut Fixture, step: &Instruction) {
-    let answer = match step.opcode {
-        Opcode::Xconst64 => {
-            let placed = operands::Xconst64 {
-                into: step.regs[0],
-                immediate: step.immediate,
-            };
-            Emitter::emit_Xconst64(machine, &placed)
-        }
-        Opcode::FConst64 => {
-            let placed = operands::FConst64 {
-                into: step.regs[0],
-                immediate: step.immediate,
-            };
-            Emitter::emit_FConst64(machine, &placed)
-        }
-        Opcode::Xmov => Emitter::emit_Xmov(machine, &operands::Xmov {
-            into: step.regs[0],
-            from: step.regs[1],
+    let opcode = match step.opcode {
+        Opcode::Xconst64 => OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: step.regs[0]
+                    .expect("the integer constant names its result"),
+                file: IntegerFile,
+            },
+            immediate: step.immediate,
         }),
-        Opcode::Fmov => Emitter::emit_Fmov(machine, &operands::Fmov {
-            into: step.regs[0],
-            from: step.regs[1],
+        Opcode::FConst64 => OpCode::FConst64(operands::FConst64 {
+            into: Banked {
+                register: step.regs[0]
+                    .expect("the float constant names its result"),
+                file: FloatFile,
+            },
+            immediate: step.immediate,
         }),
-        Opcode::Xadd64 => Emitter::emit_Xadd64(machine, &operands::Xadd64 {
-            into: step.regs[0],
-            lhs: step.regs[1],
-            rhs: step.regs[2],
+        Opcode::Xmov => OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: step.regs[0]
+                    .expect("the integer move names its result"),
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: step.regs[1]
+                    .expect("the integer move names its source"),
+                file: IntegerFile,
+            },
         }),
-        Opcode::Ret => Emitter::emit_Ret(machine, &operands::Ret {}),
+        Opcode::Fmov => OpCode::Fmov(operands::Fmov {
+            into: Banked {
+                register: step.regs[0]
+                    .expect("the float move names its result"),
+                file: FloatFile,
+            },
+            from: Banked {
+                register: step.regs[1]
+                    .expect("the float move names its source"),
+                file: FloatFile,
+            },
+        }),
+        Opcode::Xadd64 => OpCode::Xadd64(operands::Xadd64 {
+            into: Banked {
+                register: step.regs[0].expect("the sum names its result"),
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: step.regs[1].expect("the sum names its left source"),
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: step.regs[2].expect("the sum names its right source"),
+                file: IntegerFile,
+            },
+        }),
+        Opcode::Ret => OpCode::Ret(operands::Ret {}),
         other => panic!("this fixture writes no {other:?}"),
     };
-    answer.expect("the directive the file spells is one this machine writes");
+    Emitter::emit(machine, &opcode)
+        .expect("the directive the file spells is one this machine writes");
 }
 
 /// Answers every instruction one record decoded to.
@@ -241,8 +325,11 @@ fn reemitted(program: &Decoded) -> Vec<u8> {
 #[test]
 fn a_program_that_still_has_its_container_passes_through_unchanged() {
     let bytes = written();
-    let program =
-        Image::try_linked(bytes.clone(), None).expect("the file is a program");
+    let program = Image::try_linked(LinkedBytes {
+        bytes: bytes.clone(),
+        heap_end: None,
+    })
+    .expect("the file is a program");
 
     assert!(passes_through(&program));
     let mut into = vec![0_u8; bytes.len()];
@@ -262,8 +349,11 @@ fn a_program_that_still_has_its_container_passes_through_unchanged() {
 #[test]
 fn a_pass_through_answers_the_length_of_the_container_and_no_more() {
     let bytes = written();
-    let program =
-        Image::try_linked(bytes.clone(), None).expect("the file is a program");
+    let program = Image::try_linked(LinkedBytes {
+        bytes: bytes.clone(),
+        heap_end: None,
+    })
+    .expect("the file is a program");
     let mut into = vec![0_u8; bytes.len() + 64];
 
     assert_eq!(
@@ -293,13 +383,19 @@ fn a_program_with_no_container_is_refused() {
 #[test]
 fn a_container_passed_through_is_still_a_file_that_loads() {
     let bytes = written();
-    let program =
-        Image::try_linked(bytes.clone(), None).expect("the file is a program");
+    let program = Image::try_linked(LinkedBytes {
+        bytes: bytes.clone(),
+        heap_end: None,
+    })
+    .expect("the file is a program");
     let mut into = vec![0_u8; bytes.len()];
     identity(&program, &mut into).expect("the bytes copied");
 
-    let reloaded =
-        Image::try_linked(into, None).expect("the copy is a program");
+    let reloaded = Image::try_linked(LinkedBytes {
+        bytes: into,
+        heap_end: None,
+    })
+    .expect("the copy is a program");
     assert_eq!(reloaded.encoded(), Some(bytes.as_slice()));
 }
 
@@ -357,7 +453,7 @@ fn the_round_trip_keeps_the_bits_a_float_constant_was_given() {
         .find(|step| step.opcode == Opcode::FConst64)
         .expect("the record holds a wide float constant");
 
-    assert_eq!(constant.regs[0], 2);
+    assert_eq!(constant.regs[0], Some(Register::R2));
     assert_eq!(f64::from_bits(i64::cast_unsigned(constant.immediate)), 1.5);
 }
 
@@ -467,9 +563,9 @@ fn a_slot_the_registry_names_no_register_in_carries_none() {
         {
             if declared.is_none() {
                 assert_eq!(
-                    *held, 0,
+                    *held, None,
                     "{:?} leaves slot {at} naming no register and the file \
-                     carries {held} there, which a reader that trusted the \
+                     carries {held:?} there, which a reader that trusted the \
                      slot count would read as a register",
                     step.opcode
                 );

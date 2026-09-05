@@ -13,20 +13,25 @@
 //! that line.
 
 use ::polyasm_format::{
+    bank::{IntegerFile, VectorFile},
     decode_container, decode_sections,
     executable::{
         AbiParam, CallingConvention, DefinedFunction, Function, Image, Linkage,
         Opcode, ScalarType, SyscallFunction,
     },
-    register::Register,
+    operands::{self, OpCode},
+    register::{Banked, Register},
     syscall::Id,
 };
-use ::polytime_core::portable::{
-    decode::{Instruction, Program, decode},
-    link::{Linkable, LinkedImage, link},
+use ::polytime_core::{
+    machine::Emitter,
+    portable::{
+        decode::{Instruction, Program, decode},
+        link::{Linkable, LinkedImage, link},
+    },
 };
 use ::polytime_machine_polyasm::{
-    BrIf, BrIfNot, Body, Emitted, OPERAND_OFFSET, RECORD_ALIGNMENT, image,
+    Body, Emitted, OPERAND_OFFSET, RECORD_ALIGNMENT, image,
 };
 
 /// Opens a body at the pitch every producer in this tree writes at.
@@ -97,15 +102,42 @@ fn steps<'a>(program: &'a Program, record: u32) -> Vec<&'a Instruction> {
 fn a_forward_label_is_bound_once_every_instruction_is_placed() {
     let mut body = body();
     let past = body.label();
-    body.constant64(0, 1).expect("a constant is written");
-    body.br_if_not(BrIfNot {
-        condition: 0,
-        label: past,
-    })
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 1,
+        }),
+    )
+    .expect("a constant is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::BrIfNot(operands::BrIfNot {
+            condition: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            target: u32::try_from(past).expect("the label fits a step"),
+        }),
+    )
     .expect("a branch is written");
-    body.constant64(1, 2).expect("a constant is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 2,
+        }),
+    )
+    .expect("a constant is written");
     body.bind(past).expect("a label is bound");
-    body.ret().expect("a return is written");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -124,16 +156,46 @@ fn a_forward_label_is_bound_once_every_instruction_is_placed() {
 fn a_backward_transfer_is_measured_from_the_instruction_it_leaves() {
     let mut body = body();
     let again = body.label();
-    body.constant64(0, 10).expect("a constant is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 10,
+        }),
+    )
+    .expect("a constant is written");
     body.bind(again).expect("a label is bound");
-    body.binary_byte(Opcode::Xsub64U8, 0, 0, 1)
-        .expect("a decrement is written");
-    body.br_if(BrIf {
-        condition: 0,
-        label: again,
-    })
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xsub64U8(operands::Xsub64U8 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 1,
+        }),
+    )
+    .expect("a decrement is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::BrIf(operands::BrIf {
+            condition: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            target: u32::try_from(again).expect("the label fits a step"),
+        }),
+    )
     .expect("a branch is written");
-    body.ret().expect("a return is written");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -150,13 +212,26 @@ fn a_backward_transfer_is_measured_from_the_instruction_it_leaves() {
 #[test]
 fn a_call_names_a_record_through_a_relocation_rather_than_a_distance() {
     let mut caller = body();
-    caller.call_record(1, "callee").expect("a call is written");
-    caller.ret().expect("a return is written");
+    Emitter::emit(&mut caller, &OpCode::Call(operands::Call { record: 1 }))
+        .expect("a call is written");
+    Emitter::emit(&mut caller, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let caller = caller.finish().expect("the body closed");
 
     let mut callee = body();
-    callee.constant64(0, 42).expect("a constant is written");
-    callee.ret().expect("a return is written");
+    Emitter::emit(
+        &mut callee,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 42,
+        }),
+    )
+    .expect("a constant is written");
+    Emitter::emit(&mut callee, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let callee = callee.finish().expect("the body closed");
 
     assert_eq!(caller.relocations.len(), 1);
@@ -175,10 +250,15 @@ fn a_call_names_a_record_through_a_relocation_rather_than_a_distance() {
 fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
     let ordinal = Id::RuntimeCurrentId.to_byte();
     let mut entry = body();
-    entry
-        .call_host(ordinal, "wasm-direct::runtime::current::id")
-        .expect("a host call is written");
-    entry.ret().expect("a return is written");
+    Emitter::emit(
+        &mut entry,
+        &OpCode::CallIndirectHost(operands::CallIndirectHost {
+            syscall: ordinal,
+        }),
+    )
+    .expect("a host call is written");
+    Emitter::emit(&mut entry, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let entry = entry.finish().expect("the body closed");
 
     assert_eq!(entry.relocations.len(), 1);
@@ -221,33 +301,6 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
     assert_eq!(steps(&program, 0)[0].opcode, Opcode::CallIndirectHost);
 }
 
-/// An operand shape the instruction set has no room for is refused where the
-/// instruction is selected.
-///
-/// This is the check that has caught two operand-layout bugs. It refuses at
-/// the push, ahead of the encoder, so that the refusal names the opcode
-/// while the selection that chose it is still on the stack.
-///
-/// # Why only one half of this is still a test
-///
-/// The other half asked the opposite question — a row that names three
-/// registers, reached through the spelling that writes no operand at all —
-/// and it can no longer be written. The no-operand spellings are one method
-/// per row now, so there is no method that would take `Xadd64` and emit it
-/// with an empty operand list; naming one is a compile error and not a
-/// refusal a test can catch. What stands below is the half that still has a
-/// spelling: `binary` still takes the row as an argument, so it can still be
-/// handed one that carries no registers, and it still refuses.
-///
-/// That is the whole difference the one-method-per-row shape makes here. A
-/// wrong operand count used to be a value this test read back; for the rows
-/// that have been converted it is now a program that does not build.
-#[test]
-fn an_operand_shape_the_instruction_set_cannot_frame_is_refused_at_the_push() {
-    let mut body = body();
-    assert!(body.binary(Opcode::Ret, 0, 1).is_err());
-}
-
 /// A lane index rides in the field its schema names, and no register does.
 ///
 /// Two schemas carry a lane index and they carry it one byte apart. The
@@ -266,11 +319,42 @@ fn an_operand_shape_the_instruction_set_cannot_frame_is_refused_at_the_push() {
 #[test]
 fn a_lane_index_lands_in_the_field_its_schema_names() {
     let mut body = body();
-    body.ternary_byte(Opcode::VInsertX32, 3, 4, 5, 9)
-        .expect("an insertion is written");
-    body.binary_byte(Opcode::XExtractV32x4, 6, 7, 2)
-        .expect("an extraction is written");
-    body.ret().expect("a return is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::VInsertX32(operands::VInsertX32 {
+            into: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
+            from: Banked {
+                register: Register::R4,
+                file: VectorFile,
+            },
+            lane_source: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+            lane: 9,
+        }),
+    )
+    .expect("an insertion is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::XExtractV32x4(operands::XExtractV32x4 {
+            into: Banked {
+                register: Register::R6,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R7,
+                file: VectorFile,
+            },
+            immediate: 2,
+        }),
+    )
+    .expect("an extraction is written");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -322,9 +406,26 @@ fn a_lane_index_lands_in_the_field_its_schema_names() {
 #[test]
 fn a_packed_operand_carries_a_register_from_the_upper_half_of_the_file() {
     let mut body = body();
-    body.packed(Opcode::Xadd64, 17, 24, 31)
-        .expect("a packed step is written");
-    body.ret().expect("a return is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xadd64(operands::Xadd64 {
+            into: Banked {
+                register: Register::R17,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R24,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R31,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a packed step is written");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let emitted = body.finish().expect("the body closed");
 
     let bytes = file(vec![("entry", emitted)]);
@@ -334,17 +435,14 @@ fn a_packed_operand_carries_a_register_from_the_upper_half_of_the_file() {
     assert_eq!(placed[0].opcode, Opcode::Xadd64);
     assert_eq!(
         placed[0].regs[..3],
-        [Register::named(17), Register::named(24), Register::named(31)],
+        [
+            Register::named(17),
+            Register::named(24),
+            Register::named(31)
+        ],
         "a packed operand lost the fifth bit of a register's name, so every \
          register at or above sixteen reads as the one fifteen below it",
     );
-}
-
-/// A register outside the file is refused before it becomes an operand byte.
-#[test]
-fn a_register_outside_the_file_is_refused() {
-    let mut body = body();
-    assert!(body.binary(Opcode::Xmov, 200, 0).is_err());
 }
 
 /// A branch naming a label nothing bound is refused when the body closes.
@@ -352,7 +450,13 @@ fn a_register_outside_the_file_is_refused() {
 fn a_branch_naming_a_label_nothing_bound_is_refused_when_the_body_closes() {
     let mut body = body();
     let never = body.label();
-    body.jump(never).expect("a jump is written");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Jump(operands::Jump {
+            target: u32::try_from(never).expect("a label fits the target"),
+        }),
+    )
+    .expect("a jump is written");
     assert!(body.finish().is_err());
 }
 
@@ -389,10 +493,19 @@ fn a_data_objects_address_is_placed_in_a_field_the_registry_reads_as_signed() {
     };
 
     let mut reader = body();
-    reader
-        .address_of(0, 0, "object", 0)
-        .expect("an address is written");
-    reader.ret().expect("a return is written");
+    Emitter::emit(
+        &mut reader,
+        &OpCode::Xconst32(operands::Xconst32 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 0,
+        }),
+    )
+    .expect("an address is written");
+    Emitter::emit(&mut reader, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     let emitted = reader.finish().expect("the body closed");
 
     let mut built = Image::empty(Some(0));

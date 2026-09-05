@@ -627,12 +627,11 @@ mod tests {
     #[test]
     fn a_register_past_the_file_answers_nothing_rather_than_wrapping() {
         let mut bytes = [0u8; WIDTH * 2];
-        let mut file =
-            Vectors::try_whole_registers(VectorFile {
-                file: &mut bytes,
-                width: width(),
-            })
-            .expect("a whole multiple");
+        let mut file = Vectors::try_whole_registers(VectorFile {
+            file: &mut bytes,
+            width: width(),
+        })
+        .expect("a whole multiple");
         assert_eq!(file.read(1).map(<[u8]>::len), Some(WIDTH));
         assert!(file.read(2).is_none());
         assert!(file.read(usize::MAX).is_none());
@@ -644,12 +643,11 @@ mod tests {
     #[test]
     fn a_written_register_reads_back_and_leaves_its_neighbours_alone() {
         let mut bytes = [0u8; WIDTH * 3];
-        let mut file =
-            Vectors::try_whole_registers(VectorFile {
-                file: &mut bytes,
-                width: width(),
-            })
-            .expect("a whole multiple");
+        let mut file = Vectors::try_whole_registers(VectorFile {
+            file: &mut bytes,
+            width: width(),
+        })
+        .expect("a whole multiple");
         let written = file.write(1).expect("register one is in range");
         for (at, cell) in written.iter_mut().enumerate() {
             *cell = u8::try_from(at).unwrap_or(u8::MAX);

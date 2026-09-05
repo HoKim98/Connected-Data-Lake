@@ -24,13 +24,17 @@
 //! row carries, each written out at the assertion.
 
 use ::polyasm_format::{
+    bank::VectorFile,
     error::{Error, ErrorKind},
     executable::{Opcode, OperandLayout},
     ir::{Program, Record, Site},
     operands::{self, OpCode},
+    register::{Banked, Register},
     result::Result as FormatResult,
 };
-use ::polytime_core::machine::{Emitter, Machine};
+use ::polytime_core::machine::{
+    Bounding, Emitter, Finishing, Machine, Regioning, Selecting,
+};
 use ::polytime_machine_polyasm::{
     PolyasmMachine, body::Body, select::Selected,
 };
@@ -116,7 +120,11 @@ impl Program for Ordered {
     }
 
     /// Refuses, because these fixtures rewrite nothing.
-    fn replace(&mut self, _site: Site, _opcode: &OpCode<'_>) -> FormatResult<()> {
+    fn replace(
+        &mut self,
+        _site: Site,
+        _opcode: &OpCode<'_>,
+    ) -> FormatResult<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
 
@@ -140,34 +148,40 @@ impl Program for Ordered {
 /// instruction of the record in the order the record holds them.
 fn written(program: &Ordered) -> Vec<u8> {
     let machine = Written::default();
-    let room = Machine::upper_bound(&machine, program, RECORD);
+    let room = Machine::upper_bound(
+        &machine,
+        Bounding {
+            program,
+            record: RECORD,
+        },
+    );
     let mut emits = ::std::vec![Selected::default(); room];
-    let count = Machine::region(&machine, program, RECORD, &mut emits)
-        .expect("a record is selected");
+    let count = Machine::region(
+        &machine,
+        Regioning {
+            into: &mut emits,
+            program,
+            record: RECORD,
+        },
+    )
+    .expect("a record is selected");
     let mut bytes = ::std::vec![0_u8; 64];
-    let length = Emitter::finish(&machine, &emits[..count], &mut bytes)
-        .expect("a selection is written");
+    let length = Emitter::finish(
+        &machine,
+        Finishing {
+            emits: &emits[..count],
+            into: &mut bytes,
+        },
+    )
+    .expect("a selection is written");
     bytes.truncate(length);
     bytes
 }
 
-/// Answers one shuffle of the widest width, ordered as named.
-fn shuffled(registers: [u8; 3], order: u128) -> OpCode<'static> {
-    let [into, lhs, rhs] = registers;
-    OpCode::VectorShuffle8X128(operands::VectorShuffle8X128 {
-        into,
-        lhs,
-        rhs,
-        mask: order,
-    })
-}
-
 /// Answers the operand bytes [`Body`] writes for the same shuffle.
-fn spelled(opcode: Opcode, registers: [u8; 3], order: u128) -> Vec<u8> {
+fn spelled(step: OpCode<'_>) -> Vec<u8> {
     let mut body = Body::new(PITCH);
-    let [destination, left, right] = registers;
-    body.shuffle(opcode, destination, left, right, order)
-        .expect("a lane order is written");
+    Emitter::emit(&mut body, &step).expect("a lane order is written");
     let emitted = body.finish().expect("a body frames");
     let framed = ::polyasm_format::executable::instructions(
         emitted.stream.bytes(),
@@ -194,7 +208,23 @@ fn distinct_order() -> u128 {
 #[test]
 fn a_shuffle_is_its_tag_three_registers_and_the_order_little_end_first() {
     let order = distinct_order();
-    let program = Ordered::one(shuffled([4, 2, 3], order));
+    let program = Ordered::one(OpCode::VectorShuffle8X128(
+        operands::VectorShuffle8X128 {
+            into: Banked {
+                register: Register::R4,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
+            mask: order,
+        },
+    ));
 
     let bytes = written(&program);
 
@@ -208,7 +238,22 @@ fn a_shuffle_is_its_tag_three_registers_and_the_order_little_end_first() {
 #[test]
 fn the_schema_this_machine_measures_is_the_one_the_format_frames() {
     let order = distinct_order();
-    let program = Ordered::one(shuffled([4, 2, 3], order));
+    let step = OpCode::VectorShuffle8X128(operands::VectorShuffle8X128 {
+        into: Banked {
+            register: Register::R4,
+            file: VectorFile,
+        },
+        lhs: Banked {
+            register: Register::R2,
+            file: VectorFile,
+        },
+        rhs: Banked {
+            register: Register::R3,
+            file: VectorFile,
+        },
+        mask: order,
+    });
+    let program = Ordered::one(step);
 
     let bytes = written(&program);
 
@@ -222,7 +267,7 @@ fn the_schema_this_machine_measures_is_the_one_the_format_frames() {
         "the length this machine measures is the length it wrote"
     );
     assert_eq!(
-        spelled(Opcode::VectorShuffle8X128, [4, 2, 3], order),
+        spelled(step),
         bytes[usize::from(PITCH)..],
         "the frontend's encoder and the backend's write one schema"
     );
@@ -234,8 +279,40 @@ fn a_different_order_is_a_different_instruction() {
     let second = distinct_order().reverse_bits();
     assert_ne!(first, second, "the two orders this compares differ");
 
-    let one = written(&Ordered::one(shuffled([4, 2, 3], first)));
-    let other = written(&Ordered::one(shuffled([4, 2, 3], second)));
+    let one = written(&Ordered::one(OpCode::VectorShuffle8X128(
+        operands::VectorShuffle8X128 {
+            into: Banked {
+                register: Register::R4,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
+            mask: first,
+        },
+    )));
+    let other = written(&Ordered::one(OpCode::VectorShuffle8X128(
+        operands::VectorShuffle8X128 {
+            into: Banked {
+                register: Register::R4,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
+            mask: second,
+        },
+    )));
 
     assert_ne!(
         one, other,
@@ -245,7 +322,23 @@ fn a_different_order_is_a_different_instruction() {
 
 #[test]
 fn an_order_of_zero_is_written_and_never_skipped() {
-    let program = Ordered::one(shuffled([4, 2, 3], 0));
+    let program = Ordered::one(OpCode::VectorShuffle8X128(
+        operands::VectorShuffle8X128 {
+            into: Banked {
+                register: Register::R4,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
+            mask: 0,
+        },
+    ));
 
     let bytes = written(&program);
 
@@ -264,21 +357,48 @@ fn every_width_that_carries_an_order_reaches_this_spelling() {
     let order = distinct_order();
     let widths = [
         OpCode::VectorShuffle8X128(operands::VectorShuffle8X128 {
-            into: 1,
-            lhs: 2,
-            rhs: 3,
+            into: Banked {
+                register: Register::R1,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
             mask: order,
         }),
         OpCode::VectorShuffle8X256(operands::VectorShuffle8X256 {
-            into: 1,
-            lhs: 2,
-            rhs: 3,
+            into: Banked {
+                register: Register::R1,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
             mask: order,
         }),
         OpCode::VectorShuffle8X512(operands::VectorShuffle8X512 {
-            into: 1,
-            lhs: 2,
-            rhs: 3,
+            into: Banked {
+                register: Register::R1,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
             mask: order,
         }),
     ];
@@ -308,16 +428,41 @@ fn every_width_that_carries_an_order_reaches_this_spelling() {
 fn the_order_reaches_a_selection_made_from_the_instruction_alone() {
     let machine = Written::default();
     let order = distinct_order();
-    let program = Ordered::one(shuffled([4, 2, 3], order));
-    let step = Program::at(&program, Site {
-        record: RECORD,
-        index: 0,
-    })
+    let program = Ordered::one(OpCode::VectorShuffle8X128(
+        operands::VectorShuffle8X128 {
+            into: Banked {
+                register: Register::R4,
+                file: VectorFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: VectorFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: VectorFile,
+            },
+            mask: order,
+        },
+    ));
+    let step = Program::at(
+        &program,
+        Site {
+            record: RECORD,
+            index: 0,
+        },
+    )
     .expect("the record holds the step");
 
     let mut alone = [Selected::default(); 1];
-    let count = Emitter::select(&machine, &step, &mut alone)
-        .expect("a shuffle is selected");
+    let count = Emitter::select(
+        &machine,
+        Selecting {
+            into: &mut alone,
+            opcode: &step,
+        },
+    )
+    .expect("a shuffle is selected");
     assert_eq!(count, 1);
     assert_eq!(
         alone[0].mask, order,

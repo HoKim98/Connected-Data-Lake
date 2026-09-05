@@ -40,7 +40,7 @@ extern crate std;
 
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polytime_core::Result;
-pub use ::polytime_core::plugin::{Guard, Refusal};
+pub use ::polytime_core::plugin::{Guard, Refusal, Refused};
 use ::std::string::String;
 use ::wasm_direct_core::error::bail;
 
@@ -238,7 +238,10 @@ impl Guard for FuelPlugin {
         skip(self),
         err(Display),
     ))]
-    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        let Refused { site, refusal } = refused;
+        let record = site.function;
+        let pc = site.pc;
         match refusal {
             Refusal::Unmetered | Refusal::Depth | Refusal::Steps => bail!(
                 InvalidInput,

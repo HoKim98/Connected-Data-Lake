@@ -7,7 +7,11 @@
 //! the program, which is exactly what each of these tests is asserting.
 
 use ::clap::Parser;
-use ::polytime_core::plugin::{ChainPlugin, Guard, Refusal};
+use ::polyasm_format::{access::Span, executable::Opcode};
+use ::polytime_core::{
+    plugin::{ChainPlugin, Guard, Refusal, Refused, Stretch, Touched},
+    portable::site::Site,
+};
 use ::polytime_plugin_fuel::FuelPlugin;
 use ::wasm_direct_core::error::ErrorKind;
 
@@ -49,11 +53,32 @@ fn the_charge_decides_nothing_else() {
     let fuel = charged();
     assert!(Guard::admits_record(&fuel, 0));
     assert!(Guard::admits_record(&fuel, u32::MAX));
-    assert!(Guard::admits_opcode(&fuel, 0));
-    assert!(Guard::admits_opcode(&fuel, u32::MAX));
-    assert!(Guard::admits_access(&fuel, -1, 3));
-    assert!(Guard::admits_access(&fuel, 0, u32::MAX));
-    assert!(Guard::admits_write(&fuel, -1, 3));
+    assert!(Guard::admits_opcode(&fuel, Opcode::Nop));
+    assert!(Guard::admits_opcode(&fuel, Opcode::MemoryCopy64));
+    assert!(Guard::admits_access(
+        &fuel,
+        Touched {
+            offset: -1,
+            stretch: Stretch::Fixed(Span::One),
+            atomic: None,
+        }
+    ));
+    assert!(Guard::admits_access(
+        &fuel,
+        Touched {
+            offset: 0,
+            stretch: Stretch::Fixed(Span::SixtyFour),
+            atomic: None,
+        }
+    ));
+    assert!(Guard::admits_write(
+        &fuel,
+        Touched {
+            offset: -1,
+            stretch: Stretch::Fixed(Span::One),
+            atomic: None,
+        }
+    ));
     assert!(Guard::admits_division(&fuel));
 }
 
@@ -149,8 +174,17 @@ fn a_charged_body_is_not_opened_into_its_caller() {
 /// A refusal of one of this check's own questions is an error.
 #[test]
 fn a_refusal_of_this_checks_own_question_is_an_error() {
-    for refusal in [Refusal::Unmetered, Refusal::Depth] {
-        let answered = Guard::refuse(&charged(), 3, 17, refusal);
+    for refusal in [Refusal::Unmetered, Refusal::Depth, Refusal::Steps] {
+        let answered = Guard::refuse(
+            &charged(),
+            Refused {
+                site: Site {
+                    function: 3,
+                    pc: 17,
+                },
+                refusal,
+            },
+        );
         let error = answered.expect_err("a refusal must not admit");
         assert_eq!(error.kind(), &ErrorKind::InvalidInput);
     }
@@ -167,7 +201,19 @@ fn a_refusal_of_another_checks_question_is_not_answered_here() {
         Refusal::Division,
         Refusal::Settled,
     ] {
-        assert!(Guard::refuse(&charged(), 3, 17, refusal).is_ok());
+        assert!(
+            Guard::refuse(
+                &charged(),
+                Refused {
+                    site: Site {
+                        function: 3,
+                        pc: 17,
+                    },
+                    refusal,
+                },
+            )
+            .is_ok()
+        );
     }
 }
 
@@ -183,11 +229,17 @@ fn the_check_names_itself() {
 /// A pair reads as one check and the charge still decides the charge.
 #[test]
 fn a_pair_carries_the_charge_through() {
-    let chained = ChainPlugin::new(charged(), ());
+    let chained = ChainPlugin {
+        first: charged(),
+        second: (),
+    };
     assert!(!Guard::admits_unmetered(&chained, 0));
     assert_eq!(Guard::name(&chained), ::polyasm_format::plugin::Role::Fuel);
 
-    let other_way = ChainPlugin::new((), charged());
+    let other_way = ChainPlugin {
+        first: (),
+        second: charged(),
+    };
     assert!(!Guard::admits_unmetered(&other_way, 0));
     assert_eq!(
         Guard::name(&other_way),
@@ -206,7 +258,10 @@ fn a_pair_of_turns_admits_the_narrower_depth() {
         turn_depth_limit: Some(3),
         ..unnamed()
     };
-    let chained = ChainPlugin::new(wide, narrow);
+    let chained = ChainPlugin {
+        first: wide,
+        second: narrow,
+    };
     assert!(Guard::admits_depth(&chained, 2));
     assert!(!Guard::admits_depth(&chained, 3));
     assert!(!Guard::admits_depth(&chained, 8));

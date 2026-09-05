@@ -75,8 +75,7 @@ const EVALUATOR: &str = "lli";
 const VECTOR_SHIFT: &str = include_str!("fixtures/vector-shift.ll");
 
 /// Every lane shifted by a different constant.
-const VECTOR_SHIFT_APART: &str =
-    include_str!("fixtures/vector-shift-apart.ll");
+const VECTOR_SHIFT_APART: &str = include_str!("fixtures/vector-shift-apart.ll");
 
 /// Two registers compared lane for lane, and the answer kept as lanes.
 const VECTOR_COMPARE: &str = include_str!("fixtures/vector-compare.ll");
@@ -145,8 +144,7 @@ const VECTOR_LANE_CONJUNCTION_WIDENED: &str =
     include_str!("fixtures/vector-lane-conjunction-widened.ll");
 
 /// A register read as halves of eight bytes.
-const VECTOR_LANE_HALVES: &str =
-    include_str!("fixtures/vector-lane-halves.ll");
+const VECTOR_LANE_HALVES: &str = include_str!("fixtures/vector-lane-halves.ll");
 
 /// One lane read out of a register the caller names the place of.
 const VECTOR_LANE_OUT: &str = include_str!("fixtures/vector-lane-out.ll");
@@ -172,8 +170,7 @@ const VECTOR_LANE_LATE_BLOCK: &str =
     include_str!("fixtures/vector-lane-late-block.ll");
 
 /// A comparison read in a block other than the one it was made in.
-const VECTOR_LANE_ACROSS: &str =
-    include_str!("fixtures/vector-lane-across.ll");
+const VECTOR_LANE_ACROSS: &str = include_str!("fixtures/vector-lane-across.ll");
 
 /// A comparison's own side, read after the comparison that consumed it.
 const VECTOR_LANE_KEPT: &str = include_str!("fixtures/vector-lane-kept.ll");
@@ -206,12 +203,10 @@ const VECTOR_HALF_LANE_SHIFT: &str =
     include_str!("fixtures/vector-half-lane-shift.ll");
 
 /// A whole vector carried round a loop as the value an edge writes.
-const VECTOR_PHI_CARRIED: &str =
-    include_str!("fixtures/vector-phi-carried.ll");
+const VECTOR_PHI_CARRIED: &str = include_str!("fixtures/vector-phi-carried.ll");
 
 /// Four windows of one needle, gathered into one word.
-const VECTOR_LANE_WINDOW: &str =
-    include_str!("fixtures/vector-lane-window.ll");
+const VECTOR_LANE_WINDOW: &str = include_str!("fixtures/vector-lane-window.ll");
 
 /// The same four windows, walked round a loop.
 const VECTOR_LANE_LOOP_WINDOW: &str =
@@ -404,8 +399,7 @@ const ABOVE_A_BYTE: [u8; 7] = [0x56, 0x34, 0x12, 0xef, 0xbe, 0xad, 0xde];
 const ABOVE_A_BYTE_NOTHING: [u8; 7] = [0; 7];
 
 /// A seed carrying the constant lane and nothing above it.
-const SEEDED_WITH_A_CONSTANT: u64 =
-    seeded(CONSTANT_LANE, ABOVE_A_BYTE_NOTHING);
+const SEEDED_WITH_A_CONSTANT: u64 = seeded(CONSTANT_LANE, ABOVE_A_BYTE_NOTHING);
 
 /// A seed carrying the saturated lane and nothing above it.
 const SEEDED_SATURATED: u64 = seeded(SATURATED_LANE, ABOVE_A_BYTE_NOTHING);
@@ -1379,7 +1373,10 @@ const THROUGHS: &[Through] = &[
         cases: &[
             &[Handed::Byte(CONSTANT_LANE), Handed::Bytes(LANES_FOUR_DEEP)],
             &[Handed::Byte(SATURATED_LANE), Handed::Bytes(LANES_FOUR_DEEP)],
-            &[Handed::Byte(FIRST_WINDOW_LANE), Handed::Bytes(LANES_FOUR_DEEP)],
+            &[
+                Handed::Byte(FIRST_WINDOW_LANE),
+                Handed::Bytes(LANES_FOUR_DEEP),
+            ],
             &[Handed::Byte(ABSENT_LANE), Handed::Bytes(LANES_FOUR_DEEP)],
         ],
     },
@@ -1489,8 +1486,8 @@ const UNJUDGED: u8 = 0;
 /// The three highest lanes are the ones something wrote.
 const SETTLED_TOP_THREE_LANES: &[u8] = &[
     UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED,
-    UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, JUDGED,
-    JUDGED, JUDGED,
+    UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, UNJUDGED, JUDGED, JUDGED,
+    JUDGED,
 ];
 
 /// Every lane but the fourth is one something wrote.
@@ -1631,10 +1628,8 @@ const PARTLIES: &[Partly] = &[
 /// Every partly written body this frontend cannot yet spell, sorted.
 ///
 /// Held exactly in both directions for the reason [`STUBBED`] is.
-const PARTLY_STUBBED: &[&str] = &[
-    "insert_then_undefined_lane",
-    "named_lanes_that_disagree",
-];
+const PARTLY_STUBBED: &[&str] =
+    &["insert_then_undefined_lane", "named_lanes_that_disagree"];
 
 /// The one sixteen-lane body left that no evaluator can be held to.
 ///
@@ -1798,9 +1793,8 @@ fn polytime_answer(
                 );
                 let at =
                     placed_at(index).expect("a block is placed in the memory");
-                let from = at
-                    .try_to_usize()
-                    .expect("a block's address is an offset");
+                let from =
+                    at.try_to_usize().expect("a block's address is an offset");
                 let to = from
                     .checked_add(bytes.len())
                     .expect("a block ends inside the memory");
@@ -1809,7 +1803,7 @@ fn polytime_answer(
                     None => panic!("a block outgrows the lent memory"),
                 }
                 at
-            },
+            }
         };
         match lent.registers.get_mut(index) {
             Some(register) => *register = held,
@@ -1829,7 +1823,9 @@ fn polytime_answer(
     ) {
         return Err(format!("does not run: {error}{}", stubbing(through)));
     }
-    let from = out.try_to_usize().expect("the answer's address is an offset");
+    let from = out
+        .try_to_usize()
+        .expect("the answer's address is an offset");
     let to = from
         .checked_add(through.written)
         .expect("the answer ends inside the memory");
@@ -1857,16 +1853,13 @@ fn stubbing(through: &Through) -> String {
         Ok(_) => String::new(),
         Err(error) => {
             format!(", and a record of this module is stubbed: {error}")
-        },
+        }
     }
 }
 
 /// Spells one block of bytes as a module-level constant `lli` can read.
 fn spelled(name: &str, bytes: &[u8]) -> String {
-    let mut held = format!(
-        "@{name} = global [{} x i8] c\"",
-        bytes.len()
-    );
+    let mut held = format!("@{name} = global [{} x i8] c\"", bytes.len());
     for byte in bytes {
         held.push_str(&format!("\\{byte:02X}"));
     }
@@ -1889,7 +1882,7 @@ fn lli_answer(through: &Through, case: &[Handed]) -> Vec<u64> {
                 let name = format!("polytime_block_{index}");
                 driver.push_str(&spelled(&name, bytes));
                 spelling.push(format!("ptr @{name}"));
-            },
+            }
         }
     }
     driver.push_str(&spelled("polytime_out", &vec![0; through.written]));
@@ -1899,10 +1892,8 @@ fn lli_answer(through: &Through, case: &[Handed]) -> Vec<u64> {
          @main() {\nentry:\n",
     );
     spelling.push(String::from("ptr @polytime_out"));
-    driver.push_str(&format!(
-        "  call void @{entry}({})\n",
-        spelling.join(", ")
-    ));
+    driver
+        .push_str(&format!("  call void @{entry}({})\n", spelling.join(", ")));
     let words = through.written.div_ceil(WORD_BYTES);
     for word in 0..words {
         let at = word.saturating_mul(WORD_BYTES);
@@ -1914,20 +1905,20 @@ fn lli_answer(through: &Through, case: &[Handed]) -> Vec<u64> {
     }
     driver.push_str("  ret i32 0\n}\n");
 
-    let at = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(
-        format!("polytime-through-{entry}-{}.ll", case.len()),
-    );
+    let at = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("polytime-through-{entry}-{}.ll", case.len()));
     std::fs::write(&at, driver).expect("the driven module reaches a file");
-    let read = Command::new(EVALUATOR)
-        .arg(&at)
-        .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "this assertion needs {EVALUATOR} and it is not on this \
+    let read =
+        Command::new(EVALUATOR)
+            .arg(&at)
+            .output()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "this assertion needs {EVALUATOR} and it is not on this \
                  machine ({error}); what a module means cannot be settled \
                  without it"
-            )
-        });
+                )
+            });
     assert!(
         read.status.success(),
         "{EVALUATOR} would not run the fixture: {}",
@@ -1937,9 +1928,8 @@ fn lli_answer(through: &Through, case: &[Handed]) -> Vec<u64> {
     printed
         .split_whitespace()
         .map(|held| {
-            held.parse().unwrap_or_else(|_| {
-                panic!("{EVALUATOR} printed {printed:?}")
-            })
+            held.parse()
+                .unwrap_or_else(|_| panic!("{EVALUATOR} printed {printed:?}"))
         })
         .collect()
 }
@@ -1963,7 +1953,7 @@ fn every_body_reached_through_memory_answers_what_llvm_answers() {
                 Err(refusal) => {
                     refusing.push(through.entry);
                     short.push(format!("{} {refusal}", through.entry));
-                },
+                }
                 Ok(answered) => {
                     asked += 1;
                     if answered != expected {
@@ -1973,7 +1963,7 @@ fn every_body_reached_through_memory_answers_what_llvm_answers() {
                             through.entry
                         ));
                     }
-                },
+                }
             }
         }
     }
@@ -2040,7 +2030,7 @@ fn every_settled_lane_answers_what_llvm_answers() {
                 Err(refusal) => {
                     refusing.push(partly.entry);
                     short.push(format!("{} {refusal}", partly.entry));
-                },
+                }
                 Ok(answered) => {
                     asked += 1;
                     lanes += partly
@@ -2065,7 +2055,7 @@ fn every_settled_lane_answers_what_llvm_answers() {
                             partly.entry
                         ));
                     }
-                },
+                }
             }
         }
     }

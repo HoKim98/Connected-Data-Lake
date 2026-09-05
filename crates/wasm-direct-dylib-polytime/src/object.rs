@@ -7,7 +7,7 @@
 //! spelled no step of has no body at all, so the callers that reach it name
 //! something that does not exist. This module answers both the same way: every
 //! open call site becomes a relocation, and a record with no body is bound to
-//! [`crate::stub::refused`] rather than left dangling.
+//! the machine's native refusal stub rather than left dangling.
 //!
 //! That is why nothing here calls the machine's own `link`. Binding a call to a
 //! byte distance inside one buffer is the answer for a caller that keeps the
@@ -36,27 +36,22 @@ use ::object::{
 };
 use ::polyasm_format::work::{Table, Work};
 use ::polytime_machine_host::{
-    consts::WORD_BYTES,
+    NativeEntryStub, NativeIndirectStub, NativeMachine,
+    NativeManifestLengthStub, NativeManifestPointerStub, NativeRefusalStub,
+    NativeStub, NativeStubRelocation, NativeStubTarget,
     native::{Entered, Pending},
-    options::NativeMachineOptions,
     record::Transfer,
 };
 use ::std::{fs, path::Path, process::Command};
 use ::wasm_direct_core::{primitive::Primitive, result::Result};
 
-use crate::{
-    consts::{
-        CALL_DISPLACEMENT, INDEX_ADDRESS_OFFSET, INDEX_ALIGNMENT,
-        INDEX_ENTRY_BYTES, INDEX_SYMBOL, INDIRECT_SYMBOL,
-        LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
-        MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
-        MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
-        REFUSED_SYMBOL, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
-        RELOCATION_ENTERED, RELOCATION_RELATIVE,
-        RELOCATION_TLS_GENERAL_DYNAMIC, SYMBOL_SEPARATOR, TEXT_ALIGNMENT,
-        TLS_RESOLVER_SYMBOL,
-    },
-    stub::{Patch, Reach, Stub},
+use crate::consts::{
+    INDEX_SYMBOL, INDIRECT_SYMBOL, LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS,
+    LINKER_PROGRAM, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
+    MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION,
+    RECORD_SYMBOL_PREFIX, REFUSED_SYMBOL, REGISTER_FILE_SYMBOL,
+    RELOCATION_ABSOLUTE, RELOCATION_ENTERED, RELOCATION_RELATIVE,
+    RELOCATION_TLS_GENERAL_DYNAMIC, SYMBOL_SEPARATOR, TLS_RESOLVER_SYMBOL,
 };
 
 /// What one emitted image turned into on disk.
@@ -118,22 +113,22 @@ pub(crate) struct Placement {
 
 /// Everything one image needs beyond its bytes to become a library.
 #[derive(Copy, Clone, Debug)]
-pub(crate) struct Image<'a> {
+pub(crate) struct Image<'image, 'machine> {
     /// Every instruction the machine wrote, in one run.
-    pub(crate) code: &'a [u8],
+    pub(crate) code: &'image [u8],
     /// The work lifecycle table the linked image published.
-    pub(crate) lifecycle: &'a Table,
-    /// What the machine is told about how to emit.
-    pub(crate) options: NativeMachineOptions,
+    pub(crate) lifecycle: &'image Table,
+    /// The machine that emitted the body and spells its native stubs.
+    pub(crate) machine: &'image NativeMachine<'machine>,
     /// Every call site the machine left for someone else to bind.
-    pub(crate) pending: &'a [Pending],
+    pub(crate) pending: &'image [Pending],
     /// The width every guest address of this image is spelled at.
     ///
     /// The linker's answer and never a guess made here, because the one stub
     /// that copies a guest-written record reads it at exactly this stride.
     pub(crate) pointer_width: ::polyasm_format::syscall::PointerWidth,
     /// Where each emitted record's body sits in [`Self::code`].
-    pub(crate) placed: &'a [Placement],
+    pub(crate) placed: &'image [Placement],
     /// The guest address a body's stack pointer starts at.
     pub(crate) stack: u64,
 }
@@ -150,18 +145,25 @@ pub(crate) struct Image<'a> {
     err(Display),
 ))]
 pub(crate) fn write(
-    image: Image<'_>,
+    image: Image<'_, '_>,
     names: &[(u32, u32, String)],
     out: &Path,
 ) -> Result<Emitted> {
+    let stub_abi = image.machine.output().stub_abi;
     let mut object = Object::new(
         BinaryFormat::Elf,
         Architecture::X86_64,
         Endianness::Little,
     );
     let text = object.section_id(StandardSection::Text);
-    let start =
-        object.append_section_data(text, image.code, self::text_alignment()?);
+    let Some(text_alignment) = u64::try_from_usize(stub_abi.text_alignment)
+    else {
+        refuse!(
+            InvalidData,
+            "the native text alignment is wider than an object alignment"
+        )
+    };
+    let start = object.append_section_data(text, image.code, text_alignment);
 
     let mut works: Vec<(&Work, &str, &str)> = Vec::new();
     let mut reserved: Vec<String> = Vec::new();
@@ -215,13 +217,15 @@ pub(crate) fn write(
         bodies.push((placed.record, symbol));
     }
 
-    let (refusal, _) = self::place(
-        &mut object,
-        text,
-        REFUSED_SYMBOL,
-        SymbolScope::Compilation,
-        &crate::stub::refused(image.options).code,
-    );
+    let refusal_stub = image.machine.emit_refusal_stub(NativeRefusalStub {})?;
+    let (refusal, _) = self::place(TextPlacement {
+        alignment: text_alignment,
+        code: &refusal_stub.code,
+        label: REFUSED_SYMBOL,
+        object: &mut object,
+        scope: SymbolScope::Compilation,
+        section: text,
+    });
 
     let mut index: Vec<(u64, SymbolId)> = Vec::new();
     for &(record, pc, _) in names {
@@ -232,11 +236,23 @@ pub(crate) fn write(
     }
     index.sort_unstable_by_key(|(pc, _)| *pc);
     index.dedup_by_key(|(pc, _)| *pc);
-    let mut entries =
-        Vec::with_capacity(index.len().saturating_mul(INDEX_ENTRY_BYTES));
+    let mut entries = Vec::with_capacity(
+        index.len().saturating_mul(stub_abi.index_entry_bytes),
+    );
     for (pc, _) in &index {
-        entries.extend_from_slice(&pc.to_le_bytes());
-        entries.extend_from_slice(&0_u64.to_le_bytes());
+        let begin = entries.len();
+        let Some(end) = begin.checked_add(stub_abi.index_entry_bytes) else {
+            refuse!(InvalidData, "an index longer than this host addresses")
+        };
+        entries.resize(end, 0);
+        let Some(pc_end) = begin.checked_add(::core::mem::size_of::<u64>())
+        else {
+            refuse!(InvalidData, "an index counter has no room in its entry")
+        };
+        let Some(counter) = entries.get_mut(begin..pc_end) else {
+            refuse!(InvalidData, "an index counter has no room in its entry")
+        };
+        counter.copy_from_slice(&pc.to_le_bytes());
     }
     let indexed = object.section_id(StandardSection::ReadOnlyDataWithRel);
     let table = object.add_symbol(Symbol {
@@ -249,13 +265,16 @@ pub(crate) fn write(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    let at = object.add_symbol_data(table, indexed, &entries, INDEX_ALIGNMENT);
+    let at = object.add_symbol_data(
+        table,
+        indexed,
+        &entries,
+        stub_abi.index_alignment,
+    );
     for (slot, (_, symbol)) in index.iter().enumerate() {
         let Some(offset) = slot
-            .checked_mul(INDEX_ENTRY_BYTES)
-            .and_then(|held| {
-                held.checked_add(usize::from(INDEX_ADDRESS_OFFSET))
-            })
+            .checked_mul(stub_abi.index_entry_bytes)
+            .and_then(|held| held.checked_add(stub_abi.index_address_offset))
             .and_then(|held| u64::try_from_usize(held))
             .and_then(|held| at.checked_add(held))
         else {
@@ -274,16 +293,20 @@ pub(crate) fn write(
     let Some(records) = u32::try_from_usize(index.len()) else {
         refuse!(InvalidData, "an image of more records than an index counts")
     };
-    let shim = crate::stub::indirect(records, image.options)?;
-    let (dispatcher, base) = self::place(
-        &mut object,
-        text,
-        INDIRECT_SYMBOL,
-        SymbolScope::Compilation,
-        &shim.code,
-    );
-    for &Patch { offset, reach } in &shim.patches {
-        let (Some(field), Reach::Index) = (base.checked_add(offset), reach)
+    let shim = image.machine.emit_indirect_stub(NativeIndirectStub {
+        indexed_records: records,
+    })?;
+    let (dispatcher, base) = self::place(TextPlacement {
+        alignment: text_alignment,
+        code: &shim.code,
+        label: INDIRECT_SYMBOL,
+        object: &mut object,
+        scope: SymbolScope::Compilation,
+        section: text,
+    });
+    for &NativeStubRelocation { offset, target } in &shim.relocations {
+        let (Some(field), NativeStubTarget::IndirectIndex) =
+            (base.checked_add(offset), target)
         else {
             refuse!(InvalidData, "the indirect shim reaches something else")
         };
@@ -293,7 +316,7 @@ pub(crate) fn write(
             field,
             table,
             RELOCATION_RELATIVE,
-            CALL_DISPLACEMENT,
+            stub_abi.relative_relocation_addend,
         )?;
     }
 
@@ -312,15 +335,13 @@ pub(crate) fn write(
         flags: SymbolFlags::None,
     });
     let thread = object.section_id(StandardSection::UninitializedTls);
-    let Some(width) =
-        u64::try_from_usize(self::register_file_bytes(image.options)?)
-    else {
+    let Some(width) = u64::try_from_usize(stub_abi.register_file_bytes) else {
         refuse!(
             InvalidData,
             "a register file wider than this host addresses"
         )
     };
-    let Some(alignment) = u64::try_from_usize(self::register_file_alignment())
+    let Some(alignment) = u64::try_from_usize(stub_abi.register_file_alignment)
     else {
         refuse!(
             InvalidData,
@@ -375,7 +396,62 @@ pub(crate) fn write(
 
     let mut refused = 0_usize;
     for site in image.pending {
-        let symbol = match site.entered {
+        let Bound {
+            addend,
+            kind,
+            symbol,
+        } = match site.entered {
+            Entered::Data {
+                target_index,
+                target_offset,
+            } => {
+                refuse!(
+                    NotFound,
+                    "a body forms the address of data object {target_index} \
+                     at offset {target_offset}, and a library carries the \
+                     guest's instructions and no data object of its image \
+                     for that address to be resolved against"
+                )
+            }
+            Entered::Function {
+                target_index,
+                target_offset,
+            } => match target_index
+                .checked_sub(target_offset)
+                .and_then(|target| {
+                    names
+                        .iter()
+                        .find(|(_, pc, _)| *pc == target)
+                        .map(|(record, _, _)| *record)
+                })
+                .and_then(|record| self::body_of(&bodies, record))
+            {
+                Some(symbol) => {
+                    let Some(addend) = stub_abi
+                        .relative_relocation_addend
+                        .checked_add(i64::from(target_offset))
+                    else {
+                        refuse!(
+                            InvalidData,
+                            "a body forms the address of function \
+                             {target_index} at an offset no addend carries"
+                        )
+                    };
+                    Bound {
+                        addend,
+                        kind: RELOCATION_RELATIVE,
+                        symbol,
+                    }
+                }
+                None => {
+                    refused += 1;
+                    Bound {
+                        addend: stub_abi.relative_relocation_addend,
+                        kind: RELOCATION_RELATIVE,
+                        symbol: refusal,
+                    }
+                }
+            },
             Entered::Host(named) => {
                 let Some((_, symbol)) = operations
                     .iter()
@@ -388,14 +464,22 @@ pub(crate) fn write(
                          closed table does not register"
                     )
                 };
-                symbol
-            }
-            Entered::Record(record) => match self::body_of(&bodies, record) {
-                Some(symbol) => symbol,
-                None => {
-                    refused += 1;
-                    refusal
+                Bound {
+                    addend: stub_abi.relative_relocation_addend,
+                    kind: RELOCATION_ENTERED,
+                    symbol,
                 }
+            }
+            Entered::Record(record) => Bound {
+                addend: stub_abi.relative_relocation_addend,
+                kind: RELOCATION_ENTERED,
+                symbol: match self::body_of(&bodies, record) {
+                    Some(symbol) => symbol,
+                    None => {
+                        refused += 1;
+                        refusal
+                    }
+                },
             },
         };
         self::bind(
@@ -403,8 +487,8 @@ pub(crate) fn write(
             text,
             self::field_of(start, site.transfer)?,
             symbol,
-            RELOCATION_ENTERED,
-            CALL_DISPLACEMENT,
+            kind,
+            addend,
         )?;
     }
 
@@ -430,21 +514,35 @@ pub(crate) fn write(
             refuse!(InvalidData, "a manifest longer than a length can count")
         };
         for (kind, reader) in [
-            (MANIFEST_POINTER_KIND, crate::stub::manifest_pointer()),
-            (MANIFEST_LENGTH_KIND, crate::stub::manifest_length(length)),
+            (
+                MANIFEST_POINTER_KIND,
+                image
+                    .machine
+                    .emit_manifest_pointer_stub(NativeManifestPointerStub {})?,
+            ),
+            (
+                MANIFEST_LENGTH_KIND,
+                image.machine.emit_manifest_length_stub(
+                    NativeManifestLengthStub {
+                        byte_length: length,
+                    },
+                )?,
+            ),
         ] {
             let symbol =
                 ::wasm_direct_core::dylib::get_symbol(namespace, name, kind);
-            let (_, at) = self::place(
-                &mut object,
-                text,
-                &symbol,
-                SymbolScope::Dynamic,
-                &reader.code,
-            );
-            for &Patch { offset, reach } in &reader.patches {
-                let (Some(field), Reach::Manifest) =
-                    (at.checked_add(offset), reach)
+            let (_, at) = self::place(TextPlacement {
+                alignment: text_alignment,
+                code: &reader.code,
+                label: &symbol,
+                object: &mut object,
+                scope: SymbolScope::Dynamic,
+                section: text,
+            });
+            for &NativeStubRelocation { offset, target } in &reader.relocations
+            {
+                let (Some(field), NativeStubTarget::Manifest) =
+                    (at.checked_add(offset), target)
                 else {
                     refuse!(InvalidData, "a manifest reader reaches elsewhere")
                 };
@@ -454,43 +552,44 @@ pub(crate) fn write(
                     field,
                     held,
                     RELOCATION_RELATIVE,
-                    CALL_DISPLACEMENT,
+                    stub_abi.relative_relocation_addend,
                 )?;
             }
         }
         for role in Work::roles() {
-            let stub = crate::stub::entry(
+            let stub = image.machine.emit_entry_stub(NativeEntryStub {
+                heap_record: image.lifecycle.heap_alloc,
+                pointer_width: image.pointer_width,
+                record: work.function(role),
                 role,
-                work.function(role),
-                image.lifecycle.heap_alloc,
-                image.stack,
-                image.pointer_width,
-                image.options,
-            )?;
+                stack_pointer: image.stack,
+            })?;
             let symbol = ::wasm_direct_core::dylib::get_symbol(
                 namespace,
                 name,
                 Work::kind(role),
             );
-            let (_, base) = self::place(
-                &mut object,
-                text,
-                &symbol,
-                SymbolScope::Dynamic,
-                &stub.code,
-            );
-            self::patch(
-                &mut object,
-                text,
+            let (_, base) = self::place(TextPlacement {
+                alignment: text_alignment,
+                code: &stub.code,
+                label: &symbol,
+                object: &mut object,
+                scope: SymbolScope::Dynamic,
+                section: text,
+            });
+            self::patch(StubPatch {
                 base,
-                &stub,
-                &bodies,
-                refusal,
+                bodies: &bodies,
+                dispatcher,
                 file,
                 memory,
+                object: &mut object,
+                refusal,
+                relative_relocation_addend: stub_abi.relative_relocation_addend,
                 resolver,
-                dispatcher,
-            )?;
+                section: text,
+                stub: &stub,
+            })?;
         }
     }
 
@@ -560,94 +659,28 @@ fn named(work: &Work) -> Option<(&str, &str)> {
     (!namespace.is_empty() && !name.is_empty()).then_some((namespace, name))
 }
 
-/// Answers how many bytes one guest register file occupies.
-///
-/// The file's own layout is [`Region`]'s answer and is not restated here: the
-/// regions begin where the ones below them end, so the map cannot overlap and
-/// cannot leave a hole. What is asked here is the one thing the map does not
-/// settle. A caller may move the dispatch pointer, and a pointer moved past
-/// the map's own end has to be covered by the file that carries it.
-fn register_file_bytes(options: NativeMachineOptions) -> Result<usize> {
-    let word = usize::from(WORD_BYTES);
-    let Some(moved) = options
-        .indirect_dispatch_slot
-        .try_to_usize()
-        .and_then(|slot| slot.checked_add(1))
-        .and_then(|slots| slots.checked_mul(word))
-    else {
-        refuse!(
-            InvalidData,
-            "a register file wider than this host addresses"
-        )
-    };
-    Ok(::polytime_machine_host::file::register_file_bytes().max(moved))
-}
-
-/// Answers what one guest register file is aligned to.
-///
-/// A page, and not the widest access a body makes of it. The file is thread
-/// storage of a module the host opens at run time, so the loader takes its
-/// block from the heap and its seat inside a page is whatever the allocations
-/// before it left. Every body reaches guest linear memory and the file in the
-/// same loop, and a load is refused a store's result when the two agree on the
-/// low twelve bits and disagree above them, so a file seated anywhere but a
-/// page's start puts its own slots on residues the guest also uses and the
-/// count of that refusal becomes an outcome of allocation history rather than
-/// of anything the image says. Aligning to the page seats every file at
-/// residue zero, which no guest window of a page or less can reach past.
-///
-/// Spelled from [`::polytime_core::geometry::guest_page_bytes`] rather than
-/// written as a figure, so a host whose page is not this one carries this with
-/// it instead of leaving a number here that agreed with nothing.
-///
-/// What this is worth in time is **nothing measurable**, and two numbers that
-/// said otherwise are withdrawn here. Both arms exist on disk, one image
-/// lowered twice differing only in what the file is aligned to, and
-/// `copy-64-1000-x` of `demo-guest-yield` reads 10,430.8 ns aligned to a page
-/// against 10,429.5 ns aligned to a word: four alternating rounds of each on
-/// the sibling pair 20 and 44 pinned together, started on a one-minute load
-/// of 0.53, every one of the eight confidence bands inside 0.13% of its own
-/// median. The 1.2 ns between the arms is a thirtieth of the 35 ns either arm
-/// spans against itself, so this body cannot tell the two seats apart at all.
-///
-/// The two withdrawn numbers were a 17.7% gain on this same body and a second
-/// mode this alignment was said to introduce on it, where six rounds of the
-/// page arm were supposed to split about 5.6% while the word arm converged.
-/// Six separate processes of the page arm recorded on a settled floor read
-/// 10.499, 10.492, 10.477, 10.484, 10.477 and 10.480 µs, which is a spread of
-/// 0.21% and not a mode; the one run in that whole set with a wide band was a
-/// *word* run at 10.878 µs against its own 10.490 µs sibling. So the mode
-/// belonged to the floor the readings were taken off, not to the seat, and
-/// the same is true of the 17.7%.
-///
-/// The load addresses say the alignment does what it was written to do while
-/// costing nothing. In every one of the six page processes the file's own
-/// residues stand at 0x008, 0x088 and 0x010 with the same counts, and the
-/// residue that moves from process to process — 0x778, 0x798, 0x1f8, 0xff8,
-/// 0x9a8, 0x5a8 — is not the file and does not move the time. The word arm
-/// carries the file at 0x508, 0x588 and 0x510 instead, which is the seat
-/// allocation history handed it.
-///
-/// So this stays, and it stays on the argument written above rather than on a
-/// stopwatch: it takes the refusal count off allocation history, which is
-/// worth having whether or not the count is on the critical path of any body
-/// measured so far. A reading that claims a time difference for this seat
-/// again should be taken against these eight rows first.
-fn register_file_alignment() -> usize {
-    ::polytime_core::geometry::guest_page_bytes()
-}
-
 /// Lays one run of instructions down and names it.
 ///
 /// Answers the name and where the run landed, because a stub's holes are
 /// counted from its own start and a relocation is counted from the section's.
-fn place(
-    object: &mut Object<'_>,
-    section: SectionId,
-    label: &str,
+struct TextPlacement<'object, 'data, 'source> {
+    alignment: u64,
+    code: &'source [u8],
+    label: &'source str,
+    object: &'object mut Object<'data>,
     scope: SymbolScope,
-    code: &[u8],
-) -> (SymbolId, u64) {
+    section: SectionId,
+}
+
+fn place(placing: TextPlacement<'_, '_, '_>) -> (SymbolId, u64) {
+    let TextPlacement {
+        alignment,
+        code,
+        label,
+        object,
+        scope,
+        section,
+    } = placing;
     let symbol = object.add_symbol(Symbol {
         name: label.as_bytes().to_vec(),
         value: 0,
@@ -658,34 +691,30 @@ fn place(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    let at = object.add_symbol_data(symbol, section, code, TEXT_ALIGNMENT);
+    let at = object.add_symbol_data(symbol, section, code, alignment);
     (symbol, at)
 }
 
-/// Answers what the emitted code is laid down at.
+/// What one open field of a body is handed to the linker as.
 ///
-/// [`TEXT_ALIGNMENT`] is the floor and the machine's landing window is the
-/// other half of it. The machine seats a landing at the head of a window by
-/// counting offsets inside the buffer it writes, and it cannot see where that
-/// buffer is laid down; so a buffer laid down at a narrower alignment than
-/// the window carries every seated landing to an address that is not a window
-/// head, and the whole of the seating would be a seating inside the buffer
-/// alone. Reading the machine's own answer here is what keeps the two from
-/// disagreeing without saying so.
-///
-/// The wider of the two, and never the window alone, because the window's
-/// default is the width at which every address is already a window head and
-/// a section aligned to it would be a section aligned to nothing.
-fn text_alignment() -> Result<u64> {
-    let window = crate::global::machine_options().landing_window;
-    let Ok(wanted) = u64::try_from(window) else {
-        refuse!(
-            InvalidData,
-            "a landing window of {window} bytes is wider than an alignment \
-             this object format names"
-        )
-    };
-    Ok(TEXT_ALIGNMENT.max(wanted))
+/// The three travel together because they are decided together and by one
+/// reading of what the field reaches. A field that *enters* a symbol is a
+/// call and is bound through a stub the linker may route it by; a field that
+/// *forms* an address is a distance and is bound to the symbol itself; and a
+/// row that names a byte inside its target carries that byte in the addend
+/// rather than in a second relocation. Three values loose at the call would
+/// let a caller pair the kind of one field with the addend of another, and
+/// nothing about the wrong pairing would fail to link.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Bound {
+    /// The number added to the resolved address before it is written.
+    addend: i64,
+
+    /// How the resolved address is written into the field.
+    kind: u32,
+
+    /// The symbol the linker resolves this field against.
+    symbol: SymbolId,
 }
 
 /// Answers where one record's body is named, and nothing where none is.
@@ -712,40 +741,70 @@ fn field_of(start: u64, transfer: Transfer) -> Result<u64> {
 }
 
 /// Writes every hole one stub left as a relocation.
-fn patch(
-    object: &mut Object<'_>,
-    section: SectionId,
+struct StubPatch<'object, 'data, 'source> {
     base: u64,
-    stub: &Stub,
-    bodies: &[(u32, SymbolId)],
-    refusal: SymbolId,
+    bodies: &'source [(u32, SymbolId)],
+    dispatcher: SymbolId,
     file: SymbolId,
     memory: SymbolId,
+    object: &'object mut Object<'data>,
+    refusal: SymbolId,
+    relative_relocation_addend: i64,
     resolver: SymbolId,
-    dispatcher: SymbolId,
-) -> Result<()> {
-    for &Patch { offset, reach } in &stub.patches {
+    section: SectionId,
+    stub: &'source NativeStub,
+}
+
+fn patch(patching: StubPatch<'_, '_, '_>) -> Result<()> {
+    let StubPatch {
+        base,
+        bodies,
+        dispatcher,
+        file,
+        memory,
+        object,
+        refusal,
+        relative_relocation_addend,
+        resolver,
+        section,
+        stub,
+    } = patching;
+    for &NativeStubRelocation { offset, target } in &stub.relocations {
         let Some(at) = base.checked_add(offset) else {
             refuse!(InvalidData, "an entry point reaches past its own section")
         };
-        let addend = CALL_DISPLACEMENT;
-        let (symbol, kind) = match reach {
-            Reach::File => (file, RELOCATION_TLS_GENERAL_DYNAMIC),
-            Reach::Resolver => (resolver, RELOCATION_ENTERED),
-            Reach::Dispatch => (dispatcher, RELOCATION_RELATIVE),
-            Reach::Manifest => {
+        let (symbol, kind) = match target {
+            NativeStubTarget::IntegerRegisterFile => {
+                (file, RELOCATION_TLS_GENERAL_DYNAMIC)
+            }
+            NativeStubTarget::ThreadLocalResolver => {
+                (resolver, RELOCATION_ENTERED)
+            }
+            NativeStubTarget::IndirectDispatcher => {
+                (dispatcher, RELOCATION_RELATIVE)
+            }
+            NativeStubTarget::Manifest => {
                 refuse!(InvalidData, "an entry point reaches a manifest")
             }
-            Reach::MemoryBase => (memory, RELOCATION_TLS_GENERAL_DYNAMIC),
-            Reach::Index => {
+            NativeStubTarget::LinearMemoryBase => {
+                (memory, RELOCATION_TLS_GENERAL_DYNAMIC)
+            }
+            NativeStubTarget::IndirectIndex => {
                 refuse!(InvalidData, "an entry point reaches the record index")
             }
-            Reach::Record(record) => (
+            NativeStubTarget::Record(record) => (
                 self::body_of(bodies, record).unwrap_or(refusal),
                 RELOCATION_ENTERED,
             ),
         };
-        self::bind(object, section, at, symbol, kind, addend)?;
+        self::bind(
+            object,
+            section,
+            at,
+            symbol,
+            kind,
+            relative_relocation_addend,
+        )?;
     }
     Ok(())
 }
@@ -776,9 +835,13 @@ fn bind(
 
 #[cfg(test)]
 mod tests {
-    use ::polytime_machine_host::file::{
-        Region, register_file_bytes as mapped,
+    use ::polytime_core::capability::Capabilities;
+    use ::polytime_machine_host::{
+        NativeMachineInput, NativeMachineOptions,
+        consts::WORD_BYTES,
+        file::{Region, register_file_bytes as mapped},
     };
+    use ::wasm_direct_core::primitive::ShortPrimitive;
 
     use super::*;
 
@@ -792,8 +855,24 @@ mod tests {
     #[test]
     fn the_file_covers_the_map_and_whatever_a_caller_moved() {
         let options = NativeMachineOptions::default();
-        let bytes =
-            register_file_bytes(options).expect("a file this host can address");
+        let mut code = [];
+        let mut landings = [];
+        let mut linear_memory = [];
+        let mut pending_relocations = [];
+        let mut register_file = [];
+        let mut waiting_transfers = [];
+        let machine = NativeMachine::create(NativeMachineInput {
+            code: &mut code,
+            capabilities: Capabilities::NATIVE,
+            register_file: &mut register_file,
+            landings: &mut landings,
+            linear_memory: &mut linear_memory,
+            options,
+            pending_relocations: &mut pending_relocations,
+            waiting_transfers: &mut waiting_transfers,
+        })
+        .expect("a file this host can address");
+        let bytes = machine.output().stub_abi.register_file_bytes;
         assert!(
             bytes >= mapped(),
             "the file is {bytes} wide and the map reaches {}",
@@ -814,8 +893,24 @@ mod tests {
             indirect_dispatch_slot: 4096,
             ..NativeMachineOptions::default()
         };
-        let bytes =
-            register_file_bytes(options).expect("a file this host can address");
+        let mut code = [];
+        let mut landings = [];
+        let mut linear_memory = [];
+        let mut pending_relocations = [];
+        let mut register_file = [];
+        let mut waiting_transfers = [];
+        let machine = NativeMachine::create(NativeMachineInput {
+            code: &mut code,
+            capabilities: Capabilities::NATIVE,
+            register_file: &mut register_file,
+            landings: &mut landings,
+            linear_memory: &mut linear_memory,
+            options,
+            pending_relocations: &mut pending_relocations,
+            waiting_transfers: &mut waiting_transfers,
+        })
+        .expect("a file this host can address");
+        let bytes = machine.output().stub_abi.register_file_bytes;
         assert!(
             bytes >= 4097 * usize::from(WORD_BYTES),
             "a pointer a caller moved past the map is outside the file",

@@ -149,10 +149,7 @@ const fn is_direct_call(opcode: Opcode) -> bool {
 }
 
 const fn is_indirect_call(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::CallIndirect | Opcode::CallIndirectHost | Opcode::XJump
-    )
+    matches!(opcode, Opcode::CallIndirect | Opcode::CallIndirectHost)
 }
 
 const fn target_field(opcode: Opcode) -> Option<usize> {

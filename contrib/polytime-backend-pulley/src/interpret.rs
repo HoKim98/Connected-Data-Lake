@@ -26,8 +26,11 @@
 
 extern crate alloc;
 
-use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polyasm_format::width::extension;
+use ::polyasm_format::{
+    executable::{Opcode, OperandLayout},
+    register::Register,
+};
 use ::polytime_backend_jit::analysis::steps::{Bodies, Step};
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
@@ -136,6 +139,23 @@ enum Against {
     Word,
 }
 
+#[derive(Copy, Clone, Debug)]
+struct RegisterReading {
+    register: Option<Register>,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct RegisterWriting {
+    register: Option<Register>,
+    value: u64,
+}
+
+pub struct InterpreterConfiguration<'a, 'o> {
+    pub bodies: &'a Bodies,
+    pub linear: &'a mut [u8],
+    pub options: &'o crate::options::PulleyOptions,
+}
+
 /// The environment that reaches a body by stepping it.
 ///
 /// Every buffer is either a const-generic array or a slice the caller lent,
@@ -163,11 +183,13 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
     Interpreter<'a, REGISTERS, DEPTH>
 {
     /// Reads an environment that will step `bodies` over `linear`.
-    pub fn new(
-        bodies: &'a Bodies,
-        linear: &'a mut [u8],
-        options: &crate::options::PulleyOptions,
-    ) -> Self {
+    #[inline]
+    pub fn new(configuration: InterpreterConfiguration<'a, '_>) -> Self {
+        let InterpreterConfiguration {
+            bodies,
+            linear,
+            options,
+        } = configuration;
         let top = match options.stack_top {
             Some(top) => top,
             None => u64::from_usize(linear.len()),
@@ -248,7 +270,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         else {
             bail!(NotFound, "the program carries no record {record}")
         };
-        self.at = self.bodies.live_at(Some(body.first));
+        self.at = self.bodies.live_within(Some(body.first));
         if self.at.is_none() {
             bail!(InvalidData, "record {record} carries no step to enter")
         }
@@ -271,22 +293,34 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
         }
     }
 
-    fn read(&self, register: u8) -> Result<u64> {
-        let Some(value) = self.registers.get(usize::from(register)) else {
+    #[inline]
+    fn read(&self, reading: RegisterReading) -> Result<u64> {
+        let RegisterReading { register } = reading;
+        let Some(register) = register else {
+            bail!(InvalidData, "a step reads an absent register")
+        };
+        let Some(value) = self.registers.get(usize::from(register.number()))
+        else {
             bail!(
                 InvalidData,
-                "a step reads register {register}, which this file has not \
+                "a step reads register {register:?}, which this file has not \
                  got"
             )
         };
         Ok(*value)
     }
 
-    fn write(&mut self, register: u8, value: u64) -> Result<()> {
-        let Some(slot) = self.registers.get_mut(usize::from(register)) else {
+    #[inline]
+    fn write(&mut self, writing: RegisterWriting) -> Result<()> {
+        let RegisterWriting { register, value } = writing;
+        let Some(register) = register else {
+            bail!(InvalidData, "a step writes an absent register")
+        };
+        let Some(slot) = self.registers.get_mut(usize::from(register.number()))
+        else {
             bail!(
                 InvalidData,
-                "a step writes register {register}, which this file has not \
+                "a step writes register {register:?}, which this file has not \
                  got"
             )
         };
@@ -296,7 +330,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
 
     /// Answers the next live step after `at`, or refuses a body that runs off.
     fn onward(&mut self, at: u32) -> Result<Went> {
-        let next = self.bodies.live_at(Some(at + 1));
+        let next = self.bodies.live_within(Some(at + 1));
         if next.is_none() {
             bail!(InvalidData, "a body ran past its last step")
         }
@@ -305,7 +339,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
     }
 
     fn land(&mut self, target: Option<u32>) -> Result<Went> {
-        let landing = self.bodies.live_at(target);
+        let landing = self.bodies.live_within(target);
         if landing.is_none() {
             bail!(InvalidData, "a transfer names a step nothing answers")
         }
@@ -314,7 +348,9 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
     }
 
     fn address(&self, step: &Step) -> Result<usize> {
-        let base = self.read(step.regs[1])?;
+        let base = self.read(RegisterReading {
+            register: step.regs[1],
+        })?;
         let address = base.wrapping_add(unsigned(step.immediate));
         let Ok(address) = usize::try_from(address) else {
             bail!(InvalidData, "an access names an address no memory has")
@@ -459,7 +495,14 @@ impl<const REGISTERS: usize, const DEPTH: usize>
     /// Answers the second operand of a packed arithmetic step.
     #[inline]
     fn operands(&self, step: &Step) -> Result<(u64, u64)> {
-        Ok((self.read(step.regs[1])?, self.read(step.regs[2])?))
+        Ok((
+            self.read(RegisterReading {
+                register: step.regs[1],
+            })?,
+            self.read(RegisterReading {
+                register: step.regs[2],
+            })?,
+        ))
     }
 
     /// Performs one step and answers what it did to the run.
@@ -475,9 +518,13 @@ impl<const REGISTERS: usize, const DEPTH: usize>
         host: &mut impl Host,
     ) -> Result<Went> {
         if let Some((kind, wide, against)) = branch_form(step.opcode) {
-            let left = self.read(step.regs[0])?;
+            let left = self.read(RegisterReading {
+                register: step.regs[0],
+            })?;
             let right = match against {
-                Against::Register => self.read(step.regs[1])?,
+                Against::Register => self.read(RegisterReading {
+                    register: step.regs[1],
+                })?,
                 Against::SignedByte => {
                     unsigned(lowest_byte_of_word(step.aux).to_signed().to_i64())
                 }
@@ -514,7 +561,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             | Opcode::Call2
             | Opcode::Call3
             | Opcode::Call4 => {
-                let Some(resume) = self.bodies.live_at(Some(at + 1)) else {
+                let Some(resume) = self.bodies.live_within(Some(at + 1)) else {
                     bail!(InvalidData, "a call sits at the end of its body")
                 };
                 let (stack, frames) = (self.stack, self.frames);
@@ -534,43 +581,58 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             }
             Opcode::CallIndirectHost => {
                 let arguments = [
-                    self.read(0)?,
-                    self.read(1)?,
-                    self.read(2)?,
-                    self.read(3)?,
+                    self.read(RegisterReading {
+                        register: Some(Register::R0),
+                    })?,
+                    self.read(RegisterReading {
+                        register: Some(Register::R1),
+                    })?,
+                    self.read(RegisterReading {
+                        register: Some(Register::R2),
+                    })?,
+                    self.read(RegisterReading {
+                        register: Some(Register::R3),
+                    })?,
                 ];
                 let mut answers = [0_u64; 2];
                 let written = host.call(step.aux, &arguments, &mut answers)?;
-                for (register, answer) in
-                    answers.iter().take(written).enumerate()
+                for (register, answer) in Register::EVERY
+                    .iter()
+                    .copied()
+                    .zip(answers.iter().copied())
+                    .take(written)
                 {
-                    let Some(register) = u8::try_from_usize(register) else {
-                        bail!(
-                            InvalidData,
-                            "a host call answered past the registers a file \
-                             can name"
-                        )
-                    };
-                    self.write(register, *answer)?;
+                    self.write(RegisterWriting {
+                        register: Some(register),
+                        value: answer,
+                    })?;
                 }
                 self.onward(at)
             }
             Opcode::BrIf => {
-                if self.read(step.regs[0])? != 0 {
+                if self.read(RegisterReading {
+                    register: step.regs[0],
+                })? != 0
+                {
                     self.land(step.target)
                 } else {
                     self.onward(at)
                 }
             }
             Opcode::BrIfNot => {
-                if self.read(step.regs[0])? == 0 {
+                if self.read(RegisterReading {
+                    register: step.regs[0],
+                })? == 0
+                {
                     self.land(step.target)
                 } else {
                     self.onward(at)
                 }
             }
             Opcode::BrTable32 => {
-                let index = self.read(step.regs[0])?;
+                let index = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
                 let arms = self.bodies.table(step);
                 match index.try_to_usize().and_then(|index| arms.get(index)) {
                     Some(arm) => self.land(*arm),
@@ -613,84 +675,371 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                 self.onward(at)
             }
             Opcode::XmovFp => {
-                self.write(step.regs[0], self.stack)?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: self.stack,
+                })?;
                 self.onward(at)
             }
             Opcode::Xzero => {
-                self.write(step.regs[0], 0)?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: 0,
+                })?;
                 self.onward(at)
             }
             Opcode::Xone => {
-                self.write(step.regs[0], 1)?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: 1,
+                })?;
                 self.onward(at)
             }
             Opcode::Xconst8
             | Opcode::Xconst16
             | Opcode::Xconst32
             | Opcode::Xconst64 => {
-                self.write(step.regs[0], unsigned(step.immediate))?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: unsigned(step.immediate),
+                })?;
                 self.onward(at)
             }
             Opcode::Xmov => {
-                let value = self.read(step.regs[1])?;
-                self.write(step.regs[0], value)?;
+                let value = self.read(RegisterReading {
+                    register: step.regs[1],
+                })?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value,
+                })?;
                 self.onward(at)
             }
             Opcode::XLoad8U32O32 => {
                 let bytes = self.load_bytes::<1>(step)?;
-                self.write(step.regs[0], u64::from(first_of(bytes)))?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: u64::from(first_of(bytes)),
+                })?;
                 self.onward(at)
             }
             Opcode::XLoad8S32O32 => {
                 let bytes = self.load_bytes::<1>(step)?;
                 let value =
                     i32::from(first_of(bytes).to_signed()).to_unsigned();
-                self.write(step.regs[0], u64::from(value))?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: u64::from(value),
+                })?;
                 self.onward(at)
             }
             Opcode::XLoad16LeU32O32 => {
                 let bytes = self.load_bytes::<2>(step)?;
-                self.write(step.regs[0], u64::from(u16::from_le_bytes(bytes)))?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: u64::from(u16::from_le_bytes(bytes)),
+                })?;
                 self.onward(at)
             }
             Opcode::XLoad16LeS32O32 => {
                 let bytes = self.load_bytes::<2>(step)?;
                 let value = i32::from(u16::from_le_bytes(bytes).to_signed())
                     .to_unsigned();
-                self.write(step.regs[0], u64::from(value))?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: u64::from(value),
+                })?;
                 self.onward(at)
             }
             Opcode::XLoad32LeO32 => {
                 let bytes = self.load_bytes::<4>(step)?;
-                self.write(step.regs[0], u64::from(u32::from_le_bytes(bytes)))?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: u64::from(u32::from_le_bytes(bytes)),
+                })?;
                 self.onward(at)
             }
             Opcode::XLoad64LeO32 => {
                 let bytes = self.load_bytes::<8>(step)?;
-                self.write(step.regs[0], u64::from_le_bytes(bytes))?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value: u64::from_le_bytes(bytes),
+                })?;
                 self.onward(at)
             }
             Opcode::XStore8O32 => {
-                let value = lowest_byte(self.read(step.regs[0])?);
+                let value = lowest_byte(self.read(RegisterReading {
+                    register: step.regs[0],
+                })?);
                 self.store(step, &[value])?;
                 self.onward(at)
             }
             Opcode::XStore16LeO32 => {
-                let value = lowest_half_word(self.read(step.regs[0])?);
+                let value = lowest_half_word(self.read(RegisterReading {
+                    register: step.regs[0],
+                })?);
                 self.store(step, &value.to_le_bytes())?;
                 self.onward(at)
             }
             Opcode::XStore32LeO32 => {
-                let value = low(self.read(step.regs[0])?);
+                let value = low(self.read(RegisterReading {
+                    register: step.regs[0],
+                })?);
                 self.store(step, &value.to_le_bytes())?;
                 self.onward(at)
             }
             Opcode::XStore64LeO32 => {
-                let value = self.read(step.regs[0])?;
+                let value = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
                 self.store(step, &value.to_le_bytes())?;
                 self.onward(at)
             }
-            Opcode::XJump | Opcode::CallIndirect => bail!(
+            Opcode::MemoryCopy => {
+                let destination = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
+                let source = self.read(RegisterReading {
+                    register: step.regs[1],
+                })?;
+                let count = self.read(RegisterReading {
+                    register: step.regs[2],
+                })?;
+                let Ok(destination) = usize::try_from(destination) else {
+                    bail!(InvalidData, "a memory copy names no destination")
+                };
+                let Ok(source) = usize::try_from(source) else {
+                    bail!(InvalidData, "a memory copy names no source")
+                };
+                let Ok(count) = usize::try_from(count) else {
+                    bail!(InvalidData, "a memory copy names no byte count")
+                };
+                let Some(source_end) = source.checked_add(count) else {
+                    bail!(InvalidData, "a memory copy source leaves memory")
+                };
+                let Some(destination_end) = destination.checked_add(count)
+                else {
+                    bail!(
+                        InvalidData,
+                        "a memory copy destination leaves memory"
+                    )
+                };
+                if source_end > self.linear.len()
+                    || destination_end > self.linear.len()
+                {
+                    bail!(InvalidData, "a memory copy leaves linear memory")
+                }
+                if source < destination_end && destination < source_end {
+                    bail!(InvalidData, "a memory copy names overlapping runs")
+                }
+                unsafe {
+                    ::core::ptr::copy_nonoverlapping(
+                        self.linear.as_ptr().add(source),
+                        self.linear.as_mut_ptr().add(destination),
+                        count,
+                    );
+                }
+                self.onward(at)
+            }
+            Opcode::MemoryMove => {
+                let destination = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
+                let source = self.read(RegisterReading {
+                    register: step.regs[1],
+                })?;
+                let count = self.read(RegisterReading {
+                    register: step.regs[2],
+                })?;
+                let Ok(destination) = usize::try_from(destination) else {
+                    bail!(InvalidData, "a memory move names no destination")
+                };
+                let Ok(source) = usize::try_from(source) else {
+                    bail!(InvalidData, "a memory move names no source")
+                };
+                let Ok(count) = usize::try_from(count) else {
+                    bail!(InvalidData, "a memory move names no byte count")
+                };
+                let Some(source_end) = source.checked_add(count) else {
+                    bail!(InvalidData, "a memory move source leaves memory")
+                };
+                let Some(destination_end) = destination.checked_add(count)
+                else {
+                    bail!(
+                        InvalidData,
+                        "a memory move destination leaves memory"
+                    )
+                };
+                if source_end > self.linear.len()
+                    || destination_end > self.linear.len()
+                {
+                    bail!(InvalidData, "a memory move leaves linear memory")
+                }
+                self.linear.copy_within(source..source_end, destination);
+                self.onward(at)
+            }
+            Opcode::MemorySet => {
+                let destination = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
+                let fill = self.read(RegisterReading {
+                    register: step.regs[1],
+                })?;
+                let count = self.read(RegisterReading {
+                    register: step.regs[2],
+                })?;
+                let Ok(destination) = usize::try_from(destination) else {
+                    bail!(InvalidData, "a memory set names no destination")
+                };
+                let Ok(count) = usize::try_from(count) else {
+                    bail!(InvalidData, "a memory set names no byte count")
+                };
+                let Some(destination_end) = destination.checked_add(count)
+                else {
+                    bail!(InvalidData, "a memory set destination leaves memory")
+                };
+                let Some(destination) =
+                    self.linear.get_mut(destination..destination_end)
+                else {
+                    bail!(InvalidData, "a memory set leaves linear memory")
+                };
+                let [fill, ..] = fill.to_le_bytes();
+                destination.fill(fill);
+                self.onward(at)
+            }
+            Opcode::MemoryCompare => {
+                let lhs = self.read(RegisterReading {
+                    register: step.regs[1],
+                })?;
+                let rhs = self.read(RegisterReading {
+                    register: step.regs[2],
+                })?;
+                let count = self.read(RegisterReading {
+                    register: step.regs[3],
+                })?;
+                let Ok(lhs) = usize::try_from(lhs) else {
+                    bail!(InvalidData, "a memory comparison names no lhs")
+                };
+                let Ok(rhs) = usize::try_from(rhs) else {
+                    bail!(InvalidData, "a memory comparison names no rhs")
+                };
+                let Ok(count) = usize::try_from(count) else {
+                    bail!(
+                        InvalidData,
+                        "a memory comparison names no byte count"
+                    )
+                };
+                let Some(lhs_end) = lhs.checked_add(count) else {
+                    bail!(InvalidData, "a memory comparison lhs leaves memory")
+                };
+                let Some(rhs_end) = rhs.checked_add(count) else {
+                    bail!(InvalidData, "a memory comparison rhs leaves memory")
+                };
+                let Some(lhs) = self.linear.get(lhs..lhs_end) else {
+                    bail!(InvalidData, "a memory comparison lhs leaves memory")
+                };
+                let Some(rhs) = self.linear.get(rhs..rhs_end) else {
+                    bail!(InvalidData, "a memory comparison rhs leaves memory")
+                };
+                let value = match lhs.cmp(rhs) {
+                    ::core::cmp::Ordering::Less => (-1_i64).to_unsigned(),
+                    ::core::cmp::Ordering::Equal => 0,
+                    ::core::cmp::Ordering::Greater => 1,
+                };
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value,
+                })?;
+                self.onward(at)
+            }
+            Opcode::MemoryCopy8 => {
+                let destination = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
+                let source = self.read(RegisterReading {
+                    register: step.regs[1],
+                })?;
+                let Ok(destination) = usize::try_from(destination) else {
+                    bail!(
+                        InvalidData,
+                        "an eight-byte copy names no destination"
+                    )
+                };
+                let Ok(source) = usize::try_from(source) else {
+                    bail!(InvalidData, "an eight-byte copy names no source")
+                };
+                let Some(source_end) = source.checked_add(8) else {
+                    bail!(
+                        InvalidData,
+                        "an eight-byte copy source leaves memory"
+                    )
+                };
+                let Some(destination_end) = destination.checked_add(8) else {
+                    bail!(
+                        InvalidData,
+                        "an eight-byte copy destination leaves memory"
+                    )
+                };
+                if source_end > self.linear.len()
+                    || destination_end > self.linear.len()
+                {
+                    bail!(
+                        InvalidData,
+                        "an eight-byte copy leaves linear memory"
+                    )
+                }
+                let copied: [u8; 8] = self.linear[source..source_end]
+                    .try_into()
+                    .expect("an eight-byte copy has an eight-byte source");
+                self.linear[destination..destination_end]
+                    .copy_from_slice(&copied);
+                self.onward(at)
+            }
+            Opcode::MemoryCopy64 => {
+                let destination = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
+                let source = self.read(RegisterReading {
+                    register: step.regs[1],
+                })?;
+                let Ok(destination) = usize::try_from(destination) else {
+                    bail!(
+                        InvalidData,
+                        "a sixty-four-byte copy names no destination"
+                    )
+                };
+                let Ok(source) = usize::try_from(source) else {
+                    bail!(InvalidData, "a sixty-four-byte copy names no source")
+                };
+                let Some(source_end) = source.checked_add(64) else {
+                    bail!(
+                        InvalidData,
+                        "a sixty-four-byte copy source leaves memory"
+                    )
+                };
+                let Some(destination_end) = destination.checked_add(64) else {
+                    bail!(
+                        InvalidData,
+                        "a sixty-four-byte copy destination leaves memory"
+                    )
+                };
+                if source_end > self.linear.len()
+                    || destination_end > self.linear.len()
+                {
+                    bail!(
+                        InvalidData,
+                        "a sixty-four-byte copy leaves linear memory"
+                    )
+                }
+                let copied: [u8; 64] =
+                    self.linear[source..source_end].try_into().expect(
+                        "a sixty-four-byte copy has a sixty-four-byte source",
+                    );
+                self.linear[destination..destination_end]
+                    .copy_from_slice(&copied);
+                self.onward(at)
+            }
+            Opcode::CallIndirect => bail!(
                 Unsupported,
                 "{:?} transfers through an address, and the shaped step form \
                  carries no addresses",
@@ -698,7 +1047,10 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             ),
             _ => {
                 let value = self.computed(step)?;
-                self.write(step.regs[0], value)?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value,
+                })?;
                 self.onward(at)
             }
         }
@@ -710,7 +1062,9 @@ impl<const REGISTERS: usize, const DEPTH: usize>
     /// what a machine holding a 32-bit result in a 64-bit register does.
     fn computed(&self, step: &Step) -> Result<u64> {
         if let Some(reads) = extension(step.opcode) {
-            return Ok(reads.extended(self.read(step.regs[1])?));
+            return Ok(reads.extended(self.read(RegisterReading {
+                register: step.regs[1],
+            })?));
         }
         Ok(match step.opcode {
             Opcode::Xadd32 => {
@@ -830,96 +1184,176 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             | Opcode::Xult64
             | Opcode::Xulteq64 => self.tested(step)?,
             Opcode::Xshl32U6 => wide(
-                low(self.read(step.regs[1])?)
-                    .wrapping_shl(u32::from(step.regs[2])),
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .wrapping_shl(step.aux),
             ),
             Opcode::Xshr32UU6 => wide(
-                low(self.read(step.regs[1])?)
-                    .wrapping_shr(u32::from(step.regs[2])),
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .wrapping_shr(step.aux),
             ),
             Opcode::Xshr32SU6 => wide(
-                signed_low(self.read(step.regs[1])?)
-                    .wrapping_shr(u32::from(step.regs[2]))
-                    .to_unsigned(),
+                signed_low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .wrapping_shr(step.aux)
+                .to_unsigned(),
             ),
             Opcode::Xshl64U6 => self
-                .read(step.regs[1])?
-                .wrapping_shl(u32::from(step.regs[2])),
+                .read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .wrapping_shl(step.aux),
             Opcode::Xshr64UU6 => self
-                .read(step.regs[1])?
-                .wrapping_shr(u32::from(step.regs[2])),
-            Opcode::Xshr64SU6 => signed(self.read(step.regs[1])?)
-                .wrapping_shr(u32::from(step.regs[2]))
-                .to_unsigned(),
+                .read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .wrapping_shr(step.aux),
+            Opcode::Xshr64SU6 => signed(self.read(RegisterReading {
+                register: step.regs[1],
+            })?)
+            .wrapping_shr(step.aux)
+            .to_unsigned(),
             Opcode::Xadd32U8 | Opcode::Xadd32U32 => wide(
-                low(self.read(step.regs[1])?)
-                    .wrapping_add(low(self.folded(step))),
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .wrapping_add(low(self.folded(step))),
             ),
-            Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
-                self.read(step.regs[1])?.wrapping_add(self.folded(step))
-            }
+            Opcode::Xadd64U8 | Opcode::Xadd64U32 => self
+                .read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .wrapping_add(self.folded(step)),
             Opcode::Xsub32U8 | Opcode::Xsub32U32 => wide(
-                low(self.read(step.regs[1])?)
-                    .wrapping_sub(low(self.folded(step))),
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .wrapping_sub(low(self.folded(step))),
             ),
-            Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
-                self.read(step.regs[1])?.wrapping_sub(self.folded(step))
-            }
+            Opcode::Xsub64U8 | Opcode::Xsub64U32 => self
+                .read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .wrapping_sub(self.folded(step)),
             Opcode::Xmul32S8 | Opcode::Xmul32S32 => wide(
-                low(self.read(step.regs[1])?)
-                    .wrapping_mul(low(self.folded(step))),
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .wrapping_mul(low(self.folded(step))),
             ),
-            Opcode::Xmul64S8 | Opcode::Xmul64S32 => {
-                self.read(step.regs[1])?.wrapping_mul(self.folded(step))
-            }
-            Opcode::Xband32S8 | Opcode::Xband32S32 => {
-                wide(low(self.read(step.regs[1])?) & low(self.folded(step)))
-            }
+            Opcode::Xmul64S8 | Opcode::Xmul64S32 => self
+                .read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .wrapping_mul(self.folded(step)),
+            Opcode::Xband32S8 | Opcode::Xband32S32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?) & low(self.folded(step)),
+            ),
             Opcode::Xband64S8 | Opcode::Xband64S32 => {
-                self.read(step.regs[1])? & self.folded(step)
+                self.read(RegisterReading {
+                    register: step.regs[1],
+                })? & self.folded(step)
             }
-            Opcode::Xbor32S8 | Opcode::Xbor32S32 => {
-                wide(low(self.read(step.regs[1])?) | low(self.folded(step)))
-            }
+            Opcode::Xbor32S8 | Opcode::Xbor32S32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?) | low(self.folded(step)),
+            ),
             Opcode::Xbor64S8 | Opcode::Xbor64S32 => {
-                self.read(step.regs[1])? | self.folded(step)
+                self.read(RegisterReading {
+                    register: step.regs[1],
+                })? | self.folded(step)
             }
-            Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => {
-                wide(low(self.read(step.regs[1])?) ^ low(self.folded(step)))
-            }
+            Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?) ^ low(self.folded(step)),
+            ),
             Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
-                self.read(step.regs[1])? ^ self.folded(step)
+                self.read(RegisterReading {
+                    register: step.regs[1],
+                })? ^ self.folded(step)
             }
-            Opcode::Xneg32 => {
-                wide(low(self.read(step.regs[1])?).wrapping_neg())
-            }
-            Opcode::Xneg64 => self.read(step.regs[1])?.wrapping_neg(),
-            Opcode::XBnot32 => wide(!low(self.read(step.regs[1])?)),
-            Opcode::XBnot64 => !self.read(step.regs[1])?,
-            Opcode::XAbs32 => {
-                wide(signed_low(self.read(step.regs[1])?).unsigned_abs())
-            }
-            Opcode::XAbs64 => signed(self.read(step.regs[1])?).unsigned_abs(),
-            Opcode::Xclz32 => {
-                wide(low(self.read(step.regs[1])?).leading_zeros())
-            }
-            Opcode::Xclz64 => {
-                u64::from(self.read(step.regs[1])?.leading_zeros())
-            }
-            Opcode::Xctz32 => {
-                wide(low(self.read(step.regs[1])?).trailing_zeros())
-            }
-            Opcode::Xctz64 => {
-                u64::from(self.read(step.regs[1])?.trailing_zeros())
-            }
-            Opcode::Xpopcnt32 => {
-                wide(low(self.read(step.regs[1])?).count_ones())
-            }
-            Opcode::Xpopcnt64 => {
-                u64::from(self.read(step.regs[1])?.count_ones())
-            }
-            Opcode::Bswap32 => wide(low(self.read(step.regs[1])?).swap_bytes()),
-            Opcode::Bswap64 => self.read(step.regs[1])?.swap_bytes(),
+            Opcode::Xneg32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .wrapping_neg(),
+            ),
+            Opcode::Xneg64 => self
+                .read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .wrapping_neg(),
+            Opcode::XBnot32 => wide(!low(self.read(RegisterReading {
+                register: step.regs[1],
+            })?)),
+            Opcode::XBnot64 => !self.read(RegisterReading {
+                register: step.regs[1],
+            })?,
+            Opcode::XAbs32 => wide(
+                signed_low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .unsigned_abs(),
+            ),
+            Opcode::XAbs64 => signed(self.read(RegisterReading {
+                register: step.regs[1],
+            })?)
+            .unsigned_abs(),
+            Opcode::Xclz32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .leading_zeros(),
+            ),
+            Opcode::Xclz64 => u64::from(
+                self.read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .leading_zeros(),
+            ),
+            Opcode::Xctz32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .trailing_zeros(),
+            ),
+            Opcode::Xctz64 => u64::from(
+                self.read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .trailing_zeros(),
+            ),
+            Opcode::Xpopcnt32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .count_ones(),
+            ),
+            Opcode::Xpopcnt64 => u64::from(
+                self.read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .count_ones(),
+            ),
+            Opcode::Bswap32 => wide(
+                low(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .swap_bytes(),
+            ),
+            Opcode::Bswap64 => self
+                .read(RegisterReading {
+                    register: step.regs[1],
+                })?
+                .swap_bytes(),
             _ => bail!(
                 Unsupported,
                 "{:?} is not a step this environment performs",

@@ -175,7 +175,10 @@ pub trait Reacher {
 
     /// Makes whatever [`Directing::reach`] names runnable, and answers how
     /// many records are opened.
-    fn reach<G, M>(&self, directing: Directing<'_, [u8], G, M>) -> Result<usize>
+    fn reach<G, M>(
+        &self,
+        directing: Directing<'_, [u8], G, M>,
+    ) -> Result<usize>
     where
         G: Guard + ?Sized,
         M: Machine + ?Sized;

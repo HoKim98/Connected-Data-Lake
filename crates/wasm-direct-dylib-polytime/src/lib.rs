@@ -110,7 +110,6 @@ mod emitter;
 mod global;
 mod object;
 mod publish;
-mod stub;
 mod work;
 
 /// `String` is named by nothing *this module* writes and by everything

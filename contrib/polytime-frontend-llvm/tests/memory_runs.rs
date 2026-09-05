@@ -51,7 +51,8 @@ use ::polyasm_format::{
     ir::Program,
 };
 use ::polytime_frontend_llvm::{
-    Frontend, LlvmFrontend, options::LlvmFrontendOptions,
+    Frontend, LlvmFrontend, names_memory_compare, names_memory_move,
+    names_memory_set, options::LlvmFrontendOptions,
 };
 
 /// The five counted runs, each asked once with a count no pass can fold.
@@ -224,4 +225,17 @@ fn each_counted_run_is_one_row_and_nothing_else() {
         apart.join("\n"),
         lengths.join("\n")
     );
+}
+
+#[test]
+fn rust_core_memory_intrinsics_are_counted_runs() {
+    assert!(names_memory_move(
+        "_RNvNtNtCscC7baP7HoXh_4core7polyasm6memory11memory_move"
+    ));
+    assert!(names_memory_set(
+        "_RNvNtNtCscC7baP7HoXh_4core7polyasm6memory10memory_set"
+    ));
+    assert!(names_memory_compare(
+        "_RNvNtNtCscC7baP7HoXh_4core7polyasm6memory14memory_compare"
+    ));
 }

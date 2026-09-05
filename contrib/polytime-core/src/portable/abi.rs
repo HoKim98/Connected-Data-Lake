@@ -185,8 +185,7 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
                 if next_integer == INTEGER_ARGUMENT_REGISTERS {
                     return Err(invalid);
                 }
-                let slot =
-                    registers.get_mut(next_integer).ok_or(invalid)?;
+                let slot = registers.get_mut(next_integer).ok_or(invalid)?;
                 *slot = canonical_argument(Argument {
                     ty: param.ty,
                     value,

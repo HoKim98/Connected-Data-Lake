@@ -20,7 +20,11 @@ workspace = true
 
 [features]
 default = []
-std = ["polytime-core/std", "wasm-direct-core/std"]
+std = [
+    "polytime-core/std",
+    "polytime-machine-polyasm/std",
+    "wasm-direct-core/std",
+]
 tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
 tracing-debug = [
     "tracing",
@@ -41,6 +45,7 @@ cranelift-codegen = { workspace = true, features = ["core", "x86"] }
 cranelift-frontend = { workspace = true, features = ["core"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
+polytime-machine-polyasm = { workspace = true }
 tracing = { workspace = true, optional = true, features = ["attributes"] }
 # `clap` above is not optional and links `std`, which owns `panic_impl` and the
 # global allocator, so there is no configuration of this crate in which those

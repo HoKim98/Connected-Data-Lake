@@ -11,31 +11,6 @@ use ::polyasm_format::syscall::Id;
 
 use crate::emitter::Emitter;
 
-/// The byte one body borrows the frame register with.
-///
-/// `push %rbp`, which is the whole of the prologue this machine emits. It is
-/// read out of the emitted code rather than off the instruction map, because
-/// the map records what the machine said it wrote and the question a frame
-/// audit asks is what it wrote.
-pub(crate) const BORROW_FRAME: u8 = 0x55;
-
-/// The distance a four-byte address field is written relative to.
-///
-/// Minus four. Every field this crate leaves for the linker sits at the end of
-/// its own instruction, and the processor adds it to the address of the
-/// instruction *after* that, four bytes past where the field begins. The linker
-/// computes its distance from the field itself, so this is what closes the gap
-/// between the two, and it is the same for every field because every one of
-/// them is four bytes wide and last.
-pub(crate) const CALL_DISPLACEMENT: i64 = -4;
-
-/// The operand digit that spells a comparison against a constant.
-///
-/// Seven, from the group-1 table this host encodes an immediate arithmetic
-/// operation by: the digit sits where a second register name would and says
-/// which of the eight operations of that group the instruction is.
-pub(crate) const COMPARE_EXTENSION: u8 = 7;
-
 /// The complete non-transport core import inventory.
 ///
 /// Transport calls use [`Host::syscall`] and are intentionally absent. A
@@ -82,58 +57,6 @@ pub(crate) const CORE_IDS: &[Id] = &[
 /// that exists, or an unqualified run fails where the command line is read.
 pub(crate) const DEFAULT_EMITTER: Emitter = Emitter::MachineHost;
 
-/// The first host register a stub keeps a value in across a guest call.
-///
-/// One. It is caller-saved, so a stub owes it to nobody, and no body this
-/// machine emits reaches it without the stub having placed something there
-/// first: it is written and read between two calls and never across one.
-pub(crate) const ENTRY_FIRST_SCRATCH: u8 = 1;
-
-/// The host register a stub keeps its own caller's argument in.
-///
-/// Three. It is callee-saved, which is exactly what the value needs: the
-/// argument is the host pointer a lifecycle role is handed, and a stub uses
-/// it after entering the guest, so it has to survive a call into a body that
-/// clobbers every caller-saved register it holds a guest register in.
-pub(crate) const ENTRY_SAVED_ARGUMENT: u8 = 3;
-
-/// The host register a body keeps the guest frame in.
-///
-/// Five. A stub never writes it. It is preserved and given back anyway, for two
-/// reasons: a body that stands a frame writes it and gives it back itself, and
-/// a stub that preserved it is one that stays correct if a body ever does not,
-/// and preserving a third register is also what leaves the stack aligned at
-/// every call the stub makes.
-pub(crate) const ENTRY_SAVED_FRAME: u8 = 5;
-
-/// The host register a stub keeps a guest address in across a guest call.
-///
-/// Thirteen. Callee-saved like [`ENTRY_SAVED_ARGUMENT`], because the one value
-/// it carries (where the guest heap placed the layout record) is read only
-/// after a second body has run.
-pub(crate) const ENTRY_SAVED_SCRATCH: u8 = 13;
-
-/// The second host register a stub keeps a value in across a guest call.
-///
-/// Two, and caller-saved for the same reason [`ENTRY_FIRST_SCRATCH`] is.
-pub(crate) const ENTRY_SECOND_SCRATCH: u8 = 2;
-
-/// The guest register one record's first argument arrives in.
-///
-/// Zero, which is what `polytime-core`'s own argument placement writes the
-/// first integer argument into. It is named rather than written as a literal
-/// because the stubs place an argument at exactly the same slot that lane
-/// does, and the two have to move together.
-pub(crate) const GUEST_FIRST_ARGUMENT: u8 = 0;
-
-/// The poll a role answers when the body behind it refused to go on.
-///
-/// Two, which is `wasm-direct-core`'s `GuestPoll::Trap`. It is written out
-/// because a stub places it as an immediate and an immediate is a number; the
-/// crate's own test reads the discriminant back out of the type and refuses
-/// if the two ever part.
-pub(crate) const GUEST_POLL_TRAP: u32 = 2;
-
 /// The guest register one record leaves its result in.
 ///
 /// Zero, the same slot the first argument arrives in, which is what
@@ -142,11 +65,6 @@ pub(crate) const GUEST_POLL_TRAP: u32 = 2;
 /// to agree, and a lane that moved one and not the other would be wrong in a
 /// way a shared constant would hide.
 pub(crate) const GUEST_RESULT: u8 = 0;
-
-/// The guest register one record's second argument arrives in.
-///
-/// One, for the same reason [`GUEST_FIRST_ARGUMENT`] is zero.
-pub(crate) const GUEST_SECOND_ARGUMENT: u8 = 1;
 
 /// What every host operation an emitted body enters is named under.
 ///
@@ -168,34 +86,6 @@ pub(crate) const GUEST_SECOND_ARGUMENT: u8 = 1;
 /// and the name this process defines cannot part.
 pub(crate) const HOST_CALL_SYMBOL_PREFIX: &str = host_call_symbol_prefix!();
 
-/// Bytes one field of the host's copy of a layout record occupies.
-///
-/// Eight, the host's pointer width. The host side of the layout is a run of
-/// `usize`, and the guest's side is a run of guest pointers, so the two
-/// strides part whenever the guest is narrower than this host. How wide the
-/// guest's own field is stays `polytime-core`'s answer, because both lanes
-/// that read the record ask it there.
-pub(crate) const HOST_LAYOUT_FIELD_BYTES: u8 = 8;
-
-/// Bytes into one index entry the body's address sits at.
-///
-/// Eight, which is past the guest program counter the entry is searched by.
-pub(crate) const INDEX_ADDRESS_OFFSET: u8 = 8;
-
-/// Bytes the record index is aligned to.
-///
-/// Sixteen, which is one entry, so no entry of the search straddles two lines
-/// that a probe would otherwise have to fetch both of.
-pub(crate) const INDEX_ALIGNMENT: u64 = 16;
-
-/// Bytes one entry of the record index occupies.
-///
-/// Sixteen: the guest program counter a body begins at, and the address that
-/// body is linked to. Two words and no slot number in between, because the
-/// slot is only ever a way of reaching the second word and the linker can
-/// write that word directly.
-pub(crate) const INDEX_ENTRY_BYTES: usize = 16;
-
 /// What the guest-counter-to-body index is named.
 ///
 /// A name and not a kind: nothing chooses between several indexes, so there is
@@ -204,50 +94,10 @@ pub(crate) const INDEX_ENTRY_BYTES: usize = 16;
 /// cannot drift apart.
 pub(crate) const INDEX_SYMBOL: &str = ".guest.record.index";
 
-/// The address scale that reaches one word of the index.
-///
-/// Three, which is the power of two an address byte names a stride of eight
-/// by. The search indexes the entries two words at a time, so the stride is a
-/// word and the doubling is in the number, not in the scale.
-pub(crate) const INDEX_WORD_SCALE: u8 = 3;
-
-/// The host register the indirect shim holds the upper bound in.
-///
-/// Eleven. It, [`INDIRECT_LOW`], [`INDIRECT_PROBE`] and [`INDIRECT_INDEX`] are
-/// all caller-saved and all outside the argument the shim is handed, so the
-/// search costs the body that reached it nothing beyond what it had
-/// spilled.
-pub(crate) const INDIRECT_HIGH: u8 = 11;
-
-/// The host register the indirect shim holds the index's address in.
-///
-/// It is a host register and the sixteen of them are
-/// [`::polytime_machine_host::HostRegister`]. It stays a number here only
-/// until the stub assembler takes that type throughout, which is the same
-/// change that moves the machine's own `FILE`, `SCRATCH` and `FRAME` onto it.
-pub(crate) const INDIRECT_INDEX: u8 = 10;
-
-/// The host register the indirect shim holds the lower bound in.
-///
-/// A host register, and a number here for the same reason
-/// [`INDIRECT_INDEX`] is.
-pub(crate) const INDIRECT_LOW: u8 = 8;
-
-/// The host register the indirect shim holds the entry under test in.
-///
-/// A host register, and a number here for the same reason
-/// [`INDIRECT_INDEX`] is.
-pub(crate) const INDIRECT_PROBE: u8 = 9;
-
 /// What the shim that translates a computed call is named.
 ///
 /// A name for the same reason [`INDEX_SYMBOL`] is one.
 pub(crate) const INDIRECT_SYMBOL: &str = ".guest.shim.indirect";
-
-/// The operand digit that spells a transfer through a register.
-///
-/// Four, from the group-5 table this host encodes an indirect transfer by.
-pub(crate) const JUMP_EXTENSION: u8 = 4;
 
 /// What the base of the guest's linear memory is looked for under.
 ///
@@ -335,7 +185,7 @@ pub(crate) const MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE: usize =
 /// measured here compiles to, and being generous costs address space
 /// rather than time: the buffer is written from its start, so pages past what
 /// is emitted are never touched.
-pub(crate) const MACHINE_HOST_CODE_BYTES_PER_RECORD: usize = 1 << 12;
+pub(crate) const MACHINE_HOST_CODE_BYTES_PER_RECORD: usize = 1 << 13;
 
 /// Instructions one directive can become.
 ///
@@ -352,16 +202,6 @@ pub(crate) const MACHINE_HOST_INSTRUCTIONS_PER_DIRECTIVE: usize = 64;
 /// it spells. Sixteen is written so the product above stays a power of two,
 /// and one byte of slack per instruction is not a figure anything reads back.
 pub(crate) const MACHINE_HOST_INSTRUCTION_BYTES: usize = 16;
-
-/// Instruction-map entries the second emitter lends per record.
-///
-/// The map carries one entry per emitted host instruction, which is what a
-/// transfer inside a record resolves through. It is counted in entries rather
-/// than bytes because the machine indexes it, and a quarter of the code budget
-/// holds a body whose instructions average four bytes, shorter than any
-/// transfer this emitter writes, so the map runs out no sooner than the code it
-/// describes.
-pub(crate) const MACHINE_HOST_MAP_ENTRIES_PER_RECORD: usize = 1 << 10;
 
 /// Unresolved call sites the second emitter lends per record.
 ///
@@ -413,43 +253,6 @@ pub(crate) const MANIFEST_POINTER_KIND: &str = "manifest-ptr";
 /// works may carry the same manifest text.
 pub(crate) const MANIFEST_SYMBOL_PREFIX: &str = ".guest.work.manifest.";
 
-/// The operand slot that says an address of two registers follows.
-///
-/// Four. It sits where a register name would and is not one: an instruction
-/// naming it carries a second byte saying which two registers form the
-/// address.
-pub(crate) const MODRM_ADDRESSED: u8 = 4;
-
-/// The addressing mode that names a register itself.
-///
-/// Three, the mode in which no memory is reached at all.
-pub(crate) const MODRM_DIRECT: u8 = 3;
-
-/// The addressing mode that reaches memory with no displacement.
-///
-/// Zero, which is the mode the address-of-two-registers and the
-/// relative-to-this-instruction forms are both spelled in.
-pub(crate) const MODRM_INDEXED: u8 = 0;
-
-/// The operand slot that says an address relative to this instruction
-/// follows.
-///
-/// Five, under [`MODRM_INDEXED`] alone. It is what makes a reference to a
-/// symbol of the same object cost no dynamic relocation.
-pub(crate) const MODRM_RELATIVE: u8 = 5;
-
-/// The addressing mode whose displacement is one byte.
-///
-/// One. It reaches the layout record's fields, which sit within a few dozen
-/// bytes of the pointer they are read through.
-pub(crate) const MODRM_SHORT: u8 = 1;
-
-/// The addressing mode whose displacement is four bytes.
-///
-/// Two. It reaches the register file, whose slots run past what one byte
-/// covers once the floating bank is counted.
-pub(crate) const MODRM_WIDE: u8 = 2;
-
 /// The extension the relocatable object is written beside the library under.
 ///
 /// The object is kept rather than deleted: it is what the library is linked
@@ -478,20 +281,6 @@ pub(crate) const REFUSED_ANSWER: u32 = 0;
 ///
 /// A name for the same reason [`INDEX_SYMBOL`] is one.
 pub(crate) const REFUSED_SYMBOL: &str = ".guest.record.refused";
-
-/// The first byte of the instruction one body refuses to go on with.
-///
-/// Two bytes, because the one this host raises an illegal operation with is
-/// two. A single byte would have matched the start of half the instruction
-/// set.
-pub(crate) const REFUSE_FIRST: u8 = 0x0f;
-
-/// The second byte of the instruction one body refuses to go on with.
-///
-/// One byte of a two-byte opcode and not a kind of anything: it is meaningless
-/// apart from [`REFUSE_FIRST`], and the pair spells exactly one instruction,
-/// so there is no set of alternatives for a type to close over.
-pub(crate) const REFUSE_SECOND: u8 = 0x0b;
 
 /// What the guest register file is published to the host as.
 ///
@@ -529,50 +318,6 @@ pub(crate) const RELOCATION_RELATIVE: u32 = 2;
 /// this names the descriptor and [`RELOCATION_ENTERED`] names the call.
 pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC: u32 = 19;
 
-/// The byte one body gives the frame register back with.
-///
-/// `pop %rbp`, the epilogue's whole of it.
-pub(crate) const RETURN_FRAME: u8 = 0x5d;
-
-/// The byte one body answers its caller with.
-///
-/// One opcode and not a kind: this machine writes exactly one way of answering
-/// a caller, so there is nothing to choose between.
-pub(crate) const RETURN_TO_CALLER: u8 = 0xc3;
-
-/// The instruction prefix that names registers above the seventh and widens
-/// an operation.
-///
-/// Sixty-four. On its own it changes nothing, which is why an instruction that
-/// needs none of what the four bits below add writes no prefix at all.
-pub(crate) const REX: u8 = 0x40;
-
-/// The prefix bit that names the high half of the register an address is
-/// formed from.
-pub(crate) const REX_BASE: u8 = 0x01;
-
-/// The prefix bit that names the high half of the register an address is
-/// offset by.
-pub(crate) const REX_INDEX: u8 = 0x02;
-
-/// The prefix bit that names the high half of the register an instruction
-/// reads or writes.
-pub(crate) const REX_REGISTER: u8 = 0x04;
-
-/// The prefix bit that widens an operation to sixty-four bits.
-///
-/// One bit of the prefix. The four bits are not alternatives, because an
-/// instruction may need any combination of them at once, so they are a set of
-/// flags and
-/// not a set of kinds, and each is named where it is combined.
-pub(crate) const REX_WIDE: u8 = 0x08;
-
-/// The operand digit that spells an unsigned halving.
-///
-/// Five, from the shift group. The search halves a count and never a signed
-/// value, so the logical form is the one it names.
-pub(crate) const SHIFT_RIGHT_EXTENSION: u8 = 5;
-
 /// What separates the namespace from the name in one published work.
 ///
 /// A work carries the two joined in its manifest and nothing else names them,
@@ -589,12 +334,6 @@ pub(crate) const SYMBOL_SEPARATOR: &str = "::";
 /// the window and the array that backs it are one number, not two.
 #[cfg(test)]
 pub(crate) const TEST_MEMORY_BYTES: usize = 16;
-
-/// Bytes every emitted body and stub is aligned to.
-///
-/// Sixteen, this host's instruction fetch granularity, so a body never begins
-/// in the middle of a fetch line.
-pub(crate) const TEXT_ALIGNMENT: u64 = 16;
 
 /// What resolves one thread-local address at run time.
 ///

@@ -324,7 +324,7 @@ pub(crate) fn compile_shared_object(
     use ::wasm_direct_core::primitive::Primitive;
 
     use ::polytime_machine_host::{
-        Assembler, NativeEmitter, Waiting, native::Pending,
+        NativeMachine, NativeMachineInput, Waiting, native::Pending,
         options::NativeMachineOptions,
     };
 
@@ -376,23 +376,20 @@ pub(crate) fn compile_shared_object(
     let mut linear = Vec::new();
     let mut file = vec![0_u64; MACHINE_HOST_REGISTERS];
     let mut placed: Vec<Placement> = Vec::with_capacity(lent);
-    let mut machine = NativeEmitter {
-        assembler: Assembler {
-            into: &mut code,
-            written: 0,
-        },
-        options: native,
+    let mut machine = NativeMachine::create(NativeMachineInput {
+        code: &mut code,
         capabilities: Capabilities::NATIVE,
-        linear: &mut linear,
-        file: &mut file,
-        opened: None,
+        register_file: &mut file,
         landings: &mut landings,
-        transfers: &mut transfers,
-        pendings: &mut pendings,
-    };
+        linear_memory: &mut linear,
+        options: native,
+        pending_relocations: &mut pendings,
+        waiting_transfers: &mut transfers,
+    })?;
 
     let here = usize::from(::polytime_core::consts::DEFAULT_MACHINE);
     let mut scratch = Vec::new();
+    #[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
     let mut compiled = 0_usize;
     let causes = Causes::default();
     let mut refused: Vec<(::alloc::string::String, usize)> = Vec::new();
@@ -419,20 +416,16 @@ pub(crate) fn compile_shared_object(
         for pending in &mut trial_pendings {
             *pending = None;
         }
-        let mut attempt = NativeEmitter {
-            assembler: Assembler {
-                into: &mut trial_code,
-                written: 0,
-            },
-            options: native,
+        let mut attempt = NativeMachine::create(NativeMachineInput {
+            code: &mut trial_code,
             capabilities: Capabilities::NATIVE,
-            linear: &mut trial_linear,
-            file: &mut trial_file,
-            opened: None,
+            register_file: &mut trial_file,
             landings: &mut trial_landings,
-            transfers: &mut trial_transfers,
-            pendings: &mut trial_pendings,
-        };
+            linear_memory: &mut trial_linear,
+            options: native,
+            pending_relocations: &mut trial_pendings,
+            waiting_transfers: &mut trial_transfers,
+        })?;
         let spelling = match shaped {
             Ok(_) => direct(Directing {
                 bodies: &bodies,
@@ -475,7 +468,7 @@ pub(crate) fn compile_shared_object(
             }
             continue;
         }
-        let opened = machine.assembler.written;
+        let opened = machine.output().current_offset;
         direct(Directing {
             bodies: &bodies,
             body,
@@ -485,7 +478,7 @@ pub(crate) fn compile_shared_object(
             placed: &[],
             here,
         })?;
-        let closed = machine.assembler.written;
+        let closed = machine.output().current_offset;
         let (Some(code), Some(code_len)) = (
             u32::try_from_usize(opened),
             closed.checked_sub(opened).and_then(u32::try_from_usize),
@@ -501,21 +494,21 @@ pub(crate) fn compile_shared_object(
             code,
             code_len,
         });
-        compiled += 1;
+        #[cfg_attr(not(feature = "tracing"), allow(unused_assignments))]
+        {
+            compiled += 1;
+        }
     }
     refused.sort_unstable_by(|left, right| right.1.cmp(&left.1));
 
-    let written = machine.assembler.written;
-    let emitted_pending: Vec<Pending> =
-        machine.pendings.iter().flatten().copied().collect();
-    drop(machine);
-    let Some(emitted_code) = code.get(..written) else {
-        refuse!(
-            InvalidData,
-            "the emitter stands at byte {written} of {} it was lent",
-            code.len()
-        )
-    };
+    let output = machine.output();
+    let emitted_pending: Vec<Pending> = output
+        .pending_relocations
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+    let emitted_code = output.code;
 
     let mut labels: Vec<(u32, u32, ::alloc::string::String)> = Vec::new();
     for body in bodies.bodies() {
@@ -542,11 +535,12 @@ pub(crate) fn compile_shared_object(
         emitted_pending.len(),
     );
 
+    #[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
     let emitted = crate::object::write(
         crate::object::Image {
             code: emitted_code,
             lifecycle: &lifecycle,
-            options: native,
+            machine: &machine,
             pending: &emitted_pending,
             placed: &placed,
             pointer_width,

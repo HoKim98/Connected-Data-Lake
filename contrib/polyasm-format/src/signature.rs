@@ -384,6 +384,16 @@ macro_rules! operand_signature {
             [into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), address: u32 = (address)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident RegisterRelocation
+        $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
+            into: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            target_index: u32 = (target_index),
+            target_offset: u32 = (target_offset)
+        ] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegistersTarget
         $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -418,6 +428,20 @@ macro_rules! operand_signature {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [index: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), arms: &[Option<u32>] = (arms)] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        MemoryCopy8 TwoRegisters
+        $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] MemoryCopy8
+            [destination: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), source: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1)] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        MemoryCopy64 TwoRegisters
+        $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] MemoryCopy64
+            [destination: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), source: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1)] }
     };
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident TwoRegisters
@@ -907,7 +931,7 @@ mod tests {
     fn the_banks_handed_over_are_the_banks_the_row_declares() {
         let rows = handed();
 
-        assert_eq!(rows.len(), 550, "the walk did not reach every row");
+        assert_eq!(rows.len(), 554, "the walk did not reach every row");
         for row in rows {
             assert_eq!(
                 row.banks,
@@ -1016,7 +1040,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1758,
+            checked, 1768,
             "the registry hands over a different count of operands, so this \
              walk no longer covers what it claims to"
         );
@@ -1035,7 +1059,7 @@ mod tests {
              above is an empty walk and not a boundary",
         );
         assert_eq!(
-            loose, 920,
+            loose, 928,
             "the unbounded net catches a different count, so the walk it \
              shares with the bounded one has moved",
         );
@@ -1083,7 +1107,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1345,
+            checked, 1351,
             "the registry hands over a different count of register slots"
         );
     }
@@ -1137,13 +1161,13 @@ mod tests {
 
         assert_eq!(
             (checked, registers.len()),
-            (1345, 1345),
+            (1351, 1351),
             "the types name a different count of register operands than the \
              sources hand over",
         );
         assert_eq!(
             others,
-            1758 - 1345,
+            1768 - 1351,
             "the operands that are not registers are a different count, so \
              the rule telling the two apart has moved",
         );

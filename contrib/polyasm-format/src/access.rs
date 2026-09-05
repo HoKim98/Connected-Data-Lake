@@ -368,23 +368,41 @@ pub struct Access {
     pub whole: bool,
 }
 
-/// A run of guest bytes whose length one operand register counts.
+/// How a memory run receives its byte extent.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RunExtent {
+    /// One operand register supplies the byte count.
+    Counted,
+
+    /// The opcode fixes the byte count in its own contract.
+    Fixed(Span),
+}
+
+/// A run of guest bytes whose length is counted or fixed by its opcode.
 ///
 /// This is the other thing a row may say about memory, beside [`Access`]. An
-/// access names a width the opcode itself decides; a row of this kind names
-/// none, because the byte count arrives in a register and how the run is
-/// spelled (how wide each step of it is, how it is aligned, which direction it
-/// walks, how far it unrolls) is the machine's answer and no part of the
-/// instruction set. A row stating any of those would be an instruction set
-/// deciding for silicon it has never seen.
+/// access names one scalar or vector value; a run names a range whose extent
+/// either arrives in an operand register or is fixed by the opcode. How the
+/// run is spelled, aligned and scheduled is the machine's answer.
 ///
 /// It states no operand order. Which register of a row is its count, its
 /// destination and its source is the row's own operand schema, and every
 /// machine now answers one method per row whose parameters carry exactly
 /// that; a table of parts beside the schema was a second statement of the
-/// same order, and one that only the four rows here ever consulted.
+/// same order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Run {
+    /// How the run receives its byte extent.
+    pub extent: RunExtent,
+
+    /// What the operand named `destination` does to its run, absent where
+    /// the row names no destination.
+    pub destination: Option<Direction>,
+
+    /// What the operand named `source` does to its run, absent where the row
+    /// names no source.
+    pub source: Option<Direction>,
+
     /// Whether the runs this row names are promised not to overlap.
     ///
     /// `None` where the row names one run, which has nothing to overlap. It
@@ -417,21 +435,29 @@ pub struct Run {
     pub fill: Option<Span>,
 }
 
+/// The named facts that declare one copy operation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CopyRun {
+    /// How the source and destination receive their common byte extent.
+    pub extent: RunExtent,
+
+    /// Whether the source and destination are promised not to overlap.
+    pub disjoint: bool,
+}
+
 /// What one row of the registry does to the guest's linear memory.
 ///
-/// Two shapes and not one, because a fixed-width access and a counted run are
-/// not the same question read at different widths: [`Access`] answers a byte
-/// count, a byte order and a value kind, and a counted run has none of the
-/// three to give. Carrying both in the registry's single memory column is what
-/// keeps "does this row touch memory" one question with one answer. A row that
-/// says nothing here touches nothing, and that stays true now that there are
-/// two ways to say something.
+/// Two shapes and not one, because a scalar or vector [`Access`] and a memory
+/// run are not the same question read at different widths: an access answers
+/// a byte order and a value kind, while a run answers its range extent and
+/// overlap promise. Carrying both in the registry's single memory column keeps
+/// "does this row touch memory" one question with one answer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Touch {
     /// One access of a width the opcode names.
     Access(Access),
 
-    /// A run of bytes one operand register counts.
+    /// A run of bytes whose extent is counted or fixed.
     Run(Run),
 }
 
@@ -439,8 +465,12 @@ pub enum Touch {
 ///
 /// `disjoint` is the promise the guest made, and the only thing that separates
 /// the two rows this declares.
-pub const fn copies(disjoint: bool) -> Touch {
+pub const fn copies(copy: CopyRun) -> Touch {
+    let CopyRun { extent, disjoint } = copy;
     Touch::Run(Run {
+        extent,
+        destination: Some(Direction::Write),
+        source: Some(Direction::Read),
         disjoint: Some(disjoint),
         fill: None,
     })
@@ -449,6 +479,9 @@ pub const fn copies(disjoint: bool) -> Touch {
 /// Declares a fill of one run, for a row of the opcode registry.
 pub const fn fills(fill: Span) -> Touch {
     Touch::Run(Run {
+        extent: RunExtent::Counted,
+        destination: Some(Direction::Write),
+        source: None,
         disjoint: None,
         fill: Some(fill),
     })
@@ -461,6 +494,9 @@ pub const fn fills(fill: Span) -> Touch {
 /// their overlap: reading the same bytes twice is not a hazard.
 pub const fn compares() -> Touch {
     Touch::Run(Run {
+        extent: RunExtent::Counted,
+        destination: None,
+        source: None,
         disjoint: Some(false),
         fill: None,
     })
@@ -884,17 +920,14 @@ pub struct AtomicAccess {
 /// opcode, so this is an `Option`: an opcode that
 /// touches no memory is not an error anywhere that asks.
 ///
-/// It is also `None` for the four counted-run rows, which touch memory and
-/// name no width. Every reader of this call wants a byte count, a byte order
-/// and a value kind, and a counted run has none of the three; handing one back
-/// a made up width would be worse than silence. What such a row does is
-/// [`run`].
+/// It is also `None` for the run rows, which describe ranges rather than one
+/// scalar or vector value. What such a row does is [`run`].
 #[inline]
 pub const fn access(opcode: Opcode) -> Option<Access> {
     opcode.access()
 }
 
-/// Answers the counted run one opcode moves, or `None` where it moves none.
+/// Answers the memory run one opcode moves, or `None` where it moves none.
 ///
 /// The other half of [`access`], and a delegation for the same reason: both
 /// read the registry's one memory column, so an opcode that touches memory
@@ -1703,7 +1736,33 @@ mod tests {
             (Opcode::MemorySet, None),
             (Opcode::MemoryCompare, Some(false)),
         ] {
-            assert_eq!(run(opcode).expect("a counted run").disjoint, disjoint);
+            let run = run(opcode).expect("a counted run");
+            assert_eq!(run.extent, RunExtent::Counted);
+            assert_eq!(run.disjoint, disjoint);
+        }
+    }
+
+    #[test]
+    fn fixed_copies_state_their_complete_memory_contract() {
+        for (opcode, tag, extent) in [
+            (Opcode::MemoryCopy8, 5124, Span::Eight),
+            (Opcode::MemoryCopy64, 5125, Span::SixtyFour),
+        ] {
+            assert_eq!(opcode.tag(), tag);
+            assert_eq!(Opcode::from_tag(tag), Some(opcode));
+            assert_eq!(opcode.operand_layout(), OperandLayout::TwoRegisters);
+            assert_eq!(opcode.immediate(), None);
+            assert_eq!(opcode.banks().named(), 2);
+            assert_eq!(opcode.banks().slots()[0], Some(Bank::Integer));
+            assert_eq!(opcode.banks().slots()[1], Some(Bank::Integer));
+            assert_eq!(access(opcode), None);
+
+            let run = run(opcode).expect("a fixed copy run");
+            assert_eq!(run.extent, RunExtent::Fixed(extent));
+            assert_eq!(run.destination, Some(Direction::Write));
+            assert_eq!(run.source, Some(Direction::Read));
+            assert_eq!(run.disjoint, Some(true));
+            assert_eq!(run.fill, None);
         }
     }
 

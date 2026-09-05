@@ -15,16 +15,18 @@
 
 mod fixture;
 
-use ::wasm_direct_core::primitive::{BigPrimitive, Primitive, ShortPrimitive};
+use ::wasm_direct_core::primitive::{
+    BigPrimitive, Primitive, ShortPrimitive, UnsignedPrimitive,
+};
 
-use ::polyasm_format::ir::Program;
+use ::polyasm_format::{executable::Opcode, ir::Program, register::Register};
 use ::polytime_backend_jit::analysis::recording::RecordingMachine;
 use ::polytime_backend_pulley::{
-    Host, Interpreter, PulleyBackend, PulleyOptions, Reacher, SilentHost,
-    Status,
+    Host, Interpreter, InterpreterConfiguration, PulleyBackend, PulleyOptions,
+    Reacher, SilentHost, Status,
 };
 use ::polytime_core::{
-    backend::{Extent, Reach},
+    backend::{Directing, Extending, Extent, Reach},
     capability::Capabilities,
     plugin::{Guard, Plugin},
 };
@@ -65,7 +67,7 @@ impl Host for Heard {
 #[derive(Debug, Default)]
 struct Refuses {
     record: Option<u32>,
-    opcode: Option<u32>,
+    opcode: Option<Opcode>,
 }
 
 impl Guard for Refuses {
@@ -77,7 +79,7 @@ impl Guard for Refuses {
         self.record != Some(record)
     }
 
-    fn admits_opcode(&self, opcode: u32) -> bool {
+    fn admits_opcode(&self, opcode: Opcode) -> bool {
         self.opcode != Some(opcode)
     }
 }
@@ -103,7 +105,11 @@ fn run(
     let backend = PulleyBackend::new(options);
     let (bodies, _metrics) =
         backend.open(&bytes).expect("a program refused to open");
-    let mut stepper = Stepper::new(&bodies, linear, backend.options());
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear,
+        options: backend.options(),
+    });
     let status = stepper.enter(record, host).expect("a body refused to step");
     (status, stepper.taken(), *stepper.registers())
 }
@@ -113,9 +119,9 @@ fn memory() -> Vec<u8> {
 }
 
 /// Answers the register file slot one named register stands at.
-fn slot(registers: &[u64; FILE], register: usize) -> u64 {
+fn slot(registers: &[u64; FILE], register: Register) -> u64 {
     *registers
-        .get(register)
+        .get(usize::from(register.number()))
         .expect("a fixture named a register the file has not")
 }
 
@@ -132,10 +138,12 @@ fn asks_a_machine_for_nothing_at_all() {
     for moment in [Reach::Loaded, Reach::Entered(record)] {
         let extent = Reacher::extent::<_>(
             &backend,
-            &bytes,
-            moment,
-            &(),
-            &Capabilities::NATIVE,
+            Extending {
+                program: &bytes,
+                reach: moment,
+                plugin: &(),
+                capabilities: &Capabilities::NATIVE,
+            },
         )
         .expect("an extent is refused");
         assert_eq!(
@@ -153,10 +161,12 @@ fn never_touches_the_machine_it_is_handed() {
     let mut machine: RecordingMachine<FILE> = RecordingMachine::default();
     let opened = Reacher::reach::<_, _>(
         &backend,
-        &bytes,
-        Reach::Loaded,
-        &(),
-        &mut machine,
+        Directing {
+            program: &bytes,
+            reach: Reach::Loaded,
+            plugin: &(),
+            machine: &mut machine,
+        },
     )
     .expect("a program is refused");
     assert_eq!(opened, 0, "an interpreter opened a record");
@@ -180,8 +190,16 @@ fn never_touches_the_machine_it_is_handed() {
 fn admitted(bytes: &[u8], check: &Refuses) -> bool {
     let backend = PulleyBackend::default();
     let mut machine: RecordingMachine<FILE> = RecordingMachine::default();
-    Reacher::reach::<_, _>(&backend, bytes, Reach::Loaded, check, &mut machine)
-        .is_ok()
+    Reacher::reach::<_, _>(
+        &backend,
+        Directing {
+            program: bytes,
+            reach: Reach::Loaded,
+            plugin: check,
+            machine: &mut machine,
+        },
+    )
+    .is_ok()
 }
 
 #[test]
@@ -209,9 +227,7 @@ fn refuses_an_opcode_the_check_refuses() {
     );
     let refuses = Refuses {
         record: None,
-        opcode: Some(u32::from(
-            ::polyasm_format::executable::Opcode::CallIndirectHost.tag(),
-        )),
+        opcode: Some(Opcode::CallIndirectHost),
     };
     assert!(!admitted(&bytes, &refuses), "a refused opcode is admitted");
 }
@@ -293,7 +309,11 @@ fn copies_the_bytes_a_copy_body_names() {
     let backend = PulleyBackend::new(PulleyOptions::unshaped());
     let (bodies, _metrics) =
         backend.open(&bytes).expect("a program refused to open");
-    let mut stepper = Stepper::new(&bodies, &mut linear, backend.options());
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
     let status = stepper
         .enter(record, &mut SilentHost)
         .expect("a body refused to step");
@@ -303,6 +323,113 @@ fn copies_the_bytes_a_copy_body_names() {
         &stepper.linear()[destination..destination + WORD],
         [1, 2, 3, 4, 5, 6, 7, 8],
     );
+}
+
+#[test]
+fn memory_copy_executes_its_counted_run() {
+    let mut linear = memory();
+    let source = SOURCE.to_usize();
+    linear[source..source + WORD].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let (status, _taken, _registers) = run(
+        "memory-copy",
+        PulleyOptions::unshaped(),
+        &mut linear,
+        &mut SilentHost,
+    );
+    assert_eq!(status, Status::Returned);
+    let destination = DESTINATION.to_usize();
+    assert_eq!(
+        &linear[destination..destination + WORD],
+        [1, 2, 3, 4, 5, 6, 7, 8],
+    );
+}
+
+#[test]
+fn memory_move_executes_its_overlapping_run() {
+    let mut linear = memory();
+    let source = SOURCE.to_usize();
+    linear[source..source + WORD].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let expected = linear[source..source + WORD].to_vec();
+    let (status, _taken, _registers) = run(
+        "memory-move",
+        PulleyOptions::unshaped(),
+        &mut linear,
+        &mut SilentHost,
+    );
+    assert_eq!(status, Status::Returned);
+    assert_eq!(&linear[source + 4..source + 4 + WORD], expected);
+}
+
+#[test]
+fn memory_set_executes_its_counted_fill() {
+    let mut linear = memory();
+    let (status, _taken, _registers) = run(
+        "memory-set",
+        PulleyOptions::unshaped(),
+        &mut linear,
+        &mut SilentHost,
+    );
+    assert_eq!(status, Status::Returned);
+    let destination = DESTINATION.to_usize();
+    assert_eq!(&linear[destination..destination + WORD], [0xab; WORD]);
+}
+
+#[test]
+fn memory_compare_executes_and_writes_its_ordering() {
+    let mut linear = memory();
+    let source = SOURCE.to_usize();
+    let destination = DESTINATION.to_usize();
+    linear[source..source + WORD].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    linear[destination..destination + WORD]
+        .copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 9]);
+    let (status, _taken, registers) = run(
+        "memory-compare",
+        PulleyOptions::unshaped(),
+        &mut linear,
+        &mut SilentHost,
+    );
+    assert_eq!(status, Status::Returned);
+    assert_eq!(slot(&registers, Register::R12).to_signed(), 1);
+}
+
+#[test]
+fn memory_copy8_executes_its_fixed_run() {
+    let mut linear = memory();
+    let source = SOURCE.to_usize();
+    linear[source..source + WORD].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let (status, _taken, _registers) = run(
+        "memory-copy-eight",
+        PulleyOptions::unshaped(),
+        &mut linear,
+        &mut SilentHost,
+    );
+    assert_eq!(status, Status::Returned);
+    let destination = DESTINATION.to_usize();
+    assert_eq!(
+        &linear[destination..destination + WORD],
+        [1, 2, 3, 4, 5, 6, 7, 8],
+    );
+}
+
+#[test]
+fn memory_copy64_executes_its_fixed_run() {
+    let mut linear = memory();
+    let source = SOURCE.to_usize();
+    for (offset, byte) in linear[source..source + 64].iter_mut().enumerate() {
+        *byte = offset
+            .try_to_u8()
+            .expect("a sixty-four-byte copy offset fits a byte");
+    }
+    let expected = linear[source..source + 64].to_vec();
+    let (status, _taken, _registers) = run(
+        "memory-copy-sixty-four",
+        PulleyOptions::unshaped(),
+        &mut linear,
+        &mut SilentHost,
+    );
+    assert_eq!(status, Status::Returned);
+    let destination = DESTINATION.to_usize();
+    assert_eq!(&linear[destination..destination + 64], expected);
 }
 
 #[test]
@@ -350,7 +477,11 @@ fn leaves_the_stack_where_it_found_it() {
     let (bodies, _metrics) =
         backend.open(&bytes).expect("a program refused to open");
     let mut linear = memory();
-    let mut stepper = Stepper::new(&bodies, &mut linear, backend.options());
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
     let before = stepper.stack();
     stepper
         .enter(record, &mut SilentHost)
@@ -367,7 +498,11 @@ fn writes_through_the_frame_pointer_a_body_reads() {
     let (bodies, _metrics) =
         backend.open(&bytes).expect("a program refused to open");
     let mut linear = memory();
-    let mut stepper = Stepper::new(&bodies, &mut linear, backend.options());
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
     stepper
         .enter(record, &mut SilentHost)
         .expect("a body refused to step");
@@ -397,7 +532,11 @@ fn counts_what_a_byte_loop_found_in_the_memory_it_was_lent() {
     let backend = PulleyBackend::new(PulleyOptions::unshaped());
     let (bodies, _metrics) =
         backend.open(&bytes).expect("a program refused to open");
-    let mut stepper = Stepper::new(&bodies, &mut linear, backend.options());
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
     let status = stepper
         .enter(record, &mut SilentHost)
         .expect("a body refused to step");

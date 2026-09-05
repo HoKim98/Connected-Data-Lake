@@ -226,6 +226,8 @@ fn an_issue_carries_no_folded_offset() {
         registers: [None; 6],
         immediate: 0,
         aux: 0,
+        target_index: 0,
+        target_offset: 0,
         wide: None,
         site: 0,
         target: None,

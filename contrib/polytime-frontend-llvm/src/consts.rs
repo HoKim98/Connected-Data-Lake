@@ -710,7 +710,8 @@ pub(crate) const SINGLE_FLOAT_MAGNITUDE: i32 = i32::MAX;
 /// zero, the smallest normal and infinity, so those two bounds are what a
 /// classification reads. Both come from the type itself: a table written here
 /// would state an exponent width a second time, and the type states it once.
-pub(crate) const SINGLE_FLOAT_INFINITE: i32 = f32::INFINITY.to_bits().cast_signed();
+pub(crate) const SINGLE_FLOAT_INFINITE: i32 =
+    f32::INFINITY.to_bits().cast_signed();
 
 /// The bits the smallest single-precision normal holds.
 ///
@@ -731,7 +732,8 @@ pub(crate) const SINGLE_FLOAT_QUIET: i32 = 1 << (f32::MANTISSA_DIGITS - 2);
 pub(crate) const DOUBLE_FLOAT_MAGNITUDE: i64 = i64::MAX;
 
 /// The double-precision counterpart of [`SINGLE_FLOAT_INFINITE`].
-pub(crate) const DOUBLE_FLOAT_INFINITE: i64 = f64::INFINITY.to_bits().cast_signed();
+pub(crate) const DOUBLE_FLOAT_INFINITE: i64 =
+    f64::INFINITY.to_bits().cast_signed();
 
 /// The double-precision counterpart of [`SINGLE_FLOAT_SMALLEST_NORMAL`].
 pub(crate) const DOUBLE_FLOAT_SMALLEST_NORMAL: i64 =
@@ -752,7 +754,8 @@ pub(crate) const QUAD_FLOAT_MAGNITUDE: u128 = i128::MAX.cast_unsigned();
 pub(crate) const QUAD_FLOAT_INFINITE: u128 = f128::INFINITY.to_bits();
 
 /// The quadruple counterpart of [`SINGLE_FLOAT_SMALLEST_NORMAL`].
-pub(crate) const QUAD_FLOAT_SMALLEST_NORMAL: u128 = f128::MIN_POSITIVE.to_bits();
+pub(crate) const QUAD_FLOAT_SMALLEST_NORMAL: u128 =
+    f128::MIN_POSITIVE.to_bits();
 
 /// The quadruple counterpart of [`SINGLE_FLOAT_QUIET`].
 pub(crate) const QUAD_FLOAT_QUIET: u128 = 1 << (f128::MANTISSA_DIGITS - 2);

@@ -35,7 +35,8 @@
 #![feature(const_trait_impl)]
 
 use ::polyasm_format::{
-    decode_container, decode_sections, executable, executable::Opcode,
+    decode_container, decode_sections, executable,
+    executable::Opcode,
     ir::{Program, Site},
 };
 use ::polytime_backend_jit::analysis::{
@@ -214,8 +215,9 @@ fn walked_bodies<P: Program>(program: &P) -> Vec<Walked> {
 ///
 /// Each answer is the body's name, how many steps the shaping opened it as,
 /// and how many of those are still live when the passes are done.
-fn shaped_bodies<P: Program>(program: &P) -> (Metrics, Vec<(String, usize, usize)>)
-{
+fn shaped_bodies<P: Program>(
+    program: &P,
+) -> (Metrics, Vec<(String, usize, usize)>) {
     let mut metrics = Metrics::default();
     let bodies: Bodies =
         match shape_ir(program, &ShapeOptions::default(), &mut metrics) {
@@ -263,7 +265,8 @@ fn apart(twin: &Twin) -> Parted {
     let mut options = LlvmFrontendOptions::default();
     options.entry = twin.entry.into();
     options.opt_level = 0;
-    let program = match LlvmFrontend::new(options).translate(twin.source.as_bytes())
+    let program = match LlvmFrontend::new(options)
+        .translate(twin.source.as_bytes())
     {
         Ok(program) => program,
         Err(error) => {
@@ -272,7 +275,7 @@ fn apart(twin: &Twin) -> Parted {
                 shrank: Vec::new(),
                 told: vec![format!("{} does not lower: {error}", twin.entry)],
             };
-        },
+        }
     };
     let encoded = encoded_bodies(&program);
     let walked = walked_bodies(&program);
@@ -364,8 +367,11 @@ fn apart(twin: &Twin) -> Parted {
             ));
             continue;
         }
-        for (index, (mine, theirs)) in
-            body.opcodes.iter().zip(held.body.opcodes.iter()).enumerate()
+        for (index, (mine, theirs)) in body
+            .opcodes
+            .iter()
+            .zip(held.body.opcodes.iter())
+            .enumerate()
         {
             if mine != theirs {
                 told.push(format!(
@@ -384,7 +390,11 @@ fn apart(twin: &Twin) -> Parted {
             ));
         }
     }
-    Parted { tally, shrank, told }
+    Parted {
+        tally,
+        shrank,
+        told,
+    }
 }
 
 /// The bytes and the walk answer the same bodies, spelled the same way.

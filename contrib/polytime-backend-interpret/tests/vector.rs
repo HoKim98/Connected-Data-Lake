@@ -28,29 +28,31 @@ use core::num::NonZeroUsize;
 
 use ::wasm_direct_core::{
     error::ErrorKind,
-    primitive::{
-        BigPrimitive, Primitive, SignedPrimitive, UnsignedPrimitive,
-    },
+    primitive::{BigPrimitive, Primitive, SignedPrimitive, UnsignedPrimitive},
 };
 
 use ::polyasm_format::{
     access::access,
-    bank::Bank,
+    bank::{Bank, FloatFile, IntegerFile, VectorFile},
     executable::{Opcode, OperandLayout},
+    operands::{self, OpCode},
     packed::{Lane, packed},
+    register::{Banked, Register},
 };
 use ::polytime_backend_interpret::{
-    Environment, InterpretBackend, Reach, Vectors,
+    Calling, Environment, InterpretBackend, Reach,
 };
 use ::polytime_backend_jit::analysis::Bodies;
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Windows},
+    environment::{VectorFile as VectorEnvironmentFile, Vectors},
+    machine::Emitter,
 };
 
 use crate::fixture::{
-    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, STACK_BASE,
-    STACK_BYTES,
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
+    STACK_BASE, STACK_BYTES,
 };
 
 /// The guest integer register file every fixture here runs against.
@@ -61,6 +63,48 @@ const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// How many vector registers the file lent below carries.
 const VECTORS: usize = 4;
+
+const INTO: Register = Register::R1;
+const FIRST: Register = Register::R2;
+const SECOND: Register = Register::R3;
+const THIRD: Register = Register::R4;
+
+const INTEGER_INTO: Banked<IntegerFile> = Banked {
+    register: INTO,
+    file: IntegerFile,
+};
+const INTEGER_FIRST: Banked<IntegerFile> = Banked {
+    register: FIRST,
+    file: IntegerFile,
+};
+const INTEGER_SECOND: Banked<IntegerFile> = Banked {
+    register: SECOND,
+    file: IntegerFile,
+};
+const INTEGER_THIRD: Banked<IntegerFile> = Banked {
+    register: THIRD,
+    file: IntegerFile,
+};
+const FLOAT_INTO: Banked<FloatFile> = Banked {
+    register: INTO,
+    file: FloatFile,
+};
+const FLOAT_SECOND: Banked<FloatFile> = Banked {
+    register: SECOND,
+    file: FloatFile,
+};
+const VECTOR_INTO: Banked<VectorFile> = Banked {
+    register: INTO,
+    file: VectorFile,
+};
+const VECTOR_FIRST: Banked<VectorFile> = Banked {
+    register: FIRST,
+    file: VectorFile,
+};
+const VECTOR_SECOND: Banked<VectorFile> = Banked {
+    register: SECOND,
+    file: VectorFile,
+};
 
 /// Every vector step this backend performs.
 ///
@@ -166,9 +210,9 @@ impl Lent {
     }
 
     /// Answers one vector register's bytes.
-    fn vector(&self, register: usize) -> Vec<u8> {
+    fn vector(&self, register: Register) -> Vec<u8> {
         let width = self.width.map_or(0, NonZeroUsize::get);
-        let start = register.saturating_mul(width);
+        let start = usize::from(register.number()).saturating_mul(width);
         self.vectors
             .get(start..start.saturating_add(width))
             .unwrap_or_default()
@@ -176,13 +220,13 @@ impl Lent {
     }
 
     /// Places one vector register's bytes before a run.
-    fn place(&mut self, register: usize, bytes: &[u8]) {
+    fn place(&mut self, register: Register, bytes: &[u8]) {
         let width = self.width.map_or(0, NonZeroUsize::get);
-        let start = register.saturating_mul(width);
+        let start = usize::from(register.number()).saturating_mul(width);
         let Some(cells) =
             self.vectors.get_mut(start..start.saturating_add(width))
         else {
-            panic!("register {register} is past the file this test lent")
+            panic!("register {register:?} is past the file this test lent")
         };
         for (cell, byte) in cells.iter_mut().zip(bytes) {
             *cell = *byte;
@@ -225,19 +269,17 @@ impl Environment for Lent {
     }
 
     fn vectors(&mut self) -> Option<Vectors<'_>> {
-        Vectors::try_whole_registers(&mut self.vectors, self.width?)
+        Vectors::try_whole_registers(VectorEnvironmentFile {
+            file: &mut self.vectors,
+            width: self.width?,
+        })
     }
 
     fn enter(&mut self, _record: u32) -> Result<u32> {
         Ok(0)
     }
 
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(0)
     }
 }
@@ -351,9 +393,10 @@ fn the_settled_vector_steps_are_inside_the_schemas_and_the_rest_are_refused() {
         if SETTLED.contains(&opcode) {
             continue;
         }
-        let mut body = Body::default();
-        placed(&mut body, opcode);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode)).expect("a vector row");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
 
         assert!(
             refused(body),
@@ -435,10 +478,10 @@ fn declared() -> Vec<Opcode> {
         .filter_map(Opcode::from_tag)
         .filter(|opcode| {
             opcode
-                    .banks()
-                    .slots()
-                    .iter()
-                    .any(|slot| matches!(slot, Some(Bank::Vector)))
+                .banks()
+                .slots()
+                .iter()
+                .any(|slot| matches!(slot, Some(Bank::Vector)))
         })
         .collect()
 }
@@ -479,9 +522,10 @@ fn the_declared_vector_rows_this_backend_performs_none_of_are_these() {
     let mut walked = Vec::new();
     let mut unwalked = Vec::new();
     for opcode in declared.iter().copied() {
-        let mut body = Body::default();
-        placed(&mut body, opcode);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode)).expect("a vector row");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         if refused_against(body, width_of_step(opcode)) {
             unwalked.push(opcode);
         } else {
@@ -490,7 +534,9 @@ fn the_declared_vector_rows_this_backend_performs_none_of_are_these() {
     }
     assert_eq!(
         walked.len(),
-        SETTLED.len().saturating_sub(WIDER_THAN_ONE_REGISTER_OF_LANES),
+        SETTLED
+            .len()
+            .saturating_sub(WIDER_THAN_ONE_REGISTER_OF_LANES),
         "the rows this walk sees run are not the settled set less the lane \
          orders nothing writes down, so this walk is refusing rows for its \
          own reasons and its count of the rest says nothing: {} declared, {} \
@@ -551,9 +597,10 @@ fn the_declared_vector_rows_this_backend_performs_none_of_are_these() {
 #[test]
 fn a_vector_step_is_refused_by_name_where_no_vector_file_stands() {
     for opcode in SETTLED {
-        let mut body = Body::default();
-        placed(&mut body, opcode);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode)).expect("a vector row");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::scalar();
         assert!(
             ran(body, &mut lent).is_err(),
@@ -575,9 +622,10 @@ fn a_step_wider_than_the_file_it_names_is_refused() {
         if width_of_step(opcode) <= narrow {
             continue;
         }
-        let mut body = Body::default();
-        placed(&mut body, opcode);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode)).expect("a vector row");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(narrow);
         assert!(
             ran(body, &mut lent).is_err(),
@@ -607,9 +655,7 @@ fn a_step_wider_than_the_file_it_names_is_refused() {
 /// the widest run is where this reads the boundary from.
 fn width_of_step(opcode: Opcode) -> usize {
     let load = match opcode.tag() {
-        tag if tag > Opcode::VectorShuffle8X512.tag() => {
-            Opcode::VectorLoadX128
-        }
+        tag if tag > Opcode::VectorShuffle8X512.tag() => Opcode::VectorLoadX128,
         tag if tag >= Opcode::VectorSplat8X512.tag() => Opcode::VectorLoadX512,
         tag if tag >= Opcode::VectorSplat8X256.tag() => Opcode::VectorLoadX256,
         _ => Opcode::VectorLoadX128,
@@ -617,32 +663,467 @@ fn width_of_step(opcode: Opcode) -> usize {
     width_of(load)
 }
 
-/// Names one instance of `opcode` in `body`, whatever its schema.
-///
-/// Every fixture that iterates the whole set needs one of each, and the
-/// operands are chosen so no register is out of range in any file. Which
-/// spelling a step takes is read off its schema and never off its name.
-fn placed(body: &mut Body, opcode: Opcode) {
-    match opcode.operand_layout() {
-        OperandLayout::TwoRegisters => body.two_registers(opcode, 1, 2),
-        OperandLayout::ThreeRegisters => body.three_registers(opcode, 1, 2, 3),
-        OperandLayout::ThreeRegistersU128 => {
-            body.three_registers_ordered(opcode, 1, 2, 3, 0);
+fn example(opcode: Opcode) -> OpCode<'static> {
+    match opcode {
+        Opcode::VLoad128O32 => OpCode::VLoad128O32(operands::VLoad128O32 {
+            value: VECTOR_INTO,
+            base: INTEGER_FIRST,
+            displacement: 0,
+        }),
+        Opcode::Vstore128LeO32 => {
+            OpCode::Vstore128LeO32(operands::Vstore128LeO32 {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
         }
-        OperandLayout::AddressGuardedLoad
-        | OperandLayout::AddressGuardedStore => body.guarded(opcode, 1, 0),
-        OperandLayout::RegisterU128 => body.register_wide(opcode, 1, 0),
-        OperandLayout::TwoRegistersU8 => {
-            body.two_registers_lane(opcode, 1, 2, 0);
+        Opcode::VLoad128Z => OpCode::VLoad128Z(operands::VLoad128Z {
+            value: VECTOR_INTO,
+            base: INTEGER_FIRST,
+            displacement: 0,
+        }),
+        Opcode::Vstore128LeZ => OpCode::Vstore128LeZ(operands::Vstore128LeZ {
+            value: VECTOR_INTO,
+            base: INTEGER_FIRST,
+            displacement: 0,
+        }),
+        Opcode::VLoad128G32 => OpCode::VLoad128G32(operands::VLoad128G32 {
+            value: VECTOR_INTO,
+            memory: INTEGER_FIRST,
+            bound: INTEGER_SECOND,
+            address: INTEGER_THIRD,
+            displacement: 0,
+        }),
+        Opcode::Vstore128LeG32 => {
+            OpCode::Vstore128LeG32(operands::Vstore128LeG32 {
+                value: VECTOR_INTO,
+                memory: INTEGER_FIRST,
+                bound: INTEGER_SECOND,
+                address: INTEGER_THIRD,
+                displacement: 0,
+            })
         }
-        OperandLayout::ThreeRegistersU8 => {
-            body.three_registers_lane(opcode, 1, 2, 3, 0);
+        Opcode::Vmov => OpCode::Vmov(operands::Vmov {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+        }),
+        Opcode::Vconst128 => OpCode::Vconst128(operands::Vconst128 {
+            into: VECTOR_INTO,
+            value: 0,
+        }),
+        Opcode::VLoad8x8SZ => OpCode::VLoad8x8SZ(operands::VLoad8x8SZ {
+            value: VECTOR_INTO,
+            base: INTEGER_FIRST,
+            displacement: 0,
+        }),
+        Opcode::VLoad8x8UZ => OpCode::VLoad8x8UZ(operands::VLoad8x8UZ {
+            value: VECTOR_INTO,
+            base: INTEGER_FIRST,
+            displacement: 0,
+        }),
+        Opcode::VLoad16x4LeSZ => {
+            OpCode::VLoad16x4LeSZ(operands::VLoad16x4LeSZ {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
         }
-        OperandLayout::AddressOffsetStore => {
-            body.vector_store(opcode, 1, 0, 2);
+        Opcode::VLoad16x4LeUZ => {
+            OpCode::VLoad16x4LeUZ(operands::VLoad16x4LeUZ {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
         }
-        OperandLayout::AddressOffsetLoad => body.vector_load(opcode, 1, 2, 0),
-        other => panic!("{opcode:?} carries the unexpected schema {other:?}"),
+        Opcode::VLoad32x2LeSZ => {
+            OpCode::VLoad32x2LeSZ(operands::VLoad32x2LeSZ {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::VLoad32x2LeUZ => {
+            OpCode::VLoad32x2LeUZ(operands::VLoad32x2LeUZ {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::XExtractV8x16 => {
+            OpCode::XExtractV8x16(operands::XExtractV8x16 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: 0,
+            })
+        }
+        Opcode::XExtractV16x8 => {
+            OpCode::XExtractV16x8(operands::XExtractV16x8 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: 0,
+            })
+        }
+        Opcode::XExtractV32x4 => {
+            OpCode::XExtractV32x4(operands::XExtractV32x4 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: 0,
+            })
+        }
+        Opcode::XExtractV64x2 => {
+            OpCode::XExtractV64x2(operands::XExtractV64x2 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: 0,
+            })
+        }
+        Opcode::FExtractV32x4 => {
+            OpCode::FExtractV32x4(operands::FExtractV32x4 {
+                into: FLOAT_INTO,
+                from: VECTOR_FIRST,
+                immediate: 0,
+            })
+        }
+        Opcode::FExtractV64x2 => {
+            OpCode::FExtractV64x2(operands::FExtractV64x2 {
+                into: FLOAT_INTO,
+                from: VECTOR_FIRST,
+                immediate: 0,
+            })
+        }
+        Opcode::VInsertX8 => OpCode::VInsertX8(operands::VInsertX8 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane: 0,
+        }),
+        Opcode::VInsertX16 => OpCode::VInsertX16(operands::VInsertX16 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane: 0,
+        }),
+        Opcode::VInsertX32 => OpCode::VInsertX32(operands::VInsertX32 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane: 0,
+        }),
+        Opcode::VInsertX64 => OpCode::VInsertX64(operands::VInsertX64 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane: 0,
+        }),
+        Opcode::VInsertF32 => OpCode::VInsertF32(operands::VInsertF32 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: FLOAT_SECOND,
+            lane: 0,
+        }),
+        Opcode::VInsertF64 => OpCode::VInsertF64(operands::VInsertF64 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: FLOAT_SECOND,
+            lane: 0,
+        }),
+        Opcode::VShuffle => OpCode::VShuffle(operands::VShuffle {
+            into: VECTOR_INTO,
+            lhs: VECTOR_FIRST,
+            rhs: VECTOR_SECOND,
+            mask: 0,
+        }),
+        Opcode::VectorSplat8X128 => {
+            OpCode::VectorSplat8X128(operands::VectorSplat8X128 {
+                into: VECTOR_INTO,
+                from: INTEGER_FIRST,
+            })
+        }
+        Opcode::VectorLoadX128 => {
+            OpCode::VectorLoadX128(operands::VectorLoadX128 {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::VectorStoreX128 => {
+            OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::VectorCompareEq8X128 => {
+            OpCode::VectorCompareEq8X128(operands::VectorCompareEq8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorCompareSlt8X128 => {
+            OpCode::VectorCompareSlt8X128(operands::VectorCompareSlt8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorCompareSlteq8X128 => {
+            OpCode::VectorCompareSlteq8X128(operands::VectorCompareSlteq8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorCompareUlt8X128 => {
+            OpCode::VectorCompareUlt8X128(operands::VectorCompareUlt8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorCompareUlteq8X128 => {
+            OpCode::VectorCompareUlteq8X128(operands::VectorCompareUlteq8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorAndX128 => {
+            OpCode::VectorAndX128(operands::VectorAndX128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorOrX128 => OpCode::VectorOrX128(operands::VectorOrX128 {
+            into: VECTOR_INTO,
+            lhs: VECTOR_FIRST,
+            rhs: VECTOR_SECOND,
+        }),
+        Opcode::VectorXorX128 => {
+            OpCode::VectorXorX128(operands::VectorXorX128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorBitmask8X128 => {
+            OpCode::VectorBitmask8X128(operands::VectorBitmask8X128 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+            })
+        }
+        Opcode::VectorSwizzle8X128 => {
+            OpCode::VectorSwizzle8X128(operands::VectorSwizzle8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorShiftLeft8X128 => {
+            OpCode::VectorShiftLeft8X128(operands::VectorShiftLeft8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: INTEGER_SECOND,
+            })
+        }
+        Opcode::VectorShiftRightUnsigned8X128 => {
+            OpCode::VectorShiftRightUnsigned8X128(
+                operands::VectorShiftRightUnsigned8X128 {
+                    into: VECTOR_INTO,
+                    lhs: VECTOR_FIRST,
+                    rhs: INTEGER_SECOND,
+                },
+            )
+        }
+        Opcode::VectorShiftRightSigned8X128 => {
+            OpCode::VectorShiftRightSigned8X128(
+                operands::VectorShiftRightSigned8X128 {
+                    into: VECTOR_INTO,
+                    lhs: VECTOR_FIRST,
+                    rhs: INTEGER_SECOND,
+                },
+            )
+        }
+        Opcode::VectorShuffle8X128 => {
+            OpCode::VectorShuffle8X128(operands::VectorShuffle8X128 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+                mask: 0,
+            })
+        }
+        Opcode::VectorSplat8X256 => {
+            OpCode::VectorSplat8X256(operands::VectorSplat8X256 {
+                into: VECTOR_INTO,
+                from: INTEGER_FIRST,
+            })
+        }
+        Opcode::VectorLoadX256 => {
+            OpCode::VectorLoadX256(operands::VectorLoadX256 {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::VectorStoreX256 => {
+            OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::VectorCompareEq8X256 => {
+            OpCode::VectorCompareEq8X256(operands::VectorCompareEq8X256 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorAndX256 => {
+            OpCode::VectorAndX256(operands::VectorAndX256 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorOrX256 => OpCode::VectorOrX256(operands::VectorOrX256 {
+            into: VECTOR_INTO,
+            lhs: VECTOR_FIRST,
+            rhs: VECTOR_SECOND,
+        }),
+        Opcode::VectorBitmask8X256 => {
+            OpCode::VectorBitmask8X256(operands::VectorBitmask8X256 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+            })
+        }
+        Opcode::VectorSwizzle8X256 => {
+            OpCode::VectorSwizzle8X256(operands::VectorSwizzle8X256 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorShiftLeft8X256 => {
+            OpCode::VectorShiftLeft8X256(operands::VectorShiftLeft8X256 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: INTEGER_SECOND,
+            })
+        }
+        Opcode::VectorShiftRightUnsigned8X256 => {
+            OpCode::VectorShiftRightUnsigned8X256(
+                operands::VectorShiftRightUnsigned8X256 {
+                    into: VECTOR_INTO,
+                    lhs: VECTOR_FIRST,
+                    rhs: INTEGER_SECOND,
+                },
+            )
+        }
+        Opcode::VectorShiftRightSigned8X256 => {
+            OpCode::VectorShiftRightSigned8X256(
+                operands::VectorShiftRightSigned8X256 {
+                    into: VECTOR_INTO,
+                    lhs: VECTOR_FIRST,
+                    rhs: INTEGER_SECOND,
+                },
+            )
+        }
+        Opcode::VectorShuffle8X256 => {
+            OpCode::VectorShuffle8X256(operands::VectorShuffle8X256 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+                mask: 0,
+            })
+        }
+        Opcode::VectorSplat8X512 => {
+            OpCode::VectorSplat8X512(operands::VectorSplat8X512 {
+                into: VECTOR_INTO,
+                from: INTEGER_FIRST,
+            })
+        }
+        Opcode::VectorLoadX512 => {
+            OpCode::VectorLoadX512(operands::VectorLoadX512 {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::VectorStoreX512 => {
+            OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                value: VECTOR_INTO,
+                base: INTEGER_FIRST,
+                displacement: 0,
+            })
+        }
+        Opcode::VectorCompareEq8X512 => {
+            OpCode::VectorCompareEq8X512(operands::VectorCompareEq8X512 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorAndX512 => {
+            OpCode::VectorAndX512(operands::VectorAndX512 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorOrX512 => OpCode::VectorOrX512(operands::VectorOrX512 {
+            into: VECTOR_INTO,
+            lhs: VECTOR_FIRST,
+            rhs: VECTOR_SECOND,
+        }),
+        Opcode::VectorBitmask8X512 => {
+            OpCode::VectorBitmask8X512(operands::VectorBitmask8X512 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+            })
+        }
+        Opcode::VectorSwizzle8X512 => {
+            OpCode::VectorSwizzle8X512(operands::VectorSwizzle8X512 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+            })
+        }
+        Opcode::VectorShiftLeft8X512 => {
+            OpCode::VectorShiftLeft8X512(operands::VectorShiftLeft8X512 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: INTEGER_SECOND,
+            })
+        }
+        Opcode::VectorShiftRightUnsigned8X512 => {
+            OpCode::VectorShiftRightUnsigned8X512(
+                operands::VectorShiftRightUnsigned8X512 {
+                    into: VECTOR_INTO,
+                    lhs: VECTOR_FIRST,
+                    rhs: INTEGER_SECOND,
+                },
+            )
+        }
+        Opcode::VectorShiftRightSigned8X512 => {
+            OpCode::VectorShiftRightSigned8X512(
+                operands::VectorShiftRightSigned8X512 {
+                    into: VECTOR_INTO,
+                    lhs: VECTOR_FIRST,
+                    rhs: INTEGER_SECOND,
+                },
+            )
+        }
+        Opcode::VectorShuffle8X512 => {
+            OpCode::VectorShuffle8X512(operands::VectorShuffle8X512 {
+                into: VECTOR_INTO,
+                lhs: VECTOR_FIRST,
+                rhs: VECTOR_SECOND,
+                mask: 0,
+            })
+        }
+        other => panic!("{other:?} is not a declared vector row"),
     }
 }
 
@@ -655,15 +1136,23 @@ fn a_splat_places_one_byte_in_every_lane() {
         (Opcode::VectorSplat8X512, Opcode::VectorLoadX512),
     ] {
         let width = width_of(load);
-        let mut body = Body::default();
-        body.constant(2, 0x1234_5678_9abc_de5a);
-        body.two_registers(opcode, 1, 2);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(
+            &mut body,
+            &OpCode::Xconst64(operands::Xconst64 {
+                into: INTEGER_FIRST,
+                immediate: 0x1234_5678_9abc_de5a,
+            }),
+        )
+        .expect("a constant");
+        Emitter::emit(&mut body, &example(opcode)).expect("a vector splat");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width);
         finished(body, &mut lent);
 
         assert_eq!(
-            lent.vector(1),
+            lent.vector(INTO),
             vec![0x5a; width],
             "{opcode:?} names the lowest byte and no other",
         );
@@ -694,12 +1183,51 @@ fn a_load_and_a_store_carry_the_whole_register_through_memory() {
             })
             .collect();
 
-        let mut body = Body::default();
-        body.constant(2, i64::from_usize(source));
-        body.vector_load(load, 1, 2, 0);
-        body.constant(3, i64::from_usize(target));
-        body.vector_store(store, 3, 0, 1);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(
+            &mut body,
+            &OpCode::Xconst64(operands::Xconst64 {
+                into: INTEGER_FIRST,
+                immediate: i64::from_usize(source),
+            }),
+        )
+        .expect("a source address");
+        Emitter::emit(&mut body, &example(load)).expect("a vector load");
+        Emitter::emit(
+            &mut body,
+            &OpCode::Xconst64(operands::Xconst64 {
+                into: INTEGER_SECOND,
+                immediate: i64::from_usize(target),
+            }),
+        )
+        .expect("a target address");
+        let storing = match store {
+            Opcode::VectorStoreX128 => {
+                OpCode::VectorStoreX128(operands::VectorStoreX128 {
+                    value: VECTOR_INTO,
+                    base: INTEGER_SECOND,
+                    displacement: 0,
+                })
+            }
+            Opcode::VectorStoreX256 => {
+                OpCode::VectorStoreX256(operands::VectorStoreX256 {
+                    value: VECTOR_INTO,
+                    base: INTEGER_SECOND,
+                    displacement: 0,
+                })
+            }
+            Opcode::VectorStoreX512 => {
+                OpCode::VectorStoreX512(operands::VectorStoreX512 {
+                    value: VECTOR_INTO,
+                    base: INTEGER_SECOND,
+                    displacement: 0,
+                })
+            }
+            other => panic!("{other:?} is not a vector store"),
+        };
+        Emitter::emit(&mut body, &storing).expect("a vector store");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
 
         let mut lent = Lent::wide(width);
         for (cell, byte) in lent
@@ -713,7 +1241,11 @@ fn a_load_and_a_store_carry_the_whole_register_through_memory() {
         }
         finished(body, &mut lent);
 
-        assert_eq!(lent.vector(1), written, "{load:?} read the whole register");
+        assert_eq!(
+            lent.vector(INTO),
+            written,
+            "{load:?} read the whole register"
+        );
         assert_eq!(
             lent.linear
                 .get(target..target.saturating_add(width))
@@ -745,15 +1277,16 @@ fn a_byte_comparison_answers_a_whole_lane_or_none_of_it() {
             .map(|at| if at % 2 == 0 { 0xff } else { 0x00 })
             .collect();
 
-        let mut body = Body::default();
-        body.three_registers(opcode, 1, 2, 3);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode)).expect("a comparison");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width);
-        lent.place(2, &left);
-        lent.place(3, &right);
+        lent.place(FIRST, &left);
+        lent.place(SECOND, &right);
         finished(body, &mut lent);
 
-        assert_eq!(lent.vector(1), expected, "{opcode:?}");
+        assert_eq!(lent.vector(INTO), expected, "{opcode:?}");
     }
 }
 
@@ -799,15 +1332,16 @@ fn a_bitwise_step_combines_every_bit_of_both_registers() {
                     .collect::<Vec<u8>>(),
             ),
         ] {
-            let mut body = Body::default();
-            body.three_registers(opcode, 1, 2, 3);
-            body.ret();
+            let mut body = Body::new(OPERAND_OFFSET);
+            Emitter::emit(&mut body, &example(opcode)).expect("a bitwise row");
+            Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+                .expect("a return");
             let mut lent = Lent::wide(width);
-            lent.place(2, &left);
-            lent.place(3, &right);
+            lent.place(FIRST, &left);
+            lent.place(SECOND, &right);
             finished(body, &mut lent);
 
-            assert_eq!(lent.vector(1), expected, "{opcode:?}");
+            assert_eq!(lent.vector(INTO), expected, "{opcode:?}");
         }
     }
 }
@@ -830,20 +1364,25 @@ fn the_exclusive_or_is_declared_at_one_width_and_combines_every_bit() {
         .map(|at| u8::try_from_usize(at).unwrap_or_default())
         .collect();
     let right = vec![0x0f_u8; width];
-    let expected: Vec<u8> = left.iter().zip(&right).map(|(l, r)| l ^ r).collect();
+    let expected: Vec<u8> =
+        left.iter().zip(&right).map(|(l, r)| l ^ r).collect();
 
-    let mut body = Body::default();
-    body.three_registers(Opcode::VectorXorX128, 1, 2, 3);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &example(Opcode::VectorXorX128))
+        .expect("a vector exclusive or");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let mut lent = Lent::wide(width);
-    lent.place(2, &left);
-    lent.place(3, &right);
+    lent.place(FIRST, &left);
+    lent.place(SECOND, &right);
     finished(body, &mut lent);
 
-    assert_eq!(lent.vector(1), expected, "an exclusive or of byte lanes");
+    assert_eq!(lent.vector(INTO), expected, "an exclusive or of byte lanes");
     assert_ne!(
-        lent.vector(1),
-        left.iter().zip(&right).map(|(l, r)| l | r).collect::<Vec<u8>>(),
+        lent.vector(INTO),
+        left.iter()
+            .zip(&right)
+            .map(|(l, r)| l | r)
+            .collect::<Vec<u8>>(),
         "these operands cannot tell an exclusive or from a disjunction, so \
          this fixture would pass for a backend that answered either",
     );
@@ -885,15 +1424,17 @@ fn each_byte_lane_order_comparison_reads_its_lanes_the_way_its_row_names() {
             .filter_map(|at| answers.get(at % answers.len()).copied())
             .collect();
 
-        let mut body = Body::default();
-        body.three_registers(opcode, 1, 2, 3);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode))
+            .expect("an order comparison");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width);
-        lent.place(2, &left);
-        lent.place(3, &right);
+        lent.place(FIRST, &left);
+        lent.place(SECOND, &right);
         finished(body, &mut lent);
 
-        assert_eq!(lent.vector(1), expected, "{opcode:?}");
+        assert_eq!(lent.vector(INTO), expected, "{opcode:?}");
     }
 }
 
@@ -919,14 +1460,19 @@ fn a_bitmask_gathers_the_high_bit_of_every_lane() {
                 }
             });
 
-        let mut body = Body::default();
-        body.two_registers(opcode, 1, 2);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode)).expect("a vector bitmask");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width);
-        lent.place(2, &held);
+        lent.place(FIRST, &held);
         finished(body, &mut lent);
 
-        assert_eq!(lent.registers[1], expected, "{opcode:?}");
+        assert_eq!(
+            lent.registers[usize::from(INTO.number())],
+            expected,
+            "{opcode:?}"
+        );
     }
 }
 
@@ -978,15 +1524,16 @@ fn a_swizzle_reads_the_lane_its_order_names_and_zeroes_the_rest() {
         })
         .collect();
 
-    let mut body = Body::default();
-    body.three_registers(Opcode::VectorSwizzle8X128, 1, 2, 3);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &example(Opcode::VectorSwizzle8X128))
+        .expect("a vector swizzle");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let mut lent = Lent::wide(width);
-    lent.place(2, &source);
-    lent.place(3, &order);
+    lent.place(FIRST, &source);
+    lent.place(SECOND, &order);
     finished(body, &mut lent);
 
-    assert_eq!(lent.vector(1), expected);
+    assert_eq!(lent.vector(INTO), expected);
 }
 
 /// A shuffle reads across two sources, and a lane naming neither is zeroed.
@@ -1036,15 +1583,24 @@ fn a_shuffle_reads_across_the_two_sources_it_names() {
         })
         .collect();
 
-    let mut body = Body::default();
-    body.three_registers_ordered(Opcode::VectorShuffle8X128, 1, 2, 3, order);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::VectorShuffle8X128(operands::VectorShuffle8X128 {
+            into: VECTOR_INTO,
+            lhs: VECTOR_FIRST,
+            rhs: VECTOR_SECOND,
+            mask: order,
+        }),
+    )
+    .expect("a vector shuffle");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
     let mut lent = Lent::wide(width);
-    lent.place(2, &left);
-    lent.place(3, &right);
+    lent.place(FIRST, &left);
+    lent.place(SECOND, &right);
     finished(body, &mut lent);
 
-    assert_eq!(lent.vector(1), expected);
+    assert_eq!(lent.vector(INTO), expected);
 }
 
 /// A swizzle or a shuffle wider than one register's worth of lanes is refused.
@@ -1064,9 +1620,10 @@ fn a_lane_order_wider_than_one_register_of_lanes_is_refused_by_name() {
         Opcode::VectorShuffle8X256,
         Opcode::VectorShuffle8X512,
     ] {
-        let mut body = Body::default();
-        placed(&mut body, opcode);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(opcode)).expect("a vector row");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width_of_step(opcode));
         assert!(
             ran(body, &mut lent).is_err(),
@@ -1135,16 +1692,25 @@ fn a_byte_lane_shift_moves_bits_inside_its_own_lane() {
                     }),
                 ),
             ] {
-                let mut body = Body::default();
-                body.constant(3, i64::from(count));
-                body.three_registers(opcode, 1, 2, 3);
-                body.ret();
+                let mut body = Body::new(OPERAND_OFFSET);
+                Emitter::emit(
+                    &mut body,
+                    &OpCode::Xconst64(operands::Xconst64 {
+                        into: INTEGER_SECOND,
+                        immediate: i64::from(count),
+                    }),
+                )
+                .expect("a shift count");
+                Emitter::emit(&mut body, &example(opcode))
+                    .expect("a vector shift");
+                Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+                    .expect("a return");
                 let mut lent = Lent::wide(width);
-                lent.place(2, &held);
+                lent.place(FIRST, &held);
                 finished(body, &mut lent);
 
                 assert_eq!(
-                    lent.vector(1),
+                    lent.vector(INTO),
                     expected,
                     "{opcode:?} shifted by {count}",
                 );
@@ -1180,13 +1746,13 @@ fn filed(opcode: Opcode, slot: usize) -> Option<Bank> {
 /// floating file and `XExtractV32x4` writes the integer one, and a fixture
 /// that read the integer file for both would be green while the walk wrote
 /// whichever it liked.
-fn scalar(lent: &Lent, opcode: Opcode, slot: usize, register: usize) -> u64 {
+fn scalar(lent: &Lent, opcode: Opcode, slot: usize, register: Register) -> u64 {
     let file = match filed(opcode, slot) {
         Some(Bank::Float) => lent.floats.as_slice(),
         _ => lent.registers.as_slice(),
     };
     *file
-        .get(register)
+        .get(usize::from(register.number()))
         .expect("a register this fixture names is inside the file it lent")
 }
 
@@ -1196,24 +1762,30 @@ fn scalar(lent: &Lent, opcode: Opcode, slot: usize, register: usize) -> u64 {
 /// written, and the thing every fixture below holds to zero. The two files
 /// are separate and a run that took one for the other passes every assertion
 /// that only ever looks at one of them.
-fn beside(lent: &Lent, opcode: Opcode, slot: usize, register: usize) -> u64 {
+fn beside(lent: &Lent, opcode: Opcode, slot: usize, register: Register) -> u64 {
     let file = match filed(opcode, slot) {
         Some(Bank::Float) => lent.registers.as_slice(),
         _ => lent.floats.as_slice(),
     };
     *file
-        .get(register)
+        .get(usize::from(register.number()))
         .expect("a register this fixture names is inside the file it lent")
 }
 
 /// Places one scalar in the file one slot of one row names.
-fn lend(lent: &mut Lent, opcode: Opcode, slot: usize, register: usize, value: u64) {
+fn lend(
+    lent: &mut Lent,
+    opcode: Opcode,
+    slot: usize,
+    register: Register,
+    value: u64,
+) {
     let file = match filed(opcode, slot) {
         Some(Bank::Float) => lent.floats.as_mut_slice(),
         _ => lent.registers.as_mut_slice(),
     };
     let cell = file
-        .get_mut(register)
+        .get_mut(usize::from(register.number()))
         .expect("a register this fixture names is inside the file it lent");
     *cell = value;
 }
@@ -1231,6 +1803,108 @@ fn distinct(width: usize) -> Vec<u8> {
                 .wrapping_add(3)
         })
         .collect()
+}
+
+struct Extracting {
+    opcode: Opcode,
+    lane: u8,
+}
+
+fn extraction(extracting: Extracting) -> OpCode<'static> {
+    let Extracting { opcode, lane } = extracting;
+    match opcode {
+        Opcode::XExtractV8x16 => {
+            OpCode::XExtractV8x16(operands::XExtractV8x16 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: lane,
+            })
+        }
+        Opcode::XExtractV16x8 => {
+            OpCode::XExtractV16x8(operands::XExtractV16x8 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: lane,
+            })
+        }
+        Opcode::XExtractV32x4 => {
+            OpCode::XExtractV32x4(operands::XExtractV32x4 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: lane,
+            })
+        }
+        Opcode::XExtractV64x2 => {
+            OpCode::XExtractV64x2(operands::XExtractV64x2 {
+                into: INTEGER_INTO,
+                from: VECTOR_FIRST,
+                immediate: lane,
+            })
+        }
+        Opcode::FExtractV32x4 => {
+            OpCode::FExtractV32x4(operands::FExtractV32x4 {
+                into: FLOAT_INTO,
+                from: VECTOR_FIRST,
+                immediate: lane,
+            })
+        }
+        Opcode::FExtractV64x2 => {
+            OpCode::FExtractV64x2(operands::FExtractV64x2 {
+                into: FLOAT_INTO,
+                from: VECTOR_FIRST,
+                immediate: lane,
+            })
+        }
+        other => panic!("{other:?} is not an extraction"),
+    }
+}
+
+struct Inserting {
+    opcode: Opcode,
+    lane: u8,
+}
+
+fn insertion(inserting: Inserting) -> OpCode<'static> {
+    let Inserting { opcode, lane } = inserting;
+    match opcode {
+        Opcode::VInsertX8 => OpCode::VInsertX8(operands::VInsertX8 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane,
+        }),
+        Opcode::VInsertX16 => OpCode::VInsertX16(operands::VInsertX16 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane,
+        }),
+        Opcode::VInsertX32 => OpCode::VInsertX32(operands::VInsertX32 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane,
+        }),
+        Opcode::VInsertX64 => OpCode::VInsertX64(operands::VInsertX64 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: INTEGER_SECOND,
+            lane,
+        }),
+        Opcode::VInsertF32 => OpCode::VInsertF32(operands::VInsertF32 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: FLOAT_SECOND,
+            lane,
+        }),
+        Opcode::VInsertF64 => OpCode::VInsertF64(operands::VInsertF64 {
+            into: VECTOR_INTO,
+            from: VECTOR_FIRST,
+            lane_source: FLOAT_SECOND,
+            lane,
+        }),
+        other => panic!("{other:?} is not an insertion"),
+    }
 }
 
 /// An extraction reads the lane its index names, out of the file it names.
@@ -1257,11 +1931,19 @@ fn an_extraction_reads_the_lane_its_index_names() {
         for index in 0..usize::from(lane.lanes) {
             let named = u8::try_from_usize(index)
                 .expect("a lane index fits the byte that carries it");
-            let mut body = Body::default();
-            body.two_registers_lane(opcode, 1, 2, named);
-            body.ret();
+            let mut body = Body::new(OPERAND_OFFSET);
+            Emitter::emit(
+                &mut body,
+                &extraction(Extracting {
+                    opcode,
+                    lane: named,
+                }),
+            )
+            .expect("a lane extraction");
+            Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+                .expect("a return");
             let mut lent = Lent::wide(width);
-            lent.place(2, &held);
+            lent.place(FIRST, &held);
             finished(body, &mut lent);
 
             let start = index.saturating_mul(bytes);
@@ -1275,12 +1957,12 @@ fn an_extraction_reads_the_lane_its_index_names() {
             );
 
             assert_eq!(
-                scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+                scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, INTO),
                 u64::from_le_bytes(whole),
                 "{opcode:?} read lane {index}",
             );
             assert_eq!(
-                beside(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+                beside(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, INTO),
                 0,
                 "{opcode:?} wrote the register of the other file beside the \
                  one the registry names",
@@ -1316,11 +1998,13 @@ fn a_narrow_extraction_fills_above_its_lane_the_way_the_row_declares() {
         let lane = lane_shape(opcode);
         let bytes = usize::from(lane.bytes);
         let held = vec![0xff_u8; width];
-        let mut body = Body::default();
-        body.two_registers_lane(opcode, 1, 2, 0);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &extraction(Extracting { opcode, lane: 0 }))
+            .expect("a lane extraction");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width);
-        lent.place(2, &held);
+        lent.place(FIRST, &held);
         finished(body, &mut lent);
 
         let bits = u32::try_from_usize(bytes.saturating_mul(8))
@@ -1331,13 +2015,13 @@ fn a_narrow_extraction_fills_above_its_lane_the_way_the_row_declares() {
 
         assert_eq!(lane.signed, Some(false), "{opcode:?} declares its sign");
         assert_eq!(
-            scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+            scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, INTO),
             unsigned,
             "{opcode:?} filled the bits above its lane against its own \
              declaration",
         );
         assert_ne!(
-            scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, 1),
+            scalar(&lent, opcode, VALUE_SLOT_OF_A_LANE_ROW, INTO),
             u64::MAX,
             "{opcode:?} answered the sign extension of a lane it declares \
              unsigned",
@@ -1371,12 +2055,20 @@ fn an_insertion_writes_one_lane_and_leaves_every_other_byte() {
         for index in 0..usize::from(lane.lanes) {
             let named = u8::try_from_usize(index)
                 .expect("a lane index fits the byte that carries it");
-            let mut body = Body::default();
-            body.three_registers_lane(opcode, 1, 2, 3, named);
-            body.ret();
+            let mut body = Body::new(OPERAND_OFFSET);
+            Emitter::emit(
+                &mut body,
+                &insertion(Inserting {
+                    opcode,
+                    lane: named,
+                }),
+            )
+            .expect("a lane insertion");
+            Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+                .expect("a return");
             let mut lent = Lent::wide(width);
-            lent.place(2, &held);
-            lend(&mut lent, opcode, VALUE_SLOT_OF_AN_INSERTION, 3, value);
+            lent.place(FIRST, &held);
+            lend(&mut lent, opcode, VALUE_SLOT_OF_AN_INSERTION, SECOND, value);
             finished(body, &mut lent);
 
             let start = index.saturating_mul(bytes);
@@ -1392,12 +2084,12 @@ fn an_insertion_writes_one_lane_and_leaves_every_other_byte() {
             );
 
             assert_eq!(
-                lent.vector(1),
+                lent.vector(INTO),
                 expected,
                 "{opcode:?} wrote lane {index}",
             );
             assert_eq!(
-                lent.vector(2),
+                lent.vector(FIRST),
                 held,
                 "{opcode:?} wrote through the source it reads",
             );
@@ -1421,15 +2113,17 @@ fn the_vector_files_own_move_copies_whatever_a_register_holds() {
     ] {
         let width = width_of(load);
         let held = distinct(width);
-        let mut body = Body::default();
-        body.two_registers(Opcode::Vmov, 1, 2);
-        body.ret();
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut body, &example(Opcode::Vmov))
+            .expect("a vector move");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width);
-        lent.place(2, &held);
+        lent.place(FIRST, &held);
         finished(body, &mut lent);
 
         assert_eq!(
-            lent.vector(1),
+            lent.vector(INTO),
             held,
             "the vector move carried {width} bytes",
         );
@@ -1460,17 +2154,21 @@ fn a_lane_index_past_the_count_the_register_holds_is_refused() {
             continue;
         };
         let beyond = lane.lanes;
-        let mut body = Body::default();
-        match opcode.operand_layout() {
-            OperandLayout::TwoRegistersU8 => {
-                body.two_registers_lane(opcode, 1, 2, beyond);
-            }
-            OperandLayout::ThreeRegistersU8 => {
-                body.three_registers_lane(opcode, 1, 2, 3, beyond);
-            }
+        let mut body = Body::new(OPERAND_OFFSET);
+        let instruction = match opcode.operand_layout() {
+            OperandLayout::TwoRegistersU8 => extraction(Extracting {
+                opcode,
+                lane: beyond,
+            }),
+            OperandLayout::ThreeRegistersU8 => insertion(Inserting {
+                opcode,
+                lane: beyond,
+            }),
             other => panic!("{opcode:?} carries the schema {other:?}"),
-        }
-        body.ret();
+        };
+        Emitter::emit(&mut body, &instruction).expect("a lane row");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
         let mut lent = Lent::wide(width);
         let Err(refusal) = ran(body, &mut lent) else {
             panic!(

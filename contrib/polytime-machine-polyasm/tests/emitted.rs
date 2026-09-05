@@ -20,17 +20,19 @@
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use ::polyasm_format::access::GuardedRegisters;
+use ::polyasm_format::bank::{FloatFile, IntegerFile};
 use ::polyasm_format::executable::{
     Instruction, InstructionRecord, InstructionStream, Opcode,
 };
 use ::polyasm_format::fault::Refusal;
 use ::polyasm_format::operands::{self, OpCode};
-use ::polyasm_format::register::Register;
+use ::polyasm_format::register::{Banked, Register};
 use ::polyasm_format::saved;
 use ::polytime_core::{
     capability::{Arch, Instructions},
-    environment::Environment,
-    machine::{Emitter, Trapped},
+    environment::{Calling, Environment},
+    machine::{Called, Emitter, Finishing, Selecting, Trapped},
+    portable::site::Site,
 };
 use ::polytime_machine_polyasm::{
     Frame, PolyasmMachine, PolyasmMachineOptions, select::Selected,
@@ -76,7 +78,7 @@ fn framed(machine: &Written, record: u32) -> InstructionStream {
             operands: machine.operands(frame).to_vec(),
         })
         .collect();
-    InstructionStream::new(&records)
+    InstructionStream::try_encoded(&records)
         .expect("the machine wrote a body the format cannot frame")
 }
 
@@ -93,17 +95,32 @@ fn read_back(stream: &InstructionStream) -> Vec<Instruction<'_>> {
 fn writes_one_record_as_the_instructions_its_directives_named() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 7).expect("a record refused to open");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 0,
+        &OpCode::Xconst8(operands::Xconst8 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
             immediate: 5,
-        },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_Xmov(&mut machine, &operands::Xmov { into: 1, from: 0 })
-        .expect("a move is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a move is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     let bytes =
         Emitter::close(&mut machine).expect("a record refused to close");
@@ -125,17 +142,32 @@ fn writes_one_record_as_the_instructions_its_directives_named() {
 fn gives_every_instruction_the_program_counter_it_is_fetched_at() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 0,
+        &OpCode::Xconst8(operands::Xconst8 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
             immediate: 5,
-        },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_Xmov(&mut machine, &operands::Xmov { into: 1, from: 0 })
-        .expect("a move is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xmov(operands::Xmov {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a move is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -147,46 +179,79 @@ fn gives_every_instruction_the_program_counter_it_is_fetched_at() {
 }
 
 #[test]
-fn writes_a_constant_in_the_narrowest_instruction_that_holds_it() {
-    let cases: [(i64, Opcode, &[u8]); 6] = [
-        (0, Opcode::Xzero, &[3]),
-        (1, Opcode::Xone, &[3]),
-        (5, Opcode::Xconst8, &[3, 5]),
-        (0x1234, Opcode::Xconst16, &[3, 0x34, 0x12]),
-        (0x0012_3456, Opcode::Xconst32, &[3, 0x56, 0x34, 0x12, 0x00]),
+fn writes_each_constant_as_its_independent_instruction() {
+    let register = Banked {
+        register: Register::R3,
+        file: IntegerFile,
+    };
+    let cases: [(OpCode<'_>, Opcode, &[u8]); 6] = [
         (
-            0x0012_3456_789a_bcde,
+            OpCode::Xzero(operands::Xzero { into: register }),
+            Opcode::Xzero,
+            &[3],
+        ),
+        (
+            OpCode::Xone(operands::Xone { into: register }),
+            Opcode::Xone,
+            &[3],
+        ),
+        (
+            OpCode::Xconst8(operands::Xconst8 {
+                into: register,
+                immediate: 5,
+            }),
+            Opcode::Xconst8,
+            &[3, 5],
+        ),
+        (
+            OpCode::Xconst16(operands::Xconst16 {
+                into: register,
+                immediate: 0x1234,
+            }),
+            Opcode::Xconst16,
+            &[3, 0x34, 0x12],
+        ),
+        (
+            OpCode::Xconst32(operands::Xconst32 {
+                into: register,
+                immediate: 0x0012_3456,
+            }),
+            Opcode::Xconst32,
+            &[3, 0x56, 0x34, 0x12, 0x00],
+        ),
+        (
+            OpCode::Xconst64(operands::Xconst64 {
+                into: register,
+                immediate: 0x0012_3456_789a_bcde,
+            }),
             Opcode::Xconst64,
             &[3, 0xde, 0xbc, 0x9a, 0x78, 0x56, 0x34, 0x12, 0x00],
         ),
     ];
-    for (value, opcode, expected) in cases {
+    for (instruction, opcode, expected) in cases {
         let mut machine = emitter();
         Emitter::open(&mut machine, 0).expect("a record refused to open");
-        Emitter::emit_Xconst64(
-            &mut machine,
-            &operands::Xconst64 {
-                into: 3,
-                immediate: value,
-            },
-        )
-        .expect("a constant is refused");
+        Emitter::emit(&mut machine, &instruction)
+            .expect("a constant is refused");
         Emitter::close(&mut machine).expect("a record refused to close");
-        assert_eq!(opcodes(&machine), [opcode], "constant {value:#x}");
-        assert_eq!(machine.bytes(), expected, "constant {value:#x}");
+        assert_eq!(opcodes(&machine), [opcode]);
+        assert_eq!(machine.bytes(), expected);
     }
 }
 
 #[test]
-fn writes_a_negative_constant_narrow_because_the_narrow_form_sign_extends() {
+fn writes_a_negative_constant_in_the_signed_byte_instruction() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 1,
+        &OpCode::Xconst8(operands::Xconst8 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
             immediate: -1,
-        },
+        }),
     )
     .expect("a constant is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -198,20 +263,26 @@ fn writes_a_negative_constant_narrow_because_the_narrow_form_sign_extends() {
 fn writes_every_constant_wide_when_no_narrowing_was_asked_for() {
     let mut machine = plain();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 3,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             immediate: 0,
-        },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 3,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             immediate: 5,
-        },
+        }),
     )
     .expect("a constant is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -233,20 +304,26 @@ fn writes_every_constant_wide_when_no_narrowing_was_asked_for() {
 fn writes_the_narrow_constant_row_it_was_directed_and_never_a_wider_one() {
     let mut machine = plain();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xconst8(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst8 {
-            into: 3,
+        &OpCode::Xconst8(operands::Xconst8 {
+            into: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             immediate: 5,
-        },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_Xconst16(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst16 {
-            into: 4,
+        &OpCode::Xconst16(operands::Xconst16 {
+            into: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
             immediate: 0x1234,
-        },
+        }),
     )
     .expect("a constant is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -264,20 +341,26 @@ fn writes_the_narrow_constant_row_it_was_directed_and_never_a_wider_one() {
 fn writes_a_float_constant_at_the_width_its_own_row_carries() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_FConst32(
+    Emitter::emit(
         &mut machine,
-        &operands::FConst32 {
-            into: 1,
+        &OpCode::FConst32(operands::FConst32 {
+            into: Banked {
+                register: Register::R1,
+                file: FloatFile,
+            },
             value: 0x4048_f5c3,
-        },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_FConst64(
+    Emitter::emit(
         &mut machine,
-        &operands::FConst64 {
-            into: 2,
+        &OpCode::FConst64(operands::FConst64 {
+            into: Banked {
+                register: Register::R2,
+                file: FloatFile,
+            },
             immediate: 1,
-        },
+        }),
     )
     .expect("a constant is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -291,13 +374,22 @@ fn writes_a_float_constant_at_the_width_its_own_row_carries() {
 fn packs_three_registers_into_the_halfword_polyasm_reads_them_as() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xadd64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xadd64 {
-            into: 1,
-            lhs: 2,
-            rhs: 3,
-        },
+        &OpCode::Xadd64(operands::Xadd64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a two-operand step is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -308,18 +400,8 @@ fn packs_three_registers_into_the_halfword_polyasm_reads_them_as() {
 
 #[test]
 fn refuses_a_packed_step_naming_a_register_the_halfword_cannot_hold() {
-    let mut machine = emitter();
-    Emitter::open(&mut machine, 0).expect("a record refused to open");
     assert!(
-        Emitter::emit_Xadd64(
-            &mut machine,
-            &operands::Xadd64 {
-                into: 32,
-                lhs: 0,
-                rhs: 0,
-            },
-        )
-        .is_err(),
+        Register::named(32).is_none(),
         "a register outside the packed field is accepted",
     );
 }
@@ -334,13 +416,19 @@ fn refuses_a_packed_step_naming_a_register_the_halfword_cannot_hold() {
 fn packs_a_shift_amount_in_the_wider_field_its_own_schema_names() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xshl64U6(
+    Emitter::emit(
         &mut machine,
-        &operands::Xshl64U6 {
-            into: 1,
-            from: 2,
+        &OpCode::Xshl64U6(operands::Xshl64U6 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
             by: 63,
-        },
+        }),
     )
     .expect("a shift is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -354,13 +442,19 @@ fn refuses_a_shift_by_more_than_its_own_field_holds() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
     assert!(
-        Emitter::emit_Xshl64U6(
+        Emitter::emit(
             &mut machine,
-            &operands::Xshl64U6 {
-                into: 1,
-                from: 2,
+            &OpCode::Xshl64U6(operands::Xshl64U6 {
+                into: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: Register::R2,
+                    file: IntegerFile,
+                },
                 by: 64,
-            },
+            }),
         )
         .is_err(),
         "a shift amount outside the packed field is accepted",
@@ -371,13 +465,19 @@ fn refuses_a_shift_by_more_than_its_own_field_holds() {
 fn folds_an_immediate_into_the_instruction_that_carries_one() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xadd64U32(
+    Emitter::emit(
         &mut machine,
-        &operands::Xadd64U32 {
-            into: 1,
-            from: 2,
+        &OpCode::Xadd64U32(operands::Xadd64U32 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
             immediate: 4096,
-        },
+        }),
     )
     .expect("a folded step is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -396,22 +496,34 @@ fn folds_an_immediate_into_the_instruction_that_carries_one() {
 fn writes_a_store_in_its_own_operand_order_and_not_a_load_reversed() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_XLoad64LeO32(
+    Emitter::emit(
         &mut machine,
-        &operands::XLoad64LeO32 {
-            value: 2,
-            base: 3,
+        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+            value: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             displacement: 16,
-        },
+        }),
     )
     .expect("a load is refused");
-    Emitter::emit_XStore64LeO32(
+    Emitter::emit(
         &mut machine,
-        &operands::XStore64LeO32 {
-            value: 2,
-            base: 3,
+        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+            value: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             displacement: 16,
-        },
+        }),
     )
     .expect("a store is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -431,34 +543,58 @@ fn writes_a_store_in_its_own_operand_order_and_not_a_load_reversed() {
 fn packs_a_guarded_address_into_the_word_the_format_spells_it_in() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_XLoad32LeG32(
+    Emitter::emit(
         &mut machine,
-        &operands::XLoad32LeG32 {
-            value: 1,
-            memory: 2,
-            bound: 3,
-            address: 4,
+        &OpCode::XLoad32LeG32(operands::XLoad32LeG32 {
+            value: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            memory: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            bound: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            address: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
             displacement: 8,
-        },
+        }),
     )
     .expect("a guarded load is refused");
-    Emitter::emit_XStore32LeG32(
+    Emitter::emit(
         &mut machine,
-        &operands::XStore32LeG32 {
-            value: 1,
-            memory: 2,
-            bound: 3,
-            address: 4,
+        &OpCode::XStore32LeG32(operands::XStore32LeG32 {
+            value: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            memory: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            bound: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            address: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
             displacement: 8,
-        },
+        }),
     )
     .expect("a guarded store is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
     let word = GuardedRegisters {
-        address: Register::new(4),
-        base: Register::new(2),
-        bound: Register::new(3),
+        address: Register::R4,
+        base: Register::R2,
+        bound: Register::R3,
     }
     .into_word(8)
     .expect("the format refused a word it packs");
@@ -476,15 +612,27 @@ fn refuses_a_guarded_displacement_wider_than_its_own_half_of_the_word() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
     assert!(
-        Emitter::emit_XLoad32LeG32(
+        Emitter::emit(
             &mut machine,
-            &operands::XLoad32LeG32 {
-                value: 1,
-                memory: 2,
-                bound: 3,
-                address: 4,
+            &OpCode::XLoad32LeG32(operands::XLoad32LeG32 {
+                value: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
+                memory: Banked {
+                    register: Register::R2,
+                    file: IntegerFile,
+                },
+                bound: Banked {
+                    register: Register::R3,
+                    file: IntegerFile,
+                },
+                address: Banked {
+                    register: Register::R4,
+                    file: IntegerFile,
+                },
                 displacement: 0x1_0000,
-            },
+            }),
         )
         .is_err(),
         "a displacement no half word holds is accepted",
@@ -501,35 +649,56 @@ fn refuses_a_guarded_displacement_wider_than_its_own_half_of_the_word() {
 fn writes_an_indivisible_step_in_the_schema_its_operation_names() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_AtomicAddI32Little(
+    Emitter::emit(
         &mut machine,
-        &operands::AtomicAddI32Little {
-            into: 1,
-            base: 2,
+        &OpCode::AtomicAddI32Little(operands::AtomicAddI32Little {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
             displacement: 8,
-            operand: 3,
-        },
+            operand: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("an indivisible step is refused");
-    Emitter::emit_AtomicLoadI32Little(
+    Emitter::emit(
         &mut machine,
-        &operands::AtomicLoadI32Little {
-            into: 4,
-            base: 2,
+        &OpCode::AtomicLoadI32Little(operands::AtomicLoadI32Little {
+            into: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
             displacement: 8,
-        },
+        }),
     )
     .expect("an indivisible load is refused");
-    Emitter::emit_AtomicStoreI32Little(
+    Emitter::emit(
         &mut machine,
-        &operands::AtomicStoreI32Little {
-            base: 2,
+        &OpCode::AtomicStoreI32Little(operands::AtomicStoreI32Little {
+            base: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
             displacement: 8,
-            operand: 5,
-        },
+            operand: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("an indivisible store is refused");
-    Emitter::emit_AtomicFence(&mut machine, &operands::AtomicFence {})
+    Emitter::emit(&mut machine, &OpCode::AtomicFence(operands::AtomicFence {}))
         .expect("a fence is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -550,41 +719,80 @@ fn writes_an_indivisible_step_in_the_schema_its_operation_names() {
 fn writes_each_counted_run_as_the_row_it_is() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_MemoryCopy(
+    Emitter::emit(
         &mut machine,
-        &operands::MemoryCopy {
-            destination: 1,
-            source: 2,
-            count: 3,
-        },
+        &OpCode::MemoryCopy(operands::MemoryCopy {
+            destination: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            count: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a copy is refused");
-    Emitter::emit_MemoryMove(
+    Emitter::emit(
         &mut machine,
-        &operands::MemoryMove {
-            destination: 1,
-            source: 2,
-            count: 3,
-        },
+        &OpCode::MemoryMove(operands::MemoryMove {
+            destination: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            source: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            count: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a move is refused");
-    Emitter::emit_MemorySet(
+    Emitter::emit(
         &mut machine,
-        &operands::MemorySet {
-            destination: 1,
-            fill: 2,
-            count: 3,
-        },
+        &OpCode::MemorySet(operands::MemorySet {
+            destination: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            fill: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            count: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a fill is refused");
-    Emitter::emit_MemoryCompare(
+    Emitter::emit(
         &mut machine,
-        &operands::MemoryCompare {
-            answer: 0,
-            lhs: 1,
-            rhs: 2,
-            count: 3,
-        },
+        &OpCode::MemoryCompare(operands::MemoryCompare {
+            answer: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            count: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a comparison is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -605,24 +813,33 @@ fn writes_each_counted_run_as_the_row_it_is() {
 fn writes_a_forward_transfer_once_the_landing_it_names_is_known() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_BrIfNot(
+    Emitter::emit(
         &mut machine,
-        &operands::BrIfNot {
-            condition: 3,
+        &OpCode::BrIfNot(operands::BrIfNot {
+            condition: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
             target: 2,
-        },
+        }),
     )
     .expect("a branch is refused");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 1,
-            immediate: 0,
-        },
+        &OpCode::Xzero(operands::Xzero {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_label(&mut machine, 2).expect("a landing is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 2 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -636,18 +853,24 @@ fn writes_a_forward_transfer_once_the_landing_it_names_is_known() {
 fn writes_a_backward_transfer_as_a_negative_distance() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_label(&mut machine, 0).expect("a landing is refused");
-    Emitter::emit_Xconst64(
+    Emitter::emit_label(
         &mut machine,
-        &operands::Xconst64 {
-            into: 0,
-            immediate: 1,
-        },
+        ::polytime_core::machine::Labeled { step: 0 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xone(operands::Xone {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_Jump(&mut machine, &operands::Jump { target: 0 })
+    Emitter::emit(&mut machine, &OpCode::Jump(operands::Jump { target: 0 }))
         .expect("a jump is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -660,17 +883,27 @@ fn writes_a_backward_transfer_as_a_negative_distance() {
 fn writes_a_two_register_branch_in_the_schema_its_row_names() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_BrIfXulteq64(
+    Emitter::emit(
         &mut machine,
-        &operands::BrIfXulteq64 {
-            lhs: 4,
-            rhs: 5,
+        &OpCode::BrIfXulteq64(operands::BrIfXulteq64 {
+            lhs: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
             target: 1,
-        },
+        }),
     )
     .expect("a branch is refused");
-    Emitter::emit_label(&mut machine, 1).expect("a landing is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 1 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -682,17 +915,24 @@ fn writes_a_two_register_branch_in_the_schema_its_row_names() {
 fn writes_an_immediate_branch_without_materialising_the_constant() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_BrIfXeq64I8(
+    Emitter::emit(
         &mut machine,
-        &operands::BrIfXeq64I8 {
-            lhs: 4,
+        &OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 {
+            lhs: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
             rhs: 0xff,
             target: 1,
-        },
+        }),
     )
     .expect("a branch is refused");
-    Emitter::emit_label(&mut machine, 1).expect("a landing is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 1 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -711,19 +951,30 @@ fn writes_an_immediate_branch_without_materialising_the_constant() {
 fn measures_each_arm_of_a_table_from_where_that_arm_stands() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_BrTable32(
+    Emitter::emit(
         &mut machine,
-        &operands::BrTable32 {
-            index: 0,
+        &OpCode::BrTable32(operands::BrTable32 {
+            index: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
             arms: &[Some(1), Some(2)],
-        },
+        }),
     )
     .expect("a table is refused");
-    Emitter::emit_label(&mut machine, 1).expect("a landing is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 1 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
-    Emitter::emit_label(&mut machine, 2).expect("a landing is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 2 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -741,12 +992,15 @@ fn refuses_a_table_that_names_no_arm_at_all() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
     assert!(
-        Emitter::emit_BrTable32(
+        Emitter::emit(
             &mut machine,
-            &operands::BrTable32 {
-                index: 0,
+            &OpCode::BrTable32(operands::BrTable32 {
+                index: Banked {
+                    register: Register::R0,
+                    file: IntegerFile,
+                },
                 arms: &[],
-            },
+            }),
         )
         .is_err(),
         "a table with no arm is accepted",
@@ -757,10 +1011,14 @@ fn refuses_a_table_that_names_no_arm_at_all() {
 fn refuses_a_label_that_names_a_step_other_than_the_one_it_stands_before() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     assert!(
-        Emitter::emit_label(&mut machine, 0).is_err(),
+        Emitter::emit_label(
+            &mut machine,
+            ::polytime_core::machine::Labeled { step: 0 }
+        )
+        .is_err(),
         "a label naming an already directed step is accepted",
     );
 }
@@ -769,7 +1027,7 @@ fn refuses_a_label_that_names_a_step_other_than_the_one_it_stands_before() {
 fn refuses_a_transfer_that_names_a_landing_no_label_marked() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Jump(&mut machine, &operands::Jump { target: 4 })
+    Emitter::emit(&mut machine, &OpCode::Jump(operands::Jump { target: 4 }))
         .expect("a jump is refused");
     assert!(
         Emitter::close(&mut machine).is_err(),
@@ -781,7 +1039,7 @@ fn refuses_a_transfer_that_names_a_landing_no_label_marked() {
 fn refuses_a_directive_that_arrives_with_no_record_open() {
     let mut machine = emitter();
     assert!(
-        Emitter::emit_Ret(&mut machine, &operands::Ret {}).is_err(),
+        Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {})).is_err(),
         "a directive is written outside a record",
     );
     assert!(
@@ -804,17 +1062,19 @@ fn refuses_a_record_that_opens_while_one_is_already_open() {
 fn writes_a_frame_as_the_pair_polyasm_spells_it_in() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_PushFrame(&mut machine, &operands::PushFrame {})
+    Emitter::emit(&mut machine, &OpCode::PushFrame(operands::PushFrame {}))
         .expect("a frame is refused");
-    Emitter::emit_StackAlloc32(&mut machine, &operands::StackAlloc32 {
-        word: 16,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 16 }),
+    )
     .expect("a reservation is refused");
-    Emitter::emit_StackFree32(&mut machine, &operands::StackFree32 {
-        word: 16,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackFree32(operands::StackFree32 { word: 16 }),
+    )
     .expect("a release is refused");
-    Emitter::emit_PopFrame(&mut machine, &operands::PopFrame {})
+    Emitter::emit(&mut machine, &OpCode::PopFrame(operands::PopFrame {}))
         .expect("a frame is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
     assert_eq!(
@@ -840,15 +1100,21 @@ fn writes_a_frame_save_word_as_the_two_halves_the_format_packs() {
     let preserved = saved::every();
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_PushFrameSave(&mut machine, &operands::PushFrameSave {
-        extent: 32,
-        preserved,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::PushFrameSave(operands::PushFrameSave {
+            extent: 32,
+            preserved,
+        }),
+    )
     .expect("a saved frame is refused");
-    Emitter::emit_PopFrameRestore(&mut machine, &operands::PopFrameRestore {
-        extent: 32,
-        preserved,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::PopFrameRestore(operands::PopFrameRestore {
+            extent: 32,
+            preserved,
+        }),
+    )
     .expect("a restored frame is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -867,43 +1133,62 @@ fn refuses_a_frame_save_word_naming_a_bank_no_body_may_preserve() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
     assert!(
-        Emitter::emit_PushFrameSave(&mut machine, &operands::PushFrameSave {
-            extent: 32,
-            preserved: u32::MAX,
-        })
+        Emitter::emit(
+            &mut machine,
+            &OpCode::PushFrameSave(operands::PushFrameSave {
+                extent: 32,
+                preserved: u32::MAX,
+            }),
+        )
         .is_err(),
         "a bank outside the preservable set is accepted",
     );
 }
 
 #[test]
-fn writes_no_reservation_where_a_frame_reserves_nothing() {
+fn writes_each_zero_reservation_as_its_independent_instruction() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_PushFrame(&mut machine, &operands::PushFrame {})
+    Emitter::emit(&mut machine, &OpCode::PushFrame(operands::PushFrame {}))
         .expect("a frame is refused");
-    Emitter::emit_StackAlloc32(&mut machine, &operands::StackAlloc32 {
-        word: 0,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 0 }),
+    )
     .expect("a reservation is refused");
-    Emitter::emit_StackFree32(&mut machine, &operands::StackFree32 {
-        word: 0,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackFree32(operands::StackFree32 { word: 0 }),
+    )
     .expect("a release is refused");
-    Emitter::emit_PopFrame(&mut machine, &operands::PopFrame {})
+    Emitter::emit(&mut machine, &OpCode::PopFrame(operands::PopFrame {}))
         .expect("a frame is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
-    assert_eq!(opcodes(&machine), [Opcode::PushFrame, Opcode::PopFrame]);
+    assert_eq!(
+        opcodes(&machine),
+        [
+            Opcode::PushFrame,
+            Opcode::StackAlloc32,
+            Opcode::StackFree32,
+            Opcode::PopFrame,
+        ],
+    );
 
     let mut kept = plain();
     Emitter::open(&mut kept, 0).expect("a record refused to open");
-    Emitter::emit_PushFrame(&mut kept, &operands::PushFrame {})
+    Emitter::emit(&mut kept, &OpCode::PushFrame(operands::PushFrame {}))
         .expect("a frame is refused");
-    Emitter::emit_StackAlloc32(&mut kept, &operands::StackAlloc32 { word: 0 })
-        .expect("a reservation is refused");
-    Emitter::emit_StackFree32(&mut kept, &operands::StackFree32 { word: 0 })
-        .expect("a release is refused");
-    Emitter::emit_PopFrame(&mut kept, &operands::PopFrame {})
+    Emitter::emit(
+        &mut kept,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 0 }),
+    )
+    .expect("a reservation is refused");
+    Emitter::emit(
+        &mut kept,
+        &OpCode::StackFree32(operands::StackFree32 { word: 0 }),
+    )
+    .expect("a release is refused");
+    Emitter::emit(&mut kept, &OpCode::PopFrame(operands::PopFrame {}))
         .expect("a frame is refused");
     Emitter::close(&mut kept).expect("a record refused to close");
     assert_eq!(
@@ -917,48 +1202,53 @@ fn writes_no_reservation_where_a_frame_reserves_nothing() {
     );
 }
 
-/// A row that writes no instruction is still a step that was directed.
-///
-/// An elided reservation writes nothing and advances no counter, and the
-/// landing after it names the step it stands before all the same. A machine
-/// that stopped counting there would refuse every label from that point on.
 #[test]
-fn counts_a_row_that_writes_nothing_as_the_step_it_was_directed_as() {
+fn counts_a_zero_reservation_as_the_step_it_was_directed_as() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_PushFrame(&mut machine, &operands::PushFrame {})
+    Emitter::emit(&mut machine, &OpCode::PushFrame(operands::PushFrame {}))
         .expect("a frame is refused");
-    Emitter::emit_StackAlloc32(&mut machine, &operands::StackAlloc32 {
-        word: 0,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 0 }),
+    )
     .expect("a reservation is refused");
-    Emitter::emit_label(&mut machine, 2).expect("a landing is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 2 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
     assert_eq!(
         machine.frames().len(),
-        2,
-        "an elided reservation wrote an instruction",
+        3,
+        "a zero reservation was not counted as an instruction",
     );
-    assert_eq!(opcodes(&machine), [Opcode::PushFrame, Opcode::Ret]);
+    assert_eq!(
+        opcodes(&machine),
+        [Opcode::PushFrame, Opcode::StackAlloc32, Opcode::Ret],
+    );
 }
 
 #[test]
 fn leaves_a_call_for_a_linker_because_one_record_cannot_place_another() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 4).expect("a record refused to open");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 0,
-            immediate: 1,
-        },
+        &OpCode::Xone(operands::Xone {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_Call(&mut machine, &operands::Call { record: 9 })
+    Emitter::emit(&mut machine, &OpCode::Call(operands::Call { record: 9 }))
         .expect("a call is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -982,13 +1272,19 @@ fn leaves_a_call_for_a_linker_because_one_record_cannot_place_another() {
 fn writes_a_calls_arguments_before_the_distance_a_linker_owes() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Call2(
+    Emitter::emit(
         &mut machine,
-        &operands::Call2 {
-            argument0: 6,
-            argument1: 7,
+        &OpCode::Call2(operands::Call2 {
+            argument0: Banked {
+                register: Register::R6,
+                file: IntegerFile,
+            },
+            argument1: Banked {
+                register: Register::R7,
+                file: IntegerFile,
+            },
             record: 9,
-        },
+        }),
     )
     .expect("a call is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -1005,9 +1301,10 @@ fn writes_a_calls_arguments_before_the_distance_a_linker_owes() {
 fn writes_a_host_call_by_the_one_byte_polyasm_names_it_in() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_CallIndirectHost(&mut machine, &operands::CallIndirectHost {
-        syscall: 3,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::CallIndirectHost(operands::CallIndirectHost { syscall: 3 }),
+    )
     .expect("a host call is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
     assert_eq!(opcodes(&machine), [Opcode::CallIndirectHost]);
@@ -1024,12 +1321,18 @@ fn writes_a_host_call_by_the_one_byte_polyasm_names_it_in() {
 fn writes_a_refusal_as_the_instruction_that_carries_nothing() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_trap(&mut machine, Trapped {
-        refusal: Refusal::Zero,
-        site: 12,
-    })
+    Emitter::emit_trap(
+        &mut machine,
+        Trapped {
+            refusal: Refusal::Zero,
+            site: Site {
+                function: 0,
+                pc: 12,
+            },
+        },
+    )
     .expect("a refusal is refused");
-    Emitter::emit_Trap(&mut machine, &operands::Trap { site: 12 })
+    Emitter::emit(&mut machine, &OpCode::Trap(operands::Trap { site: 12 }))
         .expect("a refusal row is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
     assert_eq!(opcodes(&machine), [Opcode::Trap, Opcode::Trap]);
@@ -1049,8 +1352,10 @@ fn refuses_to_call_a_record_this_container_does_not_hold() {
     assert!(
         Emitter::emit_call_foreign(
             &mut machine,
-            9,
-            ::polytime_core::placement::Placed::Machine(1),
+            Called {
+                record: 9,
+                machine: ::polytime_core::placement::Placed::Machine(1),
+            },
         )
         .is_err(),
         "a call of a record on another machine is written locally",
@@ -1061,7 +1366,7 @@ fn refuses_to_call_a_record_this_container_does_not_hold() {
 fn refuses_to_run_what_it_wrote() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
     assert!(
@@ -1069,7 +1374,13 @@ fn refuses_to_run_what_it_wrote() {
         "an emitting machine agreed to step a body",
     );
     assert!(
-        machine.call(0, &[], &mut []).is_err(),
+        machine
+            .call(Calling {
+                ordinal: 0,
+                arguments: &[],
+                answers: &mut [],
+            })
+            .is_err(),
         "an emitting machine agreed to serve a host call",
     );
 }
@@ -1078,63 +1389,96 @@ fn refuses_to_run_what_it_wrote() {
 fn writes_frames_the_formats_own_encoder_accepts_and_reads_back() {
     let mut machine = emitter();
     Emitter::open(&mut machine, 2).expect("a record refused to open");
-    Emitter::emit_PushFrame(&mut machine, &operands::PushFrame {})
+    Emitter::emit(&mut machine, &OpCode::PushFrame(operands::PushFrame {}))
         .expect("a frame is refused");
-    Emitter::emit_StackAlloc32(&mut machine, &operands::StackAlloc32 {
-        word: 32,
-    })
-    .expect("a reservation is refused");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 0,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 32 }),
+    )
+    .expect("a reservation is refused");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
             immediate: 5,
-        },
+        }),
     )
     .expect("a constant is refused");
-    Emitter::emit_XLoad64LeO32(
+    Emitter::emit(
         &mut machine,
-        &operands::XLoad64LeO32 {
-            value: 1,
-            base: 0,
+        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+            value: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
             displacement: 8,
-        },
+        }),
     )
     .expect("a load is refused");
-    Emitter::emit_Xadd64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xadd64 {
-            into: 2,
-            lhs: 1,
-            rhs: 0,
-        },
+        &OpCode::Xadd64(operands::Xadd64 {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+        }),
     )
     .expect("a two-operand step is refused");
-    Emitter::emit_XStore64LeO32(
+    Emitter::emit(
         &mut machine,
-        &operands::XStore64LeO32 {
-            value: 2,
-            base: 0,
+        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+            value: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
             displacement: 8,
-        },
+        }),
     )
     .expect("a store is refused");
-    Emitter::emit_BrIfNot(
+    Emitter::emit(
         &mut machine,
-        &operands::BrIfNot {
-            condition: 2,
+        &OpCode::BrIfNot(operands::BrIfNot {
+            condition: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
             target: 7,
-        },
+        }),
     )
     .expect("a branch is refused");
-    Emitter::emit_label(&mut machine, 7).expect("a landing is refused");
-    Emitter::emit_StackFree32(&mut machine, &operands::StackFree32 {
-        word: 32,
-    })
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 7 },
+    )
+    .expect("a landing is refused");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackFree32(operands::StackFree32 { word: 32 }),
+    )
     .expect("a release is refused");
-    Emitter::emit_PopFrame(&mut machine, &operands::PopFrame {})
+    Emitter::emit(&mut machine, &OpCode::PopFrame(operands::PopFrame {}))
         .expect("a frame is refused");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
 
@@ -1154,7 +1498,7 @@ fn writes_frames_the_formats_own_encoder_accepts_and_reads_back() {
 fn forgets_what_it_wrote_and_keeps_the_policy_it_was_built_with() {
     let mut machine = plain();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
     machine.forget();
@@ -1163,12 +1507,15 @@ fn forgets_what_it_wrote_and_keeps_the_policy_it_was_built_with() {
     assert!(!machine.options().narrow_constants);
 
     Emitter::open(&mut machine, 0).expect("a record refused to open");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &operands::Xconst64 {
-            into: 0,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
             immediate: 0,
-        },
+        }),
     )
     .expect("a constant is refused");
     Emitter::close(&mut machine).expect("a record refused to close");
@@ -1197,17 +1544,34 @@ fn a_selection_becomes_bytes_with_its_transfers_resolved() {
     let jumped = OpCode::Jump(operands::Jump { target: 0 });
 
     let mut emits = [Selected::default(); 2];
-    let first = Emitter::select(&machine, &returned, &mut emits)
-        .expect("a return is selected");
+    let first = Emitter::select(
+        &machine,
+        Selecting {
+            into: &mut emits,
+            opcode: &returned,
+        },
+    )
+    .expect("a return is selected");
     assert_eq!(first, 1);
-    let second = Emitter::select(&machine, &jumped, &mut emits[first..])
-        .expect("a jump is selected");
+    let second = Emitter::select(
+        &machine,
+        Selecting {
+            into: &mut emits[first..],
+            opcode: &jumped,
+        },
+    )
+    .expect("a jump is selected");
     assert_eq!(second, 1);
 
     let mut bytes = [0_u8; 16];
-    let written =
-        Emitter::finish(&machine, &emits[..first + second], &mut bytes)
-            .expect("a selection is written");
+    let written = Emitter::finish(
+        &machine,
+        Finishing {
+            emits: &emits[..first + second],
+            into: &mut bytes,
+        },
+    )
+    .expect("a selection is written");
 
     let ret = Opcode::Ret.tag().to_le_bytes();
     let jump = Opcode::Jump.tag().to_le_bytes();

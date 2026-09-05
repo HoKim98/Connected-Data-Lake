@@ -51,7 +51,14 @@
 //! placed — comes from [`crate::record`] and [`crate::native`], which a
 //! second architecture inherits rather than restates.
 
-pub mod emitter;
+mod emitter;
+mod stub;
+
+#[cfg(test)]
+mod emission_tests;
+
+pub(crate) type Emitter<'lent> = emitter::Emission<'lent>;
+pub(crate) type Machine<'lent> = emitter::Emission<'lent>;
 
 use ::core::mem;
 
@@ -76,7 +83,7 @@ use crate::{
 /// no second number for the two to disagree about.
 #[inline]
 #[must_use]
-pub const fn field_bits() -> u32 {
+pub(crate) const fn field_bits() -> u32 {
     3
 }
 
@@ -86,7 +93,7 @@ pub const fn field_bits() -> u32 {
 /// written as its own number is the field width stated twice.
 #[inline]
 #[must_use]
-pub const fn field_mask() -> u8 {
+pub(crate) const fn field_mask() -> u8 {
     (1 << field_bits()) - 1
 }
 
@@ -96,14 +103,14 @@ pub const fn field_mask() -> u8 {
 /// and not a figure standing beside it.
 #[inline]
 #[must_use]
-pub const fn word_bytes() -> usize {
+pub(crate) const fn word_bytes() -> usize {
     mem::size_of::<u64>()
 }
 
 /// How many bytes one vector register of this processor occupies.
 #[inline]
 #[must_use]
-pub const fn vector_bytes() -> usize {
+pub(crate) const fn vector_bytes() -> usize {
     mem::size_of::<u128>()
 }
 
@@ -111,7 +118,7 @@ pub const fn vector_bytes() -> usize {
 /// spelling.
 #[inline]
 #[must_use]
-pub const fn displacement_bytes() -> usize {
+pub(crate) const fn displacement_bytes() -> usize {
     mem::size_of::<i32>()
 }
 
@@ -140,7 +147,7 @@ pub const fn displacement_bytes() -> usize {
     TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Register {
+pub(crate) enum Register {
     /// The accumulator, which a division writes its quotient into.
     Rax = 0,
     /// The counter, which a variable shift reads its count out of.
@@ -178,7 +185,20 @@ pub enum Register {
 
 impl Register {
     /// Every general register, in the order the encoding numbers them.
-    pub const ALL: [Self; 16] = [
+    ///
+    /// No row spells it: a row names the one register it wants. What reads it
+    /// is this alphabet's own canaries, which hold [`Self::field`] and
+    /// [`Self::extended`] over the whole file at once, and a file that lost a
+    /// register here would lose the canary rather than gain a warning.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the whole file is what the alphabet's canaries walk, \
+                      and a row names one register rather than all of them"
+        )
+    )]
+    pub(crate) const ALL: [Self; 16] = [
         Self::Rax,
         Self::Rcx,
         Self::Rdx,
@@ -204,7 +224,7 @@ impl Register {
     /// was renumbered, and the derive moves both directions together.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -218,7 +238,7 @@ impl Register {
     /// falling into whichever half a shift happened to answer.
     #[inline]
     #[must_use]
-    pub const fn extended(self) -> Extended {
+    pub(crate) const fn extended(self) -> Extended {
         match self {
             Self::Rax
             | Self::Rcx
@@ -241,9 +261,22 @@ impl Register {
 
     /// Whether a call this machine writes has to leave this register as it
     /// found it.
+    ///
+    /// Asked by the canary that holds [`HELD`]'s order against the platform's
+    /// own convention, and by nothing that writes a byte: a row that saves a
+    /// register saves it because the record's opening decided to, and the
+    /// opening reads [`HELD`] rather than this.
     #[inline]
     #[must_use]
-    pub const fn survival(self) -> Survival {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the convention this answers is held by a canary over \
+                      HELD, and no row asks it before writing a byte"
+        )
+    )]
+    pub(crate) const fn survival(self) -> Survival {
         match self {
             Self::Rax
             | Self::Rcx
@@ -284,7 +317,7 @@ impl Register {
     TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Vector {
+pub(crate) enum Vector {
     /// The first.
     Xmm0 = 0,
     /// The second.
@@ -321,7 +354,19 @@ pub enum Vector {
 
 impl Vector {
     /// Every vector register, in the order the encoding numbers them.
-    pub const ALL: [Self; 16] = [
+    ///
+    /// Read where [`Register::ALL`] is read and for the same reason: the
+    /// canary that holds this file's numbering walks all sixteen, and a row
+    /// that moves a vector names the one it moves.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the whole file is what the alphabet's canaries walk, \
+                      and a row names one vector rather than all of them"
+        )
+    )]
+    pub(crate) const ALL: [Self; 16] = [
         Self::Xmm0,
         Self::Xmm1,
         Self::Xmm2,
@@ -343,7 +388,7 @@ impl Vector {
     /// The three bits an operand byte names this register by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -352,7 +397,7 @@ impl Vector {
     /// Which half of the file this register sits in.
     #[inline]
     #[must_use]
-    pub const fn extended(self) -> Extended {
+    pub(crate) const fn extended(self) -> Extended {
         match self {
             Self::Xmm0
             | Self::Xmm1
@@ -382,7 +427,7 @@ impl Vector {
 /// name. That is the whole of why a register number cannot appear outside
 /// this file.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Field {
+pub(crate) struct Field {
     /// The three bits themselves.
     bits: u8,
 }
@@ -396,7 +441,7 @@ pub struct Field {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Extended {
+pub(crate) enum Extended {
     /// The first eight, which a prefix does not have to name.
     Low = 0,
     /// The second eight, which only the prefix distinguishes.
@@ -404,8 +449,20 @@ pub enum Extended {
 }
 
 /// Whether a call leaves a register as it found it.
+///
+/// A closed pair and never a `bool`, and read only where [`Register::survival`]
+/// is read: by the canary that holds the order of [`HELD`] against the
+/// platform's convention.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Survival {
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "it is what Register::survival answers, and that is asked \
+                  by a canary rather than by a row"
+    )
+)]
+pub(crate) enum Survival {
     /// The callee may write it, so a caller holding a value there saves it.
     Volatile,
     /// The callee leaves it as it found it.
@@ -418,29 +475,16 @@ pub enum Survival {
 /// than `true` and a reader never has to remember which way round the flag
 /// ran.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum OperandSize {
+pub(crate) enum OperandSize {
     /// Four bytes, which the encoding takes when the prefix says nothing.
     Doubleword,
     /// Eight bytes, which the prefix's own bit asks for.
     Quadword,
 }
 
-/// How wide a pointer this machine forms is.
-///
-/// Named apart from [`OperandSize`] because the two answer different
-/// questions: one is how much of a register an instruction touches, the other
-/// is how much of an address a guest carries.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum PointerWidth {
-    /// A guest whose addresses are four bytes.
-    Bits32,
-    /// A guest whose addresses are eight bytes.
-    Bits64,
-}
-
 /// Whether a prefix has to be written at all.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Presence {
+pub(crate) enum Presence {
     /// The prefix carries something, so it is written.
     Written,
     /// The prefix carries nothing, so writing it would spend a byte on
@@ -457,15 +501,15 @@ pub enum Presence {
 /// field. Handing over three [`Extended`] values in a row would let any two
 /// of them swap in silence, which is the whole reason this is a struct.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Rex {
+pub(crate) struct Rex {
     /// How wide the instruction's operands are.
-    pub size: OperandSize,
+    pub(crate) size: OperandSize,
     /// Which half the operand byte's register field names.
-    pub register: Extended,
+    pub(crate) register: Extended,
     /// Which half the scaled index names.
-    pub index: Extended,
+    pub(crate) index: Extended,
     /// Which half the memory field names.
-    pub base: Extended,
+    pub(crate) base: Extended,
 }
 
 /// The bit pattern every prefix of this kind begins with.
@@ -509,7 +553,7 @@ const fn rex_base_bit() -> u32 {
 impl Rex {
     /// The prefix a doubleword instruction over the low half of the file
     /// carries, which is nothing at all.
-    pub const NARROW: Self = Self {
+    pub(crate) const NARROW: Self = Self {
         size: OperandSize::Doubleword,
         register: Extended::Low,
         index: Extended::Low,
@@ -519,7 +563,7 @@ impl Rex {
     /// The byte this prefix is.
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         let wide = match self.size {
             OperandSize::Doubleword => Extended::Low,
             OperandSize::Quadword => Extended::High,
@@ -539,7 +583,7 @@ impl Rex {
     /// instruction of every program this tree compiles.
     #[inline]
     #[must_use]
-    pub fn presence(self) -> Presence {
+    pub(crate) fn presence(self) -> Presence {
         match self == Self::NARROW {
             true => Presence::Omitted,
             false => Presence::Written,
@@ -550,7 +594,7 @@ impl Rex {
 /// How the memory field of an operand byte is read.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive)]
 #[repr(u8)]
-pub enum Mode {
+pub(crate) enum Mode {
     /// The field names a register holding the address, with no displacement.
     Indirect = 0,
     /// The field names a register holding the address, and one byte of
@@ -579,21 +623,21 @@ const fn register_field_bit() -> u32 {
 
 /// The operand byte, whose three fields are three named things.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ModRm {
+pub(crate) struct ModRm {
     /// How the memory field is read.
-    pub mode: Mode,
+    pub(crate) mode: Mode,
     /// The register field, which names a register or an opcode extension.
-    pub register: Field,
+    pub(crate) register: Field,
     /// The memory field, which names the register an address is formed from
     /// or the register a value sits in.
-    pub memory: Field,
+    pub(crate) memory: Field,
 }
 
 impl ModRm {
     /// The byte this operand is.
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         (u8::from(self.mode) << mode_bit())
             | (self.register.bits << register_field_bit())
             | self.memory.bits
@@ -610,7 +654,7 @@ impl ModRm {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Scale {
+pub(crate) enum Scale {
     /// One byte apart.
     Byte = 0,
     /// Two bytes apart.
@@ -637,20 +681,20 @@ const fn index_field_bit() -> u32 {
 
 /// The byte that names a base, an index and how far apart the index steps.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Sib {
+pub(crate) struct Sib {
     /// How far apart the elements the index steps over sit.
-    pub scale: Scale,
+    pub(crate) scale: Scale,
     /// The register the index is read out of.
-    pub index: Field,
+    pub(crate) index: Field,
     /// The register the base is read out of.
-    pub base: Field,
+    pub(crate) base: Field,
 }
 
 impl Sib {
     /// The byte this scaled index is.
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         (u8::from(self.scale) << scale_bit())
             | (self.index.bits << index_field_bit())
             | self.base.bits
@@ -665,7 +709,7 @@ impl Sib {
 /// no site anywhere writes the number.
 #[inline]
 #[must_use]
-pub fn scaled_index_follows() -> Field {
+pub(crate) fn scaled_index_follows() -> Field {
     Register::Rsp.field()
 }
 
@@ -679,7 +723,7 @@ pub fn scaled_index_follows() -> Field {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum ArithmeticExtension {
+pub(crate) enum ArithmeticExtension {
     /// Addition.
     Add = 0,
     /// Inclusive disjunction.
@@ -702,7 +746,7 @@ impl ArithmeticExtension {
     /// The operand byte field this operation is named by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -714,7 +758,7 @@ impl ArithmeticExtension {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum ShiftExtension {
+pub(crate) enum ShiftExtension {
     /// Rotation towards the high end.
     RotateLeft = 0,
     /// Rotation towards the low end.
@@ -738,7 +782,37 @@ impl ShiftExtension {
     /// The operand byte field this operation is named by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
+        Field {
+            bits: u8::from(self) & field_mask(),
+        }
+    }
+}
+
+/// One instruction of the packed shift group, named by the field it occupies.
+///
+/// A separate type from [`ShiftExtension`]: the two groups number their
+/// members apart, so one enum spanning both would let a field meant for a
+/// vector shift be written where a general one is read and answer a different
+/// instruction without saying so.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
+)]
+#[repr(u8)]
+pub(crate) enum PackedShiftExtension {
+    /// A shift of each lane towards the low end filling with zero.
+    ShiftRightLogical = 2,
+    /// A shift of each lane towards the low end filling with the sign.
+    ShiftRightArithmetic = 4,
+    /// A shift of each lane towards the high end.
+    ShiftLeft = 6,
+}
+
+impl PackedShiftExtension {
+    /// The operand byte field this operation is named by.
+    #[inline]
+    #[must_use]
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -751,7 +825,7 @@ impl ShiftExtension {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum UnaryExtension {
+pub(crate) enum UnaryExtension {
     /// Conjunction that keeps only the flags.
     Test = 0,
     /// Conjunction that keeps only the flags, at the field the manual gives
@@ -775,7 +849,7 @@ impl UnaryExtension {
     /// The operand byte field this operation is named by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -788,7 +862,7 @@ impl UnaryExtension {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum TransferExtension {
+pub(crate) enum TransferExtension {
     /// A call reaching the address the operand holds.
     CallNear = 2,
     /// A jump reaching the address the operand holds.
@@ -801,7 +875,7 @@ impl TransferExtension {
     /// The operand byte field this operation is named by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -813,7 +887,7 @@ impl TransferExtension {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum MoveExtension {
+pub(crate) enum MoveExtension {
     /// The only field this group carries.
     Immediate = 0,
 }
@@ -822,7 +896,7 @@ impl MoveExtension {
     /// The operand byte field this operation is named by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -841,7 +915,7 @@ impl MoveExtension {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum SetExtension {
+pub(crate) enum SetExtension {
     /// The only field this group carries.
     Unread = 0,
 }
@@ -850,7 +924,7 @@ impl SetExtension {
     /// The operand byte field this operation is named by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -869,7 +943,7 @@ impl SetExtension {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum FenceExtension {
+pub(crate) enum FenceExtension {
     /// The ordering that lets no access cross it in either direction.
     Memory = 6,
 }
@@ -878,7 +952,7 @@ impl FenceExtension {
     /// The operand byte field this ordering is named by.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -895,7 +969,7 @@ impl FenceExtension {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum FenceOperand {
+pub(crate) enum FenceOperand {
     /// The only field this group carries, which the encoding reads for
     /// nothing.
     Unread = 0,
@@ -905,7 +979,7 @@ impl FenceOperand {
     /// The operand byte field this stands in.
     #[inline]
     #[must_use]
-    pub fn field(self) -> Field {
+    pub(crate) fn field(self) -> Field {
         Field {
             bits: u8::from(self) & field_mask(),
         }
@@ -923,7 +997,7 @@ impl FenceOperand {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Primary {
+pub(crate) enum Primary {
     /// Adds the register field into the memory field.
     AddIntoMemory = 0x01,
     /// Adds the memory field into the register field.
@@ -1097,7 +1171,7 @@ impl Primary {
     /// The byte this opcode is.
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         u8::from(self)
     }
 
@@ -1110,22 +1184,22 @@ impl Primary {
     /// the prefix beside it.
     #[inline]
     #[must_use]
-    pub fn folded(self, folded: Folded) -> u8 {
+    pub(crate) fn folded(self, folded: Folded) -> u8 {
         u8::from(self) | folded.register.field().bits
     }
 }
 
 /// The register one opcode carries in its own low bits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Folded {
+pub(crate) struct Folded {
     /// The register the opcode's low bits name.
-    pub register: Register,
+    pub(crate) register: Register,
 }
 
 /// The byte that says an opcode is read out of the two-byte space.
 #[inline]
 #[must_use]
-pub const fn escape() -> u8 {
+pub(crate) const fn escape() -> u8 {
     0x0f
 }
 
@@ -1136,7 +1210,7 @@ pub const fn escape() -> u8 {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Escaped {
+pub(crate) enum Escaped {
     /// Moves a vector register aligned, reading the memory field.
     VectorLoadAligned = 0x28,
     /// Moves a vector register aligned, writing the memory field.
@@ -1290,6 +1364,8 @@ pub enum Escaped {
     /// Answers, doubleword by doubleword, where the register field's
     /// doubleword is the greater read as signed.
     PackedCompareGreaterDoubleword = 0x66,
+    PackedPackUnsignedWordToByte = 0x67,
+    PackedInterleaveHighByte = 0x68,
     /// Answers, byte by byte, the smaller of the two read as unsigned.
     PackedMinimumUnsignedByte = 0xda,
     /// Conjunction over the whole vector.
@@ -1301,6 +1377,16 @@ pub enum Escaped {
     /// Gathers the highest bit of each byte of a vector into a general
     /// register.
     PackedMoveByteMask = 0xd7,
+    PackedShiftRightLogicalWord = 0xd1,
+    /// Shifts each word towards the low end by a count the instruction
+    /// carries, filling with zero.
+    ///
+    /// Stated apart from [`Self::PackedShiftRightLogicalWord`], which reads
+    /// its count out of a second vector: this one is the whole group at one
+    /// byte and [`PackedShiftExtension`] says which member of it, so the two
+    /// spell different instructions and naming one at the other's byte would
+    /// answer a shift nobody asked for.
+    PackedShiftRightLogicalWordByImmediate = 0x71,
     /// Interleaves the low bytes of two vectors.
     PackedInterleaveLowByte = 0x60,
     /// Interleaves the low words of two vectors.
@@ -1315,7 +1401,7 @@ impl Escaped {
     /// The byte this opcode is, which follows [`escape`].
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         u8::from(self)
     }
 
@@ -1323,7 +1409,7 @@ impl Escaped {
     /// bits.
     #[inline]
     #[must_use]
-    pub fn conditioned(self, conditioned: Conditioned) -> u8 {
+    pub(crate) fn conditioned(self, conditioned: Conditioned) -> u8 {
         u8::from(self) | u8::from(conditioned.condition)
     }
 
@@ -1336,16 +1422,16 @@ impl Escaped {
     /// the low three bits and the caller writes the prefix beside it.
     #[inline]
     #[must_use]
-    pub fn folded(self, folded: Folded) -> u8 {
+    pub(crate) fn folded(self, folded: Folded) -> u8 {
         u8::from(self) | folded.register.field().bits
     }
 }
 
 /// The condition one opcode carries in its own low bits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Conditioned {
+pub(crate) struct Conditioned {
     /// The condition the opcode's low bits name.
-    pub condition: Condition,
+    pub(crate) condition: Condition,
 }
 
 /// One condition the flags may be read under.
@@ -1356,7 +1442,7 @@ pub struct Conditioned {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Condition {
+pub(crate) enum Condition {
     /// The last comparison overflowed.
     Overflow = 0x0,
     /// The last comparison did not overflow.
@@ -1403,7 +1489,7 @@ pub enum Condition {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Ternary {
+pub(crate) enum Ternary {
     /// Rounds a single-precision float the way a byte after the operands
     /// names.
     RoundSingle = 0x0a,
@@ -1416,7 +1502,7 @@ impl Ternary {
     /// The byte this opcode is, which follows [`Escaped::ThreeByteSpace`].
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         u8::from(self)
     }
 }
@@ -1434,7 +1520,7 @@ impl Ternary {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Binary {
+pub(crate) enum Binary {
     /// Rearranges the bytes of the register field's vector, taking for each
     /// byte of it the byte of itself that the memory field's byte in the same
     /// place names, and writing zero wherever that naming byte's highest bit
@@ -1452,7 +1538,7 @@ impl Binary {
     /// [`Escaped::BinaryThreeByteSpace`].
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         u8::from(self)
     }
 }
@@ -1468,7 +1554,7 @@ impl Binary {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum FloatPredicate {
+pub(crate) enum FloatPredicate {
     /// The two are equal, which nothing that is not a number is to anything.
     Equal = 0x0,
     /// The left is below the right, and neither is other than a number.
@@ -1493,7 +1579,7 @@ impl FloatPredicate {
     /// The byte this predicate is.
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         u8::from(self)
     }
 }
@@ -1504,7 +1590,7 @@ impl FloatPredicate {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum RoundingMode {
+pub(crate) enum RoundingMode {
     /// To the nearer whole one, and to the even one where two are equally
     /// near.
     Nearest = 0x0,
@@ -1532,16 +1618,16 @@ const fn rounding_silent_bit() -> u32 {
 
 /// The byte a rounding instruction carries after its operands.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct RoundingImmediate {
+pub(crate) struct RoundingImmediate {
     /// Which way a value between two whole ones is sent.
-    pub mode: RoundingMode,
+    pub(crate) mode: RoundingMode,
 }
 
 impl RoundingImmediate {
     /// The byte this rounding is.
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         u8::from(self.mode) | (1 << rounding_silent_bit())
     }
 }
@@ -1555,7 +1641,7 @@ impl RoundingImmediate {
     Copy, Clone, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive,
 )]
 #[repr(u8)]
-pub enum Selector {
+pub(crate) enum Selector {
     /// Selects the packed double-precision spelling.
     PackedDouble = 0x66,
     /// Selects the scalar double-precision spelling.
@@ -1568,7 +1654,7 @@ impl Selector {
     /// The byte this selector is.
     #[inline]
     #[must_use]
-    pub fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         u8::from(self)
     }
 }
@@ -1576,7 +1662,7 @@ impl Selector {
 /// The prefix that makes the instruction after it indivisible.
 #[inline]
 #[must_use]
-pub const fn lock() -> u8 {
+pub(crate) const fn lock() -> u8 {
     0xf0
 }
 
@@ -1602,7 +1688,7 @@ pub const fn lock() -> u8 {
 /// the set bits of an integer.
 #[inline]
 #[must_use]
-pub const fn counting() -> u8 {
+pub(crate) const fn counting() -> u8 {
     0xf3
 }
 
@@ -1617,7 +1703,7 @@ pub const fn counting() -> u8 {
 /// write two bytes of an integer.
 #[inline]
 #[must_use]
-pub const fn operand_word() -> u8 {
+pub(crate) const fn operand_word() -> u8 {
     0x66
 }
 
@@ -1635,57 +1721,57 @@ pub const fn operand_word() -> u8 {
 /// copy bytes.
 #[inline]
 #[must_use]
-pub const fn repeat() -> u8 {
+pub(crate) const fn repeat() -> u8 {
     0xf3
 }
 
 /// One byte written on its own.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Byte {
+pub(crate) struct Byte {
     /// The byte itself.
-    pub value: u8,
+    pub(crate) value: u8,
 }
 
 /// One byte of displacement written after an operand byte.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct DisplacementByte {
+pub(crate) struct DisplacementByte {
     /// The displacement itself.
-    pub value: i8,
+    pub(crate) value: i8,
 }
 
 /// Four bytes of displacement written after an operand byte.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct DisplacementDoubleword {
+pub(crate) struct DisplacementDoubleword {
     /// The displacement itself.
-    pub value: i32,
+    pub(crate) value: i32,
 }
 
 /// One byte of immediate written after an instruction.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ImmediateByte {
+pub(crate) struct ImmediateByte {
     /// The immediate itself.
-    pub value: i8,
+    pub(crate) value: i8,
 }
 
 /// Four bytes of immediate written after an instruction.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ImmediateDoubleword {
+pub(crate) struct ImmediateDoubleword {
     /// The immediate itself.
-    pub value: i32,
+    pub(crate) value: i32,
 }
 
 /// Eight bytes of immediate written after an instruction.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ImmediateQuadword {
+pub(crate) struct ImmediateQuadword {
     /// The immediate itself.
-    pub value: i64,
+    pub(crate) value: i64,
 }
 
 /// One lane of a vector register, as an instruction names it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Lane {
+pub(crate) struct Lane {
     /// Which lane of the register.
-    pub index: u8,
+    pub(crate) index: u8,
 }
 
 /// The address one instruction forms, as a base register and a displacement.
@@ -1694,11 +1780,11 @@ pub struct Lane {
 /// chosen by a caller, so an instruction never announces four bytes of
 /// displacement and writes one.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Memory {
+pub(crate) struct Memory {
     /// The register the address is formed from.
-    pub base: Register,
+    pub(crate) base: Register,
     /// How far from that register the address sits.
-    pub displacement: i32,
+    pub(crate) displacement: i32,
 }
 
 impl Memory {
@@ -1711,7 +1797,7 @@ impl Memory {
     /// carries at least one byte of displacement.
     #[inline]
     #[must_use]
-    pub fn mode(self) -> Mode {
+    pub(crate) fn mode(self) -> Mode {
         let spelled = self.displacement == i32::default()
             && self.base.field() != Register::Rbp.field();
         match i8::try_from(self.displacement) {
@@ -1726,7 +1812,7 @@ impl Memory {
     /// Whether the address needs a scaled index byte to be spelled at all.
     #[inline]
     #[must_use]
-    pub fn indexed(self) -> Presence {
+    pub(crate) fn indexed(self) -> Presence {
         match self.base.field() == Register::Rsp.field() {
             true => Presence::Written,
             false => Presence::Omitted,
@@ -1742,7 +1828,7 @@ impl Memory {
 /// match.
 #[inline]
 #[must_use]
-pub const fn register_file() -> Register {
+pub(crate) const fn register_file() -> Register {
     Register::Rdi
 }
 
@@ -1751,9 +1837,9 @@ pub const fn register_file() -> Register {
 /// One named field and not a bare register, so a second thing added beside it
 /// cannot be filled by this one's value.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Slot {
+pub(crate) struct Slot {
     /// The guest register whose cell of the file is wanted.
-    pub guest: GuestRegister,
+    pub(crate) guest: GuestRegister,
 }
 
 /// The address one slot of the guest register file sits at.
@@ -1780,7 +1866,7 @@ pub struct Slot {
 /// address* it wants and then spells its own instruction around the answer;
 /// this cannot know which row asked and has nothing to branch on if it did.
 #[inline]
-pub fn slot(slot: Slot) -> Result<Memory> {
+pub(crate) fn slot(slot: Slot) -> Result<Memory> {
     let Slot { guest } = slot;
     let stride = i32::try_from(word_bytes()).map_err(|_| {
         error!(
@@ -1814,9 +1900,9 @@ pub fn slot(slot: Slot) -> Result<Memory> {
 /// occupies, which is the overlap [`crate::file::Region`] was written to make
 /// unspellable, and one struct standing for both banks would put it back.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct FloatingSlot {
+pub(crate) struct FloatingSlot {
     /// The guest floating register whose cell of the file is wanted.
-    pub guest: GuestRegister,
+    pub(crate) guest: GuestRegister,
 }
 
 /// The address one slot of the guest's floating bank sits at.
@@ -1835,7 +1921,7 @@ pub struct FloatingSlot {
 /// not: a row calls it to say which address it wants and spells its own
 /// instruction around the answer.
 #[inline]
-pub fn floating_slot(floating: FloatingSlot) -> Result<Memory> {
+pub(crate) fn floating_slot(floating: FloatingSlot) -> Result<Memory> {
     let FloatingSlot { guest } = floating;
     let stride = i32::try_from(word_bytes()).map_err(|_| {
         error!(
@@ -1884,9 +1970,9 @@ pub fn floating_slot(floating: FloatingSlot) -> Result<Memory> {
 /// reaches a cell some other register occupies, and one struct standing for
 /// all three would put that overlap back.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct VectorSlot {
+pub(crate) struct VectorSlot {
     /// The guest vector register whose cell of the file is wanted.
-    pub guest: GuestRegister,
+    pub(crate) guest: GuestRegister,
 }
 
 /// The address one slot of the guest's vector bank sits at.
@@ -1916,7 +2002,7 @@ pub struct VectorSlot {
 /// not: a row calls it to say which address it wants and spells its own
 /// instruction around the answer.
 #[inline]
-pub fn vector_slot(vector: VectorSlot) -> Result<Memory> {
+pub(crate) fn vector_slot(vector: VectorSlot) -> Result<Memory> {
     let VectorSlot { guest } = vector;
     let stride = i32::try_from(vector_bytes()).map_err(|_| {
         error!(
@@ -1959,14 +2045,14 @@ pub fn vector_slot(vector: VectorSlot) -> Result<Memory> {
 /// The host register the base of the guest's linear memory sits in.
 #[inline]
 #[must_use]
-pub const fn linear_memory() -> Register {
+pub(crate) const fn linear_memory() -> Register {
     Register::Rsi
 }
 
 /// The host register this machine forms its own intermediate answers in.
 #[inline]
 #[must_use]
-pub const fn scratch() -> Register {
+pub(crate) const fn scratch() -> Register {
     Register::Rax
 }
 
@@ -1983,21 +2069,35 @@ pub const fn scratch() -> Register {
 /// row that writes it puts it on the stack first and takes it back after.
 #[inline]
 #[must_use]
-pub const fn address_scratch() -> Register {
+pub(crate) const fn address_scratch() -> Register {
     Register::R15
 }
 
 /// The host register the guest's frame pointer sits in.
 #[inline]
 #[must_use]
-pub const fn guest_frame() -> Register {
+pub(crate) const fn guest_frame() -> Register {
     Register::Rbp
 }
 
 /// The host register the machine's own stack is reached through.
+///
+/// Named and not spelled: every row that moves the stack moves it through a
+/// push or a pop, and those two carry the register in the opcode itself
+/// rather than in an operand byte, so no body here writes this number. What
+/// reads it is the canary that holds the roles apart, which is the one place
+/// the answer has to exist for.
 #[inline]
 #[must_use]
-pub const fn host_stack() -> Register {
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "a push and a pop carry this register in the opcode, so the \
+                  role is held by a canary rather than written by a row"
+    )
+)]
+pub(crate) const fn host_stack() -> Register {
     Register::Rsp
 }
 
@@ -2013,7 +2113,7 @@ pub const fn host_stack() -> Register {
 /// one of them when the other moved.
 #[inline]
 #[must_use]
-pub const fn answer() -> Register {
+pub(crate) const fn answer() -> Register {
     Register::Rax
 }
 
@@ -2024,7 +2124,7 @@ pub const fn answer() -> Register {
 /// is.
 #[inline]
 #[must_use]
-pub const fn shift_count() -> Register {
+pub(crate) const fn shift_count() -> Register {
     Register::Rcx
 }
 
@@ -2039,7 +2139,7 @@ pub const fn shift_count() -> Register {
 /// other moved.
 #[inline]
 #[must_use]
-pub const fn string_count() -> Register {
+pub(crate) const fn string_count() -> Register {
     Register::Rcx
 }
 
@@ -2052,7 +2152,7 @@ pub const fn string_count() -> Register {
 /// gives no choice.
 #[inline]
 #[must_use]
-pub const fn string_source() -> Register {
+pub(crate) const fn string_source() -> Register {
     Register::Rsi
 }
 
@@ -2063,7 +2163,7 @@ pub const fn string_source() -> Register {
 /// restored for the same reason.
 #[inline]
 #[must_use]
-pub const fn string_destination() -> Register {
+pub(crate) const fn string_destination() -> Register {
     Register::Rdi
 }
 
@@ -2086,7 +2186,7 @@ pub const fn string_destination() -> Register {
 /// would be the memory access this machine spends its rows avoiding.
 #[inline]
 #[must_use]
-pub const fn second_scratch() -> Register {
+pub(crate) const fn second_scratch() -> Register {
     Register::Rdx
 }
 
@@ -2103,42 +2203,42 @@ pub const fn second_scratch() -> Register {
 /// writing down a fact that is not true of it.
 #[inline]
 #[must_use]
-pub const fn product_high() -> Register {
+pub(crate) const fn product_high() -> Register {
     Register::Rdx
 }
 
 /// The host register a division writes its quotient into.
 #[inline]
 #[must_use]
-pub const fn quotient() -> Register {
+pub(crate) const fn quotient() -> Register {
     Register::Rax
 }
 
 /// The host register a division writes its remainder into.
 #[inline]
 #[must_use]
-pub const fn remainder() -> Register {
+pub(crate) const fn remainder() -> Register {
     Register::Rdx
 }
 
 /// The vector register this machine forms its own intermediate answers in.
 #[inline]
 #[must_use]
-pub const fn vector_scratch() -> Vector {
+pub(crate) const fn vector_scratch() -> Vector {
     Vector::Xmm0
 }
 
 /// The vector register this machine reads a second operand out of.
 #[inline]
 #[must_use]
-pub const fn vector_operand() -> Vector {
+pub(crate) const fn vector_operand() -> Vector {
     Vector::Xmm1
 }
 
 /// The vector register this machine forms a mask in.
 #[inline]
 #[must_use]
-pub const fn vector_mask() -> Vector {
+pub(crate) const fn vector_mask() -> Vector {
     Vector::Xmm2
 }
 
@@ -2147,7 +2247,22 @@ pub const fn vector_mask() -> Vector {
 ///
 /// The volatile ones come first, so a record that needs few of them buys no
 /// saves at its opening.
-pub const HELD: [Register; 10] = [
+///
+/// No row reads it yet: every row this emitter has written reaches its guest
+/// registers through the file in memory, and this is the pool a record's
+/// opening will seat them in instead. What holds it today is the canary that
+/// checks no role stands inside it and that its order follows the platform's
+/// convention, which is the statement that has to be true before a seat is
+/// handed out.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the pool a record's opening will seat guest registers in, \
+                  held today by the canary over the roles and the order"
+    )
+)]
+pub(crate) const HELD: [Register; 10] = [
     Register::Rcx,
     Register::Rdx,
     Register::R8,
@@ -2169,17 +2284,17 @@ pub const HELD: [Register; 10] = [
 /// Both slots are public and there is no `fn new`, so a site that stands one
 /// up writes the two names and cannot hand the length where the bytes belong.
 #[derive(Debug)]
-pub struct Assembler<'bytes> {
+pub(crate) struct Assembler<'bytes> {
     /// The bytes being written into.
-    pub into: &'bytes mut [u8],
+    pub(crate) into: &'bytes mut [u8],
     /// How many of them are spent.
-    pub written: usize,
+    pub(crate) written: usize,
 }
 
 impl Assembler<'_> {
     /// Writes one byte.
     #[inline]
-    pub fn byte(&mut self, byte: Byte) -> Result<()> {
+    pub(crate) fn byte(&mut self, byte: Byte) -> Result<()> {
         let Some(cell) = self.into.get_mut(self.written) else {
             bail!(
                 WriteZero,
@@ -2199,7 +2314,7 @@ impl Assembler<'_> {
     /// it would spend is spent once per instruction of every program this
     /// tree compiles.
     #[inline]
-    pub fn rex(&mut self, prefix: Rex) -> Result<()> {
+    pub(crate) fn rex(&mut self, prefix: Rex) -> Result<()> {
         match prefix.presence() {
             Presence::Omitted => Ok(()),
             Presence::Written => self.byte(Byte {
@@ -2214,7 +2329,7 @@ impl Assembler<'_> {
     /// byte of four of the registers is read as the high byte of another,
     /// so an instruction touching one of those has to carry it empty.
     #[inline]
-    pub fn rex_always(&mut self, prefix: Rex) -> Result<()> {
+    pub(crate) fn rex_always(&mut self, prefix: Rex) -> Result<()> {
         self.byte(Byte {
             value: prefix.byte(),
         })
@@ -2223,19 +2338,19 @@ impl Assembler<'_> {
     /// Writes the byte that says the opcode is read out of the two-byte
     /// space.
     #[inline]
-    pub fn escape(&mut self) -> Result<()> {
+    pub(crate) fn escape(&mut self) -> Result<()> {
         self.byte(Byte { value: escape() })
     }
 
     /// Writes the prefix that makes the instruction after it indivisible.
     #[inline]
-    pub fn lock(&mut self) -> Result<()> {
+    pub(crate) fn lock(&mut self) -> Result<()> {
         self.byte(Byte { value: lock() })
     }
 
     /// Writes the operand byte.
     #[inline]
-    pub fn modrm(&mut self, operand: ModRm) -> Result<()> {
+    pub(crate) fn modrm(&mut self, operand: ModRm) -> Result<()> {
         self.byte(Byte {
             value: operand.byte(),
         })
@@ -2243,7 +2358,7 @@ impl Assembler<'_> {
 
     /// Writes the scaled index byte.
     #[inline]
-    pub fn sib(&mut self, index: Sib) -> Result<()> {
+    pub(crate) fn sib(&mut self, index: Sib) -> Result<()> {
         self.byte(Byte {
             value: index.byte(),
         })
@@ -2251,7 +2366,7 @@ impl Assembler<'_> {
 
     /// Writes one byte of displacement.
     #[inline]
-    pub fn displacement_byte(
+    pub(crate) fn displacement_byte(
         &mut self,
         displacement: DisplacementByte,
     ) -> Result<()> {
@@ -2265,7 +2380,7 @@ impl Assembler<'_> {
     /// The order is this processor's own and is stated here, where the
     /// processor is, rather than at each of the sites that write a number.
     #[inline]
-    pub fn displacement_doubleword(
+    pub(crate) fn displacement_doubleword(
         &mut self,
         displacement: DisplacementDoubleword,
     ) -> Result<()> {
@@ -2277,7 +2392,10 @@ impl Assembler<'_> {
 
     /// Writes one byte of immediate.
     #[inline]
-    pub fn immediate_byte(&mut self, immediate: ImmediateByte) -> Result<()> {
+    pub(crate) fn immediate_byte(
+        &mut self,
+        immediate: ImmediateByte,
+    ) -> Result<()> {
         self.byte(Byte {
             value: immediate.value.to_unsigned(),
         })
@@ -2285,7 +2403,7 @@ impl Assembler<'_> {
 
     /// Writes four bytes of immediate, low byte first.
     #[inline]
-    pub fn immediate_doubleword(
+    pub(crate) fn immediate_doubleword(
         &mut self,
         immediate: ImmediateDoubleword,
     ) -> Result<()> {
@@ -2297,7 +2415,7 @@ impl Assembler<'_> {
 
     /// Writes eight bytes of immediate, low byte first.
     #[inline]
-    pub fn immediate_quadword(
+    pub(crate) fn immediate_quadword(
         &mut self,
         immediate: ImmediateQuadword,
     ) -> Result<()> {
@@ -2309,7 +2427,7 @@ impl Assembler<'_> {
 
     /// Writes the lane index an instruction ends with.
     #[inline]
-    pub fn lane(&mut self, lane: Lane) -> Result<()> {
+    pub(crate) fn lane(&mut self, lane: Lane) -> Result<()> {
         self.byte(Byte { value: lane.index })
     }
 
@@ -2320,7 +2438,7 @@ impl Assembler<'_> {
     /// apart: which of them appear is read off the address, and a site that
     /// chose them separately could announce one and write another.
     #[inline]
-    pub fn address(&mut self, address: Address) -> Result<()> {
+    pub(crate) fn address(&mut self, address: Address) -> Result<()> {
         let mode = address.memory.mode();
         self.modrm(ModRm {
             mode,
@@ -2371,7 +2489,10 @@ impl Assembler<'_> {
     /// base whose field names the base pointer has no displacement-free
     /// spelling holds on this side of the scaled index byte too.
     #[inline]
-    pub fn indexed_address(&mut self, address: IndexedAddress) -> Result<()> {
+    pub(crate) fn indexed_address(
+        &mut self,
+        address: IndexedAddress,
+    ) -> Result<()> {
         let memory = Memory {
             base: address.base,
             displacement: address.displacement,
@@ -2418,7 +2539,7 @@ impl Assembler<'_> {
     /// step, a call waiting on a placement, and a jump that lands inside the
     /// row now spelling it.
     #[inline]
-    pub fn pending(&mut self) -> Result<Transfer> {
+    pub(crate) fn pending(&mut self) -> Result<Transfer> {
         let patch = self.written;
         self.displacement_doubleword(DisplacementDoubleword {
             value: i32::default(),
@@ -2435,7 +2556,7 @@ impl Assembler<'_> {
     /// instruction and not from its start, which is the one thing about this
     /// encoding a reader gets wrong; it is stated here, once.
     #[inline]
-    pub fn resolve(&mut self, resolved: Resolved) -> Result<()> {
+    pub(crate) fn resolve(&mut self, resolved: Resolved) -> Result<()> {
         let landing = i64::try_from(resolved.landing).map_err(|_| {
             error!(
                 Unsupported,
@@ -2486,11 +2607,11 @@ impl Assembler<'_> {
 /// other half put a register; both arrive as a field, and neither can be
 /// written as a number.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Address {
+pub(crate) struct Address {
     /// The register field of the operand byte.
-    pub register: Field,
+    pub(crate) register: Field,
     /// The address the memory field and what follows it name.
-    pub memory: Memory,
+    pub(crate) memory: Memory,
 }
 
 /// One address formed from a base, an index shifted by a scale and a
@@ -2501,17 +2622,17 @@ pub struct Address {
 /// carrying an optional index would make every site that formed an address
 /// say whether it had one.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct IndexedAddress {
+pub(crate) struct IndexedAddress {
     /// The register field of the operand byte.
-    pub register: Field,
+    pub(crate) register: Field,
     /// The register the address is formed from.
-    pub base: Register,
+    pub(crate) base: Register,
     /// The register the index is read out of.
-    pub index: Register,
+    pub(crate) index: Register,
     /// How far the index is shifted before it is added.
-    pub scale: Scale,
+    pub(crate) scale: Scale,
     /// How far from base and index together the address sits.
-    pub displacement: i32,
+    pub(crate) displacement: i32,
 }
 
 #[cfg(test)]

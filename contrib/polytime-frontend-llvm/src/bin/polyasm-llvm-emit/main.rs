@@ -6,8 +6,8 @@
 //! way `llvm-sys` resolves it; the workspace's other consumer of that crate
 //! settles that question for both of them (see `Cargo.toml`). What matters
 //! here is that two copies stand, and which kind of library each side links
-//! leaves that untouched. Two copies of LLVM in one address space share neither their
-//! command-line registry nor their type tables, and the second one to
+//! leaves that untouched. Two copies of LLVM in one address space share neither
+//! their command-line registry nor their type tables, and the second one to
 //! register an option aborts the process. So the lowering cannot be a
 //! function the backend calls; it is a program the backend runs, and the
 //! boundary between them is a bitcode file and a `.poly` file.

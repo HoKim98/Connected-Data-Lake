@@ -38,12 +38,12 @@ use ::cranelift_interpreter::{
 };
 use ::cranelift_reader::parse_functions;
 use ::polyasm_format::{
-    Header,
+    Container, Header,
     bank::{Bank, banks},
     decode_container, decode_sections, encode_container,
     executable::{
-        AbiParam, CallingConvention, Function, Image, InstructionStream,
-        Linkage, Opcode, ScalarType, encode,
+        AbiParam, CallingConvention, DefinedFunction, Function, Image,
+        InstructionStream, Linkage, Opcode, ScalarType, encode,
     },
     immediate::{Immediate, immediate},
 };
@@ -52,10 +52,10 @@ use ::polytime_backend_jit::analysis::Bodies;
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Windows},
-    environment::Environment,
+    environment::{Calling, Environment},
     portable::{
         decode::{Instruction, Program as Decoded, decode},
-        link::link,
+        link::{Linkable, link},
     },
 };
 use ::polytime_frontend_cranelift::{DEFAULT_REGISTERS, Options, lower::lower};
@@ -394,12 +394,7 @@ impl Environment for Lent {
         Ok(0)
     }
 
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(0)
     }
 }
@@ -482,9 +477,9 @@ fn container(function: &ClifFunction, options: &Options) -> Vec<u8> {
         lowered.relocations.is_empty(),
         "a fixture that names no call answered relocations"
     );
-    let stream = InstructionStream::new(&lowered.records)
+    let stream = InstructionStream::try_encoded(&lowered.records)
         .expect("the lowered records do not encode");
-    let mut image = Image::new(Some(ONLY_RECORD));
+    let mut image = Image::empty(Some(ONLY_RECORD));
     image.push_function(Function::defined(DefinedFunction {
         alignment: options.record_alignment,
         call_conv: CallingConvention::Fast,
@@ -495,10 +490,19 @@ fn container(function: &ClifFunction, options: &Options) -> Vec<u8> {
         returns: vec![AbiParam::normal(ScalarType::I64)],
         stream,
     }));
-    let header = Header::new(options.memory_bytes, image.entry(), 1, 0);
+    let header = Header {
+        entry: image.entry(),
+        function_count: 1,
+        memory_bytes: options.memory_bytes,
+        source_count: 0,
+    };
     let section = encode(&image).expect("the image does not encode");
-    encode_container(header, &[], &[section])
-        .expect("the container does not encode")
+    encode_container(Container {
+        domain: &[],
+        header,
+        sections: &[section],
+    })
+    .expect("the container does not encode")
 }
 
 /// Answers what this tree's own interpreter says the lowered record is.
@@ -511,7 +515,7 @@ fn polytime_answer(bytes: &[u8], options: &Options, input: i64) -> i64 {
     let bodies = Bodies::open(bytes).expect("the container does not open");
     let entry = bodies.entry().expect("the container names no entry record");
     let mut lent = Lent::default();
-    let at = usize::from(options.result_register);
+    let at = usize::from(options.result_register.number());
     match lent.registers.get_mut(at) {
         Some(register) => *register = i64::cast_unsigned(input),
         None => panic!("the result register is outside the lent file"),
@@ -532,7 +536,12 @@ fn loaded(bytes: &[u8]) -> Decoded {
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked = link(&sections, header, None).expect("the image links");
+    let linked = link(Linkable {
+        sections: &sections,
+        header,
+        heap_end: None,
+    })
+    .expect("the image links");
     decode(&linked.functions).expect("the image decodes")
 }
 
@@ -1299,9 +1308,9 @@ fn a_slot_the_registry_names_no_register_in_carries_none() {
             {
                 if declared.is_none() {
                     assert_eq!(
-                        *held, 0,
+                        *held, None,
                         "{} emitted {:?} with slot {at} naming no register \
-                         and carrying {held} there",
+                         and carrying {held:?} there",
                         fixture.name, step.opcode
                     );
                 }
@@ -1451,12 +1460,11 @@ fn a_call_unit_agrees(unit: &str, spelling: Opcode, arity: usize) {
         .first()
         .expect("the caller answered a relocation");
     assert_eq!(
-        reference.target_index(),
-        CALLEE_RECORD,
+        reference.target_index, CALLEE_RECORD,
         "the call resolves to a record the CLIF never names"
     );
 
-    let mut image = Image::new(Some(ONLY_RECORD));
+    let mut image = Image::empty(Some(ONLY_RECORD));
     image.push_function(Function::defined(DefinedFunction {
         alignment: options.record_alignment,
         call_conv: CallingConvention::Fast,
@@ -1465,7 +1473,7 @@ fn a_call_unit_agrees(unit: &str, spelling: Opcode, arity: usize) {
         params: vec![AbiParam::normal(ScalarType::I64)],
         relocations: lowered_caller.relocations.clone(),
         returns: vec![AbiParam::normal(ScalarType::I64)],
-        stream: InstructionStream::new(&lowered_caller.records)
+        stream: InstructionStream::try_encoded(&lowered_caller.records)
             .expect("the caller does not encode"),
     }));
     image.push_function(Function::defined(DefinedFunction {
@@ -1476,14 +1484,22 @@ fn a_call_unit_agrees(unit: &str, spelling: Opcode, arity: usize) {
         params: vec![AbiParam::normal(ScalarType::I64); arity],
         relocations: Vec::new(),
         returns: vec![AbiParam::normal(ScalarType::I64)],
-        stream: InstructionStream::new(&lowered_callee.records)
+        stream: InstructionStream::try_encoded(&lowered_callee.records)
             .expect("the callee does not encode"),
     }));
-    let header =
-        Header::new(options.memory_bytes, image.entry(), UNIT_RECORDS, 0);
+    let header = Header {
+        entry: image.entry(),
+        function_count: UNIT_RECORDS,
+        memory_bytes: options.memory_bytes,
+        source_count: 0,
+    };
     let section = encode(&image).expect("the image does not encode");
-    let bytes = encode_container(header, &[], &[section])
-        .expect("the container does not encode");
+    let bytes = encode_container(Container {
+        domain: &[],
+        header,
+        sections: &[section],
+    })
+    .expect("the container does not encode");
 
     let program = loaded(&bytes);
     assert_eq!(
@@ -1560,4 +1576,121 @@ fn a_clif_call_of_two_arguments_answers_what_cranelift_answers() {
 #[test]
 fn a_clif_call_of_three_arguments_answers_what_cranelift_answers() {
     a_call_unit_agrees(UNIT_TRIPLE, Opcode::Call3, 3)
+}
+
+#[test]
+fn memory_libcalls_are_independent_polyasm_instructions() {
+    let fixtures = [
+        (
+            "function %copy(i64, i64, i64) -> i64 fast {
+    sig0 = (i64, i64, i64) -> i64 fast
+    fn0 = %Memcpy sig0
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = call fn0(v0, v1, v2)
+    return v3
+}",
+            Opcode::MemoryCopy,
+        ),
+        (
+            "function %move(i64, i64, i64) -> i64 fast {
+    sig0 = (i64, i64, i64) -> i64 fast
+    fn0 = %Memmove sig0
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = call fn0(v0, v1, v2)
+    return v3
+}",
+            Opcode::MemoryMove,
+        ),
+        (
+            "function %set(i64, i32, i64) -> i64 fast {
+    sig0 = (i64, i32, i64) -> i64 fast
+    fn0 = %Memset sig0
+block0(v0: i64, v1: i32, v2: i64):
+    v3 = call fn0(v0, v1, v2)
+    return v3
+}",
+            Opcode::MemorySet,
+        ),
+        (
+            "function %compare(i64, i64, i64) -> i32 fast {
+    sig0 = (i64, i64, i64) -> i32 fast
+    fn0 = %Memcmp sig0
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = call fn0(v0, v1, v2)
+    return v3
+}",
+            Opcode::MemoryCompare,
+        ),
+    ];
+    for (text, opcode) in fixtures {
+        let function = parse_functions(text)
+            .expect("Cranelift refused a memory libcall fixture")
+            .pop()
+            .expect("a memory libcall fixture defined no function");
+        let lowered = lower::<REGISTERS>(&function, &options())
+            .expect("the frontend refused a memory libcall");
+        assert_eq!(
+            lowered
+                .records
+                .iter()
+                .filter(|record| record.opcode == opcode)
+                .count(),
+            1,
+        );
+        assert!(lowered.records.iter().all(|record| !matches!(
+            record.opcode,
+            Opcode::Call | Opcode::Call1 | Opcode::Call2 | Opcode::Call3
+        )));
+        assert!(lowered.relocations.is_empty());
+    }
+}
+
+#[test]
+fn fixed_memory_copies_are_independent_polyasm_instructions() {
+    let fixtures = [
+        (
+            "function %copy8(i64, i64) -> i64 fast {
+    sig0 = (i64, i64, i64) -> i64 fast
+    fn0 = %Memcpy sig0
+block0(v0: i64, v1: i64):
+    v2 = iconst.i64 8
+    v3 = call fn0(v0, v1, v2)
+    return v3
+}",
+            Opcode::MemoryCopy8,
+        ),
+        (
+            "function %copy64(i64, i64) -> i64 fast {
+    sig0 = (i64, i64, i64) -> i64 fast
+    fn0 = %Memcpy sig0
+block0(v0: i64, v1: i64):
+    v2 = iconst.i64 64
+    v3 = call fn0(v0, v1, v2)
+    return v3
+}",
+            Opcode::MemoryCopy64,
+        ),
+    ];
+    for (text, opcode) in fixtures {
+        let function = parse_functions(text)
+            .expect("Cranelift refused a fixed memory copy fixture")
+            .pop()
+            .expect("a fixed memory copy fixture defined no function");
+        let lowered = lower::<REGISTERS>(&function, &options())
+            .expect("the frontend refused a fixed memory copy");
+        let copies = lowered
+            .records
+            .iter()
+            .filter(|record| record.opcode == opcode)
+            .collect::<Vec<_>>();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].operands.len(), 2);
+        assert!(
+            lowered
+                .records
+                .iter()
+                .all(|record| record.opcode != Opcode::MemoryCopy)
+        );
+        assert!(lowered.relocations.is_empty());
+    }
 }

@@ -2,13 +2,17 @@
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
-    Header, SectionKind, encode_container,
+    Container, Header, SectionKind, encode_container,
     executable::{
         AbiParam, CallingConvention, DefinedFunction, Function, Image,
         InstructionStream, Linkage, Relocation, ScalarType, encode,
     },
 };
-use ::polytime_core::{Result, frontend::Frontend, ir::Image as ProgramImage};
+use ::polytime_core::{
+    Result,
+    frontend::Frontend,
+    ir::{Image as ProgramImage, LinkedBytes},
+};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
@@ -62,7 +66,7 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
             };
             *held = slot;
         }
-        let mut image = Image::new(Some(self.options.entry_record));
+        let mut image = Image::empty(Some(self.options.entry_record));
         for index in &order {
             let Some(record) = unit.records().get(*index) else {
                 bail!(InvalidData, "a record is ordered that is not there")
@@ -78,7 +82,7 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
             let mut relocations = Vec::with_capacity(answer.relocations.len());
             for relocation in &answer.relocations {
                 let target =
-                    match placed.get(relocation.target_index().to_usize()) {
+                    match placed.get(relocation.target_index.to_usize()) {
                         Some(target) => *target,
                         None => bail!(
                             InvalidData,
@@ -91,18 +95,18 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
                         "a unit names more records than an ordinal can count"
                     )
                 };
-                relocations.push(Relocation::new(
-                    relocation.offset(),
-                    relocation.place_offset(),
-                    relocation.kind(),
-                    relocation.target(),
-                    relocation.name(),
-                    relocation.addend(),
-                    target,
-                    relocation.target_offset(),
-                ));
+                relocations.push(Relocation {
+                    addend: relocation.addend,
+                    kind: relocation.kind,
+                    name: relocation.name.clone(),
+                    offset: relocation.offset,
+                    place_offset: relocation.place_offset,
+                    target: relocation.target,
+                    target_index: target,
+                    target_offset: relocation.target_offset,
+                });
             }
-            let stream = wire(InstructionStream::new(&answer.records))?;
+            let stream = wire(InstructionStream::try_encoded(&answer.records))?;
             image.push_function(Function::defined(DefinedFunction {
                 alignment: self.options.record_alignment,
                 call_conv: CallingConvention::Fast,
@@ -180,14 +184,21 @@ impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
             ),
             Ok(records) => records,
         };
-        let header = Header::new(
-            self.options.memory_bytes,
-            compiled.entry(),
-            records,
-            0,
-        );
+        let header = Header {
+            entry: compiled.entry(),
+            function_count: records,
+            memory_bytes: self.options.memory_bytes,
+            source_count: 0,
+        };
         let section = wire(encode(&compiled))?;
-        let bytes = wire(encode_container(header, &[], &[section]))?;
-        ProgramImage::new(bytes, Some(self.options.memory_bytes))
+        let bytes = wire(encode_container(Container {
+            domain: &[],
+            header,
+            sections: &[section],
+        }))?;
+        ProgramImage::try_linked(LinkedBytes {
+            bytes,
+            heap_end: Some(self.options.memory_bytes),
+        })
     }
 }

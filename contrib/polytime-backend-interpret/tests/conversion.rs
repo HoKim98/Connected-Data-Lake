@@ -29,26 +29,29 @@ mod fixture;
 
 use ::core::mem::{MaybeUninit, transmute};
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{
+    bank::{FloatFile, IntegerFile},
+    executable::Opcode,
+    operands::{self, OpCode},
+    register::{Banked, Register},
+};
 use ::polytime_backend_interpret::{
-    Environment, InterpretBackend, Reach, Result,
+    Calling, Environment, InterpretBackend, Reach, Result,
 };
 use ::polytime_backend_jit::{
     analysis::Bodies,
-    rows::{Issue, issue},
+    rows::{Directing, Issue, issue},
 };
 use ::polytime_core::{
     capability::{Capabilities, Windows},
     machine::Emitter,
 };
 use ::polytime_machine_host::{
-    NativeMachine,
-    consts::UNSEATED_WINDOW,
-    encode::Entry,
+    NativeMachine, NativeMachineInput, Waiting,
     file::{Region, register_file_bytes},
-    native::{Placed, Pending},
+    native::Pending,
     options::NativeMachineOptions,
-    virtual_memory::VirtualMemory,
+    sys::linux::virtual_memory::VirtualMemory,
 };
 use ::wasm_direct_core::{
     buf::{Buf, BufMut},
@@ -56,18 +59,18 @@ use ::wasm_direct_core::{
 };
 
 use crate::fixture::{
-    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, STACK_BASE,
-    STACK_BYTES,
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
+    STACK_BASE, STACK_BYTES,
 };
 
 /// The guest register file every run here is handed.
 const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// The register a conversion writes.
-const INTO: u8 = 1;
+const INTO: Register = Register::R1;
 
 /// The register a conversion reads.
-const FROM: u8 = 2;
+const FROM: Register = Register::R2;
 
 /// How many operand slots one issued row carries.
 ///
@@ -83,7 +86,7 @@ const SLOTS: usize = 6;
 /// names and never the rest, so nothing here is read. It is named rather than
 /// left as a bare zero so that a reader sees a slot the row leaves alone and
 /// not a register this fixture chose.
-const UNNAMED: u8 = 0;
+const UNNAMED: Option<Register> = None;
 
 /// What a row that names no signed immediate carries in the field for one.
 const NO_IMMEDIATE: i64 = 0;
@@ -180,12 +183,7 @@ impl Environment for Lent {
         Ok(0)
     }
 
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(0)
     }
 }
@@ -233,13 +231,19 @@ struct Probe {
 /// One conversion and every place it is asked at.
 struct Asked {
     /// The row being asked about.
-    opcode: Opcode,
+    instruction: OpCode<'static>,
     /// Which file each of its two registers belongs to.
     shape: Shape,
     /// How much of the destination slot the answer is.
     held: Held,
     /// The places.
     probes: Vec<Probe>,
+}
+
+impl Asked {
+    fn opcode(&self) -> Opcode {
+        self.instruction.opcode()
+    }
 }
 
 /// Answers one single-precision source or answer as the slot that carries it.
@@ -287,7 +291,16 @@ fn probe(source: u64, answer: u64, place: &'static str) -> Probe {
 fn asked() -> Vec<Asked> {
     vec![
         Asked {
-            opcode: Opcode::X32FromF32SSat,
+            instruction: OpCode::X32FromF32SSat(operands::X32FromF32SSat {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::ToInteger,
             held: Held::Whole,
             probes: vec![
@@ -327,7 +340,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::X32FromF32USat,
+            instruction: OpCode::X32FromF32USat(operands::X32FromF32USat {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::ToInteger,
             held: Held::Whole,
             probes: vec![
@@ -372,7 +394,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::X32FromF64SSat,
+            instruction: OpCode::X32FromF64SSat(operands::X32FromF64SSat {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::ToInteger,
             held: Held::Whole,
             probes: vec![
@@ -412,7 +443,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::X32FromF64USat,
+            instruction: OpCode::X32FromF64USat(operands::X32FromF64USat {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::ToInteger,
             held: Held::Whole,
             probes: vec![
@@ -452,7 +492,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::X64FromF32SSat,
+            instruction: OpCode::X64FromF32SSat(operands::X64FromF32SSat {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::ToInteger,
             held: Held::Whole,
             probes: vec![
@@ -492,7 +541,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::X64FromF64SSat,
+            instruction: OpCode::X64FromF64SSat(operands::X64FromF64SSat {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::ToInteger,
             held: Held::Whole,
             probes: vec![
@@ -532,7 +590,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F32FromX32S,
+            instruction: OpCode::F32FromX32S(operands::F32FromX32S {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Low,
             probes: vec![
@@ -562,7 +629,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F32FromX32U,
+            instruction: OpCode::F32FromX32U(operands::F32FromX32U {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Low,
             probes: vec![
@@ -586,7 +662,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F32FromX64S,
+            instruction: OpCode::F32FromX64S(operands::F32FromX64S {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Low,
             probes: vec![
@@ -611,7 +696,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F64FromX32S,
+            instruction: OpCode::F64FromX32S(operands::F64FromX32S {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Whole,
             probes: vec![
@@ -636,7 +730,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F64FromX32U,
+            instruction: OpCode::F64FromX32U(operands::F64FromX32U {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Whole,
             probes: vec![
@@ -655,7 +758,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F64FromX64S,
+            instruction: OpCode::F64FromX64S(operands::F64FromX64S {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Whole,
             probes: vec![
@@ -685,7 +797,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F32FromX64U,
+            instruction: OpCode::F32FromX64U(operands::F32FromX64U {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Low,
             probes: vec![
@@ -719,7 +840,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F64FromX64U,
+            instruction: OpCode::F64FromX64U(operands::F64FromX64U {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: IntegerFile,
+                },
+            }),
             shape: Shape::ToFloat,
             held: Held::Whole,
             probes: vec![
@@ -753,7 +883,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F64FromF32,
+            instruction: OpCode::F64FromF32(operands::F64FromF32 {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::Between,
             held: Held::Whole,
             probes: vec![
@@ -791,7 +930,16 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::F32FromF64,
+            instruction: OpCode::F32FromF64(operands::F32FromF64 {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: FROM,
+                    file: FloatFile,
+                },
+            }),
             shape: Shape::Between,
             held: Held::Low,
             probes: vec![
@@ -855,46 +1003,37 @@ fn asked() -> Vec<Asked> {
 /// The room one emitted record is written into.
 struct Room {
     code: Vec<u8>,
-    map: Vec<Entry>,
-    placed: Vec<Placed>,
-    pending: Vec<Pending>,
     linear: Vec<u8>,
+    file: Vec<u64>,
+    landings: Vec<Option<usize>>,
+    transfers: Vec<Option<Waiting>>,
+    pendings: Vec<Option<Pending>>,
 }
 
 impl Room {
     fn new() -> Self {
         Self {
             code: vec![0; 1 << 16],
-            map: vec![Entry::EMPTY; 1 << 12],
-            placed: vec![Placed::EMPTY; 64],
-            pending: vec![Pending::EMPTY; 64],
-            linear: Vec::new(),
+            linear: vec![0; LINEAR],
+            file: vec![0; REGISTERS],
+            landings: vec![None; 64],
+            transfers: vec![None; 64],
+            pendings: vec![None; 64],
         }
     }
 
-    fn machine(&mut self) -> NativeMachine<'_, REGISTERS> {
-        NativeMachine::new(
-            NativeMachineOptions {
-                hold_across_branch: true,
-                hold_across_landing: false,
-                landing_window: UNSEATED_WINDOW,
-                counted_extension: false,
-                indexed_add: false,
-                live_write_back: true,
-                preserved_bank: false,
-                resident_bank: false,
-                promote_frame_cell: false,
-                indirect_dispatch_slot: 65,
-                status_returned: 0,
-                status_trapped: 1,
-            },
-            Capabilities::default(),
-            &mut self.code,
-            &mut self.map,
-            &mut self.placed,
-            &mut self.pending,
-            &mut self.linear,
-        )
+    fn machine(&mut self) -> NativeMachine<'_> {
+        NativeMachine::create(NativeMachineInput {
+            code: &mut self.code,
+            capabilities: Capabilities::default(),
+            landings: &mut self.landings,
+            linear_memory: &mut self.linear,
+            options: NativeMachineOptions::default(),
+            pending_relocations: &mut self.pendings,
+            register_file: &mut self.file,
+            waiting_transfers: &mut self.transfers,
+        })
+        .expect("a native machine")
     }
 }
 
@@ -911,7 +1050,11 @@ impl Room {
 /// carries either. `site` is the counter the row stands at, which only a
 /// `Trap` reads back — it is passed rather than left at a number this fixture
 /// picked, so the two rows of a record say where each of them is.
-fn issued(opcode: Opcode, registers: [u8; SLOTS], site: u32) -> Issue {
+fn issued(
+    opcode: Opcode,
+    registers: [Option<Register>; SLOTS],
+    site: u32,
+) -> Issue {
     Issue {
         opcode,
         registers,
@@ -922,6 +1065,8 @@ fn issued(opcode: Opcode, registers: [u8; SLOTS], site: u32) -> Issue {
         target: None,
         record: None,
         address: UNREAD_ADDRESS,
+        target_index: 0,
+        target_offset: 0,
     }
 }
 
@@ -935,36 +1080,40 @@ fn issued(opcode: Opcode, registers: [u8; SLOTS], site: u32) -> Issue {
 /// an argument.
 fn body(opcode: Opcode) -> Option<Vec<u8>> {
     let mut room = Room::new();
-    let mut machine = room.machine();
-    machine.open(0).expect("a record that will not open");
-    issue(
-        &mut machine,
-        &issued(
-            opcode,
-            [INTO, FROM, UNNAMED, UNNAMED, UNNAMED, UNNAMED],
-            ASKED_SITE,
-        ),
-    )
-    .ok()?;
-    issue(
-        &mut machine,
-        &issued(
-            Opcode::Ret,
-            [UNNAMED, UNNAMED, UNNAMED, UNNAMED, UNNAMED, UNNAMED],
-            RETURN_SITE,
-        ),
-    )
-    .expect("a return");
-    machine.close().expect("a record that will not close");
-    machine.body(0).map(<[u8]>::to_vec)
+    let asked = issued(
+        opcode,
+        [Some(INTO), Some(FROM), UNNAMED, UNNAMED, UNNAMED, UNNAMED],
+        ASKED_SITE,
+    );
+    let returned = issued(
+        Opcode::Ret,
+        [UNNAMED, UNNAMED, UNNAMED, UNNAMED, UNNAMED, UNNAMED],
+        RETURN_SITE,
+    );
+    let written = {
+        let mut machine = room.machine();
+        machine.open(0).expect("a record that will not open");
+        issue(Directing {
+            machine: &mut machine,
+            issued: &asked,
+        })
+        .ok()?;
+        issue(Directing {
+            machine: &mut machine,
+            issued: &returned,
+        })
+        .expect("a return");
+        machine.close().expect("a record that will not close")
+    };
+    room.code.get(..written).map(<[u8]>::to_vec)
 }
 
 /// Answers which slot of the register file one register of one region is.
-fn slot(region: Region, register: u8) -> usize {
+fn slot(region: Region, register: Register) -> usize {
     region
         .offset()
         .checked_div(SLOT_BYTES)
-        .and_then(|first| first.checked_add(usize::from(register)))
+        .and_then(|first| first.checked_add(usize::from(register.number())))
         .expect("a region the file lays out")
 }
 
@@ -993,7 +1142,7 @@ fn ran_native(bytes: &[u8], file: &mut [u64], linear: &mut [u8]) -> u32 {
 /// Answers what this host's emitted record makes of one probe, and nothing
 /// where the host refuses the row.
 fn native(asked: &Asked, probe: &Probe) -> Option<u64> {
-    let bytes = body(asked.opcode)?;
+    let bytes = body(asked.opcode())?;
     let slots = register_file_bytes()
         .checked_div(SLOT_BYTES)
         .expect("a file laid out in slots");
@@ -1012,16 +1161,16 @@ fn native(asked: &Asked, probe: &Probe) -> Option<u64> {
     };
     file[source] = probe.source;
     let status = ran_native(&bytes, &mut file, &mut linear);
-    assert_eq!(status, 0, "{:?} left the record refusing", asked.opcode);
+    assert_eq!(status, 0, "{:?} left the record refusing", asked.opcode());
     Some(file[answer])
 }
 
 /// Answers what the interpreter makes of one probe, and nothing where it
 /// refuses the row.
 fn interpreted(asked: &Asked, probe: &Probe) -> Option<u64> {
-    let mut body = Body::default();
-    body.two_registers(asked.opcode, INTO, FROM);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &asked.instruction).ok()?;
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).ok()?;
     let mut guest = Guest::default();
     let record = guest.record("conversion/one", body);
     guest.enter(record);
@@ -1031,16 +1180,20 @@ fn interpreted(asked: &Asked, probe: &Probe) -> Option<u64> {
     let mut lent = Lent::default();
     match asked.shape {
         Shape::ToInteger | Shape::Between => {
-            lent.floats[usize::from(FROM)] = probe.source;
+            lent.floats[usize::from(FROM.number())] = probe.source;
         }
-        Shape::ToFloat => lent.registers[usize::from(FROM)] = probe.source,
+        Shape::ToFloat => {
+            lent.registers[usize::from(FROM.number())] = probe.source
+        }
     }
     InterpretBackend::default()
         .perform::<Lent>(&opened, Reach::Entered(entry), &mut lent)
         .ok()?;
     Some(match asked.shape {
-        Shape::ToInteger => lent.registers[usize::from(INTO)],
-        Shape::ToFloat | Shape::Between => lent.floats[usize::from(INTO)],
+        Shape::ToInteger => lent.registers[usize::from(INTO.number())],
+        Shape::ToFloat | Shape::Between => {
+            lent.floats[usize::from(INTO.number())]
+        }
     })
 }
 
@@ -1069,7 +1222,7 @@ fn what_this_host_runs_is_what_the_format_states() {
             if carried(held, asked.held) != carried(probe.answer, asked.held) {
                 wrong.push(format!(
                     "{:?} at {}: ran {:#x} against {:#x}",
-                    asked.opcode,
+                    asked.opcode(),
                     probe.place,
                     carried(held, asked.held),
                     carried(probe.answer, asked.held),
@@ -1111,7 +1264,7 @@ fn what_the_interpreter_runs_is_what_the_format_states() {
             if carried(held, asked.held) != carried(probe.answer, asked.held) {
                 wrong.push(format!(
                     "{:?} at {}: ran {:#x} against {:#x}",
-                    asked.opcode,
+                    asked.opcode(),
                     probe.place,
                     carried(held, asked.held),
                     carried(probe.answer, asked.held),
@@ -1142,14 +1295,13 @@ fn the_two_machines_answer_the_same_thing() {
         for probe in &asked.probes {
             match (native(asked, probe), interpreted(asked, probe)) {
                 (Some(here), Some(there)) => {
-                    if carried(here, asked.held) == carried(there, asked.held)
-                    {
+                    if carried(here, asked.held) == carried(there, asked.held) {
                         agreed += 1;
                     } else {
                         apart.push(format!(
                             "{:?} at {}: this host {:#x}, the interpreter \
                              {:#x}",
-                            asked.opcode,
+                            asked.opcode(),
                             probe.place,
                             carried(here, asked.held),
                             carried(there, asked.held),
@@ -1159,13 +1311,15 @@ fn the_two_machines_answer_the_same_thing() {
                 (Some(_), None) => {
                     only_native.push(format!(
                         "{:?} at {}",
-                        asked.opcode, probe.place
+                        asked.opcode(),
+                        probe.place
                     ));
                 }
                 (None, Some(_)) => {
                     only_interpreted.push(format!(
                         "{:?} at {}",
-                        asked.opcode, probe.place
+                        asked.opcode(),
+                        probe.place
                     ));
                 }
                 (None, None) => {}

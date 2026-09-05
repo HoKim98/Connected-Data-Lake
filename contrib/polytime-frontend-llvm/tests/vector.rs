@@ -212,8 +212,7 @@ const CONSTANT_LANES_DIFFER: &str =
 /// satisfied by whatever the splat writes, so the register the named lanes
 /// agree on is one the constant stands for, and the whole of what a judge may
 /// claim is what happens at the lanes that were named.
-const POISONED_LANES: &str =
-    include_str!("fixtures/vector-poisoned-lanes.ll");
+const POISONED_LANES: &str = include_str!("fixtures/vector-poisoned-lanes.ll");
 
 /// A constant register whose named lanes disagree, with poison beside them.
 ///
@@ -477,8 +476,7 @@ fn ran(
             let at = u64::try_from(index).unwrap_or(0);
             let ours = read(&memory, at, held.len());
             assert_eq!(
-                ours,
-                *held,
+                ours, *held,
                 "{entry} leaves {ours:02x?} in its buffer {index} where \
                  {EVALUATOR} leaves {held:02x?}"
             );
@@ -597,10 +595,7 @@ fn lli_buffers(
     for index in 0..placed.len() {
         spelled.push(format!("ptr %b{index}"));
     }
-    driver.push_str(&format!(
-        "  call void @{entry}({})\n",
-        spelled.join(", ")
-    ));
+    driver.push_str(&format!("  call void @{entry}({})\n", spelled.join(", ")));
     for (index, bytes) in placed.iter().enumerate() {
         for at in 0..bytes.len() {
             driver.push_str(&format!(
@@ -643,8 +638,10 @@ fn lli_buffers(
         for _ in 0..held.len() {
             match bytes.next() {
                 Some(byte) => buffer.push(byte),
-                None => panic!("{EVALUATOR} printed fewer bytes than {entry} \
-                                was handed"),
+                None => panic!(
+                    "{EVALUATOR} printed fewer bytes than {entry} \
+                                was handed"
+                ),
             }
         }
         answered.push(buffer);
@@ -1044,8 +1041,13 @@ fn a_register_read_as_two_words_answers_the_bytes_each_word_holds() {
         .unwrap_or(0);
     assert_ne!(low, high, "the fixture's two words differ");
 
-    let memory =
-        ran(LANE_HALVES, "lanes_of_eight_bytes", 16, &[], &[&held, &[0u8; 8]]);
+    let memory = ran(
+        LANE_HALVES,
+        "lanes_of_eight_bytes",
+        16,
+        &[],
+        &[&held, &[0u8; 8]],
+    );
     assert_eq!(word(&memory, 1), low ^ high);
 }
 
@@ -1058,8 +1060,7 @@ fn a_lane_written_into_a_register_leaves_every_other_lane_alone() {
         if let Some(place) = expected.get_mut(5) {
             *place = 0xa5;
         }
-        if let Some(place) =
-            expected.get_mut(pick.try_to_usize().unwrap_or(0))
+        if let Some(place) = expected.get_mut(pick.try_to_usize().unwrap_or(0))
         {
             *place = 0xa5;
         }
@@ -1337,8 +1338,13 @@ fn a_bitmask_of_an_equality_names_the_lanes_that_agree_and_no_others() {
              own signs"
         );
 
-        let memory =
-            ran(BITMASK_EQUAL, entry, bytes, &[], &[&left, &right, &[0u8; 8]]);
+        let memory = ran(
+            BITMASK_EQUAL,
+            entry,
+            bytes,
+            &[],
+            &[&left, &right, &[0u8; 8]],
+        );
 
         assert_eq!(word(&memory, 2), expected, "{entry}");
     }
@@ -1459,11 +1465,13 @@ fn a_bitmask_of_an_inequality_against_zero_names_every_lane_holding_a_byte() {
         .collect();
     let expected = gathered(&differing);
 
-    let memory =
-        ran(BITMASK_UNEQUAL, "bitmask_unequal_zero", 16, &[], &[
-            &held,
-            &[0u8; 8],
-        ]);
+    let memory = ran(
+        BITMASK_UNEQUAL,
+        "bitmask_unequal_zero",
+        16,
+        &[],
+        &[&held, &[0u8; 8]],
+    );
 
     assert_eq!(word(&memory, 1), expected);
 }
@@ -1479,16 +1487,20 @@ fn a_gather_of_an_inequality_that_is_empty_is_told_apart_from_a_place() {
         .and_then(|lane| u64::try_from(lane).ok())
         .expect("the fixture's two runs part somewhere");
 
-    let parted = ran(BITMASK_UNEQUAL, "bitmask_unequal_lowest", 16, &[], &[
-        &left,
-        &differing,
-        &[0u8; 8],
-    ]);
-    let alike = ran(BITMASK_UNEQUAL, "bitmask_unequal_lowest", 16, &[], &[
-        &left,
-        &left,
-        &[0u8; 8],
-    ]);
+    let parted = ran(
+        BITMASK_UNEQUAL,
+        "bitmask_unequal_lowest",
+        16,
+        &[],
+        &[&left, &differing, &[0u8; 8]],
+    );
+    let alike = ran(
+        BITMASK_UNEQUAL,
+        "bitmask_unequal_lowest",
+        16,
+        &[],
+        &[&left, &left, &[0u8; 8]],
+    );
 
     assert_eq!(
         word(&parted, 2),
@@ -1521,16 +1533,20 @@ fn a_gather_of_an_inequality_over_a_whole_register_flips_the_lanes_and_no_more()
     let left = spanning(64, 17, 3);
     let apart: Vec<u8> = left.iter().map(|byte| byte.wrapping_add(1)).collect();
 
-    let alike = ran(BITMASK_UNEQUAL, "bitmask_unequal_sixty_four", 64, &[], &[
-        &left,
-        &left,
-        &[0xffu8; 8],
-    ]);
-    let parted = ran(BITMASK_UNEQUAL, "bitmask_unequal_sixty_four", 64, &[], &[
-        &left,
-        &apart,
-        &[0u8; 8],
-    ]);
+    let alike = ran(
+        BITMASK_UNEQUAL,
+        "bitmask_unequal_sixty_four",
+        64,
+        &[],
+        &[&left, &left, &[0xffu8; 8]],
+    );
+    let parted = ran(
+        BITMASK_UNEQUAL,
+        "bitmask_unequal_sixty_four",
+        64,
+        &[],
+        &[&left, &apart, &[0u8; 8]],
+    );
 
     assert_eq!(
         word(&alike, 2),
@@ -1899,7 +1915,11 @@ fn both(left: &[u8], right: &[u8], third: &[u8], fourth: &[u8]) -> Vec<u8> {
         .zip(right)
         .zip(third.iter().zip(fourth))
         .map(|((first, second), (near, far))| {
-            if first == second && near == far { 0xff } else { 0x00 }
+            if first == second && near == far {
+                0xff
+            } else {
+                0x00
+            }
         })
         .collect()
 }
@@ -1910,7 +1930,11 @@ fn either(left: &[u8], right: &[u8], third: &[u8], fourth: &[u8]) -> Vec<u8> {
         .zip(right)
         .zip(third.iter().zip(fourth))
         .map(|((first, second), (near, far))| {
-            if first == second || near == far { 0xff } else { 0x00 }
+            if first == second || near == far {
+                0xff
+            } else {
+                0x00
+            }
         })
         .collect()
 }
@@ -2189,8 +2213,7 @@ fn four_windows_are_told_apart_after_a_mask_says_one_of_them_holds_the_needle()
             .collect();
         let mask = gathered(&lanes);
         assert_ne!(mask, 0, "window {window} holds the needle");
-        let shift =
-            u32::try_from(start).expect("a window names its own lane");
+        let shift = u32::try_from(start).expect("a window names its own lane");
         let expected = mask
             .checked_shl(shift)
             .expect("a window's mask reaches its own half of a word");
@@ -2499,7 +2522,9 @@ fn four_windows_of_one_broadcast_needle_name_every_lane_that_holds_it() {
     let mut agreeing = ::std::vec![0u8; 16];
     for chunk in haystack.chunks(16) {
         for (lane, byte) in chunk.iter().enumerate() {
-            if *byte == needle && let Some(held) = agreeing.get_mut(lane) {
+            if *byte == needle
+                && let Some(held) = agreeing.get_mut(lane)
+            {
                 *held = 0xff;
             }
         }
@@ -2657,9 +2682,9 @@ fn a_vector_carried_round_a_loop_keeps_what_every_turn_left_it() {
     let mut haystack = Vec::new();
     for window in 0..windows {
         for lane in 0..16_u64 {
-            let held = lane.wrapping_mul(window.wrapping_add(2)).wrapping_add(
-                window.wrapping_mul(5),
-            );
+            let held = lane
+                .wrapping_mul(window.wrapping_add(2))
+                .wrapping_add(window.wrapping_mul(5));
             haystack.push(u8::try_from(held & 0xff).unwrap_or(0));
         }
     }
@@ -2732,10 +2757,13 @@ fn a_constant_register_of_poison_and_one_byte_is_that_byte_everywhere() {
     let held = spanning(16, 17, 3);
     let named = [13_usize, 14, 15];
 
-    let memory = ran(POISONED_LANES, "masked_by_named_lanes", 16, &[], &[
-        &held,
-        &[0u8; 16],
-    ]);
+    let memory = ran(
+        POISONED_LANES,
+        "masked_by_named_lanes",
+        16,
+        &[],
+        &[&held, &[0u8; 16]],
+    );
     let answered = read(&memory, 1, 16);
 
     for lane in named {
@@ -2753,10 +2781,13 @@ fn a_poisoned_lane_beside_named_ones_takes_the_byte_the_named_lanes_hold() {
     let held = spanning(16, 17, 3);
     let poisoned = 3_usize;
 
-    let memory = ran(POISONED_LANES, "cleared_by_named_lanes", 16, &[], &[
-        &held,
-        &::std::vec![0xffu8; 16],
-    ]);
+    let memory = ran(
+        POISONED_LANES,
+        "cleared_by_named_lanes",
+        16,
+        &[],
+        &[&held, &::std::vec![0xffu8; 16]],
+    );
     let answered = read(&memory, 1, 16);
 
     for lane in 0..16_usize {

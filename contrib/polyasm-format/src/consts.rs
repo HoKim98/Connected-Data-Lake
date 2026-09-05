@@ -13,6 +13,7 @@
 
 use crate::{
     executable::{AbiParam, Extension, Opcode, Purpose, ScalarType},
+    register::Register,
     syscall::Param,
 };
 
@@ -634,7 +635,7 @@ pub const SOURCE_HEADER_SIZE: usize = 8;
 
 /// The integer register holding the guest stack pointer.
 ///
-/// Register thirty, near the top of the thirty-two-register file, so the
+/// [`Register::R30`], near the top of the thirty-two-register file, so the
 /// low-numbered registers stay available to argument passing and to a
 /// lowering that allocates upward. It is fixed rather than chosen per body
 /// because every call, return and frame adjustment in the machine has to
@@ -643,7 +644,18 @@ pub const SOURCE_HEADER_SIZE: usize = 8;
 /// Which register the stack lives in is part of the PolyASM calling contract
 /// and no one machine's choice, so it is defined here: two machines
 /// that disagreed about it would hand the same body different frames.
-pub const STACK_POINTER: usize = 30;
+///
+/// # Why a name and not the number thirty
+///
+/// A `usize` thirty stood here and every reader that held a register had to
+/// leave the closed set to ask whether it was this one. [`crate::register`]
+/// declares that a register is a name and not an integer, and names two
+/// silences the tree already paid for; a stack pointer spelled as a number
+/// was the third, because `register == 30` type-checks against a count, a
+/// byte length and a displacement alike. Naming the variant puts the
+/// comparison back inside the set, and thirty survives only in the file's own
+/// list.
+pub const STACK_POINTER: Register = Register::R30;
 
 /// Bytes one pushed machine word occupies on the guest stack.
 ///

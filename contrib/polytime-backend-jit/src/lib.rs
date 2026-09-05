@@ -22,12 +22,6 @@
 //! Anything said is said through `tracing`, behind the `tracing` and
 //! `tracing-debug` features. Nothing here prints.
 
-//! `macro_metavar_expr_concat` is what joins `emit_` to a registry row's own
-//! spelling, which is how one row becomes one method name here as it does in
-//! `polytime-core`. Without it this crate would hold a second spelling of the
-//! instruction set beside the registry's.
-#![feature(macro_metavar_expr_concat)]
-
 extern crate alloc;
 
 pub mod analysis;
@@ -657,16 +651,18 @@ where
     let &Addressing { program, record } = named;
     let mut addressed = Vec::new();
     for index in 0..program.length(record) {
-        let Some(OpCode::Xpcadd(taken)) = program.at(Site { record, index })
+        let Some(OpCode::FunctionAddress(taken)) =
+            program.at(Site { record, index })
         else {
             continue;
         };
-        let address = taken.address;
         for ordinal in 0..program.records() {
             let Some(entry) = program.record(ordinal) else {
                 continue;
             };
-            if entry.pc == address && !addressed.contains(&entry.ordinal) {
+            if entry.ordinal == taken.target_index
+                && !addressed.contains(&entry.ordinal)
+            {
                 addressed.push(entry.ordinal);
             }
         }

@@ -755,6 +755,32 @@ mod tests {
             })),
             (Opcode::BrTable32, 2)
         );
+        assert_eq!(
+            machine.emit(&super::OpCode::MemoryCopy8(super::MemoryCopy8 {
+                destination: Banked {
+                    register: Register::R3,
+                    file: IntegerFile,
+                },
+                source: Banked {
+                    register: Register::R7,
+                    file: IntegerFile,
+                },
+            })),
+            (Opcode::MemoryCopy8, 2)
+        );
+        assert_eq!(
+            machine.emit(&super::OpCode::MemoryCopy64(super::MemoryCopy64 {
+                destination: Banked {
+                    register: Register::R7,
+                    file: IntegerFile,
+                },
+                source: Banked {
+                    register: Register::R3,
+                    file: IntegerFile,
+                },
+            })),
+            (Opcode::MemoryCopy64, 2)
+        );
     }
 
     /// An instruction says which row it is without being taken apart.
@@ -795,7 +821,7 @@ mod tests {
     fn the_registry_is_five_hundred_and_fifty_rows() {
         assert_eq!(
             (0..=u16::MAX).filter_map(Opcode::from_tag).count(),
-            550,
+            554,
             "the registry changed size, so the struct count changed with it",
         );
     }

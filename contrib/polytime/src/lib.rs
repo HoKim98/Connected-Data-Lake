@@ -984,17 +984,23 @@ where
         let Some(function) = program.function_by_record(record) else {
             return Err(refusal(ErrorKind::InvalidModule));
         };
-        self.memory
-            .reset_stack(None)
-            .map_err(|refused| Error::in_function(refused.kind(), record))?;
+        self.memory.reset_stack(None).map_err(|refused| {
+            Error::in_function(InFunction {
+                function: record,
+                kind: refused.kind(),
+            })
+        })?;
         let mut environment =
-            ::polytime_machine_host::portable::stepped::Stepped::new(
+            ::polytime_machine_host::portable::stepped::Stepped::opened_over(
                 &mut self.memory,
                 &mut self.host,
                 self.capabilities,
             );
         let Ok(result) = environment.initialize(function, args) else {
-            return Err(Error::in_function(ErrorKind::InvalidArgument, record));
+            return Err(Error::in_function(InFunction {
+                function: record,
+                kind: ErrorKind::InvalidArgument,
+            }));
         };
         if self
             .backend
@@ -1005,11 +1011,17 @@ where
             )
             .is_err()
         {
-            return Err(Error::in_function(ErrorKind::Trap, record));
+            return Err(Error::in_function(InFunction {
+                function: record,
+                kind: ErrorKind::Trap,
+            }));
         }
-        environment
-            .result(result)
-            .map_err(|_refused| Error::in_function(ErrorKind::Trap, record))
+        environment.result(result).map_err(|_refused| {
+            Error::in_function(InFunction {
+                function: record,
+                kind: ErrorKind::Trap,
+            })
+        })
     }
 
     /// Refuses, because this build compiled no lane that enters a record.

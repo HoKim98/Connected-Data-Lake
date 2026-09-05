@@ -20,9 +20,10 @@ use crate::{
     access::{
         Access,
         AddressFamily::{Guarded, Indexed, Offset, Zero},
-        AtomicAccess,
+        AtomicAccess, CopyRun,
         Direction::{Read, ReadModifyWrite, Write},
         FloatAccess, IntegerAccess, Packing, Run,
+        RunExtent::{Counted, Fixed},
         Span::{Eight, Four, One, Sixteen, SixtyFour, ThirtyTwo, Two},
         Touch, atomic, compares, copies, fills, float, integer, vector,
     },
@@ -62,6 +63,7 @@ pub enum OperandLayout {
     RegisterIndirect,
     RegisterTarget,
     RegisterDisplacement,
+    RegisterRelocation,
     TwoRegistersTarget,
     RegisterImmediate8Target,
     RegisterImmediate32Target,
@@ -181,8 +183,8 @@ macro_rules! define_opcodes {
                 }
             }
 
-            /// Answers the counted run of guest bytes this instruction moves,
-            /// or `None` where it moves none.
+            /// Answers the run of guest bytes this instruction moves, or
+            /// `None` where it moves none.
             ///
             /// The other reading of the same column [`Opcode::access`] reads,
             /// and the reason that column carries a [`Touch`] rather than an
@@ -2375,13 +2377,19 @@ macro_rules! opcode_registry {
                         direction: Write, family: Indexed, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
                 MemoryCopy = 5120 => CountedCopy => [Integer Integer Integer] => None
-                    => copies(true);
+                    => copies(CopyRun { extent: Counted, disjoint: true });
                 MemoryMove = 5121 => CountedCopy => [Integer Integer Integer] => None
-                    => copies(false);
+                    => copies(CopyRun { extent: Counted, disjoint: false });
                 MemorySet = 5122 => CountedFill => [Integer Integer Integer] => None
                     => fills(One);
                 MemoryCompare = 5123 => CountedCompare => [Integer Integer Integer Integer] => None
                     => compares();
+                MemoryCopy8 = 5124 => TwoRegisters => [Integer Integer] => None
+                    => copies(CopyRun { extent: Fixed(Eight), disjoint: true });
+                MemoryCopy64 = 5125 => TwoRegisters => [Integer Integer] => None
+                    => copies(CopyRun { extent: Fixed(SixtyFour), disjoint: true });
+                DataAddress = 5136 => RegisterRelocation => [Integer] => None;
+                FunctionAddress = 5137 => RegisterRelocation => [Integer] => None;
         }
     };
 }

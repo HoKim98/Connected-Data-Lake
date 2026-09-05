@@ -37,34 +37,38 @@
 
 mod fixture;
 
-use ::core::{mem::{MaybeUninit, transmute}, num::NonZeroUsize};
+use ::core::{
+    mem::{MaybeUninit, transmute},
+    num::NonZeroUsize,
+};
 
 use ::polyasm_format::{
-    bank::{Bank, banks},
+    bank::{Bank, FloatFile, IntegerFile, VectorFile, banks},
     executable::{Opcode, OperandLayout},
+    operands::{self, OpCode},
     place::moves,
+    register::{Banked, Register},
     width::{Width, precision},
 };
 use ::polytime_backend_interpret::{
-    Environment, InterpretBackend, Reach, Result,
+    Calling, Environment, InterpretBackend, Reach, Result,
 };
 use ::polytime_backend_jit::{
     analysis::Bodies,
-    rows::{Issue, issue},
+    rows::{Directing, Issue, issue},
 };
 use ::polytime_core::{
     capability::{Capabilities, Windows},
-    environment::Vectors,
+    environment::{VectorFile as VectorEnvironmentFile, Vectors},
     machine::Emitter,
 };
 use ::polytime_machine_host::{
-    NativeMachine,
+    NativeMachine, NativeMachineInput, Waiting,
     consts::UNSEATED_WINDOW,
-    encode::Entry,
     file::{Region, register_file_bytes},
-    native::{Placed, Pending},
+    native::Pending,
     options::NativeMachineOptions,
-    virtual_memory::VirtualMemory,
+    sys::linux::virtual_memory::VirtualMemory,
 };
 use ::wasm_direct_core::{
     buf::{Buf, BufMut},
@@ -72,24 +76,54 @@ use ::wasm_direct_core::{
 };
 
 use crate::fixture::{
-    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, STACK_BASE,
-    STACK_BYTES,
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
+    STACK_BASE, STACK_BYTES,
 };
 
 /// The guest register file every run here is handed.
 const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// The register every row here writes.
-const INTO: u8 = 1;
+const INTO: Register = Register::R1;
 
 /// The register holding the first operand read.
-const FIRST: u8 = 2;
+const FIRST: Register = Register::R2;
 
 /// The register holding the second.
-const SECOND: u8 = 3;
+const SECOND: Register = Register::R3;
 
 /// The register holding the third.
-const THIRD: u8 = 4;
+const THIRD: Register = Register::R4;
+
+const FLOAT_INTO: Banked<FloatFile> = Banked {
+    register: INTO,
+    file: FloatFile,
+};
+
+const FLOAT_FIRST: Banked<FloatFile> = Banked {
+    register: FIRST,
+    file: FloatFile,
+};
+
+const FLOAT_SECOND: Banked<FloatFile> = Banked {
+    register: SECOND,
+    file: FloatFile,
+};
+
+const FLOAT_THIRD: Banked<FloatFile> = Banked {
+    register: THIRD,
+    file: FloatFile,
+};
+
+const INTEGER_FIRST: Banked<IntegerFile> = Banked {
+    register: FIRST,
+    file: IntegerFile,
+};
+
+const VECTOR_FIRST: Banked<VectorFile> = Banked {
+    register: FIRST,
+    file: VectorFile,
+};
 
 /// How many bytes the mapping the emitted record is entered through covers.
 const PAGE: usize = 4096;
@@ -153,7 +187,7 @@ const SLOTS: usize = 6;
 /// names and never the rest, so nothing here is read. It is named rather than
 /// left as a bare zero so that a reader sees a slot the row leaves alone and
 /// not a register this fixture chose.
-const UNNAMED: u8 = 0;
+const UNNAMED: Option<Register> = None;
 
 /// What a row that names no signed immediate carries in the field for one.
 const NO_IMMEDIATE: i64 = 0;
@@ -204,9 +238,9 @@ impl Default for Lent {
 
 impl Lent {
     /// Places one vector register's bytes before a run.
-    fn place(&mut self, register: u8, bytes: &[u8]) -> Option<()> {
+    fn place(&mut self, register: Register, bytes: &[u8]) -> Option<()> {
         let width = self.width.map(NonZeroUsize::get)?;
-        let start = usize::from(register).checked_mul(width)?;
+        let start = usize::from(register.number()).checked_mul(width)?;
         let cells = self.vectors.get_mut(start..start.checked_add(width)?)?;
         for (cell, byte) in cells.iter_mut().zip(bytes) {
             *cell = *byte;
@@ -242,19 +276,17 @@ impl Environment for Lent {
     }
 
     fn vectors(&mut self) -> Option<Vectors<'_>> {
-        Vectors::new(&mut self.vectors, self.width?)
+        Vectors::try_whole_registers(VectorEnvironmentFile {
+            file: &mut self.vectors,
+            width: self.width?,
+        })
     }
 
     fn enter(&mut self, _record: u32) -> Result<u32> {
         Ok(0)
     }
 
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(0)
     }
 }
@@ -310,7 +342,9 @@ fn directive(opcode: Opcode) -> Option<Directive> {
     }
     Some(match opcode.operand_layout() {
         OperandLayout::RegisterU32 => Directive::ConstantWord,
-        OperandLayout::RegisterI64 => Directive::ConstantLong,
+        OperandLayout::RegisterI64 | OperandLayout::RegisterF64 => {
+            Directive::ConstantLong
+        }
         OperandLayout::TwoRegisters => {
             if moves(opcode) {
                 Directive::Move
@@ -332,12 +366,18 @@ fn every_opcode() -> impl Iterator<Item = Opcode> {
 
 /// One row this judge asks, and how it is spelled.
 struct Asked {
-    /// The row.
-    opcode: Opcode,
+    /// The row and its named operands.
+    instruction: OpCode<'static>,
     /// How wide the answer it writes is, as the format states it.
     at: Width,
     /// Which directive carries it.
     directive: Directive,
+}
+
+impl Asked {
+    fn opcode(&self) -> Opcode {
+        self.instruction.opcode()
+    }
 }
 
 /// Every row that writes the floating bank, whether or not this judge spells
@@ -353,8 +393,9 @@ fn asked() -> Vec<Asked> {
     every_floating_row()
         .into_iter()
         .filter_map(|(opcode, at)| {
-            directive(opcode).map(|directive| Asked {
-                opcode,
+            let directive = directive(opcode)?;
+            Some(Asked {
+                instruction: instruction(opcode, at)?,
                 at,
                 directive,
             })
@@ -392,8 +433,230 @@ fn placed(at: Width) -> u64 {
     }
 }
 
+fn instruction(opcode: Opcode, at: Width) -> Option<OpCode<'static>> {
+    Some(match opcode {
+        Opcode::FConst32 => OpCode::FConst32(operands::FConst32 {
+            into: FLOAT_INTO,
+            value: u32::try_from(placed(at)).ok()?,
+        }),
+        Opcode::FConst64 => OpCode::FConst64(operands::FConst64 {
+            into: FLOAT_INTO,
+            immediate: placed(at).cast_signed(),
+        }),
+        Opcode::Fmov => OpCode::Fmov(operands::Fmov {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::FSelect32 => OpCode::FSelect32(operands::FSelect32 {
+            into: FLOAT_INTO,
+            condition: INTEGER_FIRST,
+            if_true: FLOAT_SECOND,
+            if_false: FLOAT_THIRD,
+        }),
+        Opcode::FSelect64 => OpCode::FSelect64(operands::FSelect64 {
+            into: FLOAT_INTO,
+            condition: INTEGER_FIRST,
+            if_true: FLOAT_SECOND,
+            if_false: FLOAT_THIRD,
+        }),
+        Opcode::F32FromF64 => OpCode::F32FromF64(operands::F32FromF64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::F64FromF32 => OpCode::F64FromF32(operands::F64FromF32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::F32FromX32S => OpCode::F32FromX32S(operands::F32FromX32S {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::F32FromX32U => OpCode::F32FromX32U(operands::F32FromX32U {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::F32FromX64S => OpCode::F32FromX64S(operands::F32FromX64S {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::F32FromX64U => OpCode::F32FromX64U(operands::F32FromX64U {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::F64FromX32S => OpCode::F64FromX32S(operands::F64FromX32S {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::F64FromX32U => OpCode::F64FromX32U(operands::F64FromX32U {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::F64FromX64S => OpCode::F64FromX64S(operands::F64FromX64S {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::F64FromX64U => OpCode::F64FromX64U(operands::F64FromX64U {
+            into: FLOAT_INTO,
+            from: INTEGER_FIRST,
+        }),
+        Opcode::BitcastFloatFromInt32 => {
+            OpCode::BitcastFloatFromInt32(operands::BitcastFloatFromInt32 {
+                into: FLOAT_INTO,
+                from: INTEGER_FIRST,
+            })
+        }
+        Opcode::BitcastFloatFromInt64 => {
+            OpCode::BitcastFloatFromInt64(operands::BitcastFloatFromInt64 {
+                into: FLOAT_INTO,
+                from: INTEGER_FIRST,
+            })
+        }
+        Opcode::FCopySign32 => OpCode::FCopySign32(operands::FCopySign32 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::FCopySign64 => OpCode::FCopySign64(operands::FCopySign64 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fadd32 => OpCode::Fadd32(operands::Fadd32 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fsub32 => OpCode::Fsub32(operands::Fsub32 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fmul32 => OpCode::Fmul32(operands::Fmul32 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fdiv32 => OpCode::Fdiv32(operands::Fdiv32 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fmaximum32 => OpCode::Fmaximum32(operands::Fmaximum32 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fminimum32 => OpCode::Fminimum32(operands::Fminimum32 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fadd64 => OpCode::Fadd64(operands::Fadd64 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fsub64 => OpCode::Fsub64(operands::Fsub64 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fmul64 => OpCode::Fmul64(operands::Fmul64 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fdiv64 => OpCode::Fdiv64(operands::Fdiv64 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fmaximum64 => OpCode::Fmaximum64(operands::Fmaximum64 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Fminimum64 => OpCode::Fminimum64(operands::Fminimum64 {
+            into: FLOAT_INTO,
+            lhs: FLOAT_FIRST,
+            rhs: FLOAT_SECOND,
+        }),
+        Opcode::Ftrunc32 => OpCode::Ftrunc32(operands::Ftrunc32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Ffloor32 => OpCode::Ffloor32(operands::Ffloor32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fceil32 => OpCode::Fceil32(operands::Fceil32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fnearest32 => OpCode::Fnearest32(operands::Fnearest32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fsqrt32 => OpCode::Fsqrt32(operands::Fsqrt32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fneg32 => OpCode::Fneg32(operands::Fneg32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fabs32 => OpCode::Fabs32(operands::Fabs32 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Ftrunc64 => OpCode::Ftrunc64(operands::Ftrunc64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Ffloor64 => OpCode::Ffloor64(operands::Ffloor64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fceil64 => OpCode::Fceil64(operands::Fceil64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fnearest64 => OpCode::Fnearest64(operands::Fnearest64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fsqrt64 => OpCode::Fsqrt64(operands::Fsqrt64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fneg64 => OpCode::Fneg64(operands::Fneg64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::Fabs64 => OpCode::Fabs64(operands::Fabs64 {
+            into: FLOAT_INTO,
+            from: FLOAT_FIRST,
+        }),
+        Opcode::FExtractV32x4 => {
+            OpCode::FExtractV32x4(operands::FExtractV32x4 {
+                into: FLOAT_INTO,
+                from: VECTOR_FIRST,
+                immediate: LANE,
+            })
+        }
+        Opcode::FExtractV64x2 => {
+            OpCode::FExtractV64x2(operands::FExtractV64x2 {
+                into: FLOAT_INTO,
+                from: VECTOR_FIRST,
+                immediate: LANE,
+            })
+        }
+        _ => return None,
+    })
+}
+
 /// Which of the four register names one slot of a row carries.
-fn named_slot(index: usize) -> Option<u8> {
+fn named_slot(index: usize) -> Option<Register> {
     match index {
         0 => Some(INTO),
         1 => Some(FIRST),
@@ -418,7 +681,7 @@ fn region_of(bank: Bank) -> Region {
 }
 
 /// Answers which slot of the host's file one register of one region is.
-fn slot(region: Region, register: u8) -> usize {
+fn slot(region: Region, register: Register) -> usize {
     let width = match region {
         Region::Vector => vector_bytes(),
         Region::Integer | Region::Floating | Region::IndirectDispatch => {
@@ -427,7 +690,7 @@ fn slot(region: Region, register: u8) -> usize {
     };
     region
         .offset()
-        .checked_add(usize::from(register).saturating_mul(width))
+        .checked_add(usize::from(register.number()).saturating_mul(width))
         .and_then(|at| at.checked_div(SLOT_BYTES))
         .expect("a region the file lays out")
 }
@@ -435,26 +698,32 @@ fn slot(region: Region, register: u8) -> usize {
 /// The room one emitted record is written into.
 struct Room {
     code: Vec<u8>,
-    map: Vec<Entry>,
-    placed: Vec<Placed>,
-    pending: Vec<Pending>,
     linear: Vec<u8>,
+    file: Vec<u64>,
+    landings: Vec<Option<usize>>,
+    transfers: Vec<Option<Waiting>>,
+    pendings: Vec<Option<Pending>>,
 }
 
 impl Room {
     fn new() -> Self {
         Self {
             code: vec![0; 1 << 16],
-            map: vec![Entry::EMPTY; 1 << 12],
-            placed: vec![Placed::EMPTY; 64],
-            pending: vec![Pending::EMPTY; 64],
-            linear: Vec::new(),
+            linear: vec![0; LINEAR],
+            file: vec![0; REGISTERS],
+            landings: vec![None; 64],
+            transfers: vec![None; 64],
+            pendings: vec![None; 64],
         }
     }
 
-    fn machine(&mut self) -> NativeMachine<'_, REGISTERS> {
-        NativeMachine::new(
-            NativeMachineOptions {
+    fn machine(&mut self) -> NativeMachine<'_> {
+        NativeMachine::create(NativeMachineInput {
+            code: &mut self.code,
+            capabilities: Capabilities::default(),
+            landings: &mut self.landings,
+            linear_memory: &mut self.linear,
+            options: NativeMachineOptions {
                 hold_across_branch: true,
                 hold_across_landing: false,
                 landing_window: UNSEATED_WINDOW,
@@ -468,13 +737,11 @@ impl Room {
                 status_returned: 0,
                 status_trapped: 1,
             },
-            Capabilities::default(),
-            &mut self.code,
-            &mut self.map,
-            &mut self.placed,
-            &mut self.pending,
-            &mut self.linear,
-        )
+            pending_relocations: &mut self.pendings,
+            register_file: &mut self.file,
+            waiting_transfers: &mut self.transfers,
+        })
+        .expect("a native machine")
     }
 }
 
@@ -489,8 +756,15 @@ impl Room {
 /// the two are held equal by answering the same [`Directive`].
 fn issued(asked: &Asked) -> Issue {
     let carried = Issue {
-        opcode: asked.opcode,
-        registers: [INTO, FIRST, SECOND, THIRD, UNNAMED, UNNAMED],
+        opcode: asked.opcode(),
+        registers: [
+            Some(INTO),
+            Some(FIRST),
+            Some(SECOND),
+            Some(THIRD),
+            UNNAMED,
+            UNNAMED,
+        ],
         immediate: NO_IMMEDIATE,
         aux: NO_AUXILIARY,
         wide: None,
@@ -498,6 +772,8 @@ fn issued(asked: &Asked) -> Issue {
         target: None,
         record: None,
         address: UNREAD_ADDRESS,
+        target_index: 0,
+        target_offset: 0,
     };
     match asked.directive {
         Directive::ConstantWord => Issue {
@@ -531,6 +807,8 @@ fn returned() -> Issue {
         target: None,
         record: None,
         address: UNREAD_ADDRESS,
+        target_index: 0,
+        target_offset: 0,
     }
 }
 
@@ -538,12 +816,24 @@ fn returned() -> Issue {
 /// nothing where it refuses to spell it.
 fn body(asked: &Asked) -> Option<Vec<u8>> {
     let mut room = Room::new();
-    let mut machine = room.machine();
-    machine.open(0).expect("a record that will not open");
-    issue(&mut machine, &issued(asked)).ok()?;
-    issue(&mut machine, &returned()).expect("a return");
-    machine.close().expect("a record that will not close");
-    machine.body(0).map(<[u8]>::to_vec)
+    let asked = issued(asked);
+    let returned = returned();
+    let written = {
+        let mut machine = room.machine();
+        machine.open(0).expect("a record that will not open");
+        issue(Directing {
+            machine: &mut machine,
+            issued: &asked,
+        })
+        .ok()?;
+        issue(Directing {
+            machine: &mut machine,
+            issued: &returned,
+        })
+        .expect("a return");
+        machine.close().expect("a record that will not close")
+    };
+    room.code.get(..written).map(<[u8]>::to_vec)
 }
 
 /// Runs one emitted record against a register file and answers the status it
@@ -577,9 +867,9 @@ fn native(asked: &Asked) -> Option<u64> {
         .expect("a file laid out in slots");
     let mut file = vec![POISON; slots];
     let mut linear = vec![0_u8; LINEAR];
-    for index in 1..banks(asked.opcode).slots().len() {
+    for index in 1..banks(asked.opcode()).slots().len() {
         let (Some(register), Some(bank)) =
-            (named_slot(index), declared(asked.opcode, index))
+            (named_slot(index), declared(asked.opcode(), index))
         else {
             continue;
         };
@@ -604,44 +894,18 @@ fn native(asked: &Asked) -> Option<u64> {
             }
         }
     }
-    let answered = declared(asked.opcode, 0)?;
+    let answered = declared(asked.opcode(), 0)?;
     let status = ran_native(&bytes, &mut file, &mut linear);
-    assert_eq!(status, 0, "{:?} left the record refusing", asked.opcode);
+    assert_eq!(status, 0, "{:?} left the record refusing", asked.opcode());
     Some(file[slot(region_of(answered), INTO)])
-}
-
-/// Names one row in a body the way its schema spells it.
-fn spell(body: &mut Body, asked: &Asked) {
-    match asked.directive {
-        Directive::ConstantWord => body.register_word(
-            asked.opcode,
-            INTO,
-            u32::try_from(placed(asked.at)).unwrap_or_default(),
-        ),
-        Directive::ConstantLong => {
-            body.register_long(asked.opcode, INTO, placed(asked.at).cast_signed())
-        }
-        Directive::Move | Directive::Unary => {
-            body.two_registers(asked.opcode, INTO, FIRST)
-        }
-        Directive::Binary => {
-            body.packed_registers(asked.opcode, INTO, FIRST, SECOND)
-        }
-        Directive::Select => {
-            body.four_registers(asked.opcode, INTO, FIRST, SECOND, THIRD)
-        }
-        Directive::Lane => {
-            body.two_registers_lane(asked.opcode, INTO, FIRST, LANE)
-        }
-    }
 }
 
 /// Answers what the interpreter leaves in the register one row writes, and
 /// nothing where it refuses the row.
 fn interpreted(asked: &Asked) -> Option<u64> {
-    let mut body = Body::default();
-    spell(&mut body, asked);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &asked.instruction).ok()?;
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).ok()?;
     let mut guest = Guest::default();
     let record = guest.record("precision/one", body);
     guest.enter(record);
@@ -649,32 +913,33 @@ fn interpreted(asked: &Asked) -> Option<u64> {
     let opened = Bodies::open(&program).expect("a program opened");
     let entry = opened.entry().expect("a program with an entry record");
     let mut lent = Lent::default();
-    for index in 1..banks(asked.opcode).slots().len() {
+    for index in 1..banks(asked.opcode()).slots().len() {
         let (Some(register), Some(bank)) =
-            (named_slot(index), declared(asked.opcode, index))
+            (named_slot(index), declared(asked.opcode(), index))
         else {
             continue;
         };
         match bank {
             Bank::Integer => {
-                lent.registers[usize::from(register)] =
+                lent.registers[usize::from(register.number())] =
                     operand(bank, asked.at);
             }
             Bank::Float => {
-                lent.floats[usize::from(register)] = operand(bank, asked.at);
+                lent.floats[usize::from(register.number())] =
+                    operand(bank, asked.at);
             }
             Bank::Vector => {
                 lent.place(register, &vector_operand())?;
             }
         }
     }
-    let answered = declared(asked.opcode, 0)?;
+    let answered = declared(asked.opcode(), 0)?;
     InterpretBackend::default()
         .perform::<Lent>(&opened, Reach::Entered(entry), &mut lent)
         .ok()?;
     match answered {
-        Bank::Integer => Some(lent.registers[usize::from(INTO)]),
-        Bank::Float => Some(lent.floats[usize::from(INTO)]),
+        Bank::Integer => Some(lent.registers[usize::from(INTO.number())]),
+        Bank::Float => Some(lent.floats[usize::from(INTO.number())]),
         Bank::Vector => None,
     }
 }
@@ -748,9 +1013,17 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
         let (Some(here), Some(there)) = answers else {
             refused.push(format!(
                 "{:?}: this host {}, the interpreter {}",
-                one.opcode,
-                if answers.0.is_some() { "spells" } else { "refuses" },
-                if answers.1.is_some() { "spells" } else { "refuses" },
+                one.opcode(),
+                if answers.0.is_some() {
+                    "spells"
+                } else {
+                    "refuses"
+                },
+                if answers.1.is_some() {
+                    "spells"
+                } else {
+                    "refuses"
+                },
             ));
             continue;
         };
@@ -763,13 +1036,13 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
             if held == POISON {
                 unwritten.push(format!(
                     "{:?}: {machine} left the register it writes untouched",
-                    one.opcode
+                    one.opcode()
                 ));
             }
             if held & above != 0 {
                 wrong.push(format!(
                     "{:?} at {:?}: {machine} left {:#018x} above its answer",
-                    one.opcode,
+                    one.opcode(),
                     one.at,
                     held & above,
                 ));
@@ -834,7 +1107,7 @@ fn the_two_machines_leave_the_same_thing_above_a_floating_answer() {
         } else {
             apart.push(format!(
                 "{:?}: this host {:#018x}, the interpreter {:#018x}",
-                one.opcode,
+                one.opcode(),
                 here & ABOVE_A_NARROW_ANSWER,
                 there & ABOVE_A_NARROW_ANSWER,
             ));

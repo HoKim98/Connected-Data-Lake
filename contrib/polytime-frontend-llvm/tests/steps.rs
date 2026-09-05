@@ -27,10 +27,10 @@
 //! back. Nine of the ten numbers below moved for it and they moved in both
 //! directions, which is the whole shape of what that costs and what it buys.
 //!
-//! Eight got shorter and the pairs got much shorter: `conjoined_then_apart_high`
-//! by twenty steps, `pair_placed` by twenty-seven, the two bitwise halves by
-//! six each. Fifteen more seats is fifteen fewer evictions, and an eviction
-//! is a store and a load at every reading.
+//! Eight got shorter and the pairs got much shorter:
+//! `conjoined_then_apart_high` by twenty steps, `pair_placed` by twenty-seven,
+//! the two bitwise halves by six each. Fifteen more seats is fifteen fewer
+//! evictions, and an eviction is a store and a load at every reading.
 //!
 //! `lowest_lane_that_differs` did not move at all, which is the lane file
 //! saying the bank is an integer question.
@@ -305,8 +305,7 @@ fn every_body_is_spelled_as_many_steps_as_it_was() {
             apart.push(format!(
                 "{} is spelled as {counted} steps where this tree recorded \
                  {}:\n{held}",
-                shape.body,
-                shape.steps
+                shape.body, shape.steps
             ));
         }
     }
@@ -378,7 +377,7 @@ const LOWERED_FIXTURES: usize = 114;
 const BODIES: usize = 643;
 
 /// What those bodies are spelled as, all together.
-const STEPS: usize = 21_048;
+const STEPS: usize = 21_047;
 
 /// How many frame words they write between them.
 const FRAME_WORDS: usize = 366;

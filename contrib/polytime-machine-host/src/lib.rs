@@ -58,7 +58,7 @@ extern crate std;
 pub mod consts;
 pub mod global;
 
-pub mod arch;
+mod arch;
 pub mod file;
 pub mod fixed;
 pub mod native;
@@ -81,7 +81,8 @@ pub use ::polytime_core::{
 /// architecture adds a module beside [`arch::x86_64`] and this alias follows
 /// the `cfg` that names the target, so nothing above ever writes a chip's
 /// name.
-pub type NativeEmitter<'lent> = self::arch::x86_64::emitter::Emission<'lent>;
+#[cfg(target_arch = "x86_64")]
+pub type NativeEmitter<'lent> = self::arch::x86_64::Emitter<'lent>;
 
 /// The machine of the architecture this process runs on.
 ///
@@ -96,16 +97,22 @@ pub type NativeEmitter<'lent> = self::arch::x86_64::emitter::Emission<'lent>;
 /// A second architecture adds a module beside [`arch::x86_64`] and this alias
 /// follows the `cfg` that names the target, so nothing above ever writes a
 /// chip's name.
-pub type NativeMachine<'lent> = self::arch::x86_64::emitter::Emission<'lent>;
+#[cfg(target_arch = "x86_64")]
+pub type NativeMachine<'lent> = self::arch::x86_64::Machine<'lent>;
 
 pub use self::{
-    arch::x86_64::{Assembler, Register, Vector},
     file::Region,
+    native::{
+        NativeEntryStub, NativeIndirectStub, NativeMachineInput,
+        NativeMachineOutput, NativeManifestLengthStub,
+        NativeManifestPointerStub, NativeRefusalStub, NativeStub,
+        NativeStubAbi, NativeStubRelocation, NativeStubTarget,
+    },
     options::{HostMachineOptions, NativeMachineOptions},
     portable::{
         hostcall::{PortableHost, UnsupportedPortableHost},
         memory::PortableGuestMemory,
     },
-    record::{Entry, Kind, Standing, Transfer, Waiting},
+    record::{Kind, Transfer, Waiting},
     syscall::{Host, SyscallBuffer, SyscallRequest},
 };

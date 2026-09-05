@@ -29,6 +29,11 @@ use ::wasm_direct_core::{
     primitive::BigPrimitive,
 };
 
+use ::polyasm_format::{
+    bank::IntegerFile,
+    operands::{self, OpCode},
+    register::{Banked, Register},
+};
 use ::polytime_backend_interpret::{
     Calling, Environment, InterpretBackend, InterpretOptions, Ranged, Reach,
 };
@@ -36,21 +41,22 @@ use ::polytime_backend_jit::analysis::{Bodies, ShapeOptions};
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Windows},
+    machine::Emitter,
 };
 
 use crate::fixture::{
-    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, STACK_BASE,
-    STACK_BYTES,
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
+    STACK_BASE, STACK_BYTES,
 };
 
 /// The guest register file every body here runs against.
 const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// The register a body below forms its address in.
-const ADDRESS: u8 = 1;
+const ADDRESS: Register = Register::R1;
 
 /// The register a body below holds the value it stores in.
-const VALUE: u8 = 2;
+const VALUE: Register = Register::R2;
 
 /// Where the environment below stops lending for writing.
 ///
@@ -149,11 +155,42 @@ impl Environment for Bounded {
 
 /// Answers what one store of [`WRITTEN`] to `at` did, or the refusal it earned.
 fn stored(at: u64, lent: &mut Bounded) -> Result<()> {
-    let mut body = Body::default();
-    body.constant(ADDRESS, i64::try_from(at).unwrap_or_default());
-    body.constant(VALUE, WRITTEN);
-    body.store(ADDRESS, 0, VALUE);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: ADDRESS,
+                file: IntegerFile,
+            },
+            immediate: i64::try_from(at).unwrap_or_default(),
+        }),
+    )?;
+    Emitter::emit(
+        &mut body,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: VALUE,
+                file: IntegerFile,
+            },
+            immediate: WRITTEN,
+        }),
+    )?;
+    Emitter::emit(
+        &mut body,
+        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+            value: Banked {
+                register: VALUE,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: ADDRESS,
+                file: IntegerFile,
+            },
+            displacement: 0,
+        }),
+    )?;
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))?;
 
     let mut guest = Guest::default();
     let record = guest.record("refusing/one", body);
@@ -236,9 +273,10 @@ fn the_two_reasons_a_store_is_refused_answer_differently() {
         assert!(false, "a store into a span lent for reading is refused");
         return;
     };
-    let Err(unlent) =
-        self::stored(u64::from_usize(LINEAR.saturating_add(WIDTH)), &mut beyond)
-    else {
+    let Err(unlent) = self::stored(
+        u64::from_usize(LINEAR.saturating_add(WIDTH)),
+        &mut beyond,
+    ) else {
         assert!(false, "a store past the lent window is refused");
         return;
     };

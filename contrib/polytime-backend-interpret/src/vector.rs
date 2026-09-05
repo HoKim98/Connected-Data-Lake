@@ -378,6 +378,7 @@ fn lane_of(step: &Step) -> Result<usize> {
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target

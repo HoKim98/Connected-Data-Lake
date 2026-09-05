@@ -62,8 +62,6 @@
 //! from an arm that reaches step zero. A reserved number in a plain `u32`
 //! cannot do that, and zero is a step every record has.
 
-extern crate alloc;
-
 use crate::{
     consts::SCHEMA_SLOTS,
     error::{Error, ErrorKind},
@@ -147,6 +145,12 @@ pub struct Fields<'a> {
     /// the bytes the linker wrote, the same way it read an immediate.
     pub address: u32,
 
+    /// The indexed relocation target this row names.
+    pub target_index: u32,
+
+    /// The byte offset within the indexed relocation target.
+    pub target_offset: u32,
+
     /// The landings a jump table holds, record-local.
     ///
     /// Borrowed from the program, for the reason this module's own
@@ -192,6 +196,12 @@ macro_rules! read {
     };
     ($fields:ident, $kind:ty, (address)) => {
         $fields.address
+    };
+    ($fields:ident, $kind:ty, (target_index)) => {
+        $fields.target_index
+    };
+    ($fields:ident, $kind:ty, (target_offset)) => {
+        $fields.target_offset
     };
     ($fields:ident, $kind:ty, (arms)) => {
         $fields.arms
@@ -272,6 +282,8 @@ crate::opcode_registry!(dispatch);
 
 #[cfg(test)]
 mod tests {
+    extern crate alloc;
+
     use alloc::vec::Vec;
 
     use super::*;
@@ -291,6 +303,8 @@ mod tests {
             mask: 0,
             landing: Some(0),
             address: 0,
+            target_index: 0,
+            target_offset: 0,
             arms,
             site: 0,
         }
@@ -364,7 +378,31 @@ mod tests {
             );
         }
 
-        assert_eq!(walked, 550, "the walk did not reach every row");
+        assert_eq!(walked, 554, "the walk did not reach every row");
+    }
+
+    #[test]
+    fn fixed_copy_wire_slots_reach_their_named_operands() {
+        let arms = [];
+        for opcode in [Opcode::MemoryCopy8, Opcode::MemoryCopy64] {
+            let mut fields = nothing(opcode, &arms);
+            fields.registers = [None; SCHEMA_SLOTS];
+            fields.registers[0] = Some(Register::R3);
+            fields.registers[1] = Some(Register::R7);
+
+            let built = decoded(&fields).expect("a fixed copy assembles");
+            let (destination, source) = match built {
+                OpCode::MemoryCopy8(operands) => {
+                    (operands.destination, operands.source)
+                }
+                OpCode::MemoryCopy64(operands) => {
+                    (operands.destination, operands.source)
+                }
+                _ => panic!("a fixed copy assembled as another row"),
+            };
+            assert_eq!(destination.register, Register::R3);
+            assert_eq!(source.register, Register::R7);
+        }
     }
 
     /// The rows that read a register are exactly the rows the registry says
@@ -426,7 +464,7 @@ mod tests {
         );
         assert_eq!(
             refused.len() + built.len(),
-            550,
+            554,
             "the walk did not reach every row of the registry",
         );
     }
@@ -518,7 +556,7 @@ mod tests {
         );
         assert_eq!(
             (refused.len(), built.len(), refused.len() + built.len()),
-            (60, 490, 550),
+            (60, 494, 554),
             "the walk did not reach every row of the registry",
         );
     }
@@ -551,6 +589,31 @@ mod tests {
             again, built,
             "`Xpcadd` still reads the field a landing is resolved into",
         );
+    }
+
+    #[test]
+    fn the_two_address_rows_keep_their_target_coordinates() {
+        let arms = [];
+        let mut fields = nothing(Opcode::DataAddress, &arms);
+        fields.target_index = 17;
+        fields.target_offset = 29;
+
+        let data = decoded(&fields).expect("a data address assembles");
+        let OpCode::DataAddress(data) = data else {
+            panic!("`DataAddress` assembles into another row")
+        };
+        assert_eq!(data.target_index, 17);
+        assert_eq!(data.target_offset, 29);
+
+        fields.opcode = Opcode::FunctionAddress;
+        fields.target_index = 31;
+        fields.target_offset = 43;
+        let function = decoded(&fields).expect("a function address assembles");
+        let OpCode::FunctionAddress(function) = function else {
+            panic!("`FunctionAddress` assembles into another row")
+        };
+        assert_eq!(function.target_index, 31);
+        assert_eq!(function.target_offset, 43);
     }
 
     /// An operand too wide for the width its row declares is refused.

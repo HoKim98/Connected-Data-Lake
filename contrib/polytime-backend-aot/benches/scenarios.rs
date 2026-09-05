@@ -94,7 +94,7 @@ fn chain(records: u32) -> Vec<u8> {
     let header = Header {
         entry: None,
         function_count: records,
-        memory_bytes: 0,
+        memory_bytes: 1,
         source_count: 0,
     };
     encode_container(Container {

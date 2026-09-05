@@ -24,7 +24,143 @@
 //! entries is indistinguishable from it — the reader would be deciding, out
 //! of a number, a question the number cannot answer.
 
-use crate::record::Transfer;
+extern crate alloc;
+
+use ::alloc::vec::Vec;
+use ::polyasm_format::{syscall::PointerWidth, work::Role};
+use ::polytime_core::capability::Capabilities;
+
+use crate::{
+    options::NativeMachineOptions,
+    record::{Transfer, Waiting},
+};
+
+/// Everything the native machine borrows while emitting an image.
+#[derive(Debug)]
+pub struct NativeMachineInput<'lent> {
+    /// The instruction bytes the machine may fill.
+    pub code: &'lent mut [u8],
+    /// The capabilities the surrounding machine set promises.
+    pub capabilities: Capabilities,
+    /// The guest register file shared by every bank and native ABI pointer.
+    pub register_file: &'lent mut [u64],
+    /// One byte offset for every step that may become a landing.
+    pub landings: &'lent mut [Option<usize>],
+    /// The guest's linear memory.
+    pub linear_memory: &'lent mut [u8],
+    /// The native spelling decisions for this image.
+    pub options: NativeMachineOptions,
+    /// Room for calls whose targets are bound after emission.
+    pub pending_relocations: &'lent mut [Option<Pending>],
+    /// Room for branches whose landings occur later in the record.
+    pub waiting_transfers: &'lent mut [Option<Waiting>],
+}
+
+/// The native products visible without exposing an architecture assembler.
+#[derive(Copy, Clone, Debug)]
+pub struct NativeMachineOutput<'seen> {
+    /// The code emitted through the current offset.
+    pub code: &'seen [u8],
+    /// The next byte the machine will emit.
+    pub current_offset: usize,
+    /// Every call site that still requires an object relocation.
+    pub pending_relocations: &'seen [Option<Pending>],
+    /// The object and stub layout required by this machine.
+    pub stub_abi: NativeStubAbi,
+}
+
+/// Object-facing facts shared by every stub of one native machine.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeStubAbi {
+    /// The addend applied to a relative field ending its instruction.
+    pub relative_relocation_addend: i64,
+    /// The byte offset of a body address inside one indirect-index entry.
+    pub index_address_offset: usize,
+    /// The alignment required by the indirect index.
+    pub index_alignment: u64,
+    /// The bytes occupied by one indirect-index entry.
+    pub index_entry_bytes: usize,
+    /// The alignment required by the thread-local guest register file.
+    pub register_file_alignment: usize,
+    /// The bytes required by the thread-local guest register file.
+    pub register_file_bytes: usize,
+    /// The minimum alignment required by emitted native text.
+    pub text_alignment: usize,
+}
+
+/// What one unresolved field in a native stub names.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NativeStubTarget {
+    /// The entry point that translates an indirect guest call.
+    IndirectDispatcher,
+    /// The sorted guest-counter-to-body index.
+    IndirectIndex,
+    /// The thread-local guest register file descriptor.
+    IntegerRegisterFile,
+    /// The thread-local guest linear-memory-base descriptor.
+    LinearMemoryBase,
+    /// One work's manifest bytes.
+    Manifest,
+    /// One emitted guest record.
+    Record(u32),
+    /// The platform loader's thread-local resolver.
+    ThreadLocalResolver,
+}
+
+/// One linker field left by a native stub.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeStubRelocation {
+    /// The field's byte offset from the beginning of the stub.
+    pub offset: u64,
+    /// The symbol the linker must bind there.
+    pub target: NativeStubTarget,
+}
+
+/// One native stub and all linker fields it leaves unresolved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeStub {
+    /// The native instructions in execution order.
+    pub code: Vec<u8>,
+    /// The linker fields in emission order.
+    pub relocations: Vec<NativeStubRelocation>,
+}
+
+/// The command that emits the body used for every refused record.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeRefusalStub {}
+
+/// The command that emits the indirect-call dispatcher.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeIndirectStub {
+    /// The number of sorted records the dispatcher searches.
+    pub indexed_records: u32,
+}
+
+/// The command that emits a reader for one work's manifest address.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeManifestPointerStub {}
+
+/// The command that emits a reader for one work's manifest length.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeManifestLengthStub {
+    /// The number of manifest bytes returned by the reader.
+    pub byte_length: u32,
+}
+
+/// The command that emits one guest-work lifecycle entry point.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NativeEntryStub {
+    /// The record that allocates the guest's layout scratch block.
+    pub heap_record: u32,
+    /// The width of addresses carried by the guest image.
+    pub pointer_width: PointerWidth,
+    /// The guest record entered by this lifecycle role.
+    pub record: u32,
+    /// The lifecycle role this entry point serves.
+    pub role: Role,
+    /// The initial guest stack pointer.
+    pub stack_pointer: u64,
+}
 
 /// What one entry a body writes reaches.
 ///
@@ -36,8 +172,34 @@ use crate::record::Transfer;
 /// carrying both would need a rule saying which half of its range meant
 /// which, and that rule would be stated once where the number is written and
 /// again where it is read.
+///
+/// # What an address row leaves behind
+///
+/// A row that *forms* an address rather than entering one leaves the same
+/// hole, and it is here for the same reason: `DataAddress` and
+/// `FunctionAddress` write the address of a thing the emitter cannot see
+/// either. They are two variants and not one with a flag, because a data
+/// object and a function are numbered by two different tables of the image
+/// and a binder handed one number with a flag beside it would be reading the
+/// flag to decide which table to ask.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Entered {
+    /// The data object of this number, at this many bytes into it.
+    Data {
+        /// The data object of the image, as the image numbers its objects.
+        target_index: u32,
+        /// How far into that object the address the row forms points.
+        target_offset: u32,
+    },
+
+    /// The function of this number, at this many bytes into it.
+    Function {
+        /// The function of the image, as the image numbers its bodies.
+        target_index: u32,
+        /// How far into that body the address the row forms points.
+        target_offset: u32,
+    },
+
     /// The host operation of this number, as the closed table registers it.
     Host(u32),
 

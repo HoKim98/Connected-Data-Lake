@@ -64,6 +64,15 @@ pub struct Rewritten {
     pub immediate: i64,
     /// The unsigned word that row names, where it names one.
     pub aux: u32,
+    /// The record a relocation names, where that row's schema names one.
+    ///
+    /// A relocation says a record and a distance into it rather than a
+    /// resolved address, because nothing knows the address until the records
+    /// are laid down. A row naming no relocation never reads this.
+    pub target_index: u32,
+    /// The distance into that record the relocation names, in bytes from the
+    /// record's own start.
+    pub target_offset: u32,
 }
 
 /// One decoded instruction in the form the passes rewrite.
@@ -82,6 +91,15 @@ pub struct Step {
     pub immediate: i64,
     /// The unsigned immediate the operand schema named.
     pub aux: u32,
+    /// The record a relocation named, where the operand schema names one.
+    ///
+    /// A relocation is a record and a distance into it and not a resolved
+    /// address, because the address is not known until the records are laid
+    /// down. A step whose schema names no relocation never reads this.
+    pub target_index: u32,
+    /// The distance into that record the relocation named, in bytes from the
+    /// record's own start.
+    pub target_offset: u32,
     /// Index of the step this transfer names, absent where this step names
     /// no transfer or where the decoder could not resolve one.
     ///
@@ -198,9 +216,7 @@ impl Step {
             .zip(self.regs.iter())
             .any(|(bank, register)| {
                 matches!(bank, Some(Bank::Integer))
-                    && register.is_some_and(|register| {
-                        usize::from(register.number()) == STACK_POINTER
-                    })
+                    && register.is_some_and(|register| register == STACK_POINTER)
             })
     }
 
@@ -428,6 +444,8 @@ impl Bodies {
                     regs: instruction.regs,
                     immediate: instruction.immediate,
                     aux: instruction.aux,
+                    target_index: instruction.address_target_index,
+                    target_offset: instruction.address_target_offset,
                     target: instruction.target_index,
                     address: instruction.address,
                     table,
@@ -756,6 +774,8 @@ impl Bodies {
         step.regs = into.regs;
         step.immediate = into.immediate;
         step.aux = into.aux;
+        step.target_index = into.target_index;
+        step.target_offset = into.target_offset;
     }
 
     /// Answers the first live step at or after `index` **without leaving the
@@ -848,19 +868,23 @@ impl Bodies {
                 if !step.live {
                     continue;
                 }
-                if let Some(target) = step.target {
+                if let Some(target) = self.live_within(step.target) {
                     landings.push(target);
                 }
                 for arm in self.table(step) {
-                    if let Some(landing) = self::program_target(Rebasing {
-                        index: *arm,
-                        window: held,
-                    }) {
+                    if let Some(landing) = self.live_within(
+                        self::program_target(Rebasing {
+                            index: *arm,
+                            window: held,
+                        }),
+                    ) {
                         landings.push(landing);
                     }
                 }
             }
-            landings.push(body.first);
+            if let Some(entry) = self.live_within(Some(body.first)) {
+                landings.push(entry);
+            }
         }
         for landing in landings {
             if let Some(step) = self.steps.get_mut(landing.to_usize()) {

@@ -6,7 +6,7 @@
 //! called `select`, a constant can be spelled several ways, and which one this
 //! machine writes is its decision rather than the step's.
 //!
-//! [`Selected`] carries names and not positions. An operation tag, the guest
+//! [`Selected`] carries names and not positions. An operation, the guest
 //! registers, the two immediates, the step a transfer names and the guest's
 //! own program counter; no byte length, no offset, no host register. What an
 //! instruction costs in bytes is not knowable while one step is being looked
@@ -26,10 +26,7 @@ use ::polyasm_format::{
     register::Register,
     transfer::trailing_landing_bytes,
 };
-use ::wasm_direct_core::{
-    error::bail,
-    primitive::{Primitive, ShortPrimitive},
-};
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use crate::{
     Result,
@@ -53,15 +50,10 @@ const SCHEMA_SLOTS: usize = ::polyasm_format::bank::SCHEMA_SLOTS;
 /// selected into it. The default value is that empty buffer slot and never an
 /// instruction: every element up to the length `select` answers is written
 /// before it is read.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selected {
-    /// The operation this instruction performs, as the opcode tag it came
-    /// from.
-    ///
-    /// The tag and not a decoded enum, so this crate never owns a second
-    /// spelling of the instruction set: an opcode added to `polyasm-format`
-    /// needs no change here.
-    pub operation: u32,
+    /// The operation this instruction performs.
+    pub operation: Opcode,
 
     /// The guest registers the step's schema named, in schema order.
     ///
@@ -109,6 +101,10 @@ pub struct Selected {
     /// row said rather than dropping the operand.
     pub address: Option<u32>,
 
+    pub target_index: u32,
+
+    pub target_offset: u32,
+
     /// The record a call enters, absent where this step is no call.
     ///
     /// Apart from [`Selected::target`] and never folded into it. A target is
@@ -132,23 +128,28 @@ pub struct Selected {
 
 impl Selected {
     /// Answers the opcode this instruction is selected as.
-    ///
-    /// A `Result` and not an `Option`, because a tag that names no opcode is
-    /// a selection this machine cannot have made and the caller has to hear
-    /// which one it is.
     #[inline]
-    pub fn opcode(&self) -> Result<Opcode> {
-        let Some(tag) = u16::try_from_usize(self.operation.to_usize()) else {
-            bail!(
-                InvalidData,
-                "{} is wider than a PolyASM opcode tag",
-                self.operation
-            )
-        };
-        let Some(opcode) = Opcode::from_tag(tag) else {
-            bail!(InvalidData, "{tag} names no PolyASM opcode")
-        };
-        Ok(opcode)
+    pub const fn opcode(&self) -> Opcode {
+        self.operation
+    }
+}
+
+impl Default for Selected {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            operation: Opcode::Nop,
+            registers: [None; SCHEMA_SLOTS],
+            immediate: 0,
+            auxiliary: 0,
+            mask: 0,
+            target: None,
+            address: None,
+            target_index: 0,
+            target_offset: 0,
+            entered: None,
+            pc: 0,
+        }
     }
 }
 
@@ -192,6 +193,7 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::RegisterI32 => 5,
         OperandLayout::RegisterTarget => 5,
         OperandLayout::RegisterDisplacement => 5,
+        OperandLayout::RegisterRelocation => 9,
         OperandLayout::RegisterU32 => 5,
         OperandLayout::AddressGuardedLoad => 5,
         OperandLayout::AddressGuardedStore => 5,
@@ -274,7 +276,11 @@ fn word(opcode: Opcode, selected: &Selected) -> Result<u32> {
     ) else {
         bail!(InvalidData, "{opcode:?} names a register a step lacks")
     };
-    let named = GuardedRegisters { address, base, bound };
+    let named = GuardedRegisters {
+        address,
+        base,
+        bound,
+    };
     let Some(word) = named.into_word(immediate) else {
         bail!(
             InvalidInput,
@@ -296,7 +302,7 @@ pub fn encode(
     distance: Option<i32>,
     into: &mut [u8; SCRATCH],
 ) -> Result<usize> {
-    let opcode = selected.opcode()?;
+    let opcode = selected.opcode();
     let Some(length) = operand_bytes(opcode) else {
         bail!(
             Unsupported,
@@ -397,8 +403,11 @@ pub fn encode(
         }
         OperandLayout::Atomic => {
             let displacement = displacement_of(opcode, selected)?;
-            let (Some(Some(into_register)), Some(Some(base)), Some(Some(value))) =
-                (registers.first(), registers.get(1), registers.get(2))
+            let (
+                Some(Some(into_register)),
+                Some(Some(base)),
+                Some(Some(value)),
+            ) = (registers.first(), registers.get(1), registers.get(2))
             else {
                 bail!(InvalidData, "{opcode:?} names registers a step lacks")
             };
@@ -539,6 +548,18 @@ pub fn encode(
                 byte(value, &mut at, into)?;
             }
         }
+        OperandLayout::RegisterRelocation => {
+            let Some(Some(register)) = registers.first() else {
+                bail!(InvalidData, "{opcode:?} names a register a step lacks")
+            };
+            byte(register.number(), &mut at, into)?;
+            for value in selected.target_index.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
+            for value in selected.target_offset.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
+        }
         OperandLayout::AddressOffsetLoad => {
             let displacement = displacement_of(opcode, selected)?;
             let (Some(Some(first)), Some(Some(second))) =
@@ -567,7 +588,15 @@ pub fn encode(
         }
         OperandLayout::AddressIndexedLoad => {
             let displacement = displacement_of(opcode, selected)?;
-            let scale = scale_of(opcode, selected)?;
+            let Some(scale) =
+                u8::try_from_usize(selected.auxiliary.to_usize_or_max())
+            else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} scales by one byte and is given {}",
+                    selected.auxiliary
+                )
+            };
             let (Some(Some(value)), Some(Some(base)), Some(Some(index))) =
                 (registers.first(), registers.get(1), registers.get(2))
             else {
@@ -583,7 +612,15 @@ pub fn encode(
         }
         OperandLayout::AddressIndexedStore => {
             let displacement = displacement_of(opcode, selected)?;
-            let scale = scale_of(opcode, selected)?;
+            let Some(scale) =
+                u8::try_from_usize(selected.auxiliary.to_usize_or_max())
+            else {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} scales by one byte and is given {}",
+                    selected.auxiliary
+                )
+            };
             let (Some(Some(value)), Some(Some(base)), Some(Some(index))) =
                 (registers.first(), registers.get(1), registers.get(2))
             else {
@@ -632,23 +669,6 @@ fn displacement_of(opcode: Opcode, selected: &Selected) -> Result<i32> {
         )
     };
     Ok(displacement)
-}
-
-/// Reads the one scale byte an indexed address carries.
-///
-/// The scale is the schema's unsigned immediate and the wire gives it one
-/// byte, so a value wider than a byte is refused here rather than truncated
-/// into an index stride the guest never asked for.
-fn scale_of(opcode: Opcode, selected: &Selected) -> Result<u8> {
-    let Some(scale) = u8::try_from_usize(selected.auxiliary.to_usize_or_max())
-    else {
-        bail!(
-            InvalidInput,
-            "{opcode:?} scales by one byte and is given {}",
-            selected.auxiliary
-        )
-    };
-    Ok(scale)
 }
 
 /// Writes one operand byte and advances the cursor.

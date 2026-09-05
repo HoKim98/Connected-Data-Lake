@@ -77,6 +77,8 @@ pub const fn trailing_landing_bytes(opcode: Opcode) -> Option<usize> {
         | WireOperand::Signed
         | WireOperand::Unsigned
         | WireOperand::Wide
+        | WireOperand::TargetIndex
+        | WireOperand::TargetOffset
         | WireOperand::SyscallId
         | WireOperand::ArmCount
         | WireOperand::Arm

@@ -40,6 +40,8 @@ fn stepped(opcode: Opcode) -> Step {
         regs: [None; 6],
         immediate: 0,
         aux: 0,
+        target_index: 0,
+        target_offset: 0,
         target: None,
         address: 0,
         table: 0,

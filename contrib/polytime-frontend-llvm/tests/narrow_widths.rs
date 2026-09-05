@@ -712,7 +712,7 @@ fn stubbing(subject: &Subject) -> String {
         Ok(_) => String::new(),
         Err(error) => {
             format!(", and a record of this module is stubbed: {error}")
-        },
+        }
     }
 }
 
@@ -754,7 +754,7 @@ fn polytime_answer(
             Some(register) => *register = *held,
             None => {
                 panic!("a fixture passes more arguments than the file holds")
-            },
+            }
         }
     }
     if let Err(error) = InterpretBackend::default().perform_under::<Lent, _>(
@@ -796,7 +796,7 @@ fn lli_answer(subject: &Subject, case: &[u64]) -> u64 {
                     .expect("a single-precision case is thirty-two bits")
                     .cast_signed();
                 format!("float bitcast (i32 {narrowed} to float)")
-            },
+            }
             _ => format!("{} {held}", width.spelling()),
         })
         .collect();
@@ -807,13 +807,13 @@ fn lli_answer(subject: &Subject, case: &[u64]) -> u64 {
     match subject.answer {
         Width::Wide => {
             driver.push_str("  %widened = add i64 %answered, 0\n");
-        },
+        }
         Width::Single => {
             driver.push_str(
                 "  %held = bitcast float %answered to i32\n  %widened = zext \
                  i32 %held to i64\n",
             );
-        },
+        }
         _ => driver.push_str(&format!(
             "  %widened = zext {answer} %answered to i64\n"
         )),
@@ -826,16 +826,17 @@ fn lli_answer(subject: &Subject, case: &[u64]) -> u64 {
     let at = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("polytime-narrow-{entry}-{}.ll", case.len()));
     std::fs::write(&at, driver).expect("the driven module reaches a file");
-    let read = Command::new(EVALUATOR)
-        .arg(&at)
-        .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "this assertion needs {EVALUATOR} and it is not on this \
+    let read =
+        Command::new(EVALUATOR)
+            .arg(&at)
+            .output()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "this assertion needs {EVALUATOR} and it is not on this \
                  machine ({error}); what a module means cannot be settled \
                  without it"
-            )
-        });
+                )
+            });
     assert!(
         read.status.success(),
         "{EVALUATOR} would not run the fixture: {}",
@@ -932,9 +933,11 @@ fn every_narrow_argument_answers_what_llvms_own_evaluator_answers() {
             match polytime_answer(subject, case) {
                 Err(refusal) => {
                     refusing.push(subject.entry);
-                    refused
-                        .push(format!("{} at {case:?} {refusal}", subject.entry));
-                },
+                    refused.push(format!(
+                        "{} at {case:?} {refusal}",
+                        subject.entry
+                    ));
+                }
                 Ok(held) => {
                     let ours = held & subject.answer.mask();
                     if ours == theirs {
@@ -947,7 +950,7 @@ fn every_narrow_argument_answers_what_llvms_own_evaluator_answers() {
                             subject.entry
                         ));
                     }
-                },
+                }
             }
         }
     }

@@ -25,17 +25,23 @@
 //! them: it takes what to write as a closure, so it never knows which row it
 //! is serving and has nothing to decide on if it did.
 
+use ::core::mem::{MaybeUninit, transmute};
+
+use ::alloc::{vec, vec::Vec};
+
+use crate::{
+    Emitter, NativeEmitter, NativeMachineOptions, Result, Transfer, Waiting,
+    native::{Entered, NativeMachineInput, Pending},
+    sys::linux::virtual_memory::VirtualMemory,
+};
 use ::polyasm_format::{
     bank::IntegerFile,
     executable::REGISTER_SET_WIDTH,
     operands::carried,
     register::{Banked, Register as Guest},
 };
-use ::polytime_core::capability::Capabilities;
-use ::polytime_machine_host::{
-    Assembler, Emitter, NativeEmitter, NativeMachineOptions, Result, Waiting,
-    native::Pending,
-};
+use ::polytime_core::{capability::Capabilities, machine::Labeled};
+use ::wasm_direct_core::buf::{Buf, BufMut};
 
 /// How many bytes one canary lends a record.
 ///
@@ -46,6 +52,8 @@ const LENT: usize = 256;
 
 /// How many landings, jumps and entries one canary lends a record.
 const ROOM: usize = 8;
+
+const PAGE: usize = 4_096;
 
 /// Stands one emitter up over the room it is lent and answers what a row
 /// wrote.
@@ -64,20 +72,17 @@ where
     let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
     let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
     let written = {
-        let mut emission = NativeEmitter {
-            assembler: Assembler {
-                into: &mut bytes,
-                written: usize::default(),
-            },
-            options: NativeMachineOptions::default(),
+        let mut emission = NativeEmitter::create(NativeMachineInput {
+            code: &mut bytes,
             capabilities: Capabilities::default(),
-            linear: &mut linear,
-            file: &mut file,
-            opened: None,
             landings: &mut landings,
-            transfers: &mut transfers,
-            pendings: &mut pendings,
-        };
+            linear_memory: &mut linear,
+            options: NativeMachineOptions::default(),
+            pending_relocations: &mut pendings,
+            register_file: &mut file,
+            waiting_transfers: &mut transfers,
+        })
+        .ok()?;
         emission.open(u32::default()).ok()?;
         row(&mut emission).ok()?;
         emission.close().ok()?
@@ -95,6 +100,24 @@ fn guest(register: Guest) -> Banked<IntegerFile> {
         register,
         file: IntegerFile,
     }
+}
+
+fn ran(bytes: &[u8], file: &mut [u64], linear: &mut [u8]) -> u32 {
+    let mut memory =
+        VirtualMemory::anonymous(PAGE).expect("a page that will not map");
+    let room = memory.as_mut_slice();
+    for (cell, byte) in room.iter_mut().zip(bytes.iter().copied()) {
+        *cell = MaybeUninit::new(byte);
+    }
+    let executable = memory
+        .into_executable()
+        .expect("a page that will not turn executable");
+    let entered: extern "C" fn(*mut u64, *mut u8) -> u32 =
+        // SAFETY: the mapping holds one complete record beginning at its
+        // first byte, entered with the register file and linear memory in the
+        // two host argument registers and ending in a return.
+        unsafe { transmute(executable.as_ptr()) };
+    entered(file.as_mut_ptr(), linear.as_mut_ptr())
 }
 
 /// Nothing that changes the guest, in one byte.
@@ -117,12 +140,33 @@ fn a_return_answers_the_status_the_options_name() {
     );
 }
 
+#[test]
+fn a_two_argument_call_places_a_crossed_pair_in_parallel() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Call2(&carried::Call2 {
+                argument0: guest(Guest::R1),
+                argument1: guest(Guest::R0),
+                record: 7,
+            })
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x0f, 0x48, 0x89, 0x07, 0x48,
+            0x89, 0x4f, 0x08, 0xe8, 0x00, 0x00, 0x00, 0x00,
+        ]),
+        "movq 8(%rdi), %rax; movq (%rdi), %rcx; movq %rax, (%rdi); movq \
+         %rcx, 8(%rdi); call 0",
+    );
+}
+
 /// A jump reaching a step already landed on is measured from its own end.
 #[test]
 fn a_jump_reaches_a_landing_from_the_end_of_its_own_bytes() {
     assert_eq!(
         spelled(|emission| {
-            emission.emit_label(u32::default())?;
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
             emission.emit_Jump(&carried::Jump {
                 target: u32::default(),
             })
@@ -146,15 +190,116 @@ fn a_memory_copy_is_the_repeated_byte_copy_with_the_roles_saved() {
             count: guest(Guest::R3),
         })),
         Some(vec![
-            0x57, 0x56, 0x48, 0x8b, 0x47, 0x18, 0x48, 0x8b, 0xc8, 0x48, 0x8b,
-            0x47, 0x10, 0x48, 0x03, 0xc6, 0x50, 0x48, 0x8b, 0x47, 0x08, 0x48,
-            0x03, 0xc6, 0x48, 0x8b, 0xf8, 0x5e, 0xfc, 0xf3, 0xa4, 0x5e, 0x5f,
+            0x4c, 0x8b, 0xc7, 0x4c, 0x8b, 0xce, 0x48, 0x8b, 0x4f, 0x18, 0x48,
+            0x8b, 0x77, 0x10, 0x49, 0x03, 0xf1, 0x48, 0x8b, 0x7f, 0x08, 0x49,
+            0x03, 0xf9, 0xf3, 0xa4, 0x49, 0x8b, 0xf1, 0x49, 0x8b, 0xf8,
         ]),
-        "pushq %rdi; pushq %rsi; movq 24(%rdi), %rax; movq %rax, %rcx; movq \
-         16(%rdi), %rax; addq %rsi, %rax; pushq %rax; movq 8(%rdi), %rax; \
-         addq %rsi, %rax; movq %rax, %rdi; popq %rsi; cld; rep movsb; popq \
-         %rsi; popq %rdi",
+        "movq %rdi, %r8; movq %rsi, %r9; movq 24(%rdi), %rcx; movq \
+         16(%rdi), %rsi; addq %r9, %rsi; movq 8(%rdi), %rdi; addq %r9, \
+         %rdi; rep movsb; movq %r9, %rsi; movq %r8, %rdi",
     );
+}
+
+#[test]
+fn an_eight_byte_memory_copy_is_one_scalar_load_and_store() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_MemoryCopy8(&carried::MemoryCopy8 {
+                destination: guest(Guest::R1),
+                source: guest(Guest::R2),
+            })
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x10, 0x48, 0x8b, 0x57, 0x08, 0x48, 0x8b, 0x04,
+            0x06, 0x48, 0x89, 0x04, 0x16,
+        ]),
+    );
+}
+
+#[test]
+fn an_eight_byte_memory_copy_changes_exactly_its_destination() {
+    const SOURCE: usize = 19;
+    const DESTINATION: usize = 103;
+    const LENGTH: usize = 8;
+
+    let bytes = spelled(|emission| {
+        emission.emit_MemoryCopy8(&carried::MemoryCopy8 {
+            destination: guest(Guest::R17),
+            source: guest(Guest::R23),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("an eight-byte copy and return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R17.number())] =
+        u64::try_from(DESTINATION).expect("a destination offset");
+    file[usize::from(Guest::R23.number())] =
+        u64::try_from(SOURCE).expect("a source offset");
+    let mut linear = [0xa5_u8; 192];
+    linear[SOURCE..SOURCE + LENGTH]
+        .copy_from_slice(&[0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]);
+    let before = linear;
+    let mut expected = before;
+    expected[DESTINATION..DESTINATION + LENGTH]
+        .copy_from_slice(&before[SOURCE..SOURCE + LENGTH]);
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(linear, expected);
+}
+
+#[test]
+fn a_sixty_four_byte_memory_copy_loads_every_vector_before_storing() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_MemoryCopy64(&carried::MemoryCopy64 {
+                destination: guest(Guest::R1),
+                source: guest(Guest::R2),
+            })
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x10, 0x48, 0x8b, 0x57, 0x08, 0x0f, 0x10, 0x04,
+            0x06, 0x0f, 0x10, 0x4c, 0x06, 0x10, 0x0f, 0x10, 0x54, 0x06, 0x20,
+            0x0f, 0x10, 0x5c, 0x06, 0x30, 0x0f, 0x11, 0x04, 0x16, 0x0f, 0x11,
+            0x4c, 0x16, 0x10, 0x0f, 0x11, 0x54, 0x16, 0x20, 0x0f, 0x11, 0x5c,
+            0x16, 0x30,
+        ]),
+    );
+}
+
+#[test]
+fn a_sixty_four_byte_memory_copy_changes_exactly_its_destination() {
+    const SOURCE: usize = 17;
+    const DESTINATION: usize = 97;
+    const LENGTH: usize = 64;
+
+    let bytes = spelled(|emission| {
+        emission.emit_MemoryCopy64(&carried::MemoryCopy64 {
+            destination: guest(Guest::R29),
+            source: guest(Guest::R11),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a sixty-four-byte copy and return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R29.number())] =
+        u64::try_from(DESTINATION).expect("a destination offset");
+    file[usize::from(Guest::R11.number())] =
+        u64::try_from(SOURCE).expect("a source offset");
+    let mut linear = [0x5a_u8; 192];
+    for (index, byte) in linear[SOURCE..SOURCE + LENGTH].iter_mut().enumerate()
+    {
+        *byte = u8::try_from(index)
+            .expect("a source byte index")
+            .wrapping_mul(3)
+            .wrapping_add(1);
+    }
+    let before = linear;
+    let mut expected = before;
+    expected[DESTINATION..DESTINATION + LENGTH]
+        .copy_from_slice(&before[SOURCE..SOURCE + LENGTH]);
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(linear, expected);
 }
 
 /// A move of a counted run carries both directions and the chip takes one.
@@ -242,7 +387,9 @@ fn a_memory_compare_answers_one_of_three_signs() {
 fn a_branch_on_a_register_reads_the_whole_register() {
     assert_eq!(
         spelled(|emission| {
-            emission.emit_label(u32::default())?;
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
             emission.emit_BrIf(&carried::BrIf {
                 condition: guest(Guest::R2),
                 target: u32::default(),
@@ -261,7 +408,9 @@ fn a_branch_on_a_register_reads_the_whole_register() {
 fn a_branch_on_an_empty_register_reads_it_the_same_width() {
     assert_eq!(
         spelled(|emission| {
-            emission.emit_label(u32::default())?;
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
             emission.emit_BrIfNot(&carried::BrIfNot {
                 condition: guest(Guest::R2),
                 target: u32::default(),
@@ -281,7 +430,9 @@ fn a_branch_on_an_empty_register_reads_it_the_same_width() {
 fn a_narrow_comparison_carries_no_widening_prefix() {
     assert_eq!(
         spelled(|emission| {
-            emission.emit_label(u32::default())?;
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
             emission.emit_BrIfXeq32(&carried::BrIfXeq32 {
                 lhs: guest(Guest::R1),
                 rhs: guest(Guest::R2),
@@ -305,7 +456,9 @@ fn a_narrow_comparison_carries_no_widening_prefix() {
 fn a_wide_comparison_is_the_narrow_one_with_the_prefix() {
     assert_eq!(
         spelled(|emission| {
-            emission.emit_label(u32::default())?;
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
             emission.emit_BrIfXeq64(&carried::BrIfXeq64 {
                 lhs: guest(Guest::R1),
                 rhs: guest(Guest::R2),
@@ -334,19 +487,19 @@ fn the_narrow_comparisons_name_six_conditions_and_no_two_agree() {
     let target = u32::default();
     let spellings = [
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXeq32(&carried::BrIfXeq32 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXneq32(&carried::BrIfXneq32 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXslt32(&carried::BrIfXslt32 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXslteq32(&carried::BrIfXslteq32 {
                 lhs,
                 rhs,
@@ -354,11 +507,11 @@ fn the_narrow_comparisons_name_six_conditions_and_no_two_agree() {
             })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXult32(&carried::BrIfXult32 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXulteq32(&carried::BrIfXulteq32 {
                 lhs,
                 rhs,
@@ -394,19 +547,19 @@ fn the_wide_comparisons_name_the_same_six_conditions() {
     let target = u32::default();
     let spellings = [
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXeq64(&carried::BrIfXeq64 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXneq64(&carried::BrIfXneq64 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXslt64(&carried::BrIfXslt64 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXslteq64(&carried::BrIfXslteq64 {
                 lhs,
                 rhs,
@@ -414,11 +567,11 @@ fn the_wide_comparisons_name_the_same_six_conditions() {
             })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXult64(&carried::BrIfXult64 { lhs, rhs, target })
         }),
         spelled(|emission| {
-            emission.emit_label(target)?;
+            emission.emit_label(Labeled { step: target })?;
             emission.emit_BrIfXulteq64(&carried::BrIfXulteq64 {
                 lhs,
                 rhs,
@@ -591,15 +744,18 @@ fn the_narrow_two_operand_rows_name_six_operations_and_no_two_agree() {
 /// The refusal is the body: this emitter is lent no table of placements, and
 /// a call assembled here would enter whatever the number happened to name.
 #[test]
-fn a_computed_call_is_refused_rather_than_written_to_somewhere() {
+fn a_computed_call_reaches_the_dispatcher_the_host_installed() {
     assert_eq!(
         spelled(|emission| emission.emit_CallIndirect(
             &carried::CallIndirect {
                 target: guest(Guest::R1),
             }
         )),
-        None,
-        "a computed call was written into bytes",
+        Some(vec![
+            0x41, 0x57, 0x41, 0x57, 0x4c, 0x8b, 0x7f, 0x08, 0xff, 0x97, 0x00,
+            0x04, 0x00, 0x00, 0x41, 0x5f, 0x41, 0x5f,
+        ]),
+        "pushq %r15; pushq %r15; movq 8(%rdi), %r15; callq *1024(%rdi); popq %r15; popq %r15",
     );
 }
 
@@ -626,5 +782,88 @@ fn a_jump_waiting_on_a_step_nobody_landed_on_is_refused() {
         })),
         None,
         "a jump waiting on nothing was left carrying empty bytes",
+    );
+}
+
+#[test]
+fn a_data_address_writes_its_linked_guest_address() {
+    let mut bytes = [u8::default(); LENT];
+    let mut linear = [u8::default(); LENT];
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    let mut landings: [Option<usize>; ROOM] = [None; ROOM];
+    let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
+    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let written = {
+        let mut emission = NativeEmitter::create(NativeMachineInput {
+            code: &mut bytes,
+            capabilities: Capabilities::default(),
+            landings: &mut landings,
+            linear_memory: &mut linear,
+            options: NativeMachineOptions::default(),
+            pending_relocations: &mut pendings,
+            register_file: &mut file,
+            waiting_transfers: &mut transfers,
+        })
+        .expect("the native emitter");
+        emission.open(0).expect("the open record");
+        emission
+            .emit_DataAddress(&carried::DataAddress {
+                into: guest(Guest::R0),
+                target_index: 0xfedc_ba98,
+                target_offset: 29,
+            })
+            .expect("the data address");
+        emission.close().expect("the closed record")
+    };
+    assert_eq!(
+        &bytes[..written],
+        &[0xb8, 0x98, 0xba, 0xdc, 0xfe, 0x48, 0x89, 0x07]
+    );
+    assert_eq!(pendings[0], None);
+}
+
+#[test]
+fn a_function_address_preserves_its_function_relocation() {
+    let mut bytes = [u8::default(); LENT];
+    let mut linear = [u8::default(); LENT];
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    let mut landings: [Option<usize>; ROOM] = [None; ROOM];
+    let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
+    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let written = {
+        let mut emission = NativeEmitter::create(NativeMachineInput {
+            code: &mut bytes,
+            capabilities: Capabilities::default(),
+            landings: &mut landings,
+            linear_memory: &mut linear,
+            options: NativeMachineOptions::default(),
+            pending_relocations: &mut pendings,
+            register_file: &mut file,
+            waiting_transfers: &mut transfers,
+        })
+        .expect("the native emitter");
+        emission.open(0).expect("the open record");
+        emission
+            .emit_FunctionAddress(&carried::FunctionAddress {
+                into: guest(Guest::R1),
+                target_index: 31,
+                target_offset: 43,
+            })
+            .expect("the function address");
+        emission.close().expect("the closed record")
+    };
+    assert_eq!(
+        &bytes[..written],
+        &[0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x89, 0x47, 0x08]
+    );
+    assert_eq!(
+        pendings[0],
+        Some(Pending {
+            transfer: Transfer { patch: 3, after: 7 },
+            entered: Entered::Function {
+                target_index: 31,
+                target_offset: 43,
+            },
+        })
     );
 }

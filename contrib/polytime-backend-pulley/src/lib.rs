@@ -49,6 +49,8 @@ pub use ::polytime_core::{
 
 pub use self::{
     backend::PulleyBackend,
-    interpret::{Host, Interpreter, SilentHost, Status},
+    interpret::{
+        Host, Interpreter, InterpreterConfiguration, SilentHost, Status,
+    },
     options::PulleyOptions,
 };

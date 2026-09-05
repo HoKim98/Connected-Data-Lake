@@ -235,21 +235,24 @@ fn write_report(report: String) {
     {
         let bytes = match fs::read(PathBuf::from(entry)) {
             Err(error) => {
-                let _recorded = writeln!(answer, "{entry}\tunreadable\t{error}");
+                let _recorded =
+                    writeln!(answer, "{entry}\tunreadable\t{error}");
                 continue;
             }
             Ok(bytes) => bytes,
         };
         let view = match ::polyasm_format::decode_container(&bytes) {
             Err(error) => {
-                let _recorded = writeln!(answer, "{entry}\tundecodable\t{error:?}");
+                let _recorded =
+                    writeln!(answer, "{entry}\tundecodable\t{error:?}");
                 continue;
             }
             Ok(view) => view,
         };
         let sections = match ::polyasm_format::decode_sections(view.payload()) {
             Err(error) => {
-                let _recorded = writeln!(answer, "{entry}\tno sections\t{error:?}");
+                let _recorded =
+                    writeln!(answer, "{entry}\tno sections\t{error:?}");
                 continue;
             }
             Ok(sections) => sections,
@@ -260,7 +263,8 @@ fn write_report(report: String) {
             heap_end: None,
         }) {
             Err(error) => {
-                let _recorded = writeln!(answer, "{entry}\tunlinkable\t{error:?}");
+                let _recorded =
+                    writeln!(answer, "{entry}\tunlinkable\t{error:?}");
             }
             Ok(linked) => {
                 let works = linked
@@ -278,7 +282,8 @@ fn write_report(report: String) {
                 );
                 match decode(&linked.functions) {
                     Err(error) => {
-                        let _recorded = writeln!(answer, "\tundecodable\t{error:?}");
+                        let _recorded =
+                            writeln!(answer, "\tundecodable\t{error:?}");
                     }
                     Ok(program) => {
                         let _recorded = writeln!(
@@ -324,7 +329,8 @@ fn write_report(report: String) {
         let path = PathBuf::from(entry);
         let bytes = match fs::read(&path) {
             Err(error) => {
-                let _recorded = writeln!(answer, "{entry}\tunreadable\t{error}");
+                let _recorded =
+                    writeln!(answer, "{entry}\tunreadable\t{error}");
                 continue;
             }
             Ok(bytes) => bytes,

@@ -66,6 +66,18 @@ pub struct Issue {
     pub immediate: i64,
     /// The unsigned immediate the row's operand signature names.
     pub aux: u32,
+    /// The record a relocation names, where the row's signature names one.
+    ///
+    /// A relocation is spelled as a record and a distance into it rather than
+    /// as a resolved number, because the address is not known until the
+    /// records are laid down. A row whose signature names no relocation never
+    /// reads this.
+    pub target_index: u32,
+    /// The distance into that record the relocation names.
+    ///
+    /// Bytes from the record's own start, so a machine that lays the records
+    /// down adds this to where it put the one [`Issue::target_index`] names.
+    pub target_offset: u32,
     /// The wide constant the row's operand signature names, where it names
     /// one.
     pub wide: Option<u128>,
@@ -275,10 +287,10 @@ pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
 ///
 /// The whole of what this crate says about operands. `polyasm-format` states
 /// which field of the decoded step each operand was read into, and this says
-/// where that field sits here — one arm per source, nine of them, and none of
-/// them naming a row. A source that can be absent refuses through the caller's
-/// own `?`, so which operands are fallible is the source's answer and not a
-/// list.
+/// where that field sits here — one arm per source, eleven of them, and none
+/// of them naming a row. A source that can be absent refuses through the
+/// caller's own `?`, so which operands are fallible is the source's answer and
+/// not a list.
 macro_rules! operand {
     ($issued:ident [$kind:ty] (register $slot:literal)) => {
         $crate::rows::register(&Slotted {
@@ -301,6 +313,12 @@ macro_rules! operand {
     ($issued:ident [$kind:ty] (address)) => {
         $issued.address
     };
+    ($issued:ident [$kind:ty] (target_index)) => {
+        $issued.target_index
+    };
+    ($issued:ident [$kind:ty] (target_offset)) => {
+        $issued.target_offset
+    };
     ($issued:ident [$kind:ty] (record)) => {
         $crate::rows::record($issued)?
     };
@@ -312,104 +330,6 @@ macro_rules! operand {
     };
 }
 pub(crate) use operand;
-
-/// Answers which parameter of one row, if any, the recorder writes down.
-///
-/// A recorded directive carries where the row went, and a row goes somewhere
-/// when its signature names a landing or a record. Both are read here off the
-/// **sources**, so a row that gains a transfer is written down as one without
-/// a list of transfer spellings being kept in step by hand.
-macro_rules! reaching {
-    ($record:ident) => { None };
-    ($record:ident $parameter:ident = (target), $($rest:tt)*) => {
-        Some($record.$parameter)
-    };
-    ($record:ident $parameter:ident = (record), $($rest:tt)*) => {
-        Some($record.$parameter)
-    };
-    ($record:ident $parameter:ident = $source:tt, $($rest:tt)*) => {
-        $crate::rows::reaching!($record $($rest)*)
-    };
-}
-pub(crate) use reaching;
-
-/// Writes the counter's body for one registry row.
-///
-/// The row arrives as its own record and the body reads none of it, because
-/// what a counter answers is how many directives a walk issues and never what
-/// any of them said. The operand names and types are bound and not written,
-/// for the reason `polytime-core` states where the method is declared: the
-/// record already carries both under those names, and spelling them here would
-/// be the parameter list again.
-macro_rules! counted_emitter {
-    ([] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
-        [$($parameter:ident: $kind:ty = $source:tt),*]) => {
-        #[doc = concat!(
-            "Counts the registry row spelled `", stringify!($name), "`."
-        )]
-        $($attribute)*
-        #[allow(unused_variables)]
-        fn ${concat(emit_, $name)}(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$name<'_>,
-        ) -> ::polytime_core::Result<()> {
-            self.one()
-        }
-    };
-}
-pub(crate) use counted_emitter;
-
-/// Writes the recorder's body for one registry row.
-///
-/// The landing is read off the record under the signature's own name, so the
-/// field a row's landing sits in is the signature's answer here exactly as it
-/// is at the parameter list this used to be.
-macro_rules! recorded_emitter {
-    ([] $name:ident [$($banks:tt)*] [$($attribute:tt)*]
-        [$($parameter:ident: $kind:ty = $source:tt),*]) => {
-        #[doc = concat!(
-            "Writes down the registry row spelled `", stringify!($name), "`."
-        )]
-        $($attribute)*
-        #[allow(unused_variables)]
-        fn ${concat(emit_, $name)}(
-            &mut self,
-            operands: &::polyasm_format::operands::carried::$name<'_>,
-        ) -> ::polytime_core::Result<()> {
-            self.directed(&$crate::analysis::recording::Reaching {
-                opcode: ::polyasm_format::executable::Opcode::$name,
-                reached: $crate::rows::reaching!(
-                    operands $($parameter = $source,)*
-                ),
-            })
-        }
-    };
-}
-pub(crate) use recorded_emitter;
-
-/// Hands the registry to [`counted_emitter`] as the counter's bodies.
-///
-/// A callback of its own because [`::polyasm_format::opcode_registry`] names
-/// the macro it hands the rows to and hands it nothing else, so which body is
-/// written has to be carried by which callback is named.
-macro_rules! counted_rows {
-    ($($rows:tt)*) => {
-        ::polytime_core::emitter_methods!(
-            [$crate::rows::counted_emitter] $($rows)*
-        );
-    };
-}
-pub(crate) use counted_rows;
-
-/// Hands the registry to [`recorded_emitter`] as the recorder's bodies.
-macro_rules! recorded_rows {
-    ($($rows:tt)*) => {
-        ::polytime_core::emitter_methods!(
-            [$crate::rows::recorded_emitter] $($rows)*
-        );
-    };
-}
-pub(crate) use recorded_rows;
 
 /// Writes the call one directed row goes through.
 ///
@@ -427,10 +347,13 @@ macro_rules! issued_row {
     ([$machine:ident $issued:ident] $name:ident [$($banks:tt)*]
         [$($attribute:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),*]) => {
-        $machine.${concat(emit_, $name)}(
-            &::polyasm_format::operands::carried::$name {
+        ::polytime_core::machine::Emitter::emit(
+            $machine,
+            &::polyasm_format::operands::OpCode::$name(
+                ::polyasm_format::operands::carried::$name {
                 $($parameter: $crate::rows::operand!($issued [$kind] $source),)*
-            }
+                },
+            ),
         )
     };
 }

@@ -207,7 +207,7 @@ pub const REPEAT_KEYWORD: &str = "repeat";
 /// first argument and the result in the same register, and register zero is
 /// the one both ends of a call can name without agreeing on anything else.
 /// The allocator reads this to keep the answer where a caller will look.
-pub const RESULT_REGISTER: u8 = 0;
+pub const RESULT_REGISTER: &str = "0";
 
 /// How many registers at the top of the file the lowering keeps back.
 ///
@@ -245,10 +245,3 @@ pub const VERIFIER: bool = false;
 /// this module deciding anything about widths, and it means no local ever
 /// needs a frame cell.
 pub const WORD: types::Type = types::I64;
-
-/// How many bytes one branch or call target occupies in an operand list.
-///
-/// Four: PolyASM spells every relative target as a little-endian `i32`, so a
-/// branch whose distance is resolved after the fact writes exactly this many
-/// bytes back into the operand list it left room in.
-pub(crate) const TARGET_BYTES: usize = 4;

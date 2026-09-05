@@ -52,7 +52,6 @@
 
 #![feature(const_convert)]
 #![feature(const_trait_impl)]
-#![feature(macro_metavar_expr_concat)]
 #![no_std]
 
 extern crate alloc;

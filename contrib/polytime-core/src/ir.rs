@@ -264,22 +264,14 @@ impl Program for Image {
     /// The refusal is `LimitExceeded` because that is what a fixed arena has
     /// to say: there is no room, and there never will be.
     #[inline]
-    fn replace(
-        &mut self,
-        _site: Site,
-        _opcode: &OpCode<'_>,
-    ) -> WireResult<()> {
+    fn replace(&mut self, _site: Site, _opcode: &OpCode<'_>) -> WireResult<()> {
         Err(Error::module(ErrorKind::LimitExceeded))
     }
 
     /// Refuses to stage a step, for the same reason as
     /// [`Program::replace`].
     #[inline]
-    fn stage(
-        &mut self,
-        _site: Site,
-        _opcode: &OpCode<'_>,
-    ) -> WireResult<()> {
+    fn stage(&mut self, _site: Site, _opcode: &OpCode<'_>) -> WireResult<()> {
         Err(Error::module(ErrorKind::LimitExceeded))
     }
 

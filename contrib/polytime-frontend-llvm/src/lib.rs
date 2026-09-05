@@ -63,15 +63,16 @@ use ::polyasm_format::{
         RelocationKind, RelocationTarget, ScalarType,
         encode as encode_executable,
     },
+    operands::{self, OpCode},
     syscall,
 };
 use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 pub use ::polytime_core::{Result, frontend::Frontend};
-use ::polytime_machine_polyasm::{Body, Emitted};
+use ::polytime_machine_polyasm::{Body, Emitted, Emitter};
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use self::{
-    lower::{Callee, Environment, Lowering, Placed},
+    lower::{Callee, Environment, Lowering, LoweringInput, Placed},
     options::LlvmFrontendOptions,
 };
 use crate::consts::{ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX};
@@ -407,7 +408,10 @@ impl LlvmFrontend {
                             stubbed.push(name.as_str());
                             let mut stub =
                                 Body::new(self.options.operand_offset);
-                            stub.trap()?;
+                            Emitter::emit(
+                                &mut stub,
+                                &OpCode::Trap(operands::Trap { site: 0 }),
+                            )?;
                             stub.finish()?
                         }
                         Err(error) => return Err(error),
@@ -754,9 +758,12 @@ fn select<'ctx>(
     let mut refused = None;
     for attempt in 0..consts::PLAN_ATTEMPTS {
         let narrowing = attempt.saturating_mul(step);
-        let selected = Lowering::new(function, environment)
-            .narrowing(narrowing)
-            .build();
+        let selected = Lowering::new(LoweringInput {
+            function,
+            environment,
+        })
+        .narrowing(narrowing)
+        .build();
         match selected {
             Ok((body, _)) => return body.finish(),
             Err(error) => refused = Some(error),
@@ -825,14 +832,18 @@ pub fn names_memory_copy(name: &str) -> bool {
 ///
 /// Read exactly as [`names_memory_copy`] reads its own two spellings.
 pub fn names_memory_move(name: &str) -> bool {
-    name.starts_with("llvm.memmove.") || name == "memmove"
+    name.starts_with("llvm.memmove.")
+        || name == "memmove"
+        || name.ends_with("_4core7polyasm6memory11memory_move")
 }
 
 /// Whether one callee names the run fill.
 ///
 /// Read exactly as [`names_memory_copy`] reads its own two spellings.
 pub fn names_memory_set(name: &str) -> bool {
-    name.starts_with("llvm.memset.") || name == "memset"
+    name.starts_with("llvm.memset.")
+        || name == "memset"
+        || name.ends_with("_4core7polyasm6memory10memory_set")
 }
 
 /// Whether one callee names the run comparison.
@@ -841,7 +852,9 @@ pub fn names_memory_set(name: &str) -> bool {
 /// the ordering answer and the equality-only answer, which the machine's row
 /// answers alike because an ordering answer states equality too.
 pub fn names_memory_compare(name: &str) -> bool {
-    name == "memcmp" || name == "bcmp"
+    name == "memcmp"
+        || name == "bcmp"
+        || name.ends_with("_4core7polyasm6memory14memory_compare")
 }
 
 /// Answers every alias as the name of the body it stands for.

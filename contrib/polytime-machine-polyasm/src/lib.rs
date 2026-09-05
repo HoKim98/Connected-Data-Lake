@@ -57,7 +57,6 @@
 
 #![feature(const_convert)]
 #![feature(const_trait_impl)]
-#![feature(macro_metavar_expr_concat)]
 #![no_std]
 
 extern crate alloc;
@@ -82,10 +81,7 @@ pub use ::polytime_core::{
 };
 
 pub use self::{
-    body::{
-        BrIf, BrIfNot, Body, Emitted, FrameWord, PopFrameRestore,
-        PushFrameSave, Retracted, StackAlloc32, StackFree32,
-    },
+    body::{Body, Emitted, FrameWord, Retracted},
     consts::{
         ENTRY_RECORD, MEMORY_BYTES, OPERAND_OFFSET, RECORD_ALIGNMENT,
         RECORD_NAME_BYTES, SCRATCH,

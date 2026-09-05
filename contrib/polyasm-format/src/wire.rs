@@ -212,6 +212,12 @@ pub enum WireOperand {
     /// The image address a linker resolved into this row.
     Address,
 
+    /// The indexed relocation target this row names.
+    TargetIndex,
+
+    /// The byte offset within the indexed relocation target.
+    TargetOffset,
+
     /// The syscall this row names.
     SyscallId,
 
@@ -348,6 +354,11 @@ pub const fn fields(layout: OperandLayout) -> &'static [WireField] {
         OperandLayout::RegisterDisplacement => wire_fields! {
             WireOperand::Register(SchemaSlot::First) => Once(One),
             WireOperand::Address => Once(Four),
+        },
+        OperandLayout::RegisterRelocation => wire_fields! {
+            WireOperand::Register(SchemaSlot::First) => Once(One),
+            WireOperand::TargetIndex => Once(Four),
+            WireOperand::TargetOffset => Once(Four),
         },
         OperandLayout::TwoRegistersTarget => wire_fields! {
             WireOperand::Register(SchemaSlot::First) => Once(One),
@@ -720,9 +731,47 @@ mod tests {
 
         assert_eq!(
             (mapped, agreeing + packed, agreeing, packed),
-            (every_opcode().len(), mapped, 437, 113),
+            (every_opcode().len(), mapped, 441, 113),
             "the map does not cover every row the registry names",
         );
+    }
+
+    #[test]
+    fn fixed_copies_encode_destination_before_source() {
+        let expected = [
+            WireOperand::Register(SchemaSlot::First),
+            WireOperand::Register(SchemaSlot::Second),
+        ];
+        for opcode in [Opcode::MemoryCopy8, Opcode::MemoryCopy64] {
+            let actual: Vec<WireOperand> = fields(opcode.operand_layout())
+                .iter()
+                .map(|field| field.operand)
+                .collect();
+            assert_eq!(actual, expected);
+            assert_eq!(extent(opcode.operand_layout(), &[3, 7]), Ok(2));
+        }
+    }
+
+    #[test]
+    fn address_targets_encode_index_before_offset() {
+        let expected = [
+            WireOperand::Register(SchemaSlot::First),
+            WireOperand::TargetIndex,
+            WireOperand::TargetOffset,
+        ];
+        for (opcode, tag) in
+            [(Opcode::DataAddress, 5136), (Opcode::FunctionAddress, 5137)]
+        {
+            let layout = opcode.operand_layout();
+            let actual: Vec<WireOperand> =
+                fields(layout).iter().map(|field| field.operand).collect();
+            assert_eq!(opcode.tag(), tag);
+            assert_eq!(opcode.access(), None);
+            assert_eq!(actual, expected);
+            assert_eq!(offset(layout, WireOperand::TargetIndex), Some(1));
+            assert_eq!(offset(layout, WireOperand::TargetOffset), Some(5));
+            assert_eq!(extent(layout, &[0; 9]), Ok(9));
+        }
     }
 
     /// Every field of every map begins where the running total says.
@@ -785,7 +834,7 @@ mod tests {
 
         assert_eq!(
             (schemas.len(), placed + counted, counted, carries_wide),
-            (51, 133, 1, 2),
+            (52, 136, 1, 2),
             "the maps do not place their fields where they are written",
         );
         assert_eq!(
@@ -858,7 +907,7 @@ mod tests {
                 neither,
                 branching + calling + unconditional + stray + neither,
             ),
-            (54, 5, 1, 0, 490, every_opcode().len()),
+            (54, 5, 1, 0, 494, every_opcode().len()),
             "the transfer readings do not agree with the maps' tails",
         );
     }

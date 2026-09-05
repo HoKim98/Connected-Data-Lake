@@ -259,6 +259,7 @@ pub const fn schema(opcode: Opcode) -> Schema {
         | OperandLayout::Site
         | OperandLayout::Register
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::JumpTable
         | OperandLayout::RegisterI8
         | OperandLayout::RegisterI16

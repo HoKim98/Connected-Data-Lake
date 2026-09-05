@@ -348,9 +348,117 @@ where
             write(environment, step.regs[0], stack)?;
             Next::Onward
         }
+        Opcode::DataAddress => {
+            write(environment, step.regs[0], u64::from(step.target_index))?;
+            Next::Onward
+        }
+        Opcode::FunctionAddress => {
+            write(environment, step.regs[0], u64::from(step.target_index))?;
+            Next::Onward
+        }
         Opcode::MemoryCopy => {
             performed_memory_copy::<E>(step, environment)?;
             Next::Onward
+        }
+        Opcode::MemoryCopy8 => {
+            let [destination, source, ..] = step.regs;
+            let destination = read(environment, destination)?;
+            let source = read(environment, source)?;
+            let mut copied = [0_u8; 8];
+            let Some(source_bytes) = environment.read_at(Ranged {
+                at: source,
+                len: copied.len(),
+            }) else {
+                bail!(
+                    InvalidInput,
+                    "an eight-byte copy reads {source}, which is outside the \
+                     memory this environment lent"
+                )
+            };
+            for (copied_byte, source_byte) in
+                copied.iter_mut().zip(source_bytes)
+            {
+                *copied_byte = *source_byte;
+            }
+            if let Some(destination_bytes) = environment.write_at(Ranged {
+                at: destination,
+                len: copied.len(),
+            }) {
+                for (destination_byte, copied_byte) in
+                    destination_bytes.iter_mut().zip(copied)
+                {
+                    *destination_byte = copied_byte;
+                }
+                Next::Onward
+            } else if environment
+                .read_at(Ranged {
+                    at: destination,
+                    len: copied.len(),
+                })
+                .is_some()
+            {
+                bail!(
+                    PermissionDenied,
+                    "an eight-byte copy writes {destination}, which this \
+                     environment lends for reading and not for writing"
+                )
+            } else {
+                bail!(
+                    InvalidInput,
+                    "an eight-byte copy writes {destination}, which is outside \
+                     the memory this environment lent"
+                )
+            }
+        }
+        Opcode::MemoryCopy64 => {
+            let [destination, source, ..] = step.regs;
+            let destination = read(environment, destination)?;
+            let source = read(environment, source)?;
+            let mut copied = [0_u8; 64];
+            let Some(source_bytes) = environment.read_at(Ranged {
+                at: source,
+                len: copied.len(),
+            }) else {
+                bail!(
+                    InvalidInput,
+                    "a sixty-four-byte copy reads {source}, which is outside \
+                     the memory this environment lent"
+                )
+            };
+            for (copied_byte, source_byte) in
+                copied.iter_mut().zip(source_bytes)
+            {
+                *copied_byte = *source_byte;
+            }
+            if let Some(destination_bytes) = environment.write_at(Ranged {
+                at: destination,
+                len: copied.len(),
+            }) {
+                for (destination_byte, copied_byte) in
+                    destination_bytes.iter_mut().zip(copied)
+                {
+                    *destination_byte = copied_byte;
+                }
+                Next::Onward
+            } else if environment
+                .read_at(Ranged {
+                    at: destination,
+                    len: copied.len(),
+                })
+                .is_some()
+            {
+                bail!(
+                    PermissionDenied,
+                    "a sixty-four-byte copy writes {destination}, which this \
+                     environment lends for reading and not for writing"
+                )
+            } else {
+                bail!(
+                    InvalidInput,
+                    "a sixty-four-byte copy writes {destination}, which is \
+                     outside the memory this environment lent"
+                )
+            }
         }
         Opcode::MemoryMove => {
             performed_memory_move::<E>(step, environment)?;
@@ -405,6 +513,7 @@ where
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target
@@ -540,6 +649,7 @@ const fn atomic(layout: OperandLayout) -> bool {
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target
@@ -615,6 +725,7 @@ where
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::JumpTable
         | OperandLayout::TwoRegisters
         | OperandLayout::RegisterI8
@@ -709,7 +820,6 @@ fn compared(opcode: Opcode, left: u64, right: u64) -> Result<bool> {
         Family::GreaterOrEqualUnsigned => left >= right,
     })
 }
-
 
 /// Which comparison one branch tag names.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -851,6 +961,7 @@ fn immediate(step: &Step) -> i64 {
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::JumpTable
         | OperandLayout::TwoRegisters
@@ -977,6 +1088,7 @@ where
         | OperandLayout::RegisterIndirect
         | OperandLayout::RegisterTarget
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target
@@ -1277,9 +1389,8 @@ where
     {
         let held = read_slot(environment, step, 1)?;
         let (magnitude, negative) = self::magnitude(held, source, signed);
-        let Some(significand) =
-            ::polyasm_format::convert::converted(opcode)
-                .and_then(::polyasm_format::convert::Conversion::significand_bits)
+        let Some(significand) = ::polyasm_format::convert::converted(opcode)
+            .and_then(::polyasm_format::convert::Conversion::significand_bits)
         else {
             bail!(
                 InvalidData,
@@ -1733,7 +1844,10 @@ fn rounded(
         return Ok(sign);
     }
     let Some(length) = u64::BITS.checked_sub(magnitude.leading_zeros()) else {
-        bail!(InvalidData, "a whole number wider than the register it came in")
+        bail!(
+            InvalidData,
+            "a whole number wider than the register it came in"
+        )
     };
     let mut exponent = i64::from(length) - i64::ONE;
     let mut kept = match length.checked_sub(significand) {
@@ -1750,8 +1864,8 @@ fn rounded(
             let half = u64::ONE << last;
             let rest = magnitude & ((half << u32::ONE) - u64::ONE);
             let kept = magnitude >> down;
-            let up = rest > half
-                || (rest == half && kept & u64::ONE == u64::ONE);
+            let up =
+                rest > half || (rest == half && kept & u64::ONE == u64::ONE);
             match up {
                 true => kept + u64::ONE,
                 false => kept,
@@ -1788,7 +1902,10 @@ fn rounded(
         bail!(InvalidData, "a significand with no implicit bit to drop")
     };
     let Some(stored) = kept.checked_sub(u64::ONE << place) else {
-        bail!(InvalidData, "a significand missing the bit no encoding stores")
+        bail!(
+            InvalidData,
+            "a significand missing the bit no encoding stores"
+        )
     };
     Ok(sign | (field << place) | stored)
 }
@@ -1823,12 +1940,10 @@ fn rounded(
 /// and a value that rounds up past the largest single answers an infinity,
 /// which is the destination's nearest value to it.
 fn demoted(held: u64) -> Result<u32> {
-    let Some(source_stored) = f64::MANTISSA_DIGITS.checked_sub(u32::ONE)
-    else {
+    let Some(source_stored) = f64::MANTISSA_DIGITS.checked_sub(u32::ONE) else {
         bail!(InvalidData, "a double with no stored significand")
     };
-    let Some(answer_stored) = f32::MANTISSA_DIGITS.checked_sub(u32::ONE)
-    else {
+    let Some(answer_stored) = f32::MANTISSA_DIGITS.checked_sub(u32::ONE) else {
         bail!(InvalidData, "a single with no stored significand")
     };
     let Some(discarded) = source_stored.checked_sub(answer_stored) else {
@@ -1878,8 +1993,9 @@ fn demoted(held: u64) -> Result<u32> {
         bail!(InvalidData, "a single sign bit outside a single")
     };
     let field = (held >> source_stored) & source_field_max;
-    let Some(fraction) =
-        (u64::ONE << source_stored).checked_sub(u64::ONE).map(|mask| held & mask)
+    let Some(fraction) = (u64::ONE << source_stored)
+        .checked_sub(u64::ONE)
+        .map(|mask| held & mask)
     else {
         bail!(InvalidData, "a double significand naming no bits")
     };
@@ -1905,7 +2021,10 @@ fn demoted(held: u64) -> Result<u32> {
     let Some(exponent) =
         i64::try_from(field).ok().map(|field| field - source_bias)
     else {
-        bail!(InvalidData, "a double exponent outside the field it came from")
+        bail!(
+            InvalidData,
+            "a double exponent outside the field it came from"
+        )
     };
     let Some(lowest_normal) = i64::ONE.checked_sub(answer_bias) else {
         bail!(InvalidData, "a single with no lowest normal exponent")
@@ -1915,8 +2034,11 @@ fn demoted(held: u64) -> Result<u32> {
         .map(|short| short.max(i64::ZERO))
         .and_then(|short| u32::try_from(short).ok())
     else {
-        bail!(InvalidData, "a double whose distance below the normals is one \
-              no shift names")
+        bail!(
+            InvalidData,
+            "a double whose distance below the normals is one \
+              no shift names"
+        )
     };
     let Some(shift) = discarded.checked_add(extra) else {
         bail!(InvalidData, "a cut of more bits than a shift names")
@@ -1944,7 +2066,10 @@ fn demoted(held: u64) -> Result<u32> {
     };
     if extra > u32::ZERO {
         let Ok(subnormal) = u32::try_from(kept) else {
-            bail!(InvalidData, "a subnormal wider than the single it is one of")
+            bail!(
+                InvalidData,
+                "a subnormal wider than the single it is one of"
+            )
         };
         return Ok(sign | subnormal);
     }
@@ -1961,7 +2086,10 @@ fn demoted(held: u64) -> Result<u32> {
         .checked_add(answer_bias)
         .and_then(|field| u32::try_from(field).ok())
     else {
-        bail!(InvalidData, "a single exponent below the field it is placed in")
+        bail!(
+            InvalidData,
+            "a single exponent below the field it is placed in"
+        )
     };
     if field >= answer_field_max {
         return Ok(infinite);
@@ -1970,7 +2098,10 @@ fn demoted(held: u64) -> Result<u32> {
         .checked_sub(u64::ONE << answer_stored)
         .and_then(|stored| u32::try_from(stored).ok())
     else {
-        bail!(InvalidData, "a significand missing the bit no encoding stores")
+        bail!(
+            InvalidData,
+            "a significand missing the bit no encoding stores"
+        )
     };
     Ok(sign | (field << answer_stored) | stored)
 }
@@ -2324,13 +2455,9 @@ fn paired(opcode: Opcode, left: u64, right: u64) -> Result<Option<u64>> {
         Opcode::Xrotl64 => left.rotate_left(low(right) % u64::BITS),
         Opcode::Xrotr32 => wide(narrow.rotate_right(other % u32::BITS)),
         Opcode::Xrotr64 => left.rotate_right(low(right) % u64::BITS),
-        Opcode::XDiv32U => {
-            wide(narrow / low(divided(opcode, right)?))
-        }
+        Opcode::XDiv32U => wide(narrow / low(divided(opcode, right)?)),
         Opcode::XDiv64U => left / divided(opcode, right)?,
-        Opcode::XRem32U => {
-            wide(narrow % low(divided(opcode, right)?))
-        }
+        Opcode::XRem32U => wide(narrow % low(divided(opcode, right)?)),
         Opcode::XRem64U => left % divided(opcode, right)?,
         Opcode::XDiv32S => wide(
             narrow
@@ -2645,9 +2772,7 @@ where
                  may keep a value in across a call"
             )
         };
-        let (Some(displacement), Ok(name)) =
-            (saved::slot(ordinal), u8::try_from(register))
-        else {
+        let Some(displacement) = saved::slot(ordinal) else {
             bail!(
                 InvalidData,
                 "a frame preserves more registers than its slots reach"
@@ -2655,7 +2780,7 @@ where
         };
         each(
             environment,
-            Register::named(name),
+            Some(register),
             base.wrapping_add(unsigned(displacement)),
             span,
         )?;
@@ -2693,20 +2818,7 @@ where
 }
 
 fn stack_pointer() -> Result<Option<Register>> {
-    let Ok(number) = u8::try_from(STACK_POINTER) else {
-        bail!(
-            InvalidInput,
-            "the stack pointer is outside the register file a step can name"
-        )
-    };
-    let Some(named) = Register::named(number) else {
-        bail!(
-            InvalidInput,
-            "the stack pointer names no register of the file this format \
-             spells"
-        )
-    };
-    Ok(Some(named))
+    Ok(Some(STACK_POINTER))
 }
 
 /// Reads one guest register.
@@ -2725,8 +2837,7 @@ where
              unnamed slot is not register zero"
         )
     };
-    let Some(value) =
-        environment.registers().get(usize::from(named.number()))
+    let Some(value) = environment.registers().get(usize::from(named.number()))
     else {
         bail!(
             InvalidInput,
@@ -2937,12 +3048,7 @@ where
 /// answers as, so one refusal does not have two names.
 ///
 /// [`load`] names one fact because a read is refused for one reason.
-fn store<E>(
-    environment: &mut E,
-    at: u64,
-    span: Span,
-    value: u64,
-) -> Result<()>
+fn store<E>(environment: &mut E, at: u64, span: Span, value: u64) -> Result<()>
 where
     E: Environment + ?Sized,
 {
@@ -3179,8 +3285,7 @@ where
         }
         AtomicOperation::Store => {
             let source = read_slot::<E>(environment, step, ATOMIC_SOURCE_SLOT)?;
-            let placed =
-                reordered(narrowed(source, span), span, shape.order)?;
+            let placed = reordered(narrowed(source, span), span, shape.order)?;
             store::<E>(environment, at, span, placed)?;
         }
         folded => {
@@ -3307,11 +3412,7 @@ fn narrowed(value: u64, span: Span) -> u64 {
 /// over. Those spans are the vector's and reach [`crate::vector`], so this
 /// refusal is the one place in the three where the absence is real rather
 /// than arithmetic.
-fn reordered(
-    value: u64,
-    span: Span,
-    order: Option<ByteOrder>,
-) -> Result<u64> {
+fn reordered(value: u64, span: Span, order: Option<ByteOrder>) -> Result<u64> {
     if !matches!(order, Some(ByteOrder::Big)) {
         return Ok(value);
     }
@@ -3337,9 +3438,7 @@ fn reordered(
 fn sign_extended(value: u64, span: Span) -> u64 {
     match span {
         Span::One => lowest_byte(value).to_signed().to_i64().to_unsigned(),
-        Span::Two => {
-            lowest_half_word(value).to_signed().to_i64().to_unsigned()
-        }
+        Span::Two => lowest_half_word(value).to_signed().to_i64().to_unsigned(),
         Span::Four => signed_low(value).to_i64().to_unsigned(),
         Span::Eight | Span::Sixteen | Span::ThirtyTwo | Span::SixtyFour => {
             value

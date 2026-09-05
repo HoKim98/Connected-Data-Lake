@@ -220,6 +220,10 @@ fn classify(shape: &mut RecordShape, frame: Instruction<'_>) {
         }
         Opcode::CallIndirectHost => shape.host_calls += 1,
         Opcode::Xmov => shape.moves += 1,
+        Opcode::MemoryCopy8 => {
+            shape.loads += 1;
+            shape.stores += 1;
+        }
         Opcode::Xconst8
         | Opcode::Xconst16
         | Opcode::Xconst32

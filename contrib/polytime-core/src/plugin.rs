@@ -1092,7 +1092,7 @@ pub struct Demanded<'a, G: Guard + ?Sized> {
 #[cfg(test)]
 mod tests {
     use ::core::cell::Cell;
-    use ::polyasm_format::access::{access, run};
+    use ::polyasm_format::access::{RunExtent, access, run};
     use ::polyasm_format::executable::AtomicOperation;
     use ::polyasm_format::register::Register;
 
@@ -1656,6 +1656,7 @@ mod tests {
         let guard = RefusingRuns::default();
         let mut rows = 0_usize;
         let mut runs = 0_usize;
+        let mut fixed = 0_usize;
         let mut copying = 0_usize;
         let mut filling = 0_usize;
 
@@ -1678,6 +1679,13 @@ mod tests {
             let Some(moved) = run(opcode) else {
                 continue;
             };
+            match moved.extent {
+                RunExtent::Counted => {}
+                RunExtent::Fixed(_) => {
+                    fixed += 1;
+                    continue;
+                }
+            }
             runs += 1;
             match moved.fill {
                 None => copying += 1,
@@ -1727,5 +1735,6 @@ mod tests {
             "the registry declares no counted run, or declares nothing else, \
              so this walk says nothing about the rows a memcpy is",
         );
+        assert_eq!(fixed, 2, "the fixed run rows are not the two copy rows");
     }
 }

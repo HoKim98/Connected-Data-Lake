@@ -11,16 +11,19 @@
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use ::polyasm_format::{
-    Header, Section, SectionKind, decode_container, decode_sections,
+    Header, Section, SectionKind,
+    bank::IntegerFile,
+    decode_container, decode_sections,
     executable::{self, Image, Linkage, Opcode},
-    operands,
+    operands::{self, OpCode},
+    register::{Banked, Register},
     syscall::{self, Id},
 };
 use ::polytime_core::machine::Emitter;
 use ::polytime_core::portable::{
     abi::REGISTER_SET_WIDTH,
     decode::{Instruction, Program, decode},
-    link::{LinkedImage, link},
+    link::{Linkable, LinkedImage, link},
 };
 use ::polytime_machine_polyasm::{
     PolyasmMachine, PolyasmMachineOptions, image,
@@ -57,8 +60,12 @@ fn loaded(bytes: &[u8]) -> (LinkedImage, Program) {
     let header = view.header();
     let sections =
         decode_sections(view.payload()).expect("the payload has sections");
-    let linked =
-        link(&sections, header, NAMES_NO_HEAP).expect("the image links");
+    let linked = link(Linkable {
+        sections: &sections,
+        header,
+        heap_end: NAMES_NO_HEAP,
+    })
+    .expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
     (linked, program)
 }
@@ -117,13 +124,16 @@ fn a_file_this_crate_wrote_is_one_a_backend_can_read() {
     let ordinal = Id::RuntimeCurrentId.to_byte();
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Call(&mut machine, &operands::Call { record: 2 })
+    Emitter::emit(&mut machine, &OpCode::Call(operands::Call { record: 2 }))
         .expect("a call is written");
-    Emitter::emit_CallIndirectHost(&mut machine, &operands::CallIndirectHost {
-        syscall: ordinal,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::CallIndirectHost(operands::CallIndirectHost {
+            syscall: ordinal,
+        }),
+    )
     .expect("a host call is written");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -153,23 +163,47 @@ fn a_file_this_crate_wrote_is_one_a_backend_can_read() {
 fn a_record_without_transfers_is_one_run() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Xconst64(&mut machine, &operands::Xconst64 {
-        into: 0,
-        immediate: 7,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 7,
+        }),
+    )
     .expect("a constant is placed");
-    Emitter::emit_Xconst64(&mut machine, &operands::Xconst64 {
-        into: 1,
-        immediate: 35,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 35,
+        }),
+    )
     .expect("a constant is placed");
-    Emitter::emit_Xadd64(&mut machine, &operands::Xadd64 {
-        into: 2,
-        lhs: 0,
-        rhs: 1,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xadd64(operands::Xadd64 {
+            into: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
     .expect("a sum is written");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -190,7 +224,10 @@ fn a_record_without_transfers_is_one_run() {
     let steps = body(&program, 0);
     assert_eq!(steps[0].immediate, 7);
     assert_eq!(steps[1].immediate, 35);
-    assert_eq!(&steps[2].regs[..3], &[2, 0, 1]);
+    assert_eq!(
+        &steps[2].regs[..3],
+        &[Some(Register::R2), Some(Register::R0), Some(Register::R1)]
+    );
 }
 
 /// A record that branches backward lands where the label is marked.
@@ -198,24 +235,49 @@ fn a_record_without_transfers_is_one_run() {
 fn a_record_that_branches_backward_lands_where_it_was_marked() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Xconst64(&mut machine, &operands::Xconst64 {
-        into: 0,
-        immediate: 10,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 10,
+        }),
+    )
     .expect("a constant is placed");
-    Emitter::emit_label(&mut machine, 1).expect("a landing is marked");
-    Emitter::emit_Xsub64U8(&mut machine, &operands::Xsub64U8 {
-        into: 0,
-        from: 0,
-        immediate: 1,
-    })
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 1 },
+    )
+    .expect("a landing is marked");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xsub64U8(operands::Xsub64U8 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            from: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 1,
+        }),
+    )
     .expect("a decrement is written");
-    Emitter::emit_BrIf(&mut machine, &operands::BrIf {
-        condition: 0,
-        target: 1,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::BrIf(operands::BrIf {
+            condition: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            target: 1,
+        }),
+    )
     .expect("a branch is written");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -243,23 +305,45 @@ fn a_record_that_branches_backward_lands_where_it_was_marked() {
 fn a_record_that_branches_forward_reaches_a_later_landing() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Xconst64(&mut machine, &operands::Xconst64 {
-        into: 0,
-        immediate: 1,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 1,
+        }),
+    )
     .expect("a constant is placed");
-    Emitter::emit_BrIfNot(&mut machine, &operands::BrIfNot {
-        condition: 0,
-        target: 3,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::BrIfNot(operands::BrIfNot {
+            condition: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            target: 3,
+        }),
+    )
     .expect("a branch is written");
-    Emitter::emit_Xconst64(&mut machine, &operands::Xconst64 {
-        into: 1,
-        immediate: 2,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 2,
+        }),
+    )
     .expect("a constant is placed");
-    Emitter::emit_label(&mut machine, 3).expect("a landing is marked");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit_label(
+        &mut machine,
+        ::polytime_core::machine::Labeled { step: 3 },
+    )
+    .expect("a landing is marked");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -284,19 +368,37 @@ fn a_record_that_branches_forward_reaches_a_later_landing() {
 fn a_load_and_a_store_do_not_share_an_operand_order() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_XLoad64LeO32(&mut machine, &operands::XLoad64LeO32 {
-        value: 3,
-        base: 1,
-        displacement: 24,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+            value: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            displacement: 24,
+        }),
+    )
     .expect("a load is written");
-    Emitter::emit_XStore64LeO32(&mut machine, &operands::XStore64LeO32 {
-        value: 4,
-        base: 2,
-        displacement: -8,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+            value: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+            base: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            displacement: -8,
+        }),
+    )
     .expect("a store is written");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -304,11 +406,11 @@ fn a_load_and_a_store_do_not_share_an_operand_order() {
     let (_, program) = loaded(&bytes);
 
     let steps = body(&program, 0);
-    assert_eq!(steps[0].regs[0], 3);
-    assert_eq!(steps[0].regs[1], 1);
+    assert_eq!(steps[0].regs[0], Some(Register::R3));
+    assert_eq!(steps[0].regs[1], Some(Register::R1));
     assert_eq!(steps[0].immediate, 24);
-    assert_eq!(steps[1].regs[0], 4);
-    assert_eq!(steps[1].regs[1], 2);
+    assert_eq!(steps[1].regs[0], Some(Register::R4));
+    assert_eq!(steps[1].regs[1], Some(Register::R2));
     assert_eq!(steps[1].immediate, -8);
 }
 
@@ -317,18 +419,24 @@ fn a_load_and_a_store_do_not_share_an_operand_order() {
 fn a_call_between_two_records_is_linked_rather_than_guessed() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Call(&mut machine, &operands::Call { record: 1 })
+    Emitter::emit(&mut machine, &OpCode::Call(operands::Call { record: 1 }))
         .expect("a call is written");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     Emitter::open(&mut machine, 1).expect("a record opened");
-    Emitter::emit_Xconst64(&mut machine, &operands::Xconst64 {
-        into: 0,
-        immediate: 42,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::Xconst64(operands::Xconst64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            immediate: 42,
+        }),
+    )
     .expect("a constant is placed");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -352,9 +460,9 @@ fn a_call_between_two_records_is_linked_rather_than_guessed() {
 fn a_call_naming_a_record_nothing_opened_still_links() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Call(&mut machine, &operands::Call { record: 1 })
+    Emitter::emit(&mut machine, &OpCode::Call(operands::Call { record: 1 }))
         .expect("a call is written");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -375,11 +483,14 @@ fn a_host_call_is_imported_by_the_image_that_reaches_it() {
     let ordinal = Id::RuntimeCurrentId.to_byte();
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_CallIndirectHost(&mut machine, &operands::CallIndirectHost {
-        syscall: ordinal,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::CallIndirectHost(operands::CallIndirectHost {
+            syscall: ordinal,
+        }),
+    )
     .expect("a host call is written");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -407,21 +518,31 @@ fn a_host_call_is_imported_by_the_image_that_reaches_it() {
 fn a_frame_is_opened_and_closed_as_the_pair_it_is_spelled_in() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_PushFrame(&mut machine, &operands::PushFrame {})
+    Emitter::emit(&mut machine, &OpCode::PushFrame(operands::PushFrame {}))
         .expect("a frame opened");
-    Emitter::emit_StackAlloc32(&mut machine, &operands::StackAlloc32 {
-        word: 64,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackAlloc32(operands::StackAlloc32 { word: 64 }),
+    )
     .expect("a reservation is written");
-    Emitter::emit_XmovFp(&mut machine, &operands::XmovFp { into: 1 })
-        .expect("a frame pointer is read");
-    Emitter::emit_StackFree32(&mut machine, &operands::StackFree32 {
-        word: 64,
-    })
+    Emitter::emit(
+        &mut machine,
+        &OpCode::XmovFp(operands::XmovFp {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a frame pointer is read");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::StackFree32(operands::StackFree32 { word: 64 }),
+    )
     .expect("a release is written");
-    Emitter::emit_PopFrame(&mut machine, &operands::PopFrame {})
+    Emitter::emit(&mut machine, &OpCode::PopFrame(operands::PopFrame {}))
         .expect("a frame closed");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -441,22 +562,13 @@ fn a_frame_is_opened_and_closed_as_the_pair_it_is_spelled_in() {
     );
     let steps = body(&program, 0);
     assert_eq!(steps[1].aux, 64);
-    assert_eq!(steps[2].regs[0], 1);
+    assert_eq!(steps[2].regs[0], Some(Register::R1));
 }
 
 /// A register the packed halfword cannot hold is refused where it is named.
 #[test]
 fn a_register_the_packed_halfword_cannot_hold_is_refused() {
-    let mut machine = machine();
-    Emitter::open(&mut machine, 0).expect("a record opened");
-    assert!(
-        Emitter::emit_Xadd64(&mut machine, &operands::Xadd64 {
-            into: 40,
-            lhs: 0,
-            rhs: 1,
-        })
-        .is_err()
-    );
+    assert!(Register::named(40).is_none());
 }
 
 /// An entry naming a record nothing wrote is refused before anything encodes.
@@ -467,7 +579,7 @@ fn an_entry_naming_a_record_nothing_wrote_is_refused() {
         ..PolyasmMachineOptions::plain()
     }));
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
@@ -479,7 +591,7 @@ fn an_entry_naming_a_record_nothing_wrote_is_refused() {
 fn a_container_written_into_a_slice_is_the_file_that_was_answered() {
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 

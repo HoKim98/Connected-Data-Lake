@@ -188,7 +188,7 @@ fn program() -> Vec<u8> {
         entry: Some(ALPHA),
         function_count: u32::try_from_usize(image.functions().len())
             .expect("a fixture is shorter than an ordinal"),
-        memory_bytes: 0,
+        memory_bytes: 1,
         source_count: 0,
     };
     encode_container(Container {

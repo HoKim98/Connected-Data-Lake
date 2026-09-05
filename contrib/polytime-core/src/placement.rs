@@ -273,10 +273,10 @@ pub struct Asked<'a, P: Program + ?Sized> {
     ///
     /// A cost model reads the boundary it would be paying for. Without it a
     /// policy could weigh what a device does with a body and never what
-    /// crossing to it costs, and a placement that omits the boundary is the one
-    /// that moves work it should have left at home. A record nothing calls (the
-    /// entry) is asked with [`crate::consts::DEFAULT_MACHINE`], because that is
-    /// where a program begins.
+    /// crossing to it costs, and a placement that omits the boundary is the
+    /// one that moves work it should have left at home. A record nothing
+    /// calls (the entry) is asked with [`crate::consts::DEFAULT_MACHINE`],
+    /// because that is where a program begins.
     pub from: usize,
 }
 

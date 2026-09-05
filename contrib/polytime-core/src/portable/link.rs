@@ -527,8 +527,8 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
     } = relocating;
     let mut previous_end = 0_usize;
     for relocation in relocations {
-        let offset = usize::try_from(relocation.offset)
-            .map_err(|_| overflow(record))?;
+        let offset =
+            usize::try_from(relocation.offset).map_err(|_| overflow(record))?;
         let width = relocation_width(RelocationWidth {
             kind: relocation.kind,
             site,
@@ -563,17 +563,13 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                     .map(u64::from)
                     .ok_or_else(|| invalid(record))?
             }
-            RelocationTarget::Data => {
-                usize::try_from(relocation.target_index)
-                    .ok()
-                    .and_then(|index| data_starts.get(index))
-                    .copied()
-                    .and_then(|start| {
-                        start.checked_add(relocation.target_offset)
-                    })
-                    .map(u64::from)
-                    .ok_or_else(|| invalid(record))?
-            }
+            RelocationTarget::Data => usize::try_from(relocation.target_index)
+                .ok()
+                .and_then(|index| data_starts.get(index))
+                .copied()
+                .and_then(|start| start.checked_add(relocation.target_offset))
+                .map(u64::from)
+                .ok_or_else(|| invalid(record))?,
             RelocationTarget::Syscall => {
                 let id = u8::try_from(relocation.target_index)
                     .ok()
@@ -763,8 +759,7 @@ fn place_declared(image: &Image) -> Result<Placement> {
         *slot = data_len;
         data_len = data_len
             .checked_add(
-                u32::try_from(data.bytes.len())
-                    .map_err(|_| invalid(record))?,
+                u32::try_from(data.bytes.len()).map_err(|_| invalid(record))?,
             )
             .ok_or_else(|| overflow(record))?;
     }
@@ -883,9 +878,9 @@ fn place_grouped(image: &Image) -> Result<Placement> {
             }
             if let Some(alignment) = data.alignment {
                 data_len = align(Rounded {
-                alignment,
-                value: data_len,
-            })?;
+                    alignment,
+                    value: data_len,
+                })?;
             }
             let slot =
                 data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
@@ -894,7 +889,9 @@ fn place_grouped(image: &Image) -> Result<Placement> {
                 u32::try_from(bytes.len()).map_err(|_| invalid(record))?;
             data_len =
                 data_len.checked_add(len).ok_or_else(|| overflow(record))?;
-            distinct.push((digest, record));
+            if data.relocations.is_empty() {
+                distinct.push((digest, record));
+            }
         }
         let (Ok(start), Ok(end)) =
             (usize::try_from(start), usize::try_from(data_len))
@@ -918,8 +915,7 @@ fn place_grouped(image: &Image) -> Result<Placement> {
         *slot = data_len;
         data_len = data_len
             .checked_add(
-                u32::try_from(data.bytes.len())
-                    .map_err(|_| invalid(record))?,
+                u32::try_from(data.bytes.len()).map_err(|_| invalid(record))?,
             )
             .ok_or_else(|| overflow(record))?;
     }
@@ -1008,9 +1004,7 @@ struct HeapBoundaries<'a> {
     image: &'a Image,
 }
 
-fn place_heap_boundaries(
-    boundaries: HeapBoundaries<'_>,
-) -> Result<Vec<usize>> {
+fn place_heap_boundaries(boundaries: HeapBoundaries<'_>) -> Result<Vec<usize>> {
     let HeapBoundaries {
         data_len,
         data_starts,
@@ -1501,6 +1495,73 @@ mod tests {
         assert!(
             linked.addressed.contains(&target),
             "the table entry names {target}, and only the table names it",
+        );
+    }
+
+    #[test]
+    fn relocated_data_never_shares_storage_with_plain_data() {
+        let mut image = Image::empty(Some(0));
+        let body = InstructionStream::try_encoded(&[InstructionRecord {
+            advance: 1,
+            opcode: Opcode::Ret,
+            operand_offset: 1,
+            operands: vec![],
+        }])
+        .unwrap();
+        for name in ["entry", "target"] {
+            image.push_function(Function::defined(DefinedFunction {
+                alignment: 1,
+                call_conv: CallingConvention::Fast,
+                linkage: Linkage::Export,
+                name: name.to_string(),
+                params: vec![],
+                returns: vec![],
+                stream: body.clone(),
+                relocations: vec![],
+            }));
+        }
+        image.push_data(Data {
+            alignment: Some(4),
+            bytes: vec![0; 4],
+            linkage: Linkage::Local,
+            name: "relocated".to_string(),
+            relocations: vec![Relocation {
+                addend: 0,
+                kind: RelocationKind::Absolute32,
+                name: "target".to_string(),
+                offset: 0,
+                place_offset: 0,
+                target: RelocationTarget::Function,
+                target_index: 1,
+                target_offset: 0,
+            }],
+            tls: false,
+            writable: false,
+        });
+        image.push_data(Data {
+            alignment: Some(4),
+            bytes: vec![0; 4],
+            linkage: Linkage::Local,
+            name: "plain".to_string(),
+            relocations: vec![],
+            tls: false,
+            writable: false,
+        });
+
+        let linked = link_image(Linking {
+            entry: Entry::Required,
+            heap_end: None,
+            image: &image,
+        })
+        .unwrap();
+        let (place, target) = linked.pointers[0];
+        let place = usize::try_from(place).unwrap();
+
+        assert_eq!(
+            u32::from_le_bytes(
+                linked.data[place..place + 4].try_into().unwrap()
+            ),
+            target,
         );
     }
 

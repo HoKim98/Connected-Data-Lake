@@ -6,13 +6,12 @@
 //! a record's emission means whatever chip writes it.
 //!
 //! A landing is a *step of a record*, and a step is `polyasm-format`'s count
-//! and not a processor's. Which registers a record was entered with is a
-//! choice this machine made about a body, and the same choice on a second
-//! architecture is the same choice spelled in that architecture's names.
-//! Neither of those is a byte, so neither belongs in the file that writes
-//! bytes: an architecture added beside [`crate::arch::x86_64`] inherits every
-//! one of them rather than restating it, and the restatement is what would
-//! have drifted.
+//! and not a processor's, and which shape a record's entry was written in is
+//! a choice this machine made about a body rather than a byte any chip
+//! supplies. Neither of those is a byte, so neither belongs in the file that
+//! writes bytes: an architecture added beside [`crate::arch::x86_64`]
+//! inherits every one of them rather than restating it, and the restatement
+//! is what would have drifted.
 //!
 //! # Why a jump's displacement is here and not there
 //!
@@ -24,8 +23,6 @@
 //! the hole itself — where in the bytes it sits and where the instruction
 //! carrying it ended — and [`Waiting`] is that hole beside the step it is
 //! waiting for, which is the pair a record closes over.
-
-use crate::arch::x86_64::Register;
 
 /// The hole one transfer left where its displacement belongs.
 ///
@@ -86,27 +83,3 @@ pub enum Kind {
     External,
 }
 
-/// The host registers a record's body reads without loading them.
-///
-/// Named apart from the roles [`crate::arch::x86_64`] states because a record
-/// is free to be entered with a different arrangement than the one the roles
-/// state: the roles are what this machine chooses, and this is what one
-/// record was actually written against.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Standing {
-    /// The register the guest register file is entered through.
-    pub file: Register,
-    /// The register the base of the guest's linear memory sits in.
-    pub memory: Register,
-    /// The register the guest's frame pointer sits in.
-    pub frame: Register,
-}
-
-/// What one record's entry point is, as the assembler wrote it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    /// The host registers the entry leaves standing for the body.
-    pub names: Standing,
-    /// Which shape the entry was written in.
-    pub kind: Kind,
-}

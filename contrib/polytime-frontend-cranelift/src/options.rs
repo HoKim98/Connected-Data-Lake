@@ -8,6 +8,15 @@
 
 use ::alloc::string::String;
 use ::clap::Parser;
+use ::polyasm_format::register::Register;
+
+fn parse_register(value: &str) -> Result<Register, String> {
+    value
+        .parse::<u8>()
+        .ok()
+        .and_then(Register::named)
+        .ok_or_else(|| String::from("the register is outside the PolyASM file"))
+}
 
 /// The tuning choices one Cranelift translation is made under.
 #[derive(Clone, Debug, Parser)]
@@ -98,9 +107,10 @@ pub struct Options {
     #[arg(
         long = "cranelift-result-register",
         env = "POLYTIME_CRANELIFT_RESULT_REGISTER",
-        default_value_t = crate::consts::RESULT_REGISTER
+        value_parser = parse_register,
+        default_value = crate::consts::RESULT_REGISTER
     )]
-    pub result_register: u8,
+    pub result_register: Register,
 
     /// How many registers at the top of the file the lowering keeps back.
     ///

@@ -54,17 +54,30 @@
 //!
 //! [`INTEGER_ARGUMENT_REGISTERS`]: crate::consts::INTEGER_ARGUMENT_REGISTERS
 
-use crate::consts::{REGISTER_SET_WIDTH, STACK_POINTER, STACK_SLOT_BYTES};
+use crate::{
+    consts::{STACK_POINTER, STACK_SLOT_BYTES},
+    register::Register,
+};
 
 /// The first register of the bank a frame save preserves.
 ///
 /// Half the file up, so the bank is the upper half and the argument registers
-/// and the low working registers are the lower half. A file too narrow to have
-/// an upper half answers its own width, which leaves the bank empty and every
-/// bit of a mask naming nothing.
+/// and the low working registers are the lower half. It is a **name** and not
+/// a number, taken out of [`Register::EVERY`] at the file's own half, so the
+/// two readings below compare registers to registers and never a register to
+/// a count. A file with no register at its half answers nothing, which leaves
+/// the bank empty and every bit of a mask naming nothing.
 #[inline]
-const fn base() -> usize {
-    REGISTER_SET_WIDTH.wrapping_div(2)
+const fn base() -> Option<Register> {
+    let half = Register::WIDTH.wrapping_div(2);
+    let mut at = 0_usize;
+    while at < Register::WIDTH {
+        if at == half {
+            return Some(Register::EVERY[at]);
+        }
+        at = at.wrapping_add(1);
+    }
+    None
 }
 
 /// Answers which register one bit of a frame-save mask names.
@@ -74,16 +87,28 @@ const fn base() -> usize {
 /// bit that would fall on [`STACK_POINTER`] both answer nothing, so a machine
 /// that walks every bit of the word writes an access for exactly the registers
 /// a body is allowed to have promised.
+///
+/// The answer is a [`Register`] and not an index. A machine that reads a bit
+/// out of the word is on its way to writing a store, and what a store names is
+/// a register; handing it a number would put the trip back through
+/// [`Register::named`] in every machine, which is the refusal this crate keeps
+/// moving to its one boundary.
 #[inline]
 #[must_use]
-pub const fn named(bit: u32) -> Option<usize> {
-    let Ok(step) = usize::try_from(bit) else {
+pub const fn named(bit: u32) -> Option<Register> {
+    let Some(first) = base() else {
         return None;
     };
-    let Some(register) = base().checked_add(step) else {
+    let Ok(step) = u8::try_from(bit) else {
         return None;
     };
-    if register >= REGISTER_SET_WIDTH || register == STACK_POINTER {
+    let Some(number) = first.number().checked_add(step) else {
+        return None;
+    };
+    let Some(register) = Register::named(number) else {
+        return None;
+    };
+    if matches!(register, STACK_POINTER) {
         return None;
     }
     Some(register)
@@ -100,26 +125,23 @@ pub const fn named(bit: u32) -> Option<usize> {
 /// whole of the statement "no body may keep a value here across a call": there
 /// is no bit that stands for such a register, so a frontend that asks before it
 /// seats a value cannot seat one where a call would destroy it.
+///
+/// It takes a [`Register`] and so it no longer asks whether the register is in
+/// the file at all. A number could name nothing and that refusal stood here as
+/// a third arm; a name is a register the format declares, so the only two ways
+/// to answer nothing left are the bank's floor and [`STACK_POINTER`], which are
+/// the two this module is about.
 #[inline]
 #[must_use]
-pub const fn naming(register: usize) -> Option<u32> {
-    if register < base()
-        || register >= REGISTER_SET_WIDTH
-        || register == STACK_POINTER
-    {
+pub const fn naming(register: Register) -> Option<u32> {
+    let Some(first) = base() else {
+        return None;
+    };
+    if register.number() < first.number() || matches!(register, STACK_POINTER) {
         return None;
     }
-    let step = register.wrapping_sub(base());
-    let mut bit = 1_u32;
-    let mut walked = 0_usize;
-    while walked < step {
-        let Some(next) = bit.checked_mul(2) else {
-            return None;
-        };
-        bit = next;
-        walked = walked.wrapping_add(1);
-    }
-    Some(bit)
+    let step = register.number().wrapping_sub(first.number());
+    1_u32.checked_shl(u32::from(step))
 }
 
 /// Answers the mask that names every register a body may preserve.
@@ -132,12 +154,12 @@ pub const fn naming(register: usize) -> Option<u32> {
 #[must_use]
 pub const fn every() -> u32 {
     let mut mask = 0_u32;
-    let mut register = base();
-    while register < REGISTER_SET_WIDTH {
-        if let Some(bit) = naming(register) {
+    let mut at = 0_usize;
+    while at < Register::WIDTH {
+        if let Some(bit) = naming(Register::EVERY[at]) {
             mask |= bit;
         }
-        register = register.wrapping_add(1);
+        at = at.wrapping_add(1);
     }
     mask
 }
@@ -311,6 +333,78 @@ mod tests {
 
     use super::*;
     use crate::executable::{Opcode, OperandLayout};
+
+    /// The bank is the upper half of the named file, less the stack pointer.
+    ///
+    /// Both sides are counted over the whole file, so the denominator is
+    /// every register the format declares and neither answer can be right by
+    /// being empty: a bank that named nothing would fail here by refusing the
+    /// registers the upper half holds, and one that named the stack pointer
+    /// or reached below the half would fail by holding them.
+    ///
+    /// The round trip is held at the same time. [`naming`] answers a bit and
+    /// [`named`] answers the register a bit stands for, and the two are the
+    /// same statement read from opposite ends; a floor that moved in one and
+    /// not the other would seat a value one register away from the slot the
+    /// restore reads.
+    #[test]
+    fn the_bank_is_the_upper_half_of_the_file_without_the_stack_pointer() {
+        let floor = Register::WIDTH.wrapping_div(2);
+        let mut held = 0_usize;
+        let mut refused = 0_usize;
+
+        for register in Register::EVERY {
+            let banked = usize::from(register.number()) >= floor
+                && register != STACK_POINTER;
+            match naming(register) {
+                Some(bit) => {
+                    held += 1;
+                    assert!(
+                        banked,
+                        "{register:?} is promised by bit {bit:#x} and is not \
+                         a register a body may preserve",
+                    );
+                    assert_eq!(
+                        named(bit.trailing_zeros()),
+                        Some(register),
+                        "the bit {register:?} names does not name it back",
+                    );
+                    assert_eq!(
+                        every() & bit,
+                        bit,
+                        "the whole bank leaves out {register:?}",
+                    );
+                }
+                None => {
+                    refused += 1;
+                    assert!(
+                        !banked,
+                        "{register:?} is in the bank and no bit promises it",
+                    );
+                }
+            }
+        }
+
+        assert_eq!(
+            (held, refused, held + refused),
+            (
+                floor.wrapping_sub(1),
+                Register::WIDTH.wrapping_sub(floor).wrapping_add(1),
+                Register::WIDTH,
+            ),
+            "the bank is not the upper half of the file with one hole in it",
+        );
+        assert_eq!(
+            usize::try_from(counted(every())).unwrap_or_default(),
+            held,
+            "the whole bank counts a different number than the file names",
+        );
+        assert_eq!(
+            naming(STACK_POINTER),
+            None,
+            "a body may promise the stack pointer",
+        );
+    }
 
     /// What the writer packs the readers take back out.
     ///

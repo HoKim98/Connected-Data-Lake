@@ -23,7 +23,7 @@ use std::{
 };
 
 use polytime_machine_host::{
-    global::linear_memory_base, virtual_memory::GuestMapping,
+    global::linear_memory_base, sys::linux::virtual_memory::GuestMapping,
 };
 
 /// Bytes each reservation below covers.

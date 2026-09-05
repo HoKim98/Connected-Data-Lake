@@ -134,6 +134,8 @@ impl Bodies {
                     regs: Default::default(),
                     immediate: 0,
                     aux: 0,
+                    target_index: 0,
+                    target_offset: 0,
                     target: None,
                     address: 0,
                     table: 0,
@@ -393,6 +395,8 @@ impl Program for Bodies {
             mask: carried.unwrap_or_default(),
             landing,
             address: step.address,
+            target_index: step.target_index,
+            target_offset: step.target_offset,
             arms: self.table(step),
             site: step.pc,
         })
@@ -632,6 +636,14 @@ macro_rules! read_operand {
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (address)) => {
         $held.address = $c.$p;
     };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident
+        (target_index)) => {
+        $held.target_index = $c.$p;
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident
+        (target_offset)) => {
+        $held.target_offset = $c.$p;
+    };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (record)) => {
         $carried.callee = Some($c.$p);
     };
@@ -739,6 +751,14 @@ macro_rules! written_operand {
         $held.address = $c.$p;
         Ok(())
     }};
+    ($held:ident $window:ident $c:ident $p:ident (target_index)) => {{
+        $held.target_index = $c.$p;
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (target_offset)) => {{
+        $held.target_offset = $c.$p;
+        Ok(())
+    }};
     ($held:ident $window:ident $c:ident $p:ident (record)) => {
         Err(Error::module(ErrorKind::InvalidSection))
     };
@@ -800,3 +820,253 @@ macro_rules! writing {
 }
 
 ::polyasm_format::opcode_registry!(writing);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::polyasm_format::{
+        bank::IntegerFile,
+        executable::Opcode,
+        ir::Attributes,
+        operands::carried,
+        register::{Banked, Register},
+    };
+    use crate::{
+        Capabilities,
+        analysis::{
+            recording::{Directive, RecordingMachine},
+            steps::{Rewriting, Rewritten},
+        },
+        rows::Issue,
+        walk::{self, Shape},
+    };
+
+    struct RelocationProgram;
+
+    impl Program for RelocationProgram {
+        fn entry(&self) -> Option<u32> {
+            Some(0)
+        }
+
+        fn records(&self) -> u32 {
+            1
+        }
+
+        fn record(&self, ordinal: u32) -> Option<Record> {
+            (ordinal == 0).then_some(Record {
+                ordinal,
+                steps: 2,
+                pc: 0,
+                code_size: 20,
+                answers: Some(0),
+            })
+        }
+
+        fn record_name(&self, ordinal: u32) -> &str {
+            if ordinal == 0 { "relocations" } else { "" }
+        }
+
+        fn attributes(&self, _record: u32) -> Attributes {
+            Attributes::NONE
+        }
+
+        fn length(&self, record: u32) -> u32 {
+            if record == 0 { 2 } else { 0 }
+        }
+
+        fn at(&self, site: Site) -> Option<OpCode<'_>> {
+            if site.record != 0 {
+                return None;
+            }
+            match site.index {
+                0 => Some(OpCode::DataAddress(carried::DataAddress {
+                    into: Banked {
+                        register: Register::R2,
+                        file: IntegerFile,
+                    },
+                    target_index: 17,
+                    target_offset: 29,
+                })),
+                1 => Some(OpCode::FunctionAddress(carried::FunctionAddress {
+                    into: Banked {
+                        register: Register::R4,
+                        file: IntegerFile,
+                    },
+                    target_index: 31,
+                    target_offset: 43,
+                })),
+                _ => None,
+            }
+        }
+
+        fn callee(&self, _site: Site) -> Option<u32> {
+            None
+        }
+
+        fn counter(&self, site: Site) -> Option<u32> {
+            (site.record == 0 && site.index < 2).then_some(site.index)
+        }
+
+        fn replace(
+            &mut self,
+            _site: Site,
+            _opcode: &OpCode<'_>,
+        ) -> FormatResult<()> {
+            Err(Error::module(ErrorKind::InvalidSection))
+        }
+
+        fn stage(
+            &mut self,
+            _site: Site,
+            _opcode: &OpCode<'_>,
+        ) -> FormatResult<()> {
+            Err(Error::module(ErrorKind::InvalidSection))
+        }
+
+        fn commit(&mut self) -> FormatResult<()> {
+            Ok(())
+        }
+
+        fn constants(&self) -> &[u8] {
+            &[]
+        }
+    }
+
+    #[test]
+    fn relocation_coordinates_survive_read_write_rewrite_and_issue() {
+        let mut bodies = Bodies::from_ir(&RelocationProgram)
+            .expect("relocation rows open through the analysis IR");
+
+        let Some(OpCode::DataAddress(data)) = Program::at(
+            &bodies,
+            Site {
+                record: 0,
+                index: 0,
+            },
+        ) else {
+            panic!("the data relocation changed rows")
+        };
+        assert_eq!(data.target_index, 17);
+        assert_eq!(data.target_offset, 29);
+
+        let Some(OpCode::FunctionAddress(function)) = Program::at(
+            &bodies,
+            Site {
+                record: 0,
+                index: 1,
+            },
+        ) else {
+            panic!("the function relocation changed rows")
+        };
+        assert_eq!(function.target_index, 31);
+        assert_eq!(function.target_offset, 43);
+
+        let replaced = OpCode::DataAddress(carried::DataAddress {
+            into: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            target_index: 101,
+            target_offset: 202,
+        });
+        Program::replace(
+            &mut bodies,
+            Site {
+                record: 0,
+                index: 0,
+            },
+            &replaced,
+        )
+        .expect("the data relocation writes back");
+
+        bodies.rewrite(&Rewriting {
+            index: 1,
+            into: Rewritten {
+                opcode: Opcode::FunctionAddress,
+                regs: [Some(Register::R5), None, None, None, None, None],
+                immediate: 0,
+                aux: 0,
+                target_index: 303,
+                target_offset: 404,
+            },
+        });
+
+        let data_step = &bodies.steps()[0];
+        let data_issue = Issue {
+            opcode: data_step.opcode,
+            registers: data_step.regs,
+            immediate: data_step.immediate,
+            aux: data_step.aux,
+            target_index: data_step.target_index,
+            target_offset: data_step.target_offset,
+            wide: None,
+            site: data_step.pc,
+            target: None,
+            record: None,
+            address: data_step.address,
+        };
+        assert_eq!(
+            crate::rows::operand!(data_issue [u32] (target_index)),
+            101,
+        );
+        assert_eq!(
+            crate::rows::operand!(data_issue [u32] (target_offset)),
+            202,
+        );
+
+        let function_step = &bodies.steps()[1];
+        let function_issue = Issue {
+            opcode: function_step.opcode,
+            registers: function_step.regs,
+            immediate: function_step.immediate,
+            aux: function_step.aux,
+            target_index: function_step.target_index,
+            target_offset: function_step.target_offset,
+            wide: None,
+            site: function_step.pc,
+            target: None,
+            record: None,
+            address: function_step.address,
+        };
+        assert_eq!(
+            crate::rows::operand!(function_issue [u32] (target_index)),
+            303,
+        );
+        assert_eq!(
+            crate::rows::operand!(function_issue [u32] (target_offset)),
+            404,
+        );
+
+        let mut recorder = RecordingMachine::<32>::default();
+        recorder.capabilities = Capabilities::NATIVE;
+        let mut scratch: Vec<(u32, Shape)> = Vec::new();
+        let body = &bodies.bodies()[0];
+        walk::direct(walk::Directing {
+            bodies: &bodies,
+            body,
+            plugin: &(),
+            machine: &mut recorder,
+            scratch: &mut scratch,
+            placed: &[],
+            here: 0,
+        })
+        .expect("both relocation rows issue through the walk");
+
+        assert_eq!(
+            recorder.record(0),
+            Some(
+                [
+                    Directive::Directed {
+                        opcode: Opcode::DataAddress,
+                        reached: None,
+                    },
+                    Directive::Directed {
+                        opcode: Opcode::FunctionAddress,
+                        reached: None,
+                    },
+                ]
+                .as_slice(),
+            ),
+        );
+    }
+}

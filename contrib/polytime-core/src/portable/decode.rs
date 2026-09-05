@@ -8,8 +8,8 @@ use polyasm_format::{
     decode::{Fields, decoded},
     error::{Error as FormatError, ErrorKind as FormatErrorKind},
     executable::{
-        self, AbiParam, Opcode, OperandLayout,
-        PACKED_REGISTER_BITS, PACKED_REGISTER_MASK, PACKED_SHIFT_AMOUNT_MASK,
+        self, AbiParam, Opcode, OperandLayout, PACKED_REGISTER_BITS,
+        PACKED_REGISTER_MASK, PACKED_SHIFT_AMOUNT_MASK,
     },
     ir::{Program as IrProgram, Record as IrRecord, Site as IrSite},
     operands::OpCode,
@@ -44,6 +44,10 @@ pub struct Instruction {
     /// read once, in one expression, and the wide reading is what the
     /// transfer validation and the interpreted lane already ask for.
     pub address: u32,
+    /// The indexed relocation target named by an address-producing row.
+    pub address_target_index: u32,
+    /// The byte offset within an address-producing row's relocation target.
+    pub address_target_offset: u32,
     pub aux: u32,
     pub immediate: i64,
     /// Wide immediate of the byte shuffles and the vector constant, zero for
@@ -186,6 +190,7 @@ impl Program {
                 | OperandLayout::RegisterIndirect
                 | OperandLayout::RegisterTarget
                 | OperandLayout::RegisterDisplacement
+                | OperandLayout::RegisterRelocation
                 | OperandLayout::TwoRegistersTarget
                 | OperandLayout::RegisterImmediate8Target
                 | OperandLayout::RegisterImmediate32Target
@@ -352,35 +357,38 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
         .map_err(|_| invalid_module())?;
     let mut instructions = Vec::new();
     for function in functions {
-        let first = u32::try_from(instructions.len())
-            .map_err(|_| invalid(Site {
+        let first = u32::try_from(instructions.len()).map_err(|_| {
+            invalid(Site {
                 function: function.record,
                 pc: function.start,
-            }))?;
+            })
+        })?;
         decode_function(DecodingBody {
             function,
             instructions: &mut instructions,
         })?;
         let count = u32::try_from(instructions.len())
-            .map_err(|_| invalid(Site {
-                function: function.record,
-                pc: function.start,
-            }))?
+            .map_err(|_| {
+                invalid(Site {
+                    function: function.record,
+                    pc: function.start,
+                })
+            })?
             .checked_sub(first)
             .ok_or_else(|| {
                 invalid(Site {
-                function: function.record,
-                pc: function.start,
-            })
+                    function: function.record,
+                    pc: function.start,
+                })
             })?;
         function
             .start
             .checked_add(function.code_size)
             .ok_or_else(|| {
                 invalid(Site {
-                function: function.record,
-                pc: function.start,
-            })
+                    function: function.record,
+                    pc: function.start,
+                })
             })?;
         decoded.push(Function {
             first,
@@ -427,19 +435,20 @@ fn record_index(functions: &[Function]) -> Result<Vec<Option<u32>>> {
     table.try_reserve_exact(len).map_err(|_| invalid_module())?;
     table.resize(len, None);
     for (index, function) in functions.iter().enumerate() {
-        let index = u32::try_from(index)
-            .map_err(|_| invalid(Site {
+        let index = u32::try_from(index).map_err(|_| {
+            invalid(Site {
                 function: function.record,
                 pc: function.start,
-            }))?;
+            })
+        })?;
         let slot = usize::try_from(function.record)
             .ok()
             .and_then(|record| table.get_mut(record))
             .ok_or_else(|| {
                 invalid(Site {
-                function: function.record,
-                pc: function.start,
-            })
+                    function: function.record,
+                    pc: function.start,
+                })
             })?;
         if slot.is_none() {
             *slot = Some(index);
@@ -496,46 +505,49 @@ fn decode_function(decoding: DecodingBody<'_, '_>) -> Result<()> {
         function,
         instructions,
     } = decoding;
-    let frames =
-        executable::instructions(&function.code, function.code_size)
-            .map_err(|_| invalid(Site {
-                function: function.record,
-                pc: function.start,
-            }))?;
+    let frames = executable::instructions(&function.code, function.code_size)
+        .map_err(|_| {
+        invalid(Site {
+            function: function.record,
+            pc: function.start,
+        })
+    })?;
     let mut pc = function.start;
     for frame in frames {
-        let next = pc
-            .checked_add(u32::from(frame.advance()))
-            .ok_or_else(|| invalid(Site {
-                function: function.record,
-                pc,
-            }))?;
+        let next =
+            pc.checked_add(u32::from(frame.advance())).ok_or_else(|| {
+                invalid(Site {
+                    function: function.record,
+                    pc,
+                })
+            })?;
         let operands = pc
             .checked_add(u32::from(frame.operand_offset()))
-            .ok_or_else(|| invalid(Site {
-                function: function.record,
-                pc,
-            }))?;
+            .ok_or_else(|| {
+                invalid(Site {
+                    function: function.record,
+                    pc,
+                })
+            })?;
         let mut cursor = Cursor {
             base: operands,
             bytes: frame.operands(),
             function: function.record,
             position: 0,
         };
-        let mut decoded =
-            decode_instruction(Decoding {
-                cursor: &mut cursor,
-                next,
-                opcode: frame.opcode(),
-                pc,
-            })?;
+        let mut decoded = decode_instruction(Decoding {
+            cursor: &mut cursor,
+            next,
+            opcode: frame.opcode(),
+            pc,
+        })?;
         decoded.function = function.record;
-        instructions
-            .try_reserve(1)
-            .map_err(|_| invalid(Site {
+        instructions.try_reserve(1).map_err(|_| {
+            invalid(Site {
                 function: function.record,
                 pc,
-            }))?;
+            })
+        })?;
         instructions.push(decoded);
         if !cursor.is_empty() {
             return Err(invalid(Site {
@@ -575,6 +587,8 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
     } = decoding;
     let mut instruction = Instruction {
         address: 0,
+        address_target_index: 0,
+        address_target_offset: 0,
         aux: 0,
         immediate: 0,
         mask: 0,
@@ -633,6 +647,11 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             instruction.address = cursor.target(pc)?;
             instruction.immediate = i64::from(instruction.address);
         }
+        OperandLayout::RegisterRelocation => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.address_target_index = cursor.u32()?;
+            instruction.address_target_offset = cursor.u32()?;
+        }
         OperandLayout::TwoRegistersTarget => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.regs[1] = Some(cursor.reg()?);
@@ -653,17 +672,18 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             let count = usize::try_from(cursor.u32()?)
                 .ok()
                 .filter(|count| *count != 0)
-                .ok_or_else(|| invalid(Site {
-                function: cursor.function,
-                pc,
-            }))?;
-            instruction
-                .arms
-                .try_reserve_exact(count)
-                .map_err(|_| invalid(Site {
-                function: cursor.function,
-                pc,
-            }))?;
+                .ok_or_else(|| {
+                    invalid(Site {
+                        function: cursor.function,
+                        pc,
+                    })
+                })?;
+            instruction.arms.try_reserve_exact(count).map_err(|_| {
+                invalid(Site {
+                    function: cursor.function,
+                    pc,
+                })
+            })?;
             for _ in 0..count {
                 let origin = cursor.pc();
                 instruction.arms.push(Some(cursor.target(origin)?));
@@ -709,8 +729,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
                 shift: PACKED_REGISTER_BITS,
             });
             instruction.aux = u32::from(
-                (bits >> (PACKED_REGISTER_BITS * 2))
-                    & PACKED_SHIFT_AMOUNT_MASK,
+                (bits >> (PACKED_REGISTER_BITS * 2)) & PACKED_SHIFT_AMOUNT_MASK,
             );
         }
         OperandLayout::TwoRegistersU8 => {
@@ -807,9 +826,9 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             let id = cursor.byte()?;
             if syscall::by_id(id).is_none() {
                 return Err(unsupported(Site {
-                function: cursor.function,
-                pc,
-            }));
+                    function: cursor.function,
+                    pc,
+                }));
             }
             instruction.aux = u32::from(id);
         }
@@ -913,9 +932,9 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
             let instruction =
                 program.instructions.get(slot).ok_or_else(|| {
                     invalid(Site {
-                function: function.record,
-                pc: function.start,
-            })
+                        function: function.record,
+                        pc: function.start,
+                    })
                 })?;
             let record = function.record;
             let pc = instruction.pc;
@@ -929,10 +948,12 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                     Some(target) if entries.binary_search(&target).is_ok() => {
                         index_of(target)
                     }
-                    _ => return Err(invalid(Site {
-                function: record,
-                pc,
-            })),
+                    _ => {
+                        return Err(invalid(Site {
+                            function: record,
+                            pc,
+                        }));
+                    }
                 },
                 OperandLayout::Target
                 | OperandLayout::RegisterTarget
@@ -947,18 +968,20 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                         {
                             Some(index)
                         }
-                        _ => return Err(invalid(Site {
-                function: record,
-                pc,
-            })),
+                        _ => {
+                            return Err(invalid(Site {
+                                function: record,
+                                pc,
+                            }));
+                        }
                     }
                 }
                 OperandLayout::RegisterDisplacement => {
                     if target.is_none() {
                         return Err(invalid(Site {
-                function: record,
-                pc,
-            }));
+                            function: record,
+                            pc,
+                        }));
                     }
                     None
                 }
@@ -966,6 +989,7 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 | OperandLayout::Site
                 | OperandLayout::Register
                 | OperandLayout::RegisterIndirect
+                | OperandLayout::RegisterRelocation
                 | OperandLayout::JumpTable
                 | OperandLayout::TwoRegisters
                 | OperandLayout::RegisterI8
@@ -1005,10 +1029,12 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
             };
             let mut arms = Vec::new();
             arms.try_reserve_exact(instruction.arms.len())
-                .map_err(|_| invalid(Site {
-                function: record,
-                pc,
-            }))?;
+                .map_err(|_| {
+                    invalid(Site {
+                        function: record,
+                        pc,
+                    })
+                })?;
             for arm in &instruction.arms {
                 match arm.and_then(index_of).and_then(|index| {
                     usize::try_from(index)
@@ -1017,20 +1043,22 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                     index.checked_sub(function.first)
                 }) {
                     Some(local) => arms.push(Some(local)),
-                    None => return Err(invalid(Site {
-                function: record,
-                pc,
-            })),
+                    None => {
+                        return Err(invalid(Site {
+                            function: record,
+                            pc,
+                        }));
+                    }
                 }
             }
             let next = index_of(instruction.next);
-            let instruction = program
-                .instructions
-                .get_mut(slot)
-                .ok_or_else(|| invalid(Site {
-                function: record,
-                pc,
-            }))?;
+            let instruction =
+                program.instructions.get_mut(slot).ok_or_else(|| {
+                    invalid(Site {
+                        function: record,
+                        pc,
+                    })
+                })?;
             instruction.next_index = next;
             instruction.target_index = resolved;
             instruction.arms = arms;
@@ -1162,13 +1190,12 @@ impl<'a> Cursor<'a> {
     #[inline]
     fn chunk<const N: usize>(&mut self) -> Result<[u8; N]> {
         let pc = self.pc();
-        self.take(N)?
-            .first_chunk::<N>()
-            .copied()
-            .ok_or_else(|| invalid(Site {
+        self.take(N)?.first_chunk::<N>().copied().ok_or_else(|| {
+            invalid(Site {
                 function: self.function,
                 pc,
-            }))
+            })
+        })
     }
 
     #[inline]
@@ -1218,20 +1245,18 @@ impl<'a> Cursor<'a> {
 
     fn take(&mut self, len: usize) -> Result<&'a [u8]> {
         let pc = self.pc();
-        let end = self
-            .position
-            .checked_add(len)
-            .ok_or_else(|| invalid(Site {
+        let end = self.position.checked_add(len).ok_or_else(|| {
+            invalid(Site {
                 function: self.function,
                 pc,
-            }))?;
-        let bytes = self
-            .bytes
-            .get(self.position..end)
-            .ok_or_else(|| invalid(Site {
+            })
+        })?;
+        let bytes = self.bytes.get(self.position..end).ok_or_else(|| {
+            invalid(Site {
                 function: self.function,
                 pc,
-            }))?;
+            })
+        })?;
         self.position = end;
         Ok(bytes)
     }
@@ -1242,10 +1267,12 @@ impl<'a> Cursor<'a> {
         i64::from(origin)
             .checked_add(offset)
             .and_then(|target| u32::try_from(target).ok())
-            .ok_or_else(|| invalid(Site {
-                function: self.function,
-                pc: origin,
-            }))
+            .ok_or_else(|| {
+                invalid(Site {
+                    function: self.function,
+                    pc: origin,
+                })
+            })
     }
 
     #[inline]
@@ -1371,6 +1398,8 @@ impl IrProgram for Program {
                 instruction,
             }),
             address: instruction.address,
+            target_index: instruction.address_target_index,
+            target_offset: instruction.address_target_offset,
             arms: &instruction.arms,
             site: instruction.pc,
         })
@@ -1746,6 +1775,7 @@ mod tests {
             | OperandLayout::RegisterIndirect
             | OperandLayout::RegisterTarget
             | OperandLayout::RegisterDisplacement
+            | OperandLayout::RegisterRelocation
             | OperandLayout::TwoRegistersTarget
             | OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
@@ -1852,8 +1882,14 @@ mod tests {
         callee.record = 9;
         callee.start = 22;
         let program = decode(&[caller, callee]).unwrap();
-        let call = IrSite { record: 3, index: 0 };
-        let trap = IrSite { record: 9, index: 0 };
+        let call = IrSite {
+            record: 3,
+            index: 0,
+        };
+        let trap = IrSite {
+            record: 9,
+            index: 0,
+        };
 
         assert_eq!(program.body(3)[0].opcode, Opcode::Call);
         assert_eq!(program.body(9)[0].opcode, Opcode::Trap);
@@ -1868,7 +1904,13 @@ mod tests {
         assert_eq!(IrProgram::counter(&program, call), Some(16));
         assert_eq!(IrProgram::counter(&program, trap), Some(22));
         assert_eq!(
-            IrProgram::counter(&program, IrSite { record: 9, index: 2 }),
+            IrProgram::counter(
+                &program,
+                IrSite {
+                    record: 9,
+                    index: 2
+                }
+            ),
             None,
         );
         assert_eq!(
@@ -2028,6 +2070,7 @@ mod tests {
                 | OperandLayout::RegisterIndirect
                 | OperandLayout::RegisterTarget
                 | OperandLayout::RegisterDisplacement
+                | OperandLayout::RegisterRelocation
                 | OperandLayout::TwoRegistersTarget
                 | OperandLayout::RegisterImmediate8Target
                 | OperandLayout::RegisterImmediate32Target
@@ -2148,9 +2191,7 @@ mod tests {
             AtomicInstruction::Access(AtomicAccess {
                 operation,
                 spelling: AtomicSpelling::from_opcode(opcode).unwrap(),
-                destination: named(opcode)
-                    .destination
-                    .then_some(Register::R3),
+                destination: named(opcode).destination.then_some(Register::R3),
                 base: Register::R4,
                 offset: -8,
                 source: named(opcode).source.then_some(Register::R5),
@@ -2195,16 +2236,15 @@ mod tests {
     /// of them is range-checked, and an opcode past the table's end is refused.
     #[test]
     fn rejects_an_atomic_register_and_an_opcode_outside_the_table() {
-        let mut code =
-            encode_atomic(AtomicInstruction::Access(AtomicAccess {
-                operation: AtomicOperation::CompareAndSwap,
-                spelling: AtomicSpelling::I32Little,
-                destination: Some(Register::R3),
-                base: Register::R4,
-                offset: 0,
-                source: Some(Register::R5),
-            }))
-            .unwrap();
+        let mut code = encode_atomic(AtomicInstruction::Access(AtomicAccess {
+            operation: AtomicOperation::CompareAndSwap,
+            spelling: AtomicSpelling::I32Little,
+            destination: Some(Register::R3),
+            base: Register::R4,
+            offset: 0,
+            source: Some(Register::R5),
+        }))
+        .unwrap();
 
         for slot in [3, 4, code.len() - 1] {
             let mut named = code.clone();
@@ -2261,8 +2301,7 @@ mod tests {
     /// states the promotion and not the bit positions. Those are held by
     /// `polyasm_format`'s own round trip, which walks every register the file
     /// can name through all three fields at once.
-    fn float_instructions()
-    -> [(
+    fn float_instructions() -> [(
         Vec<u8>,
         u32,
         [Option<Register>; SCHEMA_SLOTS],
@@ -2324,14 +2363,21 @@ mod tests {
                 0,
                 &[3, 4],
             ),
-            (vec![220, 86, 0, 131, 20], 86, [
+            (
+                vec![220, 86, 0, 131, 20],
+                86,
+                [
                     Some(Register::R3),
                     Some(Register::R4),
                     Some(Register::R5),
                     None,
                     None,
                     None,
-                ], 0, 0, &[]),
+                ],
+                0,
+                0,
+                &[],
+            ),
             (
                 vec![220, 113, 0, 131, 20],
                 113,

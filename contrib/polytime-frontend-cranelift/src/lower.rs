@@ -7,24 +7,26 @@
 //! record-to-record reference is a relocated target, resolved without
 //! materializing an address into a register and jumping through it.
 
-use ::alloc::{collections::BTreeMap, vec, vec::Vec};
+use ::alloc::{collections::BTreeMap, vec::Vec};
 use ::cranelift_codegen::ir::{
-    Block, Function, InstructionData, Opcode as ClifOpcode, Value,
+    Block, ExternalName, Function, InstructionData, LibCall,
+    Opcode as ClifOpcode, Value, ValueDef,
     condcodes::{FloatCC, IntCC},
     types,
 };
-use ::polyasm_format::bank::Bank;
-use ::polyasm_format::executable::{
-    InstructionRecord, InstructionStream, Opcode, PACKED_REGISTER_BITS,
-    PACKED_REGISTER_MASK, Relocation, RelocationKind, RelocationTarget,
+use ::polyasm_format::executable::{InstructionRecord, Relocation};
+use ::polyasm_format::{
+    bank::{Bank, FloatFile, IntegerFile},
+    operands::{self, OpCode},
+    register::{Banked, Register},
 };
 use ::polytime_core::Result;
+use ::polytime_machine_polyasm::Body;
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::{Primitive, ShortPrimitive},
 };
 
-use crate::consts::TARGET_BYTES;
 pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
 use crate::{build::record_of, options::Options};
 
@@ -52,26 +54,6 @@ pub struct Lowered {
     pub records: Vec<InstructionRecord>,
     /// The record-to-record references the image resolves.
     pub relocations: Vec<Relocation>,
-}
-
-#[derive(Clone, Debug)]
-struct Emitted {
-    call: Option<u32>,
-    field: Option<usize>,
-    label: Option<usize>,
-    opcode: Opcode,
-    operands: Vec<u8>,
-}
-
-fn packed(destination: u8, left: u8, right: u8) -> [u8; 2] {
-    // SAFETY: `PACKED_REGISTER_MASK` is the low `PACKED_REGISTER_BITS` bits
-    // and `PACKED_REGISTER_BITS` is five, so the mask is thirty-one.
-    let mask =
-        unsafe { u8::from_usize_unchecked(PACKED_REGISTER_MASK.to_usize()) };
-    let bits = u16::from(destination & mask)
-        | (u16::from(left & mask) << PACKED_REGISTER_BITS)
-        | (u16::from(right & mask) << (2 * PACKED_REGISTER_BITS));
-    bits.to_le_bytes()
 }
 
 /// Answers where every value lives and which spans are loops.
@@ -175,9 +157,24 @@ fn call_width(function: &Function) -> usize {
     let mut widest = 0;
     for block in function.layout.blocks() {
         for instruction in function.layout.block_insts(block) {
-            if let InstructionData::Call { args, .. } =
+            if let InstructionData::Call { args, func_ref, .. } =
                 function.dfg.insts[instruction]
             {
+                if function.dfg.ext_funcs.get(func_ref).is_some_and(
+                    |function| {
+                        matches!(
+                            function.name,
+                            ExternalName::LibCall(
+                                LibCall::Memcpy
+                                    | LibCall::Memmove
+                                    | LibCall::Memset
+                                    | LibCall::Memcmp
+                            )
+                        )
+                    },
+                ) {
+                    continue;
+                }
                 let arity = args.len(&function.dfg.value_lists);
                 widest = widest.max(arity);
             }
@@ -216,7 +213,7 @@ fn bank_of(ty: types::Type) -> Option<Bank> {
 fn allocate<const REGISTERS: usize>(
     function: &Function,
     options: &Options,
-) -> Result<BTreeMap<Value, u8>> {
+) -> Result<BTreeMap<Value, Register>> {
     if REGISTERS > REGISTER_LIMIT {
         bail!(InvalidInput, "a record cannot name that many registers")
     }
@@ -235,6 +232,7 @@ fn allocate<const REGISTERS: usize>(
         Some(entry) => function.dfg.block_params(entry).len(),
         None => 0,
     };
+    let result_register = options.result_register;
     let reserved = call_width(function).max(entered);
     let mut taken = [None; REGISTERS];
     let mut floating = [None; REGISTERS];
@@ -254,7 +252,7 @@ fn allocate<const REGISTERS: usize>(
         for (register, held) in
             file.iter_mut().enumerate().take(REGISTERS - scratch)
         {
-            if register == usize::from(options.result_register)
+            if Register::EVERY.get(register).copied() == Some(result_register)
                 || register < reserved
             {
                 continue;
@@ -265,7 +263,7 @@ fn allocate<const REGISTERS: usize>(
             };
             if free {
                 *held = Some((value, range.1));
-                chosen = u8::try_from_usize(register);
+                chosen = Register::EVERY.get(register).copied();
                 if chosen.is_none() {
                     bail!(
                         InvalidData,
@@ -289,88 +287,64 @@ fn allocate<const REGISTERS: usize>(
 }
 
 struct Emitter<'a, const REGISTERS: usize> {
-    assignment: BTreeMap<Value, u8>,
-    emitted: Vec<Emitted>,
+    assignment: BTreeMap<Value, Register>,
+    body: Body,
     function: &'a Function,
-    labels: Vec<Option<usize>>,
     options: &'a Options,
 }
 
 impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
     #[inline]
-    fn label(&mut self, at: usize) -> usize {
-        self.labels.push(Some(at));
-        self.labels.len() - 1
+    fn scratch(&self, index: usize) -> Result<Register> {
+        let Some(at) = REGISTERS.checked_sub(index.saturating_add(1)) else {
+            bail!(InvalidData, "a scratch register is outside the file")
+        };
+        match Register::EVERY.get(at).copied() {
+            Some(register) => Ok(register),
+            None => {
+                bail!(InvalidData, "a scratch register is outside the file")
+            }
+        }
     }
 
     #[inline]
-    fn scratch(&self, index: u8) -> u8 {
-        // SAFETY: an emitter is built only after `allocate` refused every
-        // `REGISTERS` above `REGISTER_LIMIT`, which is thirty-two because
-        // that is all `PACKED_REGISTER_BITS` can name.
-        let registers = unsafe { u8::from_usize_unchecked(REGISTERS) };
-        registers.wrapping_sub(1).wrapping_sub(index)
-    }
-
-    #[inline]
-    fn register(&self, value: Value) -> Result<u8> {
+    fn register(&self, value: Value) -> Result<Register> {
         match self.assignment.get(&value) {
             Some(register) => Ok(*register),
             None => bail!(InvalidData, "a value reached emission unallocated"),
         }
     }
 
-    fn push(&mut self, opcode: Opcode, operands: Vec<u8>) {
-        self.emitted.push(Emitted {
-            call: None,
-            field: None,
-            label: None,
-            opcode,
-            operands,
-        })
-    }
-
-    fn push_target(
-        &mut self,
-        opcode: Opcode,
-        operands: Vec<u8>,
-        label: usize,
-        field: usize,
-    ) {
-        self.emitted.push(Emitted {
-            call: None,
-            field: Some(field),
-            label: Some(label),
-            opcode,
-            operands,
-        })
-    }
-
-    fn push_call(
-        &mut self,
-        opcode: Opcode,
-        operands: Vec<u8>,
-        record: u32,
-        field: usize,
-    ) {
-        self.emitted.push(Emitted {
-            call: Some(record),
-            field: Some(field),
-            label: None,
-            opcode,
-            operands,
-        })
-    }
-
-    fn constant(&mut self, register: u8, value: i64) {
+    fn constant(&mut self, register: Register, value: i64) -> Result<()> {
         match value {
-            0 => self.push(Opcode::Xzero, vec![register]),
-            1 => self.push(Opcode::Xone, vec![register]),
-            _ => {
-                let mut operands = vec![register];
-                operands.extend_from_slice(&value.to_le_bytes());
-                self.push(Opcode::Xconst64, operands)
-            }
+            0 => ::polytime_core::machine::Emitter::emit(
+                &mut self.body,
+                &OpCode::Xzero(operands::Xzero {
+                    into: Banked {
+                        register,
+                        file: IntegerFile,
+                    },
+                }),
+            ),
+            1 => ::polytime_core::machine::Emitter::emit(
+                &mut self.body,
+                &OpCode::Xone(operands::Xone {
+                    into: Banked {
+                        register,
+                        file: IntegerFile,
+                    },
+                }),
+            ),
+            _ => ::polytime_core::machine::Emitter::emit(
+                &mut self.body,
+                &OpCode::Xconst64(operands::Xconst64 {
+                    into: Banked {
+                        register,
+                        file: IntegerFile,
+                    },
+                    immediate: value,
+                }),
+            ),
         }
     }
 
@@ -380,9 +354,9 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
     /// an integer register three are two registers and a cycle between them is
     /// no cycle at all. The two files are settled one after the other so that
     /// the cycle search compares numbers that name the same thing.
-    fn moves(&mut self, pairs: &[(u8, u8, Bank)]) -> Result<()> {
+    fn moves(&mut self, pairs: &[(Register, Register, Bank)]) -> Result<()> {
         for bank in [Bank::Integer, Bank::Float] {
-            let selected: Vec<(u8, u8)> = pairs
+            let selected: Vec<(Register, Register)> = pairs
                 .iter()
                 .copied()
                 .filter(|(destination, source, held)| {
@@ -396,12 +370,12 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
     }
 
     /// Settles the parallel moves of one file.
-    fn moves_within(&mut self, pairs: &[(u8, u8)], bank: Bank) -> Result<()> {
-        let spelling = match bank {
-            Bank::Float => Opcode::Fmov,
-            _ => Opcode::Xmov,
-        };
-        let mut pending: Vec<(u8, u8)> = pairs.to_vec();
+    fn moves_within(
+        &mut self,
+        pairs: &[(Register, Register)],
+        bank: Bank,
+    ) -> Result<()> {
+        let mut pending: Vec<(Register, Register)> = pairs.to_vec();
         while !pending.is_empty() {
             let ready = pending.iter().position(|(destination, _)| {
                 !pending.iter().any(|(_, source)| source == destination)
@@ -409,7 +383,38 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
             match ready {
                 Some(index) => {
                     let (destination, source) = pending.remove(index);
-                    self.push(spelling, vec![destination, source])
+                    match bank {
+                        Bank::Float => {
+                            ::polytime_core::machine::Emitter::emit(
+                                &mut self.body,
+                                &OpCode::Fmov(operands::Fmov {
+                                    into: Banked {
+                                        register: destination,
+                                        file: FloatFile,
+                                    },
+                                    from: Banked {
+                                        register: source,
+                                        file: FloatFile,
+                                    },
+                                }),
+                            )?;
+                        }
+                        _ => {
+                            ::polytime_core::machine::Emitter::emit(
+                                &mut self.body,
+                                &OpCode::Xmov(operands::Xmov {
+                                    into: Banked {
+                                        register: destination,
+                                        file: IntegerFile,
+                                    },
+                                    from: Banked {
+                                        register: source,
+                                        file: IntegerFile,
+                                    },
+                                }),
+                            )?;
+                        }
+                    }
                 }
                 None => {
                     if self.options.scratch_registers == 0 {
@@ -418,18 +423,48 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                             "a cycle of edge moves wants a scratch register"
                         )
                     }
-                    let scratch = self.scratch(0);
+                    let scratch = self.scratch(0)?;
                     // Only the source is read here: breaking the cycle parks
                     // that source in the scratch register and points every
                     // move reading it at the scratch. The pass below walks
                     // `pending` again and writes the destination of this first
                     // move, so a binding for it here carries nothing.
-                    let Some((_destination, source)) =
-                        pending.first().copied()
+                    let Some((_destination, source)) = pending.first().copied()
                     else {
                         bail!(InvalidData, "a cycle of edge moves is empty")
                     };
-                    self.push(spelling, vec![scratch, source]);
+                    match bank {
+                        Bank::Float => {
+                            ::polytime_core::machine::Emitter::emit(
+                                &mut self.body,
+                                &OpCode::Fmov(operands::Fmov {
+                                    into: Banked {
+                                        register: scratch,
+                                        file: FloatFile,
+                                    },
+                                    from: Banked {
+                                        register: source,
+                                        file: FloatFile,
+                                    },
+                                }),
+                            )?;
+                        }
+                        _ => {
+                            ::polytime_core::machine::Emitter::emit(
+                                &mut self.body,
+                                &OpCode::Xmov(operands::Xmov {
+                                    into: Banked {
+                                        register: scratch,
+                                        file: IntegerFile,
+                                    },
+                                    from: Banked {
+                                        register: source,
+                                        file: IntegerFile,
+                                    },
+                                }),
+                            )?;
+                        }
+                    }
                     for entry in pending.iter_mut() {
                         if entry.1 == source {
                             entry.1 = scratch;
@@ -444,7 +479,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
     fn edge(
         &mut self,
         call: &::cranelift_codegen::ir::BlockCall,
-    ) -> Result<usize> {
+    ) -> Result<u32> {
         let destination = call.block(&self.function.dfg.value_lists);
         let parameters = self.function.dfg.block_params(destination);
         let mut pairs = Vec::with_capacity(parameters.len());
@@ -473,320 +508,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
             }
         }
         self.moves(&pairs)?;
-        Ok(destination.as_u32().to_usize())
-    }
-
-    /// Answers the floating comparison one condition becomes, and whether the
-    /// operands are handed over in the other order.
-    ///
-    /// PolyASM spells the four Wasm comparisons and no more, so a greater-than
-    /// is a less-than with its operands swapped, which is the same answer for
-    /// every pair including the ones holding a NaN: both orderings answer
-    /// false there.
-    ///
-    /// What is refused is every condition naming ordering itself. `ordered`
-    /// and `unordered` ask whether a NaN is present rather than how two
-    /// numbers compare, and the ordered-or-unordered pairings of the other
-    /// four differ from them only when one is a NaN. PolyASM spells none of
-    /// those. Expanding one is a second comparison and a combination, which
-    /// is a lowering this crate has yet to write, and the format carries
-    /// every step such a lowering would be written from.
-    fn float_compare(
-        &mut self,
-        condition: FloatCC,
-        wide: bool,
-    ) -> Result<(Opcode, bool)> {
-        let (narrow, broad, swap) = match condition {
-            FloatCC::Equal => (Opcode::Feq32, Opcode::Feq64, false),
-            FloatCC::NotEqual => (Opcode::Fneq32, Opcode::Fneq64, false),
-            FloatCC::LessThan => (Opcode::Flt32, Opcode::Flt64, false),
-            FloatCC::GreaterThan => (Opcode::Flt32, Opcode::Flt64, true),
-            FloatCC::LessThanOrEqual => {
-                (Opcode::Flteq32, Opcode::Flteq64, false)
-            }
-            FloatCC::GreaterThanOrEqual => {
-                (Opcode::Flteq32, Opcode::Flteq64, true)
-            }
-            _ => bail!(
-                Unsupported,
-                "a floating comparison has no PolyASM spelling"
-            ),
-        };
-        Ok((if wide { broad } else { narrow }, swap))
-    }
-
-    fn compare(
-        &mut self,
-        condition: IntCC,
-        wide: bool,
-    ) -> Result<(Opcode, bool)> {
-        let (narrow, broad, swap) = match condition {
-            IntCC::Equal => (Opcode::Xeq32, Opcode::Xeq64, false),
-            IntCC::NotEqual => (Opcode::Xneq32, Opcode::Xneq64, false),
-            IntCC::SignedLessThan => (Opcode::Xslt32, Opcode::Xslt64, false),
-            IntCC::SignedGreaterThan => (Opcode::Xslt32, Opcode::Xslt64, true),
-            IntCC::SignedLessThanOrEqual => {
-                (Opcode::Xslteq32, Opcode::Xslteq64, false)
-            }
-            IntCC::SignedGreaterThanOrEqual => {
-                (Opcode::Xslteq32, Opcode::Xslteq64, true)
-            }
-            IntCC::UnsignedLessThan => (Opcode::Xult32, Opcode::Xult64, false),
-            IntCC::UnsignedGreaterThan => {
-                (Opcode::Xult32, Opcode::Xult64, true)
-            }
-            IntCC::UnsignedLessThanOrEqual => {
-                (Opcode::Xulteq32, Opcode::Xulteq64, false)
-            }
-            IntCC::UnsignedGreaterThanOrEqual => {
-                (Opcode::Xulteq32, Opcode::Xulteq64, true)
-            }
-        };
-        Ok((if wide { broad } else { narrow }, swap))
-    }
-
-    /// Selects one two-operand step, in the width and the file its type names.
-    ///
-    /// The width comes from the type, and sixty-four is one answer among
-    /// them. A value Cranelift types `i32` arrives through `ireduce`, which
-    /// is a move that keeps whatever stands above bit thirty-one, so a
-    /// sixty-four bit shift of it answers the bits of a value the type never
-    /// names. The thirty-two bit spelling reads thirty-two bits and means
-    /// what the type says.
-    ///
-    /// `i8` and `i16` are refused for the shifts alone, and admitted for
-    /// everything else: an addition, a multiplication or a bitwise step
-    /// answers the same low byte whatever sits above it, while a right shift
-    /// moves those bits down into the answer. PolyASM spells no eight or
-    /// sixteen bit shift, so the narrowing that would make one correct is a
-    /// step this crate has yet to write.
-    fn binary(
-        &mut self,
-        opcode: ClifOpcode,
-        ty: types::Type,
-        destination: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        let wide = ty == types::I64;
-        let narrow = ty == types::I8 || ty == types::I16;
-        let lowered = match opcode {
-            ClifOpcode::Iadd if wide => Opcode::Xadd64,
-            ClifOpcode::Iadd => Opcode::Xadd32,
-            ClifOpcode::Isub if wide => Opcode::Xsub64,
-            ClifOpcode::Isub => Opcode::Xsub32,
-            ClifOpcode::Imul if wide => Opcode::XMul64,
-            ClifOpcode::Imul => Opcode::XMul32,
-            ClifOpcode::Band if wide => Opcode::XBand64,
-            ClifOpcode::Band => Opcode::XBand32,
-            ClifOpcode::Bor if wide => Opcode::XBor64,
-            ClifOpcode::Bor => Opcode::XBor32,
-            ClifOpcode::Bxor if wide => Opcode::XBxor64,
-            ClifOpcode::Bxor => Opcode::XBxor32,
-            ClifOpcode::Ishl if wide => Opcode::Xshl64,
-            ClifOpcode::Ishl if narrow => bail!(
-                Unsupported,
-                "PolyASM spells no shift narrower than thirty-two bits"
-            ),
-            ClifOpcode::Ishl => Opcode::Xshl32,
-            ClifOpcode::Ushr if wide => Opcode::Xshr64U,
-            ClifOpcode::Ushr if narrow => bail!(
-                Unsupported,
-                "PolyASM spells no shift narrower than thirty-two bits"
-            ),
-            ClifOpcode::Ushr => Opcode::Xshr32U,
-            ClifOpcode::Sshr if wide => Opcode::Xshr64S,
-            ClifOpcode::Sshr if narrow => bail!(
-                Unsupported,
-                "PolyASM spells no shift narrower than thirty-two bits"
-            ),
-            ClifOpcode::Sshr => Opcode::Xshr32S,
-            ClifOpcode::Fadd if ty == types::F32 => Opcode::Fadd32,
-            ClifOpcode::Fadd if ty == types::F64 => Opcode::Fadd64,
-            ClifOpcode::Fsub if ty == types::F32 => Opcode::Fsub32,
-            ClifOpcode::Fsub if ty == types::F64 => Opcode::Fsub64,
-            ClifOpcode::Fmul if ty == types::F32 => Opcode::Fmul32,
-            ClifOpcode::Fmul if ty == types::F64 => Opcode::Fmul64,
-            ClifOpcode::Fdiv if ty == types::F32 => Opcode::Fdiv32,
-            ClifOpcode::Fdiv if ty == types::F64 => Opcode::Fdiv64,
-            _ => bail!(
-                Unsupported,
-                "a binary instruction has no PolyASM spelling"
-            ),
-        };
-        let operands = packed(destination, left, right).to_vec();
-        self.push(lowered, operands);
-        Ok(())
-    }
-
-    /// Answers the access one directive and one width becomes.
-    ///
-    /// A float load and a float store name the floating file, so the type of
-    /// what is read or written decides the spelling and not only its width.
-    fn access(
-        &mut self,
-        opcode: ClifOpcode,
-        wide: bool,
-        bank: Bank,
-    ) -> Result<Opcode> {
-        match (opcode, bank, wide) {
-            (ClifOpcode::Load, Bank::Float, true) => Ok(Opcode::Fload64LeO32),
-            (ClifOpcode::Load, Bank::Float, false) => Ok(Opcode::Fload32LeO32),
-            (ClifOpcode::Store, Bank::Float, true) => Ok(Opcode::Fstore64LeO32),
-            (ClifOpcode::Store, Bank::Float, false) => {
-                Ok(Opcode::Fstore32LeO32)
-            }
-            _ => self.integer_access(opcode, wide),
-        }
-    }
-
-    /// Answers the integer access one directive and one width becomes.
-    fn integer_access(
-        &mut self,
-        opcode: ClifOpcode,
-        wide: bool,
-    ) -> Result<Opcode> {
-        match (opcode, wide) {
-            (ClifOpcode::Load, true) => Ok(Opcode::XLoad64LeO32),
-            (ClifOpcode::Load, false) => Ok(Opcode::XLoad32LeO32),
-            (ClifOpcode::Uload8, _) => Ok(Opcode::XLoad8U32O32),
-            (ClifOpcode::Sload8, _) => Ok(Opcode::XLoad8S32O32),
-            (ClifOpcode::Uload16, _) => Ok(Opcode::XLoad16LeU32O32),
-            (ClifOpcode::Sload16, _) => Ok(Opcode::XLoad16LeS32O32),
-            (ClifOpcode::Uload32, _) | (ClifOpcode::Sload32, _) => {
-                Ok(Opcode::XLoad32LeO32)
-            }
-            (ClifOpcode::Store, true) => Ok(Opcode::XStore64LeO32),
-            (ClifOpcode::Store, false) => Ok(Opcode::XStore32LeO32),
-            (ClifOpcode::Istore8, _) => Ok(Opcode::XStore8O32),
-            (ClifOpcode::Istore16, _) => Ok(Opcode::XStore16LeO32),
-            (ClifOpcode::Istore32, _) => Ok(Opcode::XStore32LeO32),
-            _ => bail!(Unsupported, "an access has no PolyASM spelling"),
-        }
-    }
-
-    /// Selects one one-operand step, which is every step naming two registers.
-    ///
-    /// A conversion reads both types and never one: a widening and a
-    /// narrowing between the same pair of files are two different
-    /// instructions, and the operand's type alone names neither. The answer's
-    /// type is therefore a parameter rather than something derived here.
-    ///
-    /// Every spelling below names two registers, which is what lets one
-    /// `push` serve a sign extension, a rounding and a file crossing alike.
-    fn extend(
-        &mut self,
-        opcode: ClifOpcode,
-        source: types::Type,
-        answer: types::Type,
-        destination: u8,
-        from: u8,
-    ) -> Result<()> {
-        let lowered = match (opcode, source, answer) {
-            (ClifOpcode::Uextend, types::I8, _) => Opcode::Zext8,
-            (ClifOpcode::Uextend, types::I16, _) => Opcode::Zext16,
-            (ClifOpcode::Uextend, types::I32, _) => Opcode::Zext32,
-            (ClifOpcode::Sextend, types::I8, _) => Opcode::Sext8,
-            (ClifOpcode::Sextend, types::I16, _) => Opcode::Sext16,
-            (ClifOpcode::Sextend, types::I32, _) => Opcode::Sext32,
-            (ClifOpcode::Ireduce, _, _) => Opcode::Xmov,
-            (ClifOpcode::Fpromote, _, _) => Opcode::F64FromF32,
-            (ClifOpcode::Fdemote, _, _) => Opcode::F32FromF64,
-            (ClifOpcode::Fneg, _, types::F32) => Opcode::Fneg32,
-            (ClifOpcode::Fneg, _, types::F64) => Opcode::Fneg64,
-            (ClifOpcode::Fabs, _, types::F32) => Opcode::Fabs32,
-            (ClifOpcode::Fabs, _, types::F64) => Opcode::Fabs64,
-            (ClifOpcode::Sqrt, _, types::F32) => Opcode::Fsqrt32,
-            (ClifOpcode::Sqrt, _, types::F64) => Opcode::Fsqrt64,
-            (ClifOpcode::Ceil, _, types::F32) => Opcode::Fceil32,
-            (ClifOpcode::Ceil, _, types::F64) => Opcode::Fceil64,
-            (ClifOpcode::Floor, _, types::F32) => Opcode::Ffloor32,
-            (ClifOpcode::Floor, _, types::F64) => Opcode::Ffloor64,
-            (ClifOpcode::Trunc, _, types::F32) => Opcode::Ftrunc32,
-            (ClifOpcode::Trunc, _, types::F64) => Opcode::Ftrunc64,
-            (ClifOpcode::Nearest, _, types::F32) => Opcode::Fnearest32,
-            (ClifOpcode::Nearest, _, types::F64) => Opcode::Fnearest64,
-            (ClifOpcode::FcvtFromSint, types::I32, types::F32) => {
-                Opcode::F32FromX32S
-            }
-            (ClifOpcode::FcvtFromSint, types::I64, types::F32) => {
-                Opcode::F32FromX64S
-            }
-            (ClifOpcode::FcvtFromSint, types::I32, types::F64) => {
-                Opcode::F64FromX32S
-            }
-            (ClifOpcode::FcvtFromSint, types::I64, types::F64) => {
-                Opcode::F64FromX64S
-            }
-            (ClifOpcode::FcvtFromUint, types::I32, types::F32) => {
-                Opcode::F32FromX32U
-            }
-            (ClifOpcode::FcvtFromUint, types::I64, types::F32) => {
-                Opcode::F32FromX64U
-            }
-            (ClifOpcode::FcvtFromUint, types::I32, types::F64) => {
-                Opcode::F64FromX32U
-            }
-            (ClifOpcode::FcvtFromUint, types::I64, types::F64) => {
-                Opcode::F64FromX64U
-            }
-            (ClifOpcode::FcvtToSintSat, types::F32, types::I32) => {
-                Opcode::X32FromF32SSat
-            }
-            (ClifOpcode::FcvtToSintSat, types::F64, types::I32) => {
-                Opcode::X32FromF64SSat
-            }
-            (ClifOpcode::FcvtToSintSat, types::F32, types::I64) => {
-                Opcode::X64FromF32SSat
-            }
-            (ClifOpcode::FcvtToSintSat, types::F64, types::I64) => {
-                Opcode::X64FromF64SSat
-            }
-            (ClifOpcode::FcvtToUintSat, types::F32, types::I32) => {
-                Opcode::X32FromF32USat
-            }
-            (ClifOpcode::FcvtToUintSat, types::F64, types::I32) => {
-                Opcode::X32FromF64USat
-            }
-            (ClifOpcode::FcvtToUintSat, types::F32, types::I64) => {
-                Opcode::X64FromF32USat
-            }
-            (ClifOpcode::FcvtToUintSat, types::F64, types::I64) => {
-                Opcode::X64FromF64USat
-            }
-            (ClifOpcode::FcvtToSint, types::F32, types::I32) => {
-                Opcode::X32FromF32S
-            }
-            (ClifOpcode::FcvtToSint, types::F64, types::I32) => {
-                Opcode::X32FromF64S
-            }
-            (ClifOpcode::FcvtToSint, types::F32, types::I64) => {
-                Opcode::X64FromF32S
-            }
-            (ClifOpcode::FcvtToSint, types::F64, types::I64) => {
-                Opcode::X64FromF64S
-            }
-            (ClifOpcode::FcvtToUint, types::F32, types::I32) => {
-                Opcode::X32FromF32U
-            }
-            (ClifOpcode::FcvtToUint, types::F64, types::I32) => {
-                Opcode::X32FromF64U
-            }
-            (ClifOpcode::FcvtToUint, types::F32, types::I64) => {
-                Opcode::X64FromF32U
-            }
-            (ClifOpcode::FcvtToUint, types::F64, types::I64) => {
-                Opcode::X64FromF64U
-            }
-            _ => bail!(Unsupported, "an extension has no PolyASM spelling"),
-        };
-        self.push(lowered, vec![destination, from]);
-        Ok(())
-    }
-
-    #[inline]
-    fn immediate(&mut self, register: u8, value: i64) {
-        self.constant(register, value)
+        Ok(destination.as_u32())
     }
 
     /// Lowers one instruction the walk has reached.
@@ -813,37 +535,162 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 imm,
             } => {
                 let destination = self.register(answered()?)?;
-                self.constant(destination, imm.bits());
-                Ok(())
+                self.constant(destination, imm.bits())
             }
             InstructionData::UnaryIeee32 { imm, .. } => {
                 let destination = self.register(answered()?)?;
-                let mut operands = vec![destination];
-                operands.extend_from_slice(&imm.bits().to_le_bytes());
-                self.push(Opcode::FConst32, operands);
-                Ok(())
+                ::polytime_core::machine::Emitter::emit(
+                    &mut self.body,
+                    &OpCode::FConst32(operands::FConst32 {
+                        into: Banked {
+                            register: destination,
+                            file: FloatFile,
+                        },
+                        value: imm.bits(),
+                    }),
+                )
             }
             InstructionData::UnaryIeee64 { imm, .. } => {
                 let destination = self.register(answered()?)?;
-                let mut operands = vec![destination];
-                operands.extend_from_slice(&imm.bits().to_le_bytes());
-                self.push(Opcode::FConst64, operands);
-                Ok(())
+                ::polytime_core::machine::Emitter::emit(
+                    &mut self.body,
+                    &OpCode::FConst64(operands::FConst64 {
+                        into: Banked {
+                            register: destination,
+                            file: FloatFile,
+                        },
+                        immediate: imm.bits().cast_signed(),
+                    }),
+                )
             }
             InstructionData::FloatCompare { args, cond, .. } => {
                 let destination = self.register(answered()?)?;
                 let [first, second] = args;
-                let wide = self.function.dfg.value_type(first) == types::F64;
-                let (opcode, swap) = self.float_compare(cond, wide)?;
-                let (left_value, right_value) = if swap {
-                    (second, first)
-                } else {
-                    (first, second)
+                let left = self.register(first)?;
+                let right = self.register(second)?;
+                let into = Banked {
+                    register: destination,
+                    file: IntegerFile,
                 };
-                let left = self.register(left_value)?;
-                let right = self.register(right_value)?;
-                self.push(opcode, vec![destination, left, right]);
-                Ok(())
+                let lhs = Banked {
+                    register: left,
+                    file: FloatFile,
+                };
+                let rhs = Banked {
+                    register: right,
+                    file: FloatFile,
+                };
+                let wide = self.function.dfg.value_type(first) == types::F64;
+                match (cond, wide) {
+                    (FloatCC::Equal, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Feq32(operands::Feq32 { into, lhs, rhs }),
+                        )
+                    }
+                    (FloatCC::Equal, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Feq64(operands::Feq64 { into, lhs, rhs }),
+                        )
+                    }
+                    (FloatCC::NotEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fneq32(operands::Fneq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (FloatCC::NotEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fneq64(operands::Fneq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (FloatCC::LessThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flt32(operands::Flt32 { into, lhs, rhs }),
+                        )
+                    }
+                    (FloatCC::LessThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flt64(operands::Flt64 { into, lhs, rhs }),
+                        )
+                    }
+                    (FloatCC::GreaterThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flt32(operands::Flt32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (FloatCC::GreaterThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flt64(operands::Flt64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (FloatCC::LessThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flteq32(operands::Flteq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (FloatCC::LessThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flteq64(operands::Flteq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (FloatCC::GreaterThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flteq32(operands::Flteq32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (FloatCC::GreaterThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Flteq64(operands::Flteq64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    _ => bail!(
+                        Unsupported,
+                        "a floating comparison has no PolyASM spelling"
+                    ),
+                }
             }
             InstructionData::Unary { opcode, arg } => {
                 let result = answered()?;
@@ -851,7 +698,453 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 let from = self.register(arg)?;
                 let source = self.function.dfg.value_type(arg);
                 let answer = self.function.dfg.value_type(result);
-                self.extend(opcode, source, answer, destination, from)
+                let integer_into = Banked {
+                    register: destination,
+                    file: IntegerFile,
+                };
+                let integer_from = Banked {
+                    register: from,
+                    file: IntegerFile,
+                };
+                let float_into = Banked {
+                    register: destination,
+                    file: FloatFile,
+                };
+                let float_from = Banked {
+                    register: from,
+                    file: FloatFile,
+                };
+                match (opcode, source, answer) {
+                    (ClifOpcode::Uextend, types::I8, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Zext8(operands::Zext8 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Uextend, types::I16, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Zext16(operands::Zext16 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Uextend, types::I32, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Zext32(operands::Zext32 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sextend, types::I8, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Sext8(operands::Sext8 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sextend, types::I16, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Sext16(operands::Sext16 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sextend, types::I32, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Sext32(operands::Sext32 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Ireduce, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xmov(operands::Xmov {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fpromote, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F64FromF32(operands::F64FromF32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fdemote, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F32FromF64(operands::F32FromF64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fneg, _, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fneg32(operands::Fneg32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fneg, _, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fneg64(operands::Fneg64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fabs, _, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fabs32(operands::Fabs32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fabs, _, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fabs64(operands::Fabs64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sqrt, _, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fsqrt32(operands::Fsqrt32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sqrt, _, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fsqrt64(operands::Fsqrt64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Ceil, _, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fceil32(operands::Fceil32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Ceil, _, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fceil64(operands::Fceil64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Floor, _, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Ffloor32(operands::Ffloor32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Floor, _, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Ffloor64(operands::Ffloor64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Trunc, _, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Ftrunc32(operands::Ftrunc32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Trunc, _, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Ftrunc64(operands::Ftrunc64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Nearest, _, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fnearest32(operands::Fnearest32 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Nearest, _, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fnearest64(operands::Fnearest64 {
+                                into: float_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromSint, types::I32, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F32FromX32S(operands::F32FromX32S {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromSint, types::I64, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F32FromX64S(operands::F32FromX64S {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromSint, types::I32, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F64FromX32S(operands::F64FromX32S {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromSint, types::I64, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F64FromX64S(operands::F64FromX64S {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromUint, types::I32, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F32FromX32U(operands::F32FromX32U {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromUint, types::I64, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F32FromX64U(operands::F32FromX64U {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromUint, types::I32, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F64FromX32U(operands::F64FromX32U {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtFromUint, types::I64, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::F64FromX64U(operands::F64FromX64U {
+                                into: float_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSintSat, types::F32, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF32SSat(operands::X32FromF32SSat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSintSat, types::F64, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF64SSat(operands::X32FromF64SSat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSintSat, types::F32, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF32SSat(operands::X64FromF32SSat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSintSat, types::F64, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF64SSat(operands::X64FromF64SSat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUintSat, types::F32, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF32USat(operands::X32FromF32USat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUintSat, types::F64, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF64USat(operands::X32FromF64USat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUintSat, types::F32, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF32USat(operands::X64FromF32USat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUintSat, types::F64, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF64USat(operands::X64FromF64USat {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSint, types::F32, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF32S(operands::X32FromF32S {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSint, types::F64, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF64S(operands::X32FromF64S {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSint, types::F32, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF32S(operands::X64FromF32S {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToSint, types::F64, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF64S(operands::X64FromF64S {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUint, types::F32, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF32U(operands::X32FromF32U {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUint, types::F64, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X32FromF64U(operands::X32FromF64U {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUint, types::F32, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF32U(operands::X64FromF32U {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::FcvtToUint, types::F64, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::X64FromF64U(operands::X64FromF64U {
+                                into: integer_into,
+                                from: float_from,
+                            }),
+                        )
+                    }
+                    _ => {
+                        bail!(
+                            Unsupported,
+                            "an extension has no PolyASM spelling"
+                        )
+                    }
+                }
             }
             InstructionData::Binary { opcode, args } => {
                 let destination = self.register(answered()?)?;
@@ -859,58 +1152,931 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 let ty = self.function.dfg.value_type(left_value);
                 let left = self.register(left_value)?;
                 let right = self.register(right_value)?;
-                self.binary(opcode, ty, destination, left, right)
+                let integer_into = Banked {
+                    register: destination,
+                    file: IntegerFile,
+                };
+                let integer_lhs = Banked {
+                    register: left,
+                    file: IntegerFile,
+                };
+                let integer_rhs = Banked {
+                    register: right,
+                    file: IntegerFile,
+                };
+                let float_into = Banked {
+                    register: destination,
+                    file: FloatFile,
+                };
+                let float_lhs = Banked {
+                    register: left,
+                    file: FloatFile,
+                };
+                let float_rhs = Banked {
+                    register: right,
+                    file: FloatFile,
+                };
+                match (opcode, ty) {
+                    (ClifOpcode::Iadd, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xadd64(operands::Xadd64 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Iadd, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xadd32(operands::Xadd32 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Isub, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xsub64(operands::Xsub64 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Isub, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xsub32(operands::Xsub32 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Imul, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XMul64(operands::XMul64 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Imul, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XMul32(operands::XMul32 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Band, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBand64(operands::XBand64 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Band, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBand32(operands::XBand32 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Bor, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBor64(operands::XBor64 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Bor, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBor32(operands::XBor32 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Bxor, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBxor64(operands::XBxor64 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Bxor, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBxor32(operands::XBxor32 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Ishl, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshl64(operands::Xshl64 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Ishl, types::I8 | types::I16) => bail!(
+                        Unsupported,
+                        "PolyASM spells no shift narrower than thirty-two bits"
+                    ),
+                    (ClifOpcode::Ishl, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshl32(operands::Xshl32 {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Ushr, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr64U(operands::Xshr64U {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Ushr, types::I8 | types::I16) => bail!(
+                        Unsupported,
+                        "PolyASM spells no shift narrower than thirty-two bits"
+                    ),
+                    (ClifOpcode::Ushr, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr32U(operands::Xshr32U {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sshr, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr64S(operands::Xshr64S {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sshr, types::I8 | types::I16) => bail!(
+                        Unsupported,
+                        "PolyASM spells no shift narrower than thirty-two bits"
+                    ),
+                    (ClifOpcode::Sshr, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr32S(operands::Xshr32S {
+                                into: integer_into,
+                                lhs: integer_lhs,
+                                rhs: integer_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fadd, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fadd32(operands::Fadd32 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fadd, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fadd64(operands::Fadd64 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fsub, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fsub32(operands::Fsub32 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fsub, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fsub64(operands::Fsub64 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fmul, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fmul32(operands::Fmul32 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fmul, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fmul64(operands::Fmul64 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fdiv, types::F32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fdiv32(operands::Fdiv32 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Fdiv, types::F64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fdiv64(operands::Fdiv64 {
+                                into: float_into,
+                                lhs: float_lhs,
+                                rhs: float_rhs,
+                            }),
+                        )
+                    }
+                    _ => bail!(
+                        Unsupported,
+                        "a binary instruction has no PolyASM spelling"
+                    ),
+                }
             }
             InstructionData::BinaryImm64 { opcode, arg, imm } => {
                 let destination = self.register(answered()?)?;
                 let left = self.register(arg)?;
-                let scratch = self.scratch(1);
-                self.immediate(scratch, imm.bits());
-                let opcode = match opcode {
-                    ClifOpcode::IaddImm => ClifOpcode::Iadd,
-                    ClifOpcode::ImulImm => ClifOpcode::Imul,
-                    ClifOpcode::BandImm => ClifOpcode::Band,
-                    ClifOpcode::BorImm => ClifOpcode::Bor,
-                    ClifOpcode::BxorImm => ClifOpcode::Bxor,
-                    ClifOpcode::IshlImm => ClifOpcode::Ishl,
-                    ClifOpcode::UshrImm => ClifOpcode::Ushr,
-                    ClifOpcode::SshrImm => ClifOpcode::Sshr,
-                    other => other,
+                let scratch = self.scratch(1)?;
+                self.constant(scratch, imm.bits())?;
+                let into = Banked {
+                    register: destination,
+                    file: IntegerFile,
+                };
+                let lhs = Banked {
+                    register: left,
+                    file: IntegerFile,
+                };
+                let rhs = Banked {
+                    register: scratch,
+                    file: IntegerFile,
                 };
                 let ty = self.function.dfg.value_type(arg);
-                self.binary(opcode, ty, destination, left, scratch)
+                match (opcode, ty) {
+                    (ClifOpcode::IaddImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xadd64(operands::Xadd64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::IaddImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xadd32(operands::Xadd32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::ImulImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XMul64(operands::XMul64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::ImulImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XMul32(operands::XMul32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::BandImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBand64(operands::XBand64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::BandImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBand32(operands::XBand32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::BorImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBor64(operands::XBor64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::BorImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBor32(operands::XBor32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::BxorImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBxor64(operands::XBxor64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::BxorImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XBxor32(operands::XBxor32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::IshlImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshl64(operands::Xshl64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::IshlImm, types::I8 | types::I16) => bail!(
+                        Unsupported,
+                        "PolyASM spells no shift narrower than thirty-two bits"
+                    ),
+                    (ClifOpcode::IshlImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshl32(operands::Xshl32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::UshrImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr64U(operands::Xshr64U {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::UshrImm, types::I8 | types::I16) => bail!(
+                        Unsupported,
+                        "PolyASM spells no shift narrower than thirty-two bits"
+                    ),
+                    (ClifOpcode::UshrImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr32U(operands::Xshr32U {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::SshrImm, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr64S(operands::Xshr64S {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::SshrImm, types::I8 | types::I16) => bail!(
+                        Unsupported,
+                        "PolyASM spells no shift narrower than thirty-two bits"
+                    ),
+                    (ClifOpcode::SshrImm, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xshr32S(operands::Xshr32S {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    _ => bail!(
+                        Unsupported,
+                        "a binary instruction has no PolyASM spelling"
+                    ),
+                }
             }
             InstructionData::IntCompare { args, cond, .. } => {
                 let destination = self.register(answered()?)?;
                 let [first, second] = args;
-                let wide = self.function.dfg.value_type(first) == types::I64;
-                let (opcode, swap) = self.compare(cond, wide)?;
-                let (left_value, right_value) = if swap {
-                    (second, first)
-                } else {
-                    (first, second)
+                let left = self.register(first)?;
+                let right = self.register(second)?;
+                let into = Banked {
+                    register: destination,
+                    file: IntegerFile,
                 };
-                let left = self.register(left_value)?;
-                let right = self.register(right_value)?;
-                let operands = packed(destination, left, right).to_vec();
-                self.push(opcode, operands);
-                Ok(())
+                let lhs = Banked {
+                    register: left,
+                    file: IntegerFile,
+                };
+                let rhs = Banked {
+                    register: right,
+                    file: IntegerFile,
+                };
+                let wide = self.function.dfg.value_type(first) == types::I64;
+                match (cond, wide) {
+                    (IntCC::Equal, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xeq32(operands::Xeq32 { into, lhs, rhs }),
+                        )
+                    }
+                    (IntCC::Equal, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xeq64(operands::Xeq64 { into, lhs, rhs }),
+                        )
+                    }
+                    (IntCC::NotEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xneq32(operands::Xneq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::NotEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xneq64(operands::Xneq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt32(operands::Xslt32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt64(operands::Xslt64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt32(operands::Xslt32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt64(operands::Xslt64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq32(operands::Xslteq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq64(operands::Xslteq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq32(operands::Xslteq32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq64(operands::Xslteq64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult32(operands::Xult32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult64(operands::Xult64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult32(operands::Xult32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult64(operands::Xult64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq32(operands::Xulteq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq64(operands::Xulteq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq32(operands::Xulteq32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq64(operands::Xulteq64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                }
             }
             InstructionData::IntCompareImm { arg, cond, imm, .. } => {
                 let destination = self.register(answered()?)?;
                 let wide = self.function.dfg.value_type(arg) == types::I64;
-                let (opcode, swap) = self.compare(cond, wide)?;
-                let scratch = self.scratch(1);
-                self.immediate(scratch, imm.bits());
+                let scratch = self.scratch(1)?;
+                self.constant(scratch, imm.bits())?;
                 let source = self.register(arg)?;
-                let (left, right) = if swap {
-                    (scratch, source)
-                } else {
-                    (source, scratch)
+                let into = Banked {
+                    register: destination,
+                    file: IntegerFile,
                 };
-                let operands = packed(destination, left, right).to_vec();
-                self.push(opcode, operands);
-                Ok(())
+                let lhs = Banked {
+                    register: source,
+                    file: IntegerFile,
+                };
+                let rhs = Banked {
+                    register: scratch,
+                    file: IntegerFile,
+                };
+                match (cond, wide) {
+                    (IntCC::Equal, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xeq32(operands::Xeq32 { into, lhs, rhs }),
+                        )
+                    }
+                    (IntCC::Equal, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xeq64(operands::Xeq64 { into, lhs, rhs }),
+                        )
+                    }
+                    (IntCC::NotEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xneq32(operands::Xneq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::NotEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xneq64(operands::Xneq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt32(operands::Xslt32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt64(operands::Xslt64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt32(operands::Xslt32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslt64(operands::Xslt64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq32(operands::Xslteq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedLessThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq64(operands::Xslteq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq32(operands::Xslteq32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::SignedGreaterThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xslteq64(operands::Xslteq64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult32(operands::Xult32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult64(operands::Xult64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThan, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult32(operands::Xult32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThan, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xult64(operands::Xult64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq32(operands::Xulteq32 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedLessThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq64(operands::Xulteq64 {
+                                into,
+                                lhs,
+                                rhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThanOrEqual, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq32(operands::Xulteq32 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                    (IntCC::UnsignedGreaterThanOrEqual, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xulteq64(operands::Xulteq64 {
+                                into,
+                                lhs: rhs,
+                                rhs: lhs,
+                            }),
+                        )
+                    }
+                }
             }
             InstructionData::Load {
                 opcode,
@@ -928,13 +2094,119 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         "a load answers a type PolyASM has no file for"
                     )
                 };
-                let lowered = self.access(opcode, wide, bank)?;
                 let address = self.register(arg)?;
-                let mut operands = vec![destination, address];
                 let displacement: i32 = offset.into();
-                operands.extend_from_slice(&displacement.to_le_bytes());
-                self.push(lowered, operands);
-                Ok(())
+                let integer_value = Banked {
+                    register: destination,
+                    file: IntegerFile,
+                };
+                let float_value = Banked {
+                    register: destination,
+                    file: FloatFile,
+                };
+                let base = Banked {
+                    register: address,
+                    file: IntegerFile,
+                };
+                match (opcode, bank, wide) {
+                    (ClifOpcode::Load, Bank::Float, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fload64LeO32(operands::Fload64LeO32 {
+                                value: float_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Load, Bank::Float, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fload32LeO32(operands::Fload32LeO32 {
+                                value: float_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Load, _, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Load, _, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Uload8, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Sload8, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad8S32O32(operands::XLoad8S32O32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Uload16, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad16LeU32O32(
+                                operands::XLoad16LeU32O32 {
+                                    value: integer_value,
+                                    base,
+                                    displacement,
+                                },
+                            ),
+                        )
+                    }
+                    (ClifOpcode::Sload16, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad16LeS32O32(
+                                operands::XLoad16LeS32O32 {
+                                    value: integer_value,
+                                    base,
+                                    displacement,
+                                },
+                            ),
+                        )
+                    }
+                    (ClifOpcode::Uload32 | ClifOpcode::Sload32, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    _ => {
+                        bail!(Unsupported, "an access has no PolyASM spelling")
+                    }
+                }
             }
             InstructionData::Store {
                 opcode,
@@ -951,15 +2223,96 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         "a store carries a type PolyASM has no file for"
                     )
                 };
-                let lowered = self.access(opcode, wide, bank)?;
                 let source = self.register(source_value)?;
                 let address = self.register(address_value)?;
-                let mut operands = vec![address];
                 let displacement: i32 = offset.into();
-                operands.extend_from_slice(&displacement.to_le_bytes());
-                operands.push(source);
-                self.push(lowered, operands);
-                Ok(())
+                let integer_value = Banked {
+                    register: source,
+                    file: IntegerFile,
+                };
+                let float_value = Banked {
+                    register: source,
+                    file: FloatFile,
+                };
+                let base = Banked {
+                    register: address,
+                    file: IntegerFile,
+                };
+                match (opcode, bank, wide) {
+                    (ClifOpcode::Store, Bank::Float, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
+                                value: float_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Store, Bank::Float, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Fstore32LeO32(operands::Fstore32LeO32 {
+                                value: float_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Store, _, true) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Store, _, false) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Istore8, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore8O32(operands::XStore8O32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Istore16, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Istore32, _, _) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                                value: integer_value,
+                                base,
+                                displacement,
+                            }),
+                        )
+                    }
+                    _ => {
+                        bail!(Unsupported, "an access has no PolyASM spelling")
+                    }
+                }
             }
             InstructionData::Call { args, func_ref, .. } => {
                 let Some(external) = self
@@ -971,6 +2324,213 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 else {
                     bail!(Unsupported, "a call names no external function")
                 };
+                let arguments = args.as_slice(&self.function.dfg.value_lists);
+                match external {
+                    ExternalName::LibCall(LibCall::Memcpy) => {
+                        let [destination_value, source_value, count_value] =
+                            arguments
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a memory copy carries an invalid operand count"
+                            )
+                        };
+                        let destination = self.register(*destination_value)?;
+                        let source = self.register(*source_value)?;
+                        let fixed =
+                            match self.function.dfg.value_def(*count_value) {
+                                ValueDef::Result(constant, 0) => {
+                                    match self.function.dfg.insts[constant] {
+                                        InstructionData::UnaryImm {
+                                            opcode: ClifOpcode::Iconst,
+                                            imm,
+                                        } => Some(imm.bits()),
+                                        _ => None,
+                                    }
+                                }
+                                _ => None,
+                            };
+                        match fixed {
+                            Some(8) => {
+                                ::polytime_core::machine::Emitter::emit(
+                                    &mut self.body,
+                                    &OpCode::MemoryCopy8(
+                                        operands::MemoryCopy8 {
+                                            destination: Banked {
+                                                register: destination,
+                                                file: IntegerFile,
+                                            },
+                                            source: Banked {
+                                                register: source,
+                                                file: IntegerFile,
+                                            },
+                                        },
+                                    ),
+                                )?;
+                            }
+                            Some(64) => {
+                                ::polytime_core::machine::Emitter::emit(
+                                    &mut self.body,
+                                    &OpCode::MemoryCopy64(
+                                        operands::MemoryCopy64 {
+                                            destination: Banked {
+                                                register: destination,
+                                                file: IntegerFile,
+                                            },
+                                            source: Banked {
+                                                register: source,
+                                                file: IntegerFile,
+                                            },
+                                        },
+                                    ),
+                                )?;
+                            }
+                            _ => {
+                                let count = self.register(*count_value)?;
+                                ::polytime_core::machine::Emitter::emit(
+                                    &mut self.body,
+                                    &OpCode::MemoryCopy(operands::MemoryCopy {
+                                        destination: Banked {
+                                            register: destination,
+                                            file: IntegerFile,
+                                        },
+                                        source: Banked {
+                                            register: source,
+                                            file: IntegerFile,
+                                        },
+                                        count: Banked {
+                                            register: count,
+                                            file: IntegerFile,
+                                        },
+                                    }),
+                                )?;
+                            }
+                        }
+                        if let Some(result) = results.first() {
+                            let answer = self.register(*result)?;
+                            self.moves(&[(
+                                answer,
+                                destination,
+                                Bank::Integer,
+                            )])?;
+                        }
+                        return Ok(());
+                    }
+                    ExternalName::LibCall(LibCall::Memmove) => {
+                        let [destination_value, source_value, count_value] =
+                            arguments
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a memory move carries an invalid operand count"
+                            )
+                        };
+                        let destination = self.register(*destination_value)?;
+                        let source = self.register(*source_value)?;
+                        let count = self.register(*count_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::MemoryMove(operands::MemoryMove {
+                                destination: Banked {
+                                    register: destination,
+                                    file: IntegerFile,
+                                },
+                                source: Banked {
+                                    register: source,
+                                    file: IntegerFile,
+                                },
+                                count: Banked {
+                                    register: count,
+                                    file: IntegerFile,
+                                },
+                            }),
+                        )?;
+                        if let Some(result) = results.first() {
+                            let answer = self.register(*result)?;
+                            self.moves(&[(
+                                answer,
+                                destination,
+                                Bank::Integer,
+                            )])?;
+                        }
+                        return Ok(());
+                    }
+                    ExternalName::LibCall(LibCall::Memset) => {
+                        let [destination_value, fill_value, count_value] =
+                            arguments
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a memory set carries an invalid operand count"
+                            )
+                        };
+                        let destination = self.register(*destination_value)?;
+                        let fill = self.register(*fill_value)?;
+                        let count = self.register(*count_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::MemorySet(operands::MemorySet {
+                                destination: Banked {
+                                    register: destination,
+                                    file: IntegerFile,
+                                },
+                                fill: Banked {
+                                    register: fill,
+                                    file: IntegerFile,
+                                },
+                                count: Banked {
+                                    register: count,
+                                    file: IntegerFile,
+                                },
+                            }),
+                        )?;
+                        if let Some(result) = results.first() {
+                            let answer = self.register(*result)?;
+                            self.moves(&[(
+                                answer,
+                                destination,
+                                Bank::Integer,
+                            )])?;
+                        }
+                        return Ok(());
+                    }
+                    ExternalName::LibCall(LibCall::Memcmp) => {
+                        let [left_value, right_value, count_value] = arguments
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a memory comparison carries an invalid operand count"
+                            )
+                        };
+                        let answer = self.register(answered()?)?;
+                        let left = self.register(*left_value)?;
+                        let right = self.register(*right_value)?;
+                        let count = self.register(*count_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::MemoryCompare(operands::MemoryCompare {
+                                answer: Banked {
+                                    register: answer,
+                                    file: IntegerFile,
+                                },
+                                lhs: Banked {
+                                    register: left,
+                                    file: IntegerFile,
+                                },
+                                rhs: Banked {
+                                    register: right,
+                                    file: IntegerFile,
+                                },
+                                count: Banked {
+                                    register: count,
+                                    file: IntegerFile,
+                                },
+                            }),
+                        )?;
+                        return Ok(());
+                    }
+                    _ => {}
+                }
                 let record = match record_of(self.function, external) {
                     Some(record) => record,
                     None => bail!(
@@ -978,20 +2538,9 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         "a call names something outside the unit"
                     ),
                 };
-                let arguments = args.as_slice(&self.function.dfg.value_lists);
-                let spelling = match arguments.len() {
-                    1 => Opcode::Call1,
-                    2 => Opcode::Call2,
-                    3 => Opcode::Call3,
-                    _ => bail!(
-                        Unsupported,
-                        "a call carries an arity PolyASM has no spelling for"
-                    ),
-                };
                 let mut pairs = Vec::with_capacity(arguments.len());
-                let mut operands = Vec::with_capacity(arguments.len());
                 for (index, value) in arguments.iter().enumerate() {
-                    let Some(into) = u8::try_from_usize(index) else {
+                    let Some(into) = Register::EVERY.get(index).copied() else {
                         bail!(
                             InvalidData,
                             "a call names an argument past a register number"
@@ -1005,12 +2554,56 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         ),
                     }
                     pairs.push((into, self.register(*value)?, Bank::Integer));
-                    operands.push(into);
                 }
                 self.moves(&pairs)?;
-                let field = operands.len();
-                operands.extend_from_slice(&0_i32.to_le_bytes());
-                self.push_call(spelling, operands, record, field);
+                match arguments.len() {
+                    1 => ::polytime_core::machine::Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Call1(operands::Call1 {
+                            argument0: Banked {
+                                register: Register::R0,
+                                file: IntegerFile,
+                            },
+                            record,
+                        }),
+                    )?,
+                    2 => ::polytime_core::machine::Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Call2(operands::Call2 {
+                            argument0: Banked {
+                                register: Register::R0,
+                                file: IntegerFile,
+                            },
+                            argument1: Banked {
+                                register: Register::R1,
+                                file: IntegerFile,
+                            },
+                            record,
+                        }),
+                    )?,
+                    3 => ::polytime_core::machine::Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Call3(operands::Call3 {
+                            argument0: Banked {
+                                register: Register::R0,
+                                file: IntegerFile,
+                            },
+                            argument1: Banked {
+                                register: Register::R1,
+                                file: IntegerFile,
+                            },
+                            argument2: Banked {
+                                register: Register::R2,
+                                file: IntegerFile,
+                            },
+                            record,
+                        }),
+                    )?,
+                    _ => bail!(
+                        Unsupported,
+                        "a call carries an arity PolyASM has no spelling for"
+                    ),
+                }
                 if let Some(result) = results.first() {
                     let answer = self.options.result_register;
                     let destination = self.register(*result)?;
@@ -1027,42 +2620,44 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 Ok(())
             }
             InstructionData::Jump { destination, .. } => {
-                let label = self.edge(&destination)?;
-                self.push_target(
-                    Opcode::Jump,
-                    0_i32.to_le_bytes().to_vec(),
-                    label,
-                    0,
-                );
-                Ok(())
+                let target = self.edge(&destination)?;
+                ::polytime_core::machine::Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Jump(operands::Jump { target }),
+                )
             }
             InstructionData::Brif { arg, blocks, .. } => {
                 let condition = self.register(arg)?;
-                let taken = self.emitted.len();
-                let mut operands = vec![condition];
-                operands.extend_from_slice(&0_i32.to_le_bytes());
-                self.push_target(Opcode::BrIf, operands, usize::MAX, 1);
-                let [then_call, else_call] = &blocks;
-                let otherwise = self.edge(else_call)?;
-                self.push_target(
-                    Opcode::Jump,
-                    0_i32.to_le_bytes().to_vec(),
-                    otherwise,
-                    0,
-                );
-                let resume = self.label(self.emitted.len());
-                let then = self.edge(then_call)?;
-                self.push_target(
-                    Opcode::Jump,
-                    0_i32.to_le_bytes().to_vec(),
-                    then,
-                    0,
-                );
-                let Some(step) = self.emitted.get_mut(taken) else {
-                    bail!(InvalidData, "a branch is never written down")
+                let resume = self.body.label();
+                let Some(resume_target) = u32::try_from_usize(resume) else {
+                    bail!(InvalidData, "a branch label exceeds its target")
                 };
-                step.label = Some(resume);
-                Ok(())
+                ::polytime_core::machine::Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIf(operands::BrIf {
+                        condition: Banked {
+                            register: condition,
+                            file: IntegerFile,
+                        },
+                        target: resume_target,
+                    }),
+                )?;
+                let [then_call, else_call] = &blocks;
+                let otherwise_target = self.edge(else_call)?;
+                ::polytime_core::machine::Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Jump(operands::Jump {
+                        target: otherwise_target,
+                    }),
+                )?;
+                self.body.bind(resume)?;
+                let then_target = self.edge(then_call)?;
+                ::polytime_core::machine::Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Jump(operands::Jump {
+                        target: then_target,
+                    }),
+                )
             }
             InstructionData::MultiAry {
                 opcode: ClifOpcode::Return,
@@ -1082,15 +2677,17 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     };
                     self.moves(&[(answer, source, bank)])?;
                 }
-                self.push(Opcode::Ret, Vec::new());
-                Ok(())
+                ::polytime_core::machine::Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Ret(operands::Ret {}),
+                )
             }
             InstructionData::NullAry {
                 opcode: ClifOpcode::Nop,
-            } => {
-                self.push(Opcode::Nop, Vec::new());
-                Ok(())
-            }
+            } => ::polytime_core::machine::Emitter::emit(
+                &mut self.body,
+                &OpCode::Nop(operands::Nop {}),
+            ),
             _ => bail!(
                 Unsupported,
                 "an instruction survived the mid-end with no PolyASM spelling"
@@ -1119,11 +2716,14 @@ pub fn lower<const REGISTERS: usize>(
         )
     }
     let assignment = allocate::<REGISTERS>(function, options)?;
+    let mut body = Body::new(OPERAND_OFFSET);
+    for _ in 0..function.dfg.blocks.len() {
+        body.label();
+    }
     let mut emitter = Emitter::<REGISTERS> {
         assignment,
-        emitted: Vec::new(),
+        body,
         function,
-        labels: vec![None; function.dfg.blocks.len()],
         options,
     };
 
@@ -1133,12 +2733,14 @@ pub fn lower<const REGISTERS: usize>(
         for (index, parameter) in parameters.iter().enumerate() {
             let from = match index {
                 0 => options.result_register,
-                _ => match u8::try_from_usize(index) {
+                _ => match Register::EVERY.get(index).copied() {
                     Some(register) => register,
-                    None => bail!(
-                        InvalidData,
-                        "a record takes an argument past a register number"
-                    ),
+                    None => {
+                        bail!(
+                            InvalidData,
+                            "a record takes an argument past a register number"
+                        )
+                    }
                 },
             };
             let Some(bank) = bank_of(function.dfg.value_type(*parameter))
@@ -1154,109 +2756,27 @@ pub fn lower<const REGISTERS: usize>(
     }
 
     for block in function.layout.blocks() {
-        let at = emitter.emitted.len();
-        let Some(label) = emitter.labels.get_mut(block.as_u32().to_usize())
-        else {
-            bail!(InvalidData, "a block names a landing there is no room for")
-        };
-        *label = Some(at);
+        emitter.body.bind(block.as_u32().to_usize())?;
         for instruction in function.layout.block_insts(block) {
             emitter.instruction(instruction)?;
         }
     }
 
-    let Emitter {
-        emitted, labels, ..
-    } = emitter;
-
-    let mut pcs = Vec::with_capacity(emitted.len() + 1);
-    let mut pc = 0_u32;
-    for entry in &emitted {
-        pcs.push(pc);
-        let Some(operands) = u16::try_from_usize(entry.operands.len()) else {
-            bail!(InvalidData, "a step names more operands than it can count")
-        };
-        pc = pc.saturating_add(u32::from(OPCODE_ADVANCE + operands));
-    }
-    pcs.push(pc);
-
-    let mut records = Vec::with_capacity(emitted.len());
-    let mut calls = Vec::new();
-    for (index, entry) in emitted.iter().enumerate() {
-        let mut operands = entry.operands.clone();
-        match (entry.field, entry.call, entry.label) {
-            (Some(field), Some(record), _) => {
-                calls.push((index, field, record))
-            }
-            (Some(field), None, Some(label)) => {
-                let target = match labels
-                    .get(label)
-                    .copied()
-                    .flatten()
-                    .and_then(|target| pcs.get(target).copied())
-                {
-                    Some(target) => target,
-                    None => bail!(
-                        InvalidData,
-                        "a branch named a place that is never emitted"
-                    ),
-                };
-                let Some(here) = pcs.get(index).copied() else {
-                    bail!(InvalidData, "a branch sits at no program counter")
-                };
-                let displacement = i64::from(target) - i64::from(here);
-                let displacement = match i32::try_from(displacement) {
-                    Ok(displacement) => displacement,
-                    Err(_) => bail!(
-                        InvalidData,
-                        "a branch reaches past a PolyASM target"
-                    ),
-                };
-                let Some(room) = field
-                    .checked_add(TARGET_BYTES)
-                    .and_then(|end| operands.get_mut(field..end))
-                else {
-                    bail!(InvalidData, "a branch names an operand it has not")
-                };
-                room.copy_from_slice(&displacement.to_le_bytes());
-            }
-            _ => {}
-        }
-        let Some(operand_count) = u16::try_from_usize(operands.len()) else {
-            bail!(InvalidData, "a step names more operands than it can count")
-        };
-        let advance = OPCODE_ADVANCE + operand_count;
-        records.push(wire(InstructionRecord::new(
-            entry.opcode,
-            advance,
-            OPERAND_OFFSET,
-            operands,
-        ))?);
-    }
-
-    let stream = wire(InstructionStream::new(&records))?;
-    let mut relocations = Vec::with_capacity(calls.len());
-    for (index, field, record) in calls {
-        let offset = match stream.operand_wire_offset(index, field) {
-            Some(offset) => offset,
-            None => bail!(InvalidData, "a call names an operand off the wire"),
-        };
-        let Some(here) = pcs.get(index).copied() else {
-            bail!(InvalidData, "a call sits at no program counter")
-        };
-        relocations.push(Relocation::new(
-            offset,
-            here,
-            RelocationKind::PcRelative32,
-            RelocationTarget::Function,
-            "",
-            0,
-            record,
-            0,
-        ));
-    }
+    let emitted = emitter.body.finish()?;
+    let instructions = wire(::polyasm_format::executable::instructions(
+        emitted.stream.bytes(),
+        emitted.stream.code_size(),
+    ))?;
+    let records = instructions
+        .map(|instruction| InstructionRecord {
+            advance: instruction.advance(),
+            opcode: instruction.opcode(),
+            operand_offset: instruction.operand_offset(),
+            operands: instruction.operands().to_vec(),
+        })
+        .collect();
     Ok(Lowered {
         records,
-        relocations,
+        relocations: emitted.relocations,
     })
 }

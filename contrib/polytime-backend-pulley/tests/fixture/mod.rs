@@ -18,11 +18,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ::wasm_direct_core::primitive::Primitive;
 
 use ::polyasm_format::{
-    Header, decode_container, decode_sections, encode_container,
+    Container, Header, decode_container, decode_sections, encode_container,
     executable::{
-        AbiParam, CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, ScalarType, decode, encode,
+        AbiParam, CallingConvention, DefinedFunction, Function, Image,
+        InstructionRecord, InstructionStream, Linkage, Opcode, ScalarType,
+        decode, encode,
     },
+    register::Register,
     syscall::Id,
 };
 
@@ -68,13 +70,13 @@ pub const FRAME_SLOT: u32 = 0;
 pub const ANSWER: u64 = 64;
 
 /// The register the call chain leaves its answer in.
-pub const ANSWER_REGISTER: usize = 2;
+pub const ANSWER_REGISTER: Register = Register::R2;
 
 /// The register a loop counts its turns in.
-pub const COUNTER_REGISTER: usize = 5;
+pub const COUNTER_REGISTER: Register = Register::R5;
 
 /// The register the counting record leaves its total in.
-pub const TOTAL_REGISTER: usize = 7;
+pub const TOTAL_REGISTER: Register = Register::R7;
 
 /// The host operation the record that crosses to the host names.
 pub const WOKEN: Id = Id::RuntimeWake;
@@ -118,9 +120,9 @@ pub enum Built {
     /// An instruction whose operands stand as the bytes it carries.
     Plain(Opcode, Vec<u8>),
     /// A transfer comparing two registers, naming its landing by position.
-    Compared(Opcode, [u8; 2], usize),
+    Compared(Opcode, [Register; 2], usize),
     /// A transfer comparing a register against one byte.
-    Against(Opcode, u8, u8, usize),
+    Against(Opcode, Register, u8, usize),
     /// An entry into another record, naming it by the name it is reached by.
     Enter(&'static str),
 }
@@ -131,32 +133,38 @@ pub fn returns() -> Built {
 }
 
 /// Answers one instruction clearing a register.
-pub fn zero(into: u8) -> Built {
-    Built::Plain(Opcode::Xzero, vec![into])
+pub fn zero(into: Register) -> Built {
+    Built::Plain(Opcode::Xzero, vec![into.number()])
 }
 
 /// Answers one instruction placing a whole word in a register.
-pub fn constant(into: u8, value: u64) -> Built {
-    let mut operands = vec![into];
+pub fn constant(into: Register, value: u64) -> Built {
+    let mut operands = vec![into.number()];
     operands.extend_from_slice(&value.to_le_bytes());
     Built::Plain(Opcode::Xconst64, operands)
 }
 
 /// Answers one instruction adding a folded constant to a register.
-pub fn advance(into: u8, left: u8, added: u32) -> Built {
-    let mut operands = vec![into, left];
+pub fn advance(into: Register, left: Register, added: u32) -> Built {
+    let mut operands = vec![into.number(), left.number()];
     operands.extend_from_slice(&added.to_le_bytes());
     Built::Plain(Opcode::Xadd64U32, operands)
 }
 
 /// Answers one instruction reading a whole word out of linear memory.
-pub fn load(into: u8, base: u8, offset: u32) -> Built {
-    Built::Plain(Opcode::XLoad64LeO32, addressed(vec![into, base], offset))
+pub fn load(into: Register, base: Register, offset: u32) -> Built {
+    Built::Plain(
+        Opcode::XLoad64LeO32,
+        addressed(vec![into.number(), base.number()], offset),
+    )
 }
 
 /// Answers one instruction reading one byte out of linear memory.
-pub fn load_byte(into: u8, base: u8, offset: u32) -> Built {
-    Built::Plain(Opcode::XLoad8U32O32, addressed(vec![into, base], offset))
+pub fn load_byte(into: Register, base: Register, offset: u32) -> Built {
+    Built::Plain(
+        Opcode::XLoad8U32O32,
+        addressed(vec![into.number(), base.number()], offset),
+    )
 }
 
 /// Answers one instruction writing a whole word into linear memory.
@@ -164,10 +172,69 @@ pub fn load_byte(into: u8, base: u8, offset: u32) -> Built {
 /// The operand order is the store's own and is not the load's: the address
 /// comes first and the register written from comes last, which is the shape
 /// the primary access schema reads for a family whose direction is a write.
-pub fn store(from: u8, base: u8, offset: u32) -> Built {
-    let mut operands = addressed(vec![base], offset);
-    operands.push(from);
+pub fn store(from: Register, base: Register, offset: u32) -> Built {
+    let mut operands = addressed(vec![base.number()], offset);
+    operands.push(from.number());
     Built::Plain(Opcode::XStore64LeO32, operands)
+}
+
+pub fn memory_copy(
+    destination: Register,
+    source: Register,
+    count: Register,
+) -> Built {
+    Built::Plain(
+        Opcode::MemoryCopy,
+        vec![destination.number(), source.number(), count.number()],
+    )
+}
+
+pub fn memory_move(
+    destination: Register,
+    source: Register,
+    count: Register,
+) -> Built {
+    Built::Plain(
+        Opcode::MemoryMove,
+        vec![destination.number(), source.number(), count.number()],
+    )
+}
+
+pub fn memory_set(
+    destination: Register,
+    fill: Register,
+    count: Register,
+) -> Built {
+    Built::Plain(
+        Opcode::MemorySet,
+        vec![destination.number(), fill.number(), count.number()],
+    )
+}
+
+pub fn memory_compare(
+    answer: Register,
+    lhs: Register,
+    rhs: Register,
+    count: Register,
+) -> Built {
+    Built::Plain(
+        Opcode::MemoryCompare,
+        vec![answer.number(), lhs.number(), rhs.number(), count.number()],
+    )
+}
+
+pub fn memory_copy8(destination: Register, source: Register) -> Built {
+    Built::Plain(
+        Opcode::MemoryCopy8,
+        vec![destination.number(), source.number()],
+    )
+}
+
+pub fn memory_copy64(destination: Register, source: Register) -> Built {
+    Built::Plain(
+        Opcode::MemoryCopy64,
+        vec![destination.number(), source.number()],
+    )
 }
 
 /// Answers the operand bytes one displaced access carries after its registers.
@@ -195,8 +262,8 @@ pub fn closes_a_frame() -> Vec<Built> {
 }
 
 /// Answers one instruction reading the frame pointer into a register.
-pub fn frame_pointer(into: u8) -> Built {
-    Built::Plain(Opcode::XmovFp, vec![into])
+pub fn frame_pointer(into: Register) -> Built {
+    Built::Plain(Opcode::XmovFp, vec![into.number()])
 }
 
 /// Answers one instruction crossing to the host.
@@ -205,12 +272,12 @@ pub fn crosses(id: Id) -> Built {
 }
 
 /// Answers one transfer taken while the first register is below the second.
-pub fn below(left: u8, right: u8, target: usize) -> Built {
+pub fn below(left: Register, right: Register, target: usize) -> Built {
     Built::Compared(Opcode::BrIfXult64, [left, right], target)
 }
 
 /// Answers one transfer taken while a register holds the byte named.
-pub fn holding(register: u8, byte: u8, target: usize) -> Built {
+pub fn holding(register: Register, byte: u8, target: usize) -> Built {
     Built::Against(Opcode::BrIfXeq64I8, register, byte, target)
 }
 
@@ -270,14 +337,17 @@ fn framed(
         let (opcode, operands) = match item {
             Built::Plain(opcode, operands) => (*opcode, operands.clone()),
             Built::Compared(opcode, registers, target) => {
-                let mut operands = registers.to_vec();
+                let mut operands: Vec<u8> = registers
+                    .iter()
+                    .map(|register| register.number())
+                    .collect();
                 operands.extend_from_slice(
                     &landing(&counters, *target, here).to_le_bytes(),
                 );
                 (*opcode, operands)
             }
             Built::Against(opcode, register, byte, target) => {
-                let mut operands = vec![*register, *byte];
+                let mut operands = vec![register.number(), *byte];
                 operands.extend_from_slice(
                     &landing(&counters, *target, here).to_le_bytes(),
                 );
@@ -295,17 +365,15 @@ fn framed(
                 (Opcode::Call, displacement.to_le_bytes().to_vec())
             }
         };
-        records.push(
-            InstructionRecord::new(
-                opcode,
-                advance_of(item),
-                OPERAND_OFFSET,
-                operands,
-            )
-            .expect("the frame is one the format names"),
-        );
+        records.push(InstructionRecord {
+            advance: advance_of(item),
+            opcode,
+            operand_offset: OPERAND_OFFSET,
+            operands,
+        });
     }
-    InstructionStream::new(&records).expect("the record frames canonically")
+    InstructionStream::try_encoded(&records)
+        .expect("the record frames canonically")
 }
 
 /// Answers the displacement one transfer inside a record carries.
@@ -326,15 +394,17 @@ fn landing(counters: &[u32], target: usize, here: u32) -> i32 {
 /// record ordinals these fixtures index bodies by and the ordinals the image
 /// carries as one numbering.
 pub fn recipes() -> Vec<Recipe> {
-    let offset = 1_u8;
-    let word = 4_u8;
-    let bound = 3_u8;
-    let counter = u8::try_from_usize(COUNTER_REGISTER)
-        .expect("the counter register is one a frame can name");
-    let answer = u8::try_from_usize(ANSWER_REGISTER)
-        .expect("the answer register is one a frame can name");
-    let total = u8::try_from_usize(TOTAL_REGISTER)
-        .expect("the total register is one a frame can name");
+    let offset = Register::R1;
+    let word = Register::R4;
+    let bound = Register::R3;
+    let counter = COUNTER_REGISTER;
+    let answer = ANSWER_REGISTER;
+    let total = TOTAL_REGISTER;
+    let memory_destination = Register::R8;
+    let memory_source = Register::R9;
+    let memory_count = Register::R10;
+    let memory_fill = Register::R11;
+    let memory_answer = Register::R12;
 
     let mut answers_through_two_calls = opens_a_frame();
     answers_through_two_calls.extend([
@@ -399,6 +469,88 @@ pub fn recipes() -> Vec<Recipe> {
             ],
         },
         Recipe {
+            name: "memory-compare",
+            built: vec![
+                constant(memory_destination, u64::from(DESTINATION)),
+                constant(memory_source, u64::from(SOURCE)),
+                constant(
+                    memory_count,
+                    u64::try_from(WORD)
+                        .expect("a memory run count fits a register"),
+                ),
+                memory_compare(
+                    memory_answer,
+                    memory_destination,
+                    memory_source,
+                    memory_count,
+                ),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "memory-copy",
+            built: vec![
+                constant(memory_destination, u64::from(DESTINATION)),
+                constant(memory_source, u64::from(SOURCE)),
+                constant(
+                    memory_count,
+                    u64::try_from(WORD)
+                        .expect("a memory run count fits a register"),
+                ),
+                memory_copy(memory_destination, memory_source, memory_count),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "memory-copy-eight",
+            built: vec![
+                constant(memory_destination, u64::from(DESTINATION)),
+                constant(memory_source, u64::from(SOURCE)),
+                memory_copy8(memory_destination, memory_source),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "memory-copy-sixty-four",
+            built: vec![
+                constant(memory_destination, u64::from(DESTINATION)),
+                constant(memory_source, u64::from(SOURCE)),
+                memory_copy64(memory_destination, memory_source),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "memory-move",
+            built: vec![
+                constant(
+                    memory_destination,
+                    u64::from(SOURCE).saturating_add(4),
+                ),
+                constant(memory_source, u64::from(SOURCE)),
+                constant(
+                    memory_count,
+                    u64::try_from(WORD)
+                        .expect("a memory run count fits a register"),
+                ),
+                memory_move(memory_destination, memory_source, memory_count),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "memory-set",
+            built: vec![
+                constant(memory_destination, u64::from(DESTINATION)),
+                constant(memory_fill, 0xab),
+                constant(
+                    memory_count,
+                    u64::try_from(WORD)
+                        .expect("a memory run count fits a register"),
+                ),
+                memory_set(memory_destination, memory_fill, memory_count),
+                returns(),
+            ],
+        },
+        Recipe {
             name: "opens-and-closes-a-frame",
             built: opens_and_closes_a_frame,
         },
@@ -455,7 +607,7 @@ pub fn program() -> Program {
         placed += size;
     }
 
-    let mut image = Image::new(Some(0));
+    let mut image = Image::empty(Some(0));
     for (recipe, (_name, start)) in recipes.iter().zip(&starts) {
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,
@@ -471,15 +623,19 @@ pub fn program() -> Program {
     let section = encode(&image).expect("the image encodes");
     let functions = u32::try_from_usize(image.functions().len())
         .expect("the image carries no more records than a container");
-    let header = Header::new(
-        u64::try_from_usize(LINEAR_BYTES)
+    let header = Header {
+        entry: image.entry(),
+        function_count: functions,
+        memory_bytes: u64::try_from_usize(LINEAR_BYTES)
             .expect("the memory this image asks for fits a container"),
-        image.entry(),
-        functions,
-        NO_SOURCES,
-    );
-    let bytes = encode_container(header, &[], &[section])
-        .expect("the container encodes");
+        source_count: NO_SOURCES,
+    };
+    let bytes = encode_container(Container {
+        domain: &[],
+        header,
+        sections: &[section],
+    })
+    .expect("the container encodes");
     let path = std::env::temp_dir().join(format!(
         "polytime-stepping-{}-{}.poly",
         std::process::id(),

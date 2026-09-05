@@ -190,6 +190,9 @@ fn written(step: &Step) -> Written {
             Direction::Write => Written::None,
         };
     }
+    if ::polyasm_format::access::run(step.opcode).is_some() {
+        return Written::Unknown;
+    }
     match step.opcode.operand_layout() {
         OperandLayout::None
         | OperandLayout::Site
@@ -203,6 +206,7 @@ fn written(step: &Step) -> Written {
         OperandLayout::Register
         | OperandLayout::RegisterTarget
         | OperandLayout::RegisterDisplacement
+        | OperandLayout::RegisterRelocation
         | OperandLayout::TwoRegisters
         | OperandLayout::RegisterI8
         | OperandLayout::RegisterI16
@@ -692,6 +696,8 @@ fn inverted(head: &Step) -> Option<Rewritten> {
         regs,
         immediate: head.immediate,
         aux: head.aux,
+        target_index: head.target_index,
+        target_offset: head.target_offset,
     })
 }
 
@@ -1110,6 +1116,8 @@ pub fn forward_memory(named: Passing<'_>) {
                     ],
                     immediate: 0,
                     aux: 0,
+                    target_index: 0,
+                    target_offset: 0,
                 },
             });
         }

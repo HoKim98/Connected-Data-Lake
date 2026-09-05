@@ -21,16 +21,20 @@
 #[path = "../../polytime-backend-interpret/tests/fixture/mod.rs"]
 mod fixture;
 
-use ::polyasm_format::ir::Program;
+use ::polyasm_format::operands::{self, OpCode};
 use ::polytime_backend_interpret::{
     Environment, InterpretBackend, InterpretOptions, Reach, Result, analysis,
     analysis::Bodies,
 };
-use ::polytime_core::capability::{Capabilities, Windows};
+use ::polytime_core::{
+    capability::{Capabilities, Windows},
+    environment::Calling,
+    machine::Emitter,
+};
 use ::polytime_plugin_fuel::FuelPlugin;
 
 use crate::fixture::{
-    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, Reach as Lands,
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
     STACK_BASE, STACK_BYTES,
 };
 
@@ -107,12 +111,10 @@ impl Environment for Lent {
         Ok(0)
     }
 
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
+        let Calling {
+            arguments, answers, ..
+        } = calling;
         let Some(slot) = answers.first_mut() else {
             return Ok(0);
         };
@@ -166,8 +168,9 @@ fn stepped() -> InterpretOptions {
 
 /// Answers a body that reaches its own end and asks nothing of the run.
 fn returns() -> Body {
-    let mut body = Body::default();
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
     body
 }
 
@@ -188,9 +191,16 @@ fn a_run_that_will_not_end_is_refused() {
         "a body that only returns is refused under this bound, so what \
          follows says nothing about the bound",
     );
-    let mut body = Body::default();
-    let top = body.here();
-    body.jump(Lands::Step(top));
+    let mut body = Body::new(OPERAND_OFFSET);
+    let top = body.label();
+    body.bind(top).expect("the loop label is bound");
+    Emitter::emit(
+        &mut body,
+        &OpCode::Jump(operands::Jump {
+            target: u32::try_from(top).expect("the label fits a target"),
+        }),
+    )
+    .expect("a jump is written");
     assert!(!ran(body, turn), "a run that will not end is not stopped");
 }
 
@@ -211,11 +221,19 @@ fn a_run_under_no_turn_reaches_its_own_end() {
 fn chain() -> Vec<u8> {
     let mut guest = Guest::default();
     for frame in 0..CHAIN {
-        let mut body = Body::default();
+        let mut body = Body::new(OPERAND_OFFSET);
         if let Some(deeper) = frame.checked_add(1).filter(|at| *at < CHAIN) {
-            body.call(deeper);
+            Emitter::emit(
+                &mut body,
+                &OpCode::Call(operands::Call {
+                    record: u32::try_from(deeper)
+                        .expect("the callee ordinal fits"),
+                }),
+            )
+            .expect("a call is written");
         }
-        body.ret();
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return is written");
         let at = guest.record(&format!("ceiling/chain-{frame}"), body);
         assert_eq!(at, frame, "records are added in the order they call");
     }

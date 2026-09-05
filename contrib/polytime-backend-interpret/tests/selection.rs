@@ -31,28 +31,28 @@ mod fixture;
 use ::core::mem::{MaybeUninit, transmute};
 
 use ::polyasm_format::{
-    bank::{Bank, banks},
+    bank::{Bank, FloatFile, IntegerFile, banks},
     executable::Opcode,
+    operands::{self, OpCode},
+    register::{Banked, Register},
 };
 use ::polytime_backend_interpret::{
-    Environment, InterpretBackend, Reach, Result,
+    Calling, Environment, InterpretBackend, Reach, Result,
 };
 use ::polytime_backend_jit::{
     analysis::Bodies,
-    rows::{Issue, issue},
+    rows::{Directing, Issue, issue},
 };
 use ::polytime_core::{
     capability::{Capabilities, Windows},
     machine::Emitter,
 };
 use ::polytime_machine_host::{
-    NativeMachine,
-    consts::UNSEATED_WINDOW,
-    encode::Entry,
+    NativeMachine, NativeMachineInput, Waiting,
     file::{Region, register_file_bytes},
-    native::{Placed, Pending},
+    native::Pending,
     options::NativeMachineOptions,
-    virtual_memory::VirtualMemory,
+    sys::linux::virtual_memory::VirtualMemory,
 };
 use ::wasm_direct_core::{
     buf::{Buf, BufMut},
@@ -60,24 +60,24 @@ use ::wasm_direct_core::{
 };
 
 use crate::fixture::{
-    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, STACK_BASE,
-    STACK_BYTES,
+    Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
+    STACK_BASE, STACK_BYTES,
 };
 
 /// The guest register file every run here is handed.
 const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
 /// The register a four-register row writes.
-const INTO: u8 = 1;
+const INTO: Register = Register::R1;
 
 /// The register holding the first of the three operands read.
-const FIRST: u8 = 2;
+const FIRST: Register = Register::R2;
 
 /// The register holding the second.
-const SECOND: u8 = 3;
+const SECOND: Register = Register::R3;
 
 /// The register holding the third.
-const THIRD: u8 = 4;
+const THIRD: Register = Register::R4;
 
 /// What stands in a slot the row being issued does not name.
 ///
@@ -85,7 +85,7 @@ const THIRD: u8 = 4;
 /// names and never the rest, so nothing here is read. It is named rather than
 /// left as a bare zero so that a reader sees a slot the row leaves alone and
 /// not a register this fixture chose.
-const UNNAMED: u8 = 0;
+const UNNAMED: Option<Register> = None;
 
 /// What a row that names no signed immediate carries in the field for one.
 const NO_IMMEDIATE: i64 = 0;
@@ -201,12 +201,7 @@ impl Environment for Lent {
         Ok(0)
     }
 
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         Ok(0)
     }
 }
@@ -236,7 +231,7 @@ struct Asked {
     /// same schema, both are issued through the row's own method now, and the
     /// only reader the field ever had was the call that chose between two
     /// tag-taking spellings.
-    opcode: Opcode,
+    instruction: OpCode<'static>,
     /// The bits of the register written that the format settles.
     ///
     /// [`SETTLED`] for every row here now. It was not always: the half above
@@ -260,6 +255,12 @@ struct Asked {
     above: Option<u64>,
     /// The places.
     probes: Vec<Probe>,
+}
+
+impl Asked {
+    fn opcode(&self) -> Opcode {
+        self.instruction.opcode()
+    }
 }
 
 /// Names one place.
@@ -307,7 +308,7 @@ fn region_of(bank: Bank) -> Option<Region> {
 ///
 /// Slot zero is the destination and the three that follow are the operands,
 /// in the order the registry declares and not the order a call reads.
-fn named_slot(index: usize) -> Option<u8> {
+fn named_slot(index: usize) -> Option<Register> {
     match index {
         0 => Some(INTO),
         1 => Some(FIRST),
@@ -331,7 +332,24 @@ fn declared(opcode: Opcode, index: usize) -> Option<Bank> {
 fn asked() -> Vec<Asked> {
     vec![
         Asked {
-            opcode: Opcode::XSelect64,
+            instruction: OpCode::XSelect64(operands::XSelect64 {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                condition: Banked {
+                    register: FIRST,
+                    file: IntegerFile,
+                },
+                if_true: Banked {
+                    register: SECOND,
+                    file: IntegerFile,
+                },
+                if_false: Banked {
+                    register: THIRD,
+                    file: IntegerFile,
+                },
+            }),
             settled: SETTLED,
             above: None,
             probes: vec![
@@ -361,7 +379,24 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::XSelect32,
+            instruction: OpCode::XSelect32(operands::XSelect32 {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                condition: Banked {
+                    register: FIRST,
+                    file: IntegerFile,
+                },
+                if_true: Banked {
+                    register: SECOND,
+                    file: IntegerFile,
+                },
+                if_false: Banked {
+                    register: THIRD,
+                    file: IntegerFile,
+                },
+            }),
             settled: SETTLED,
             above: Some(0),
             probes: vec![
@@ -403,7 +438,24 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::FSelect64,
+            instruction: OpCode::FSelect64(operands::FSelect64 {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                condition: Banked {
+                    register: FIRST,
+                    file: IntegerFile,
+                },
+                if_true: Banked {
+                    register: SECOND,
+                    file: FloatFile,
+                },
+                if_false: Banked {
+                    register: THIRD,
+                    file: FloatFile,
+                },
+            }),
             settled: SETTLED,
             above: None,
             probes: vec![
@@ -433,7 +485,24 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::FSelect32,
+            instruction: OpCode::FSelect32(operands::FSelect32 {
+                into: Banked {
+                    register: INTO,
+                    file: FloatFile,
+                },
+                condition: Banked {
+                    register: FIRST,
+                    file: IntegerFile,
+                },
+                if_true: Banked {
+                    register: SECOND,
+                    file: FloatFile,
+                },
+                if_false: Banked {
+                    register: THIRD,
+                    file: FloatFile,
+                },
+            }),
             settled: SETTLED,
             above: Some(0),
             probes: vec![
@@ -475,7 +544,24 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::Xmadd64,
+            instruction: OpCode::Xmadd64(operands::Xmadd64 {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                lhs: Banked {
+                    register: FIRST,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: SECOND,
+                    file: IntegerFile,
+                },
+                addend: Banked {
+                    register: THIRD,
+                    file: IntegerFile,
+                },
+            }),
             settled: SETTLED,
             above: None,
             probes: vec![
@@ -497,7 +583,24 @@ fn asked() -> Vec<Asked> {
             ],
         },
         Asked {
-            opcode: Opcode::Xmadd32,
+            instruction: OpCode::Xmadd32(operands::Xmadd32 {
+                into: Banked {
+                    register: INTO,
+                    file: IntegerFile,
+                },
+                lhs: Banked {
+                    register: FIRST,
+                    file: IntegerFile,
+                },
+                rhs: Banked {
+                    register: SECOND,
+                    file: IntegerFile,
+                },
+                addend: Banked {
+                    register: THIRD,
+                    file: IntegerFile,
+                },
+            }),
             settled: SETTLED,
             above: Some(0),
             probes: vec![
@@ -531,46 +634,37 @@ fn asked() -> Vec<Asked> {
 /// The room one emitted record is written into.
 struct Room {
     code: Vec<u8>,
-    map: Vec<Entry>,
-    placed: Vec<Placed>,
-    pending: Vec<Pending>,
     linear: Vec<u8>,
+    file: Vec<u64>,
+    landings: Vec<Option<usize>>,
+    transfers: Vec<Option<Waiting>>,
+    pendings: Vec<Option<Pending>>,
 }
 
 impl Room {
     fn new() -> Self {
         Self {
             code: vec![0; 1 << 16],
-            map: vec![Entry::EMPTY; 1 << 12],
-            placed: vec![Placed::EMPTY; 64],
-            pending: vec![Pending::EMPTY; 64],
-            linear: Vec::new(),
+            linear: vec![0; LINEAR],
+            file: vec![0; REGISTERS],
+            landings: vec![None; 64],
+            transfers: vec![None; 64],
+            pendings: vec![None; 64],
         }
     }
 
-    fn machine(&mut self) -> NativeMachine<'_, REGISTERS> {
-        NativeMachine::new(
-            NativeMachineOptions {
-                hold_across_branch: true,
-                hold_across_landing: false,
-                landing_window: UNSEATED_WINDOW,
-                counted_extension: false,
-                indexed_add: false,
-                live_write_back: true,
-                preserved_bank: false,
-                resident_bank: false,
-                promote_frame_cell: false,
-                indirect_dispatch_slot: 65,
-                status_returned: 0,
-                status_trapped: 1,
-            },
-            Capabilities::default(),
-            &mut self.code,
-            &mut self.map,
-            &mut self.placed,
-            &mut self.pending,
-            &mut self.linear,
-        )
+    fn machine(&mut self) -> NativeMachine<'_> {
+        NativeMachine::create(NativeMachineInput {
+            code: &mut self.code,
+            capabilities: Capabilities::default(),
+            landings: &mut self.landings,
+            linear_memory: &mut self.linear,
+            options: NativeMachineOptions::default(),
+            pending_relocations: &mut self.pendings,
+            register_file: &mut self.file,
+            waiting_transfers: &mut self.transfers,
+        })
+        .expect("a native machine")
     }
 }
 
@@ -586,7 +680,14 @@ impl Room {
 fn issued(opcode: Opcode, site: u32) -> Issue {
     Issue {
         opcode,
-        registers: [INTO, FIRST, SECOND, THIRD, UNNAMED, UNNAMED],
+        registers: [
+            Some(INTO),
+            Some(FIRST),
+            Some(SECOND),
+            Some(THIRD),
+            UNNAMED,
+            UNNAMED,
+        ],
         immediate: NO_IMMEDIATE,
         aux: NO_AUXILIARY,
         wide: None,
@@ -594,6 +695,8 @@ fn issued(opcode: Opcode, site: u32) -> Issue {
         target: None,
         record: None,
         address: UNREAD_ADDRESS,
+        target_index: 0,
+        target_offset: 0,
     }
 }
 
@@ -601,20 +704,32 @@ fn issued(opcode: Opcode, site: u32) -> Issue {
 /// nothing where it refuses to spell it.
 fn body(asked: &Asked) -> Option<Vec<u8>> {
     let mut room = Room::new();
-    let mut machine = room.machine();
-    machine.open(0).expect("a record that will not open");
-    issue(&mut machine, &issued(asked.opcode, ASKED_SITE)).ok()?;
-    issue(&mut machine, &issued(Opcode::Ret, RETURN_SITE)).expect("a return");
-    machine.close().expect("a record that will not close");
-    machine.body(0).map(<[u8]>::to_vec)
+    let asked_issue = issued(asked.opcode(), ASKED_SITE);
+    let returned = issued(Opcode::Ret, RETURN_SITE);
+    let written = {
+        let mut machine = room.machine();
+        machine.open(0).expect("a record that will not open");
+        issue(Directing {
+            machine: &mut machine,
+            issued: &asked_issue,
+        })
+        .ok()?;
+        issue(Directing {
+            machine: &mut machine,
+            issued: &returned,
+        })
+        .expect("a return");
+        machine.close().expect("a record that will not close")
+    };
+    room.code.get(..written).map(<[u8]>::to_vec)
 }
 
 /// Answers which slot of the register file one register of one region is.
-fn slot(region: Region, register: u8) -> usize {
+fn slot(region: Region, register: Register) -> usize {
     region
         .offset()
         .checked_div(SLOT_BYTES)
-        .and_then(|first| first.checked_add(usize::from(register)))
+        .and_then(|first| first.checked_add(usize::from(register.number())))
         .expect("a region the file lays out")
 }
 
@@ -649,28 +764,29 @@ fn native(asked: &Asked, probe: &Probe) -> Option<u64> {
         .expect("a file laid out in slots");
     let mut file = vec![POISON; slots];
     let mut linear = vec![0_u8; LINEAR];
-    for (index, value) in [(1, probe.first), (2, probe.second), (3, probe.third)]
+    for (index, value) in
+        [(1, probe.first), (2, probe.second), (3, probe.third)]
     {
         let (Some(register), Some(bank)) = (
             named_slot(index),
-            declared(asked.opcode, index).and_then(region_of),
+            declared(asked.opcode(), index).and_then(region_of),
         ) else {
             return None;
         };
         file[slot(bank, register)] = value;
     }
-    let answered = declared(asked.opcode, 0).and_then(region_of)?;
+    let answered = declared(asked.opcode(), 0).and_then(region_of)?;
     let status = ran_native(&bytes, &mut file, &mut linear);
-    assert_eq!(status, 0, "{:?} left the record refusing", asked.opcode);
+    assert_eq!(status, 0, "{:?} left the record refusing", asked.opcode());
     Some(file[slot(answered, INTO)])
 }
 
 /// Answers what the interpreter makes of one probe, and nothing where it
 /// refuses the row.
 fn interpreted(asked: &Asked, probe: &Probe) -> Option<u64> {
-    let mut body = Body::default();
-    body.four_registers(asked.opcode, INTO, FIRST, SECOND, THIRD);
-    body.ret();
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(&mut body, &asked.instruction).ok()?;
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).ok()?;
     let mut guest = Guest::default();
     let record = guest.record("selection/one", body);
     guest.enter(record);
@@ -678,10 +794,11 @@ fn interpreted(asked: &Asked, probe: &Probe) -> Option<u64> {
     let opened = Bodies::open(&program).expect("a program opened");
     let entry = opened.entry().expect("a program with an entry record");
     let mut lent = Lent::default();
-    for (index, value) in [(1, probe.first), (2, probe.second), (3, probe.third)]
+    for (index, value) in
+        [(1, probe.first), (2, probe.second), (3, probe.third)]
     {
         let (Some(register), Some(bank)) =
-            (named_slot(index), declared(asked.opcode, index))
+            (named_slot(index), declared(asked.opcode(), index))
         else {
             return None;
         };
@@ -690,15 +807,15 @@ fn interpreted(asked: &Asked, probe: &Probe) -> Option<u64> {
             Bank::Float => &mut lent.floats,
             Bank::Vector => return None,
         };
-        held[usize::from(register)] = value;
+        held[usize::from(register.number())] = value;
     }
-    let answered = declared(asked.opcode, 0)?;
+    let answered = declared(asked.opcode(), 0)?;
     InterpretBackend::default()
         .perform::<Lent>(&opened, Reach::Entered(entry), &mut lent)
         .ok()?;
     match answered {
-        Bank::Integer => Some(lent.registers[usize::from(INTO)]),
-        Bank::Float => Some(lent.floats[usize::from(INTO)]),
+        Bank::Integer => Some(lent.registers[usize::from(INTO.number())]),
+        Bank::Float => Some(lent.floats[usize::from(INTO.number())]),
         Bank::Vector => None,
     }
 }
@@ -720,7 +837,10 @@ fn what_this_host_runs_is_what_the_format_states() {
             if held & asked.settled != probe.answer & asked.settled {
                 wrong.push(format!(
                     "{:?} at {}: ran {:#018x} against {:#018x}",
-                    asked.opcode, probe.place, held, probe.answer,
+                    asked.opcode(),
+                    probe.place,
+                    held,
+                    probe.answer,
                 ));
             }
         }
@@ -758,7 +878,10 @@ fn what_the_interpreter_runs_is_what_the_format_states() {
             if held & asked.settled != probe.answer & asked.settled {
                 wrong.push(format!(
                     "{:?} at {}: ran {:#018x} against {:#018x}",
-                    asked.opcode, probe.place, held, probe.answer,
+                    asked.opcode(),
+                    probe.place,
+                    held,
+                    probe.answer,
                 ));
             }
         }
@@ -792,20 +915,23 @@ fn the_two_machines_answer_the_same_thing() {
                         apart.push(format!(
                             "{:?} at {}: this host {here:#018x}, the \
                              interpreter {there:#018x}",
-                            asked.opcode, probe.place,
+                            asked.opcode(),
+                            probe.place,
                         ));
                     }
                 }
                 (Some(_), None) => {
                     only_native.push(format!(
                         "{:?} at {}",
-                        asked.opcode, probe.place
+                        asked.opcode(),
+                        probe.place
                     ));
                 }
                 (None, Some(_)) => {
                     only_interpreted.push(format!(
                         "{:?} at {}",
-                        asked.opcode, probe.place
+                        asked.opcode(),
+                        probe.place
                     ));
                 }
                 (None, None) => {}
@@ -877,7 +1003,7 @@ fn a_narrow_row_leaves_zeroes_above_its_answer_on_both_machines() {
                     wrong.push(format!(
                         "{:?} at {}: {machine} left {:#018x} above a narrow \
                          answer",
-                        asked.opcode,
+                        asked.opcode(),
                         probe.place,
                         held & ABOVE_A_NARROW_ANSWER,
                     ));

@@ -124,8 +124,7 @@ const FLOAT_PHI_EDGE: &str = include_str!("fixtures/float-phi-edge.ll");
 /// value crosses between the two register files without a conversion. Both
 /// ends are integers, so the two evaluators are compared on bits and not on
 /// two roundings.
-const FLOAT_THROUGH_BITS: &str =
-    include_str!("fixtures/float-through-bits.ll");
+const FLOAT_THROUGH_BITS: &str = include_str!("fixtures/float-through-bits.ll");
 
 /// Four folded constants, one per arithmetic spelling that carries one.
 const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
@@ -209,7 +208,11 @@ const LANE_PLACES: &[&[u64]] = &[
     &[0x0807_0605_0403_0201, 0x100f_0e0d_0c0b_0a09, 14],
     &[0x0807_0605_0403_0201, 0x100f_0e0d_0c0b_0a09, 15],
     &[0x0807_0605_0403_0201, 0x100f_0e0d_0c0b_0a09, 16],
-    &[0xaaaa_aaaa_aaaa_aaaa, 0x5555_5555_5555_5555, 0xffff_ffff_ffff_ffff],
+    &[
+        0xaaaa_aaaa_aaaa_aaaa,
+        0x5555_5555_5555_5555,
+        0xffff_ffff_ffff_ffff,
+    ],
 ];
 
 /// The four divisions of a pair, and the four records they are answered by.
@@ -288,8 +291,20 @@ const DIVIDE_PAIR_ENTERED_CASES: &[&[u64]] = &[
     &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0, 1, 1],
     &[0, 0, 0, 0, 0],
     &[0, 0, 0, 0, 1],
-    &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 0xfeed_face, 0, 0],
-    &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 0xfeed_face, 0, 1],
+    &[
+        0xdead_beef_cafe_babe,
+        0x0123_4567_89ab_cdef,
+        0xfeed_face,
+        0,
+        0,
+    ],
+    &[
+        0xdead_beef_cafe_babe,
+        0x0123_4567_89ab_cdef,
+        0xfeed_face,
+        0,
+        1,
+    ],
 ];
 
 /// The same pairs handed to records that differ only in how much they need.
@@ -362,10 +377,30 @@ const PAIR_BITWISE: &str = include_str!("fixtures/pair-bitwise.ll");
 const PAIR_BITWISE_CASES: &[&[u64]] = &[
     &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 0, 0xfeed_face],
     &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 1, 0xfeed_face],
-    &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 63, 0xfeed_face],
-    &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 64, 0xfeed_face],
-    &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 65, 0xfeed_face],
-    &[0xdead_beef_cafe_babe, 0x0123_4567_89ab_cdef, 127, 0xfeed_face],
+    &[
+        0xdead_beef_cafe_babe,
+        0x0123_4567_89ab_cdef,
+        63,
+        0xfeed_face,
+    ],
+    &[
+        0xdead_beef_cafe_babe,
+        0x0123_4567_89ab_cdef,
+        64,
+        0xfeed_face,
+    ],
+    &[
+        0xdead_beef_cafe_babe,
+        0x0123_4567_89ab_cdef,
+        65,
+        0xfeed_face,
+    ],
+    &[
+        0xdead_beef_cafe_babe,
+        0x0123_4567_89ab_cdef,
+        127,
+        0xfeed_face,
+    ],
     &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0, 0],
     &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 1, 0],
     &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 64, 0],
@@ -718,13 +753,8 @@ const FROZEN_WORDS: &[&[u64]] = &[
 ];
 
 /// The same at a narrow width.
-const FROZEN_NARROW: &[&[u64]] = &[
-    &[0],
-    &[1],
-    &[0xffff_ffff],
-    &[0x8000_0000],
-    &[0xdead_beef],
-];
+const FROZEN_NARROW: &[&[u64]] =
+    &[&[0], &[1], &[0xffff_ffff], &[0x8000_0000], &[0xdead_beef]];
 
 /// The two guarded arms, entered with the register file already full.
 ///
@@ -796,8 +826,7 @@ const NESTED_AGGREGATE: &str = include_str!("fixtures/nested-aggregate.ll");
 /// record answered read the integer register numbered zero. Both fixtures
 /// answer the double as its bits, so the two evaluators are compared on a
 /// pattern and never on two roundings.
-const CROSSING_AGGREGATE: &str =
-    include_str!("fixtures/crossing-aggregate.ll");
+const CROSSING_AGGREGATE: &str = include_str!("fixtures/crossing-aggregate.ll");
 
 /// Every pair of a double's bits and a whole number the crossing is asked at.
 ///
@@ -1087,12 +1116,7 @@ const QUAD_ORDERINGS: &[&[u64]] = &[
     &[5, 1, 5, 1],
     &[0xffff_ffff_ffff_fffb, 0, 3, 0],
     &[3, 0, 0xffff_ffff_ffff_fffb, 0],
-    &[
-        0xffff_ffff_ffff_fffb,
-        0,
-        0xffff_ffff_ffff_fffb,
-        0,
-    ],
+    &[0xffff_ffff_ffff_fffb, 0, 0xffff_ffff_ffff_fffb, 0],
 ];
 
 /// Every quadruple the one-operand bodies are asked at.
@@ -1783,7 +1807,9 @@ fn stubbing(subject: &Subject) -> String {
     options.stub_unlowerable = false;
     match LlvmFrontend::new(options).translate(subject.source.as_bytes()) {
         Ok(_) => String::new(),
-        Err(error) => format!(", and a record of this module is stubbed: {error}"),
+        Err(error) => {
+            format!(", and a record of this module is stubbed: {error}")
+        }
     }
 }
 
@@ -2147,14 +2173,8 @@ const MAGNITUDE_QUADS: &[&[u64]] = &[
 /// reached one would take the whole count down rather than adding to it.
 /// What is judged is the block that is not entered and the arithmetic in the
 /// block that is.
-const UNREACHED_TRAPS: &[&[u64]] = &[
-    &[0],
-    &[1],
-    &[2],
-    &[1000],
-    &[999_999],
-    &[1_000_000],
-];
+const UNREACHED_TRAPS: &[&[u64]] =
+    &[&[0], &[1], &[2], &[1000], &[999_999], &[1_000_000]];
 
 /// One double, at every place a saturating conversion to a word changes.
 ///
@@ -5351,7 +5371,10 @@ fn every_argument_answers_what_llvms_own_evaluator_answers() {
             let theirs = lli_answer(subject, case);
             match polytime_answer(subject, case) {
                 Err(refusal) => {
-                    short.push(format!("{} at {case:?} {refusal}", subject.entry));
+                    short.push(format!(
+                        "{} at {case:?} {refusal}",
+                        subject.entry
+                    ));
                 }
                 Ok(held) => {
                     let ours = held & subject.answer.mask();

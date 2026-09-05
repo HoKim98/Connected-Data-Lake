@@ -510,6 +510,7 @@ mod tests {
             | OperandLayout::RegisterIndirect
             | OperandLayout::RegisterTarget
             | OperandLayout::RegisterDisplacement
+            | OperandLayout::RegisterRelocation
             | OperandLayout::RegisterI8
             | OperandLayout::RegisterI16
             | OperandLayout::RegisterI32
@@ -597,7 +598,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 459);
+        assert_eq!(covered, 463);
         assert_eq!(guarded, 39);
     }
 
@@ -921,12 +922,12 @@ mod tests {
             .count();
         assert_eq!(
             (rows, addressing, atomics),
-            (550, 228, 98),
+            (554, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
             atomics - 7,
-            rows - 459,
+            rows - 463,
             "the rows outside what the schema walk covers are not the \
              atomic stores and the read-modify-writes",
         );

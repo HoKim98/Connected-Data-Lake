@@ -65,3 +65,4 @@ wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 # interpret would be no interpreter.
 [dev-dependencies]
 polytime-machine-host = { workspace = true }
+polytime-machine-polyasm = { workspace = true }

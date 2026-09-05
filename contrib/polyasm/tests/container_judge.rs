@@ -30,7 +30,9 @@ use polyasm::{
     Source, SourceLanguage, ValueType, decode, encode, verify,
 };
 use polyasm_format::{
-    CONTAINER_HEADER_SIZE, decode_container, decode_sections,
+    CONTAINER_HEADER_SIZE,
+    container::{Container, Header, encode_container},
+    decode_container, decode_sections,
 };
 
 /// The variable naming one built container for [`artifact_container_decodes`].
@@ -277,6 +279,48 @@ fn foreign_magic_is_refused() {
         outcome.is_err(),
         "{} bytes with an altered magic were accepted",
         bytes.len(),
+    );
+}
+
+/// The canary: a header that counts a record its domain does not carry is
+/// refused, and refused for that reason.
+///
+/// The denominator is [`encoded_container_decodes`], where the count and the
+/// domain agree. Here they do not: the payload is a bare section table from
+/// its first byte and the header still claims one function record. A producer
+/// reaches this shape by lending `function_count` a second meaning — counting
+/// records it carried somewhere else, in a section rather than in the domain —
+/// and what it writes is a container whose header and whose payload describe
+/// two different programs. The reader then walks records that were never in
+/// the payload and stops somewhere inside the section table, which is a
+/// refusal that names a byte far from the field that was wrong.
+///
+/// The refusal has to be [`ErrorKind::UnexpectedEnd`] and not merely some
+/// error: a container with an empty domain is refused one way or another no
+/// matter what, so a gate that took any refusal would keep passing after the
+/// walk that discovers the missing record had gone away.
+#[test]
+fn a_counted_record_the_domain_does_not_carry_is_refused() {
+    let bytes = encode_container(Container {
+        domain: &[],
+        header: Header {
+            entry: None,
+            function_count: 1,
+            memory_bytes: 1,
+            source_count: 0,
+        },
+        sections: &[],
+    })
+    .expect("a container with an empty domain encodes");
+    let error = decode(&bytes)
+        .expect_err("a counted record that is not carried was accepted");
+    assert_eq!(
+        error.kind(),
+        ErrorKind::UnexpectedEnd,
+        "{} bytes counting one record over an empty domain were refused as \
+         {error} at byte {:?}, rather than for the record that is missing",
+        bytes.len(),
+        error.offset(),
     );
 }
 
