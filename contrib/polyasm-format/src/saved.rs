@@ -56,7 +56,7 @@
 
 use crate::{
     consts::{STACK_POINTER, STACK_SLOT_BYTES},
-    register::Register,
+    register::{Register, RegisterSet},
 };
 
 /// The first register of the bank a frame save preserves.
@@ -162,6 +162,53 @@ pub const fn every() -> u32 {
         at = at.wrapping_add(1);
     }
     mask
+}
+
+/// Answers which registers of the file one frame-save mask names, and
+/// nothing for a mask naming a register no body may preserve.
+///
+/// **A mask is not a register file word.** Bit zero of a mask names the
+/// lowest register a body may preserve, and bit zero of a [`RegisterSet`]
+/// names `R0`; the two are the
+/// same thirty-two bits meaning two different things, and a reader that
+/// hands one where the other is expected names fifteen registers it did not
+/// mean and says nothing. That is a swap no type catches while the mask
+/// travels as a `u32`, so this is the one crossing between them.
+///
+/// It is what a stage above asks when it needs the registers themselves
+/// rather than the bits: a walk that prices a frame reads [`counted`], a
+/// walk that writes the accesses reads [`named`] bit by bit, and a walk that
+/// has to know **which registers a frame row reads and writes without naming
+/// them in an operand** reads this. `PushFrameSave` and `PopFrameRestore`
+/// declare no register slot at all — [`crate::bank::banks`] answers an empty
+/// list for both — so a reader deriving their register traffic from the
+/// operand schema alone derives nothing, and every register the pair touches
+/// is invisible to it.
+///
+/// The absence is [`preservable`]'s: a mask with a bit standing for no
+/// register is a mask nothing can act on, and answering the registers it
+/// does name would hand a caller a set short by the bit it could not spell.
+#[inline]
+#[must_use]
+pub const fn banked(mask: u32) -> Option<RegisterSet> {
+    if !preservable(mask) {
+        return None;
+    }
+    let mut set = RegisterSet::EMPTY;
+    let mut bit = 0_u32;
+    while bit < u32::BITS {
+        let Some(flag) = 1_u32.checked_shl(bit) else {
+            return None;
+        };
+        if mask & flag == flag {
+            let Some(register) = named(bit) else {
+                return None;
+            };
+            set = set.with(register);
+        }
+        bit = bit.wrapping_add(1);
+    }
+    Some(set)
 }
 
 /// Answers whether one mask names only registers a body may preserve.
@@ -461,6 +508,157 @@ mod tests {
             counted(every()),
             "the bank half names a different count of registers than the \
              bank it was written from",
+        );
+    }
+
+    /// The registers a mask names are the registers its bits name, and a
+    /// mask is not a register file word.
+    ///
+    /// Both halves are held because either alone passes on the wrong answer.
+    /// The first walks the whole file and holds the set against [`named`],
+    /// so a set short by one register or holding one the bank never reached
+    /// is red; on its own it would still pass for a reading that treated the
+    /// mask as a file word, since both readings answer *some* set of fifteen
+    /// registers.
+    ///
+    /// The second is that reading, written out: [`RegisterSet::from_word`]
+    /// of the whole bank holds `R0` and not [`base`], which is the fifteen
+    /// registers a frame preserves shifted down onto the fifteen a caller
+    /// passes arguments in. The two sets share no register at all, so a
+    /// consumer handed one where the other belongs names an entirely
+    /// different file half and nothing below it can tell.
+    #[test]
+    fn a_mask_names_the_bank_and_never_the_low_registers() {
+        let set = banked(every()).expect("the whole bank names registers");
+        let mut held = 0_usize;
+        for register in Register::EVERY {
+            let promised = naming(register).is_some();
+            assert_eq!(
+                set.contains(register),
+                promised,
+                "{register:?} is held by the bank's set and no bit promises \
+                 it, or is promised and the set leaves it out",
+            );
+            held += usize::from(promised);
+        }
+        assert_eq!(
+            usize::try_from(counted(every())).unwrap_or_default(),
+            held,
+            "the set the whole bank names counts a different number than \
+             the bits do",
+        );
+
+        let word = RegisterSet::from_word(every());
+        assert_ne!(
+            word, set,
+            "a mask read as a register file word names the same registers \
+             the bank does, so the two readings cannot be told apart",
+        );
+        for register in Register::EVERY {
+            assert!(
+                !(word.contains(register) && set.contains(register)),
+                "{register:?} is named by both readings of one mask",
+            );
+        }
+        assert!(
+            word.contains(Register::R0),
+            "the whole bank read as a file word does not reach the low \
+             registers, so the swap this refuses is not the swap it names",
+        );
+    }
+
+    /// A mask naming a register no body may preserve names no set at all.
+    ///
+    /// The negative canary, and it is asked of both ways a mask goes wrong:
+    /// the one hole inside the bank, which is [`STACK_POINTER`], and a bit
+    /// standing above every register the bank reaches. A reading that
+    /// skipped either would answer a set of the registers it *could* spell
+    /// and leave a machine writing fourteen accesses where a body promised
+    /// fifteen.
+    ///
+    /// The empty mask is the other end: it names no register and that is a
+    /// set, not an absence, so a body preserving nothing is answered rather
+    /// than refused.
+    #[test]
+    fn a_mask_naming_no_register_names_no_set() {
+        let hole = naming(
+            Register::named(STACK_POINTER.number()).expect("a named pointer"),
+        );
+        assert_eq!(hole, None, "the stack pointer carries a bit of its own");
+
+        let floor = base().expect("a bank with a floor");
+        let pointer = 1_u32
+            .checked_shl(u32::from(
+                STACK_POINTER.number().wrapping_sub(floor.number()),
+            ))
+            .expect("the pointer's would-be bit");
+        assert_eq!(
+            banked(pointer),
+            None,
+            "a mask promising the stack pointer names a set",
+        );
+        assert_eq!(
+            banked(every() | pointer),
+            None,
+            "the whole bank with the stack pointer added names a set",
+        );
+
+        let above = 1_u32
+            .checked_shl(u32::BITS.wrapping_sub(1))
+            .expect("the highest bit of a word");
+        assert_eq!(
+            banked(above),
+            None,
+            "a mask promising a bit above the bank names a set",
+        );
+        assert_eq!(
+            banked(0),
+            Some(RegisterSet::EMPTY),
+            "a body preserving nothing is refused rather than answered",
+        );
+    }
+
+    /// The two rows that carry a bank name no register operand.
+    ///
+    /// The gap this crossing exists for, stated as the value it is. A
+    /// consumer reading a step's register traffic off
+    /// [`crate::bank::banks`] — which is every consumer that has only the
+    /// operand schema — sees `PushFrameSave` read nothing and
+    /// `PopFrameRestore` write nothing, while the word each carries names
+    /// fifteen registers the first reads and the second writes.
+    ///
+    /// Both numbers are asserted, so this stays a statement about a
+    /// disagreement and never becomes true by the bank emptying.
+    #[test]
+    fn the_rows_carrying_a_bank_name_no_register_operand() {
+        let word = carried(FrameSave {
+            extent_bytes: 128,
+            preserved_mask: every(),
+        })
+        .expect("a frame the format packs");
+        let set = banked(preserved(word)).expect("a bank the word names");
+        let mut walked = 0;
+        for opcode in [Opcode::PushFrameSave, Opcode::PopFrameRestore] {
+            walked += 1;
+            assert_eq!(
+                crate::bank::banks(opcode).named(),
+                0,
+                "{opcode:?} names a register operand, so its register \
+                 traffic is not invisible to a reader of the schema",
+            );
+        }
+        assert_eq!(walked, 2, "the rows that carry a bank are not two");
+        assert_eq!(
+            set.count(),
+            counted(every()),
+            "the word the pair carries names a different count of registers \
+             than the bank it was packed from",
+        );
+        assert_ne!(
+            set.count(),
+            0,
+            "the bank a frame row reads and writes is empty, so there is no \
+             disagreement for this to be about",
         );
     }
 

@@ -456,6 +456,131 @@ pub struct NativeMachineOptions {
     )]
     pub hold_across_landing: bool,
 
+    /// Whether the machine reads back the bytes it already wrote to decide
+    /// that a held value still stands, rather than requiring nothing at all
+    /// between the write and the read.
+    ///
+    /// A forwarding permission names a cell a host register already holds.
+    /// What the machine owes before it answers an address out of that
+    /// register is that nothing since has written it, and the cheapest proof
+    /// of that is position: the store ended at the very byte this instruction
+    /// begins at, so there is no *since*. That is the proof this machine has
+    /// always used and it closes only the reload that stands immediately
+    /// after the store.
+    ///
+    /// On, the machine walks the emission from the store to the instruction
+    /// it is spelling, reads each instruction back out of its own bytes, and
+    /// asks what each writes. A spelling it cannot take apart, a transfer, a
+    /// return, a landing, a write of the carrier or a write of the cell each
+    /// end the window and are named where they are found; anything else is
+    /// walked past. It is strictly wider than position and never wrong for a
+    /// different reason: the refusal is the fall.
+    ///
+    /// # What it is worth on its own, which is almost nothing
+    ///
+    /// One image, one binary, the walk's two handles off on both arms: the
+    /// whole disassembly holds 4,009,920 instructions with this off and
+    /// 4,009,984 with it on, the reads of the register file 1,140,663 against
+    /// 1,140,250, and the seats a wider window reaches 156,422 against
+    /// 156,009. **Four hundred and thirteen seats**, and it is worth stating
+    /// as the small number it is: what the reading-back opens is a *window*,
+    /// and almost nothing walks through the window until
+    /// [`Self::seat_beyond_first_read`] is on as well. The two are a pair and
+    /// one of them alone is not half of it.
+    ///
+    /// So it is timed as a pair and never quoted alone. Three alternating
+    /// rounds on one pinned core, `noop` beside every arm, both settled loads
+    /// under six: `malloc-0-uninit-1000-x` reads 106.92, 99.285 and 99.070
+    /// nanoseconds with this on by itself against 100.24, 101.71 and 99.234
+    /// with it off, bands crossing their own neighbours in both directions.
+    /// `malloc-64-uninit-1000-x` reads 169.40 µs against 168.51 and
+    /// `copy-4-kib-1000-x` 47.749 against 47.753. By itself it moves nothing.
+    ///
+    /// # Why it is on all the same
+    ///
+    /// Because it is the proof the seating handle rests on, and the pair is
+    /// what this machine is now lowered with. Turning this one off while the
+    /// seating handle stood would leave that handle nothing to seat, since no
+    /// address past a row's first is ever adjacent to the store: the two
+    /// arrive together and they leave together, and the numbers for the pair
+    /// stand at [`Self::seat_beyond_first_read`].
+    ///
+    /// # What the walking costs where it does nothing
+    ///
+    /// It walks the emission at every step directed, bounded by one step's
+    /// emission because the permission is taken once per step, and the arm
+    /// carrying it alone is sixty-four instructions larger than the arm
+    /// without it. That is the whole of the cost, and the seating the pair
+    /// opens buys it back a hundred and twenty-seven thousand times over.
+    #[arg(
+        long = "machine-native-vouch-by-reading-back",
+        env = "POLYTIME_MACHINE_NATIVE_VOUCH_BY_READING_BACK",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub vouch_by_reading_back: bool,
+
+    /// Whether a forwarding permission reaches past the first address of the
+    /// row it was given for.
+    ///
+    /// The permission names a cell a host register already holds. While the
+    /// machine's only proof was that the store ended exactly where this
+    /// instruction began, the first address of a row was the only one such a
+    /// proof could ever cover, so the permission was *spent* there: a row
+    /// whose forwarded operand is its second read paid the reload and the
+    /// permission was spent saying so.
+    ///
+    /// [`Self::vouch_by_reading_back`] is the second proof, and it is what
+    /// makes a later address answerable at all: with the bytes between read
+    /// back, an address that comes second in a row reaches the cell exactly
+    /// when the reads before it left the carrier alone. On, the permission is
+    /// read at every address and vouched for there; off, it is spent at the
+    /// first, which is what every recorded number of this machine was taken
+    /// with. Off is also what this is with the reading-back handle off, since
+    /// no address past a row's first is ever adjacent to the store.
+    ///
+    /// # What the pair is worth
+    ///
+    /// One image, one binary, the walk's two handles off throughout, three
+    /// arms: every handle off, the reading-back alone, and both. The whole
+    /// disassembly falls from 4,009,918 instructions to 3,882,237, the reads
+    /// of the register file from 1,140,665 to 1,016,786, and the seats a
+    /// wider window reaches from **156,422 to 55,204 — 101,218 of them
+    /// closed, 64.7% of the whole**. With the walk's own widening on as well
+    /// they fall again to 35,724, which is **120,698 closed, 77.2%**.
+    ///
+    /// `malloc-64-uninit-1000-x` reads 154.37 µs with both on against 167.14
+    /// with them off and 169.26 for the standing image timed in the same
+    /// settling — **8.8% off the second case**, and 148.28 with the walk's
+    /// widening on as well, which is 12.4%. `copy-4-kib-1000-x` reads 47.704
+    /// against 47.670 µs, the same number. The control reads 13.21 against
+    /// 13.26.
+    ///
+    /// # Why it is off all the same
+    ///
+    /// `malloc-0-uninit-1000-x` reads 253.13, 246.89 and 246.94 nanoseconds
+    /// with both on against 246.71, 246.78 and 246.73 with them off. Two of
+    /// the three rounds are inside a tenth of a percent and the third is two
+    /// and a half percent above, holding a band that does not touch its own
+    /// two neighbours — so that round is a spike and the three together
+    /// settle nothing about the first case either way.
+    ///
+    /// And the first case cannot be read in this tree at all: it reads 246.7
+    /// with every handle off against 98.85 for the standing image, so the
+    /// case is two and a half times off its own recorded figure for a reason
+    /// none of the four handles carries. A case that far from itself is not
+    /// running the loop the figure was taken on, and a handle turned on
+    /// against a reading of it would be turned on against nothing. One run of
+    /// `benchmarks/progressing/agent-host-window-bare-bench.sh` decides both
+    /// handles the day that reading comes back.
+    #[arg(
+        long = "machine-native-seat-beyond-first-read",
+        env = "POLYTIME_MACHINE_NATIVE_SEAT_BEYOND_FIRST_READ",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub seat_beyond_first_read: bool,
+
     /// The window of instruction bytes a landing is seated at the head of.
     ///
     /// A landing is where a loop turns, so it is the address the front end

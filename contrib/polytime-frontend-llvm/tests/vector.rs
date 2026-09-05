@@ -103,6 +103,11 @@ const LANE_HALVES: &str = include_str!("fixtures/vector-lane-halves.ll");
 const LANE_WRITTEN: &str = include_str!("fixtures/vector-lane-written.ll");
 
 /// A register of a width no vector row in the registry names.
+///
+/// Twelve bytes, which is narrower than the narrowest register there is. The
+/// register that holds them is the narrowest one wider than them and the
+/// object is still twelve bytes, so the whole of the claim is that the store
+/// writes the twelve and leaves the four above them alone.
 const NINETY_SIX: &str = include_str!("fixtures/vector-ninety-six.ll");
 
 /// An insertion into the lowest lane, spread by an order that reverses.
@@ -174,6 +179,10 @@ const SHIFT_APART: &str = include_str!("fixtures/vector-shift-apart.ll");
 
 /// A lane order held in a register rather than in the instruction.
 const SWIZZLE: &str = include_str!("fixtures/vector-swizzle.ll");
+
+/// The same lane order spelled one lane at a time, which is the only spelling
+/// the vendored compiler writes for a target naming no shuffle intrinsic.
+const GATHERED: &str = include_str!("fixtures/vector-gathered-lanes.ll");
 
 /// More live vector registers than the file this frontend allocates holds.
 const CROWDED: &str = include_str!("fixtures/vector-crowded.ll");
@@ -939,9 +948,15 @@ fn a_lane_order_that_is_almost_a_broadcast_reaches_the_order_and_not_the_splat()
             "{entry} takes one lane from somewhere else and is no broadcast"
         );
     }
+    let held = frames(UNDEFINED_LANE, "insert_then_undefined_lane");
     assert!(
-        !lowers(UNDEFINED_LANE),
-        "a lane LLVM leaves undefined is a lane this answers nothing for"
+        held.contains(&Opcode::VectorSplat8X128),
+        "{held:?} spreads the lowest lane, which is one of the values the \
+         undefined lane permits and the only one that is a single step"
+    );
+    assert!(
+        !held.contains(&Opcode::VectorShuffle8X128),
+        "{held:?} pays no sixteen byte order for a lane nothing reads"
     );
 }
 
@@ -1076,10 +1091,20 @@ fn a_lane_written_into_a_register_leaves_every_other_lane_alone() {
 }
 
 #[test]
-fn a_width_no_vector_register_carries_is_refused() {
+fn a_width_no_vector_register_carries_stops_at_its_own_last_byte() {
     assert!(
-        !lowers(NINETY_SIX),
-        "the registry names three widths and ninety-six is none of them"
+        lowers(NINETY_SIX),
+        "a byte vector narrower than a register is moved through the window"
+    );
+    let held = ::std::vec![0xabu8; 16];
+    let memory = ran(NINETY_SIX, "splat_ninety_six", 16, &[0x5a], &[&held]);
+    let mut expected = ::std::vec![0x5au8; 12];
+    expected.extend_from_slice(&[0xab; 4]);
+
+    assert_eq!(
+        read(&memory, 0, 16),
+        expected,
+        "twelve bytes are written and the four above them are not"
     );
 }
 
@@ -1817,6 +1842,98 @@ fn a_lane_order_held_in_a_register_answers_zero_where_it_names_no_lane() {
     assert_eq!(read(&memory, 2, 16), expected);
     let framed = frames(SWIZZLE, "swizzle_bytes");
     assert!(framed.contains(&Opcode::VectorSwizzle8X128), "{framed:?}");
+}
+
+#[test]
+fn a_lane_order_spelled_one_lane_at_a_time_is_one_step_and_not_sixteen() {
+    let held = spanning(16, 17, 3);
+    let order: Vec<u8> = (0..16u8).map(|lane| (lane * 7) % 16).collect();
+    let expected: Vec<u8> = order
+        .iter()
+        .map(|byte| held[usize::from(byte % 16)])
+        .collect();
+
+    let memory = ran(
+        GATHERED,
+        "gathered_bytes",
+        16,
+        &[],
+        &[&held, &order, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), expected);
+    let framed = frames(GATHERED, "gathered_bytes");
+    let spelled = frames(GATHERED, "masked_gathered_bytes");
+    assert!(framed.contains(&Opcode::VectorSwizzle8X128), "{framed:?}");
+    assert_eq!(
+        framed.len(),
+        11,
+        "two loads, one shuffle, one store and the frame rows: {framed:?}"
+    );
+    assert!(
+        spelled.len() > framed.len() * 16,
+        "the lane-by-lane spelling this replaces is what it costs, and a \
+         fold that saved nothing is one of them: {} against {}",
+        spelled.len(),
+        framed.len()
+    );
+}
+
+#[test]
+fn a_lane_order_cut_down_before_it_is_read_stays_spelled_lane_by_lane() {
+    let held = spanning(16, 17, 3);
+    let order: Vec<u8> = (0..16u8).map(|lane| lane.wrapping_mul(31)).collect();
+    let expected: Vec<u8> = order
+        .iter()
+        .map(|byte| held[usize::from(byte % 16)])
+        .collect();
+    assert!(
+        order.iter().any(|byte| *byte >= 16),
+        "the order names bytes a shuffle would answer zero for"
+    );
+
+    let memory = ran(
+        GATHERED,
+        "masked_gathered_bytes",
+        16,
+        &[],
+        &[&held, &order, &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), expected);
+    let framed = frames(GATHERED, "masked_gathered_bytes");
+    assert!(
+        !framed.contains(&Opcode::VectorSwizzle8X128),
+        "a cut-down index answers a byte where a shuffle answers zero, so the \
+         two are not one step: {framed:?}"
+    );
+}
+
+#[test]
+fn a_gather_whose_half_is_read_elsewhere_is_left_where_it_stands() {
+    let held = spanning(16, 17, 3);
+    let order: Vec<u8> = (0..16u8).map(|lane| (lane * 7) % 16).collect();
+    let whole: Vec<u8> = order
+        .iter()
+        .map(|byte| held[usize::from(byte % 16)])
+        .collect();
+
+    let memory = ran(
+        GATHERED,
+        "gathered_bytes_read_twice",
+        16,
+        &[],
+        &[&held, &order, &[0u8; 16], &[0u8; 16]],
+    );
+
+    assert_eq!(read(&memory, 2, 16), whole);
+    assert_eq!(read(&memory, 3, 8), whole[..8].to_vec());
+    let framed = frames(GATHERED, "gathered_bytes_read_twice");
+    assert!(
+        !framed.contains(&Opcode::VectorSwizzle8X128),
+        "swallowing a half somebody else reads strands that reader: \
+         {framed:?}"
+    );
 }
 
 #[test]

@@ -10,7 +10,7 @@ use polyasm_format::{
     executable::{
         self, AbiParam, Image, Relocation, RelocationKind, RelocationTarget,
     },
-    options::{Boundary, boundary},
+    options::{Boundary, boundary, heap_grain},
     syscall::{self, Id, PointerWidth},
     work::{self, Table},
 };
@@ -1175,7 +1175,10 @@ fn place_heap_boundaries(boundaries: HeapBoundaries<'_>) -> Result<Vec<usize>> {
         (None, Some(end)) => return Err(invalid(end)),
         (Some(base), Some(end)) => (base, end),
     };
-    let heap_base = data_len.max(NULL_DATA_BYTES);
+    let heap_base = align(Rounded {
+        alignment: u32::from(heap_grain().bytes()),
+        value: data_len.max(NULL_DATA_BYTES),
+    })?;
     let heap_end = heap_end
         .and_then(|end| u32::try_from(end).ok())
         .filter(|end| *end > heap_base)
@@ -1468,7 +1471,7 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(stated_address(&base), NULL_DATA_BYTES);
+        assert_eq!(stated_address(&base), u32::from(heap_grain().bytes()));
         assert_eq!(stated_address(&end), 4096);
     }
 
@@ -1517,7 +1520,7 @@ mod tests {
         assert_eq!(
             link_image(Linking {
                 entry: Entry::Required,
-                heap_end: Some(u64::from(NULL_DATA_BYTES)),
+                heap_end: Some(u64::from(heap_grain().bytes())),
                 image: &stated_image(Stating {
                     names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
                     read: 0,

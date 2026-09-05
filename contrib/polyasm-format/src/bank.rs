@@ -76,7 +76,7 @@ pub use crate::consts::SCHEMA_SLOTS;
 /// what the bank *is*: an ordinal would make that choice a comparison against
 /// a value whose meaning lived in this declaration's ordering, and adding a
 /// file would silently renumber every consumer that had written one down.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Bank {
     /// The floating-point file, holding one scalar `f32` or `f64`.
     Float,
@@ -518,6 +518,7 @@ mod tests {
             | OperandLayout::RegisterF64
             | OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
+            | OperandLayout::SteppedTarget
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterU128
             | OperandLayout::AddressGuardedLoad
@@ -598,7 +599,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 463);
+        assert_eq!(covered, 483);
         assert_eq!(guarded, 39);
     }
 
@@ -922,12 +923,12 @@ mod tests {
             .count();
         assert_eq!(
             (rows, addressing, atomics),
-            (554, 228, 98),
+            (574, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
             atomics - 7,
-            rows - 463,
+            rows - 483,
             "the rows outside what the schema walk covers are not the \
              atomic stores and the read-modify-writes",
         );

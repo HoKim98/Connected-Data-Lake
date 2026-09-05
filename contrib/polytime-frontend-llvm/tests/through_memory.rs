@@ -1628,8 +1628,14 @@ const PARTLIES: &[Partly] = &[
 /// Every partly written body this frontend cannot yet spell, sorted.
 ///
 /// Held exactly in both directions for the reason [`STUBBED`] is.
-const PARTLY_STUBBED: &[&str] =
-    &["insert_then_undefined_lane", "named_lanes_that_disagree"];
+///
+/// `insert_then_undefined_lane` left this list when an order element LLVM
+/// leaves undefined stopped being a refusal and started being the lowest
+/// lane. An undefined element says the answer's lane is poison and poison is
+/// refined by every value, so the lane is answered rather than refused, and
+/// the body it stands in runs and agrees with LLVM at every argument this
+/// judge asks it.
+const PARTLY_STUBBED: &[&str] = &["named_lanes_that_disagree"];
 
 /// The one sixteen-lane body left that no evaluator can be held to.
 ///

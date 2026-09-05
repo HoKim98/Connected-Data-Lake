@@ -63,6 +63,36 @@ pub struct Metrics {
     /// jump's destination, in one step instead of two and with one transfer
     /// taken instead of two.
     pub branches_folded: u32,
+    /// How many values stopped being computed into a register only to be
+    /// copied out of it.
+    ///
+    /// Counted apart from [`Self::carried_copies_coalesced`] and never added
+    /// to it. That one closes a turn and refuses every body that calls; this
+    /// one reads two adjacent steps and reaches the bodies that call, which
+    /// is where an allocating scenario spends its time. Two counts that moved
+    /// together would say nothing about which of the two reached a body.
+    pub defined_copies_coalesced: u32,
+    /// How many steps wrote a register nothing went on to read.
+    ///
+    /// Not a count of instructions saved but of *steps* removed, and a step
+    /// removed is every instruction the emission would have spelled for it.
+    /// The register file is memory, so the smallest of them is a store to an
+    /// address no load ever names.
+    pub dead_definitions_removed: u32,
+    /// How many comparisons stopped answering into a register a branch then
+    /// tested.
+    ///
+    /// The register file is memory, so a comparison whose only reader is the
+    /// branch behind it costs a condition set, a widening, a store, a load
+    /// and a test before the transfer it exists for — and the store-to-load
+    /// wait in the middle of that is the length of the pair. Fused, the two
+    /// rows are a compare and a jump.
+    ///
+    /// Counted apart from [`Self::branches_folded`] and never added to it.
+    /// That one takes a *second transfer* out of a pair of transfers; this
+    /// one takes a register out of a comparison and its branch, and the two
+    /// reach different shapes.
+    pub comparisons_branched: u32,
 }
 
 impl Metrics {
@@ -92,6 +122,9 @@ impl Metrics {
             self.unreachable_removed,
             self.carried_copies_coalesced,
             self.branches_folded,
+            self.defined_copies_coalesced,
+            self.dead_definitions_removed,
+            self.comparisons_branched,
         ];
         for (slot, field) in out.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
             *slot = field.to_le_bytes();
@@ -122,6 +155,9 @@ impl Metrics {
             unreachable_removed: fields[14],
             carried_copies_coalesced: fields[15],
             branches_folded: fields[16],
+            defined_copies_coalesced: fields[17],
+            dead_definitions_removed: fields[18],
+            comparisons_branched: fields[19],
         }
     }
 }

@@ -56,6 +56,23 @@ const FOLDED_SYMBOLS_THAT_DO_NOT_CANCEL: &str =
 const FOLDED_HEAP_BOUNDARY: &str =
     include_str!("fixtures/folded-heap-boundary.ll");
 
+/// A tag compared against a constant narrower than a register.
+///
+/// LLVM spells a byte's constant signed, so the tag `255` is written `-1`,
+/// and a value narrower than a register reaches one through a row that names
+/// its width and leaves nothing above it. A constant answered at the whole
+/// register's width therefore stands as `0xffffffff` beside a loaded
+/// `0x000000ff`, every equality between the two answers false, and the arm
+/// the program never wrote is the arm that runs.
+///
+/// That is not a corner. It is what put a null in `regex`'s builder: a niche
+/// tag read `0xff`, the two arms that answer "nothing here" were both passed
+/// over, and the arm below them cloned a reference count through a pointer
+/// the frame never held. Both regex stages fell on the same atomic add at
+/// guest address nought.
+const NARROW_CONSTANT_TAGS: &str =
+    include_str!("fixtures/narrow-constant-tags.ll");
+
 /// Bytes of linear memory a run is lent.
 const LINEAR_WIDTH: u64 = 4096;
 
@@ -488,6 +505,49 @@ fn a_displacement_from_a_heap_boundary_still_makes_an_image_that_verifies() {
             lowers(FOLDED_HEAP_BOUNDARY, entry),
             "{entry} names a boundary the image can carry"
         );
+    }
+}
+
+#[test]
+fn a_byte_equals_the_constant_llvm_spells_signed() {
+    for held in [0_u64, 1, 0x7f, 0x80, 0xfe, 0xff, 0x1ff, 0xffff_ff00] {
+        let tag = held & 0xff;
+        for (entry, expected) in [
+            ("byte_is_all_ones", u64::from(tag == 0xff)),
+            ("byte_is_not_all_ones", u64::from(tag != 0xff)),
+            ("byte_is_the_one_below", u64::from(tag == 0xfe)),
+            ("byte_read_from_memory_is_all_ones", u64::from(tag == 0xff)),
+        ] {
+            let Some(answered) =
+                judged(NARROW_CONSTANT_TAGS, entry, &[held])
+            else {
+                continue;
+            };
+            assert_eq!(
+                answered, expected,
+                "{entry} of {held:#x} reads the byte {tag:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_and_a_word_equal_the_constant_llvm_spells_signed() {
+    for held in [0_u64, 1, 0x7fff, 0x8000, 0xfffe, 0xffff, 0xffff_ffff] {
+        for (entry, expected) in [
+            ("short_is_all_ones", u64::from(held & 0xffff == 0xffff)),
+            ("word_is_all_ones", u64::from(held & 0xffff_ffff == 0xffff_ffff)),
+        ] {
+            let Some(answered) =
+                judged(NARROW_CONSTANT_TAGS, entry, &[held])
+            else {
+                continue;
+            };
+            assert_eq!(
+                answered, expected,
+                "{entry} of {held:#x} answers what LLVM's own arithmetic does"
+            );
+        }
     }
 }
 

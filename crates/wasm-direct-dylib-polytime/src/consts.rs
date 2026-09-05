@@ -316,6 +316,13 @@ pub(crate) const RELOCATION_RELATIVE: u32 = 2;
 /// Nineteen, which is this host's `R_X86_64_TLSGD`. A module opened after the
 /// program starts reaches a thread-local through a descriptor and a call, so
 /// this names the descriptor and [`RELOCATION_ENTERED`] names the call.
+///
+/// The call-free spelling — twenty-two, `R_X86_64_GOTTPOFF` — was built,
+/// linked, opened and driven, and it is what this becomes once the reading it
+/// cost on the thousand-times body is understood: it is worth two and a third
+/// nanoseconds off every entry and cost twenty-eight on that body, and the
+/// second number did not move when the file's alignment did, so it belongs to
+/// where the shorter stubs place the records after them.
 pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC: u32 = 19;
 
 /// What separates the namespace from the name in one published work.
@@ -341,3 +348,4 @@ pub(crate) const TEST_MEMORY_BYTES: usize = 16;
 /// C library. It takes the descriptor a `R_X86_64_TLSGD` relocation named and
 /// answers the address that thread-local stands at in the calling thread.
 pub(crate) const TLS_RESOLVER_SYMBOL: &str = "__tls_get_addr";
+

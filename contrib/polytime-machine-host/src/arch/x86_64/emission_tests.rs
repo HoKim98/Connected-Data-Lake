@@ -31,6 +31,7 @@ use ::alloc::{vec, vec::Vec};
 
 use crate::{
     Emitter, NativeEmitter, NativeMachineOptions, Result, Transfer, Waiting,
+    arch::x86_64::Ending,
     native::{Entered, NativeMachineInput, Pending},
     sys::linux::virtual_memory::VirtualMemory,
 };
@@ -40,10 +41,11 @@ use ::polyasm_format::{
     operands::carried,
     register::{Banked, Register as Guest},
 };
+use ::polyasm_format::bank::Bank;
 use ::polyasm_format::fault::Refusal;
 use ::polytime_core::{
     capability::Capabilities,
-    machine::{Labeled, Trapped},
+    machine::{Forwarded, Forwarding, Labeled, Overwritten, Standing, Trapped},
     portable::site::Site,
 };
 use ::wasm_direct_core::buf::{Buf, BufMut};
@@ -70,6 +72,70 @@ fn spelled<Row>(row: Row) -> Option<Vec<u8>>
 where
     Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
 {
+    emitted(Emitting {
+        options: NativeMachineOptions::default(),
+        row,
+    })
+}
+
+/// Stands one emitter up with the permission reaching every address of a row
+/// and answers what that row wrote.
+///
+/// The handle it turns on is off by default and the numbers for that stand
+/// where the handle is declared. What is held here is the *spelling* it
+/// changes, which is a fact about the machine either way: a canary that could
+/// only run the default arm would leave the other arm's bytes unheld the day
+/// the numbers turn it on.
+fn seated<Row>(row: Row) -> Option<Vec<u8>>
+where
+    Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
+{
+    emitted(Emitting {
+        options: NativeMachineOptions {
+            vouch_by_reading_back: true,
+            seat_beyond_first_read: true,
+            ..NativeMachineOptions::default()
+        },
+        row,
+    })
+}
+
+/// Stands one emitter up with the bytes between read back, and the permission
+/// still spent at a row's first address.
+///
+/// The middle of the three arms, which is what says the two handles are two:
+/// the reading is what widens the window and the seating is what carries it
+/// past a row's first read, and a canary that only ever turned both together
+/// could not tell which one it was holding.
+fn walked<Row>(row: Row) -> Option<Vec<u8>>
+where
+    Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
+{
+    emitted(Emitting {
+        options: NativeMachineOptions {
+            vouch_by_reading_back: true,
+            ..NativeMachineOptions::default()
+        },
+        row,
+    })
+}
+
+/// One row to spell, and what the machine is told before it spells it.
+struct Emitting<Row>
+where
+    Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
+{
+    /// What the machine is told about how to spell what it writes.
+    options: NativeMachineOptions,
+    /// The row itself.
+    row: Row,
+}
+
+fn emitted<Row>(emitting: Emitting<Row>) -> Option<Vec<u8>>
+where
+    Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
+{
+    let Emitting { options, row } = emitting;
     let mut bytes = [u8::default(); LENT];
     let mut linear = [u8::default(); LENT];
     let mut file = [u64::default(); REGISTER_SET_WIDTH];
@@ -82,7 +148,7 @@ where
             capabilities: Capabilities::default(),
             landings: &mut landings,
             linear_memory: &mut linear,
-            options: NativeMachineOptions::default(),
+            options,
             pending_relocations: &mut pendings,
             register_file: &mut file,
             waiting_transfers: &mut transfers,
@@ -93,6 +159,29 @@ where
         emission.close().ok()?
     };
     bytes.get(..written).map(<[u8]>::to_vec)
+}
+
+
+/// The permission that reaches the step directed next and no step after it.
+///
+/// What every canary written before the lifetime was a value meant by naming
+/// a cell, said in the words the lifetime is now said in. Held here rather
+/// than at each of the sites, so a canary that means the narrow arm cannot
+/// drift into meaning the wide one.
+fn through_next_step(cell: Forwarded) -> Option<Forwarding> {
+    Some(Forwarding {
+        cell,
+        standing: Standing::ThroughNextStep,
+    })
+}
+
+/// The permission that reaches every step after it until the machine's own
+/// writing ends it.
+fn until_carrier_written(cell: Forwarded) -> Option<Forwarding> {
+    Some(Forwarding {
+        cell,
+        standing: Standing::UntilCarrierWritten,
+    })
 }
 
 /// The guest register one canary names, in the file every row below reads.
@@ -136,6 +225,97 @@ fn ran(bytes: &[u8], file: &mut [u64], linear: &mut [u8]) -> u32 {
         // two host argument registers and ending in a return.
         unsafe { transmute(executable.as_ptr()) };
     entered(file.as_mut_ptr(), linear.as_mut_ptr())
+}
+
+/// The narrow low-bits row is a load, a conjunction and a store.
+#[test]
+fn keeping_the_low_bits_of_a_narrow_register_is_one_conjunction() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xlowbits32U6(&carried::Xlowbits32U6 {
+            into: guest(Guest::R0),
+            from: guest(Guest::R1),
+            by: 20,
+        })),
+        Some(vec![
+            0x8b, 0x47, 0x08, 0x81, 0xe0, 0xff, 0xff, 0x0f, 0x00, 0x48, 0x89,
+            0x07,
+        ]),
+        "movl 8(%rdi), %eax; andl $1048575, %eax; movq %rax, (%rdi)",
+    );
+}
+
+/// The wide low-bits row carries its mask in a register.
+///
+/// The conjunction this processor spells with an immediate widens that
+/// immediate by its own sign, and forty low bits is not such a number, so the
+/// mask is placed whole in the register a row forms what the accumulator
+/// cannot hold in.
+#[test]
+fn keeping_the_low_bits_of_a_whole_register_places_its_mask() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xlowbits64U6(&carried::Xlowbits64U6 {
+            into: guest(Guest::R0),
+            from: guest(Guest::R1),
+            by: 40,
+        })),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x49, 0xbb, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0x00, 0x00, 0x00, 0x49, 0x23, 0xc3, 0x48, 0x89, 0x07,
+        ]),
+        "movq 8(%rdi), %rax; movabsq $1099511627775, %r11; andq %r11, %rax; \
+         movq %rax, (%rdi)",
+    );
+}
+
+/// A low-bits row keeps exactly the bits it names, and none where it names
+/// none.
+///
+/// The count of nothing is the whole reason the row is not the pair of shifts
+/// the guest arrives spelling: that pair shifts by the width, which this
+/// processor reads as a shift by nothing, and would answer the value
+/// unchanged where the row says the answer is nothing. So both are run — a
+/// count that keeps some bits and a count that keeps none — and the second is
+/// the one the shift spelling would fail.
+#[test]
+fn a_low_bits_row_of_no_count_keeps_no_bit() {
+    const HELD: u64 = 0xfedc_ba98_7654_3210;
+
+    let some = spelled(|emission| {
+        emission.emit_Xlowbits64U6(&carried::Xlowbits64U6 {
+            into: guest(Guest::R2),
+            from: guest(Guest::R1),
+            by: 40,
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a wide low-bits row and return");
+    let none = spelled(|emission| {
+        emission.emit_Xlowbits64U6(&carried::Xlowbits64U6 {
+            into: guest(Guest::R2),
+            from: guest(Guest::R1),
+            by: 0,
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a wide low-bits row of no count and return");
+
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    let mut linear = [u8::default(); LENT];
+    file[usize::from(Guest::R1.number())] = HELD;
+    assert_eq!(ran(&some, &mut file, &mut linear), 0);
+    assert_eq!(
+        file[usize::from(Guest::R2.number())],
+        HELD & 0xff_ffff_ffff,
+        "a count of forty kept other than the low forty bits",
+    );
+
+    file[usize::from(Guest::R1.number())] = HELD;
+    assert_eq!(ran(&none, &mut file, &mut linear), 0);
+    assert_eq!(
+        file[usize::from(Guest::R2.number())],
+        u64::default(),
+        "a count of nothing kept a bit",
+    );
 }
 
 /// Nothing that changes the guest, in one byte.
@@ -1134,4 +1314,1457 @@ fn a_narrow_mask_answers_no_bits_for_a_value_that_is_zero_in_its_low_half() {
     assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
     assert_eq!(file[usize::from(Guest::R1.number())], u64::default());
     assert_eq!(file[usize::from(Guest::R3.number())], u64::from(u32::MAX));
+}
+
+/// The narrow stepping branch reads the slot once, forms the sum in a
+/// register, writes the slot, and asks its question of the register.
+///
+/// The question is asked of the register and not of the slot, which is the
+/// whole of why this row exists: the two rows it replaces compared the slot
+/// the store beside it had just written, and that comparison waits on the
+/// store. Nothing here waits.
+#[test]
+fn a_narrow_stepping_branch_asks_its_question_of_the_register() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
+            emission.emit_XaddBrIfXneq32I32(&carried::XaddBrIfXneq32I32 {
+                lhs: guest(Guest::R1),
+                by: 8,
+                rhs: 1000,
+                landing: u32::default(),
+            })
+        }),
+        Some(vec![
+            0x8b, 0x47, 0x08, 0x81, 0xc0, 0x08, 0x00, 0x00, 0x00, 0x48, 0x89,
+            0x47, 0x08, 0x81, 0xf8, 0xe8, 0x03, 0x00, 0x00, 0x0f, 0x85, 0xe7,
+            0xff, 0xff, 0xff,
+        ]),
+        "movl 8(%rdi), %eax; addl $8, %eax; movq %rax, 8(%rdi); cmpl $1000, \
+         %eax; jne -25",
+    );
+}
+
+/// The wide stepping branch is the narrow one with the widening prefix on
+/// every instruction that reads or writes the register.
+#[test]
+fn a_wide_stepping_branch_is_the_narrow_one_with_the_prefix() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
+            emission.emit_XaddBrIfXneq64I32(&carried::XaddBrIfXneq64I32 {
+                lhs: guest(Guest::R1),
+                by: 8,
+                rhs: 1000,
+                landing: u32::default(),
+            })
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x81, 0xc0, 0x08, 0x00, 0x00, 0x00,
+            0x48, 0x89, 0x47, 0x08, 0x48, 0x81, 0xf8, 0xe8, 0x03, 0x00, 0x00,
+            0x0f, 0x85, 0xe4, 0xff, 0xff, 0xff,
+        ]),
+        "movq 8(%rdi), %rax; addq $8, %rax; movq %rax, 8(%rdi); cmpq $1000, \
+         %rax; jne -28",
+    );
+}
+
+/// The narrow stepping branch runs until the sum reaches the bound and
+/// leaves the register holding it.
+///
+/// The bytes run, so a sum written to the wrong slot or a question asked of
+/// the wrong width answers a different number here rather than a different
+/// spelling.
+#[test]
+fn a_narrow_stepping_branch_stops_where_its_bound_names() {
+    let bytes = spelled(|emission| {
+        emission.emit_label(Labeled {
+            step: u32::default(),
+        })?;
+        emission.emit_XaddBrIfXneq32I32(&carried::XaddBrIfXneq32I32 {
+            lhs: guest(Guest::R1),
+            by: 8,
+            rhs: 1000,
+            landing: u32::default(),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a narrow stepping branch and a return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    let mut linear = [u8::default(); 8];
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(file[usize::from(Guest::R1.number())], 1000);
+}
+
+/// The frame pointer a saved frame opens with is the guest's own address and
+/// carries no host base, because a row hands it straight back to the guest.
+///
+/// [`Emitter::emit_XmovFp`] stores that register into a guest slot without
+/// touching it. So whatever the frame rows leave in it is what the guest
+/// reads as its own frame address, and a spelling that added the memory base
+/// into it — the way the reading rows above do, to buy a simpler address —
+/// would hand the guest a host pointer and be seen nowhere until the guest
+/// dereferenced it. That is why the frame rows keep the base inside the
+/// scaled index byte where the reading rows gave it up: theirs is a register
+/// nobody else reads, and this one is read by the guest.
+///
+/// The canary opens a frame that preserves nothing, hands the pointer to a
+/// guest register and closes the frame, over a linear memory whose host
+/// address is nowhere near zero. It answers the guest's own offset or it
+/// answers that offset plus wherever the memory happened to be mapped.
+#[test]
+fn a_saved_frame_hands_the_guest_its_own_frame_address() {
+    const FRAME: u64 = 200;
+
+    let bytes = spelled(|emission| {
+        emission.emit_PushFrameSave(&carried::PushFrameSave {
+            extent: None,
+            preserved: u32::default(),
+        })?;
+        emission.emit_XmovFp(&carried::XmovFp {
+            into: guest(Guest::R1),
+        })?;
+        emission.emit_PopFrameRestore(&carried::PopFrameRestore {
+            extent: None,
+            preserved: u32::default(),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a saved frame, a frame pointer read and a return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R30.number())] = FRAME;
+    let mut linear = [u8::default(); 256];
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(file[usize::from(Guest::R1.number())], FRAME);
+}
+
+/// A narrow read of the guest's memory adds the memory's base into the
+/// address register before it reads, and spells the read from that register
+/// alone.
+///
+/// The four instructions are the guest address read out of its slot, the
+/// memory base added into it, the read at that register plus the row's
+/// displacement, and the store of what was read into the value's slot.
+///
+/// # Why the base is added and not folded
+///
+/// The base fits inside the address a scaled index byte spells, and a
+/// spelling that folded it there is one instruction shorter. It was emitted
+/// and measured: the shorter image ran `malloc-0-uninit-1000-x` at 348 ns
+/// against 224 ns for this one, over three alternations on a pinned core
+/// with the record windows aligned in both arms. A load whose address comes
+/// out of another load is what an allocator is made of, and this processor
+/// reaches such a load one cycle sooner when the address is one register and
+/// a displacement. So the addition stands, and the fold is the thing the
+/// value refused.
+#[test]
+fn a_narrow_guest_read_adds_the_memory_base_into_its_address() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_XLoad32LeO32(&carried::XLoad32LeO32 {
+                value: guest(Guest::R1),
+                base: guest(Guest::R2),
+                displacement: 0x30,
+            })
+        }),
+        Some(vec![
+            0x8b, 0x47, 0x10, 0x48, 0x03, 0xc6, 0x8b, 0x40, 0x30, 0x48, 0x89,
+            0x47, 0x08,
+        ]),
+    );
+}
+
+/// A narrow write of the guest's memory adds the memory's base into the
+/// address register before it writes.
+///
+/// The address register named here is the extended one, so the addition and
+/// the write both carry the prefix bit that reaches it; a spelling that lost
+/// that bit would name the low register of the same three and write
+/// somewhere else entirely.
+#[test]
+fn a_narrow_guest_write_adds_the_memory_base_into_its_address() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_XStore32LeO32(&carried::XStore32LeO32 {
+                value: guest(Guest::R1),
+                base: guest(Guest::R2),
+                displacement: 0x30,
+            })
+        }),
+        Some(vec![
+            0x44, 0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x08, 0x4c, 0x03, 0xde,
+            0x41, 0x89, 0x43, 0x30,
+        ]),
+    );
+}
+
+/// The three two-byte writes of the guest's memory carry the operand-size
+/// prefix on the store and not on the address they added.
+///
+/// The prefix is a legacy byte and the byte it changes is the one the
+/// decoder reaches after every prefix of that instruction, so a prefix
+/// written one instruction early is not a spelling that says the same thing
+/// more slowly: it makes the addition sixteen bits wide, which a
+/// sixty-four-bit register addition ignores, and leaves the store thirty-two
+/// bits wide, which writes two bytes past the address the row named. All
+/// three rows below spell `movw`, and the row next door that is genuinely
+/// sixteen-bit arithmetic is not one of them.
+#[test]
+fn the_two_byte_guest_writes_carry_the_prefix_on_the_store() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_XStore16LeO32(&carried::XStore16LeO32 {
+                value: guest(Guest::R1),
+                base: guest(Guest::R2),
+                displacement: 0x30,
+            })
+        }),
+        Some(vec![
+            0x44, 0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x08, 0x4c, 0x03, 0xde,
+            0x66, 0x41, 0x89, 0x43, 0x30,
+        ]),
+        "movl 16(%rdi), %r11d; movq 8(%rdi), %rax; addq %rsi, %r11; \
+         movw %ax, 48(%r11)",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_XStore16LeO64(&carried::XStore16LeO64 {
+                value: guest(Guest::R1),
+                base: guest(Guest::R2),
+                displacement: 0x30,
+            })
+        }),
+        Some(vec![
+            0x4c, 0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x08, 0x4c, 0x03, 0xde,
+            0x66, 0x41, 0x89, 0x43, 0x30,
+        ]),
+        "movq 16(%rdi), %r11; movq 8(%rdi), %rax; addq %rsi, %r11; \
+         movw %ax, 48(%r11)",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_XStore16LeZ(&carried::XStore16LeZ {
+                value: guest(Guest::R1),
+                base: guest(Guest::R2),
+                displacement: 0x30,
+            })
+        }),
+        Some(vec![
+            0x8b, 0x47, 0x10, 0x48, 0x85, 0xc0, 0x0f, 0x85, 0x06, 0x00, 0x00,
+            0x00, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x4c, 0x8b, 0xd8, 0x48,
+            0x8b, 0x47, 0x08, 0x4c, 0x03, 0xde, 0x66, 0x41, 0x89, 0x43, 0x30,
+        ]),
+        "movl 16(%rdi), %eax; testq %rax, %rax; jne 6; movl $1, %eax; retq; \
+         movq %rax, %r11; movq 8(%rdi), %rax; addq %rsi, %r11; \
+         movw %ax, 48(%r11)",
+    );
+}
+
+/// A two-byte write of the guest's memory reaches exactly the two bytes its
+/// address names and no byte beside them.
+///
+/// This is the half a byte canary cannot hold on its own: the bytes run, and
+/// the whole slot is filled with a number whose third and fourth bytes are
+/// not the fill, so a store that stayed thirty-two bits wide answers a
+/// different memory here rather than a different spelling.
+#[test]
+fn a_two_byte_guest_write_reaches_exactly_the_bytes_its_address_names() {
+    const BASE: usize = 24;
+    const AWAY: usize = 0x30;
+
+    let bytes = spelled(|emission| {
+        emission.emit_XStore16LeO32(&carried::XStore16LeO32 {
+            value: guest(Guest::R1),
+            base: guest(Guest::R2),
+            displacement: 0x30,
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a two-byte guest write and a return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R1.number())] = 0xfedc_ba98_7654_3210;
+    file[usize::from(Guest::R2.number())] =
+        u64::try_from(BASE).expect("a base offset");
+    let mut linear = [0xa5_u8; 192];
+    let mut expected = linear;
+    expected[BASE + AWAY..BASE + AWAY + 2].copy_from_slice(&[0x10, 0x32]);
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(linear, expected);
+}
+
+/// A narrow read of the guest's memory reaches the four bytes its address
+/// names and fills the whole slot with them.
+///
+/// The bytes run, so a displacement folded into the wrong operand or a base
+/// and index exchanged answers a different number here rather than a
+/// different spelling.
+#[test]
+fn a_narrow_guest_read_reaches_the_bytes_its_address_names() {
+    const BASE: usize = 24;
+    const AWAY: usize = 0x30;
+
+    let bytes = spelled(|emission| {
+        emission.emit_XLoad32LeO32(&carried::XLoad32LeO32 {
+            value: guest(Guest::R1),
+            base: guest(Guest::R2),
+            displacement: 0x30,
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a narrow guest read and a return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R1.number())] = u64::MAX;
+    file[usize::from(Guest::R2.number())] =
+        u64::try_from(BASE).expect("a base offset");
+    let mut linear = [0xa5_u8; 192];
+    linear[BASE + AWAY..BASE + AWAY + 4]
+        .copy_from_slice(&[0x10, 0x32, 0x54, 0x76]);
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(file[usize::from(Guest::R1.number())], 0x7654_3210);
+}
+
+/// A narrow write of the guest's memory reaches exactly the four bytes its
+/// address names and no byte beside them.
+#[test]
+fn a_narrow_guest_write_reaches_exactly_the_bytes_its_address_names() {
+    const BASE: usize = 24;
+    const AWAY: usize = 0x30;
+
+    let bytes = spelled(|emission| {
+        emission.emit_XStore32LeO32(&carried::XStore32LeO32 {
+            value: guest(Guest::R1),
+            base: guest(Guest::R2),
+            displacement: 0x30,
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a narrow guest write and a return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R1.number())] = 0xfedc_ba98_7654_3210;
+    file[usize::from(Guest::R2.number())] =
+        u64::try_from(BASE).expect("a base offset");
+    let mut linear = [0xa5_u8; 192];
+    let mut expected = linear;
+    expected[BASE + AWAY..BASE + AWAY + 4]
+        .copy_from_slice(&[0x10, 0x32, 0x54, 0x76]);
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(linear, expected);
+}
+
+/// A cell the walk says forwards is read out of the register it was written
+/// from, and every other answer reads it out of the file.
+///
+/// The denominator is one pair of steps spelled four ways over the same two
+/// rows: the second step's first instruction is a reload of the cell the
+/// first step stored, and only the first spelling below is permitted to
+/// close it. The three that follow are the three ways the permission can be
+/// wrong, and each of them has to spell the reload —
+///
+/// - nothing was said, which is what every walk in this tree says today;
+/// - the cell named is of the floating bank, whose register of that number
+///   is a different cell of the file that the same number would compare
+///   equal against;
+/// - the cell named is an integer cell the step before did not write.
+///
+/// A machine that read only the register number would close the reload in
+/// the second of those and hand the guest an integer where it asked for a
+/// float.
+#[test]
+fn a_forwarded_cell_closes_the_reload_and_no_other_answer_does() {
+    let first = carried::Xadd32 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let second = carried::Xadd32 {
+        into: guest(Guest::R5),
+        lhs: guest(Guest::R4),
+        rhs: guest(Guest::R2),
+    };
+    let filed = Some(vec![
+        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x8b,
+        0x47, 0x20, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x28,
+    ]);
+
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd32(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Integer,
+                register: Guest::R4,
+            }));
+            emission.emit_Xadd32(&second)
+        }),
+        Some(vec![
+            0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x8b,
+            0xc0, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x28,
+        ]),
+        "movl 8(%rdi), %eax; addl 16(%rdi), %eax; movq %rax, 32(%rdi); movl \
+         %eax, %eax; addl 16(%rdi), %eax; movq %rax, 40(%rdi)",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd32(&first)?;
+            emission.emit_Xadd32(&second)
+        }),
+        filed,
+        "nothing said reloads the cell out of the file",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd32(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Float,
+                register: Guest::R4,
+            }));
+            emission.emit_Xadd32(&second)
+        }),
+        filed,
+        "a floating cell of the same number is a different cell",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd32(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Integer,
+                register: Guest::R1,
+            }));
+            emission.emit_Xadd32(&second)
+        }),
+        filed,
+        "a cell the step before did not write is read out of the file",
+    );
+}
+
+/// A forwarded cell compared against is compared in the register, not in the
+/// file.
+///
+/// The landing began by answering loads alone, and a load is not the only
+/// instruction that reads a cell and writes nothing back to it. A comparison
+/// against an immediate reads the slot where it lies — that is the whole
+/// reason its row spells no load — so a cell whose value is already in a
+/// register is a comparison whose memory field can name that register and
+/// whose displacement is not written at all.
+///
+/// The denominators are the same pair with nothing said and with the wrong
+/// cell named, and both have to reach the file. What separates the arms is
+/// one byte of the comparison and the displacement of the jump that follows
+/// it, and the jump is what makes a wrongly wound emission impossible to miss
+/// here: every byte after the comparison moves with it.
+#[test]
+fn a_forwarded_cell_compared_against_is_compared_in_the_register() {
+    let first = carried::Xadd64 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let branch = carried::BrIfXeq32I8 {
+        lhs: guest(Guest::R4),
+        rhs: 7,
+        target: u32::default(),
+    };
+    let filed = Some(vec![
+        0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47,
+        0x20, 0x83, 0x7f, 0x20, 0x07, 0x0f, 0x84, 0xea, 0xff, 0xff, 0xff,
+    ]);
+
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
+            emission.emit_Xadd64(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Integer,
+                register: Guest::R4,
+            }));
+            emission.emit_BrIfXeq32I8(&branch)
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47,
+            0x20, 0x83, 0xf8, 0x07, 0x0f, 0x84, 0xeb, 0xff, 0xff, 0xff,
+        ]),
+        "movq 8(%rdi), %rax; addq 16(%rdi), %rax; movq %rax, 32(%rdi); cmpl \
+         $7, %eax; je -21",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
+            emission.emit_Xadd64(&first)?;
+            emission.emit_BrIfXeq32I8(&branch)
+        }),
+        filed,
+        "nothing said compares against the cell in the file",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
+            emission.emit_Xadd64(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Integer,
+                register: Guest::R1,
+            }));
+            emission.emit_BrIfXeq32I8(&branch)
+        }),
+        filed,
+        "a cell the step before did not write is compared in the file",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_label(Labeled {
+                step: u32::default(),
+            })?;
+            emission.emit_Xadd64(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Float,
+                register: Guest::R4,
+            }));
+            emission.emit_BrIfXeq32I8(&branch)
+        }),
+        filed,
+        "a floating cell of the same number is a different cell",
+    );
+}
+
+/// A comparison answered out of a register takes the branch where the one
+/// spelled against the file takes it.
+///
+/// The canary above holds the bytes; this one runs both arms over the same
+/// file and compares them against each other. A comparison that read the
+/// wrong register would still assemble, still jump, and disagree here.
+#[test]
+fn a_compared_forwarded_cell_branches_where_the_filed_one_branches() {
+    let first = carried::Xadd64 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let branch = carried::BrIfXeq32I8 {
+        lhs: guest(Guest::R4),
+        rhs: 3,
+        target: 1,
+    };
+    let landed = carried::Xadd64 {
+        into: guest(Guest::R5),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R1),
+    };
+    let closed = spelled(|emission| {
+        emission.emit_Xadd64(&first)?;
+        emission.forwarded(through_next_step(Forwarded {
+            bank: Bank::Integer,
+            register: Guest::R4,
+        }));
+        emission.emit_BrIfXeq32I8(&branch)?;
+        emission.emit_Xadd64(&landed)?;
+        emission.emit_label(Labeled { step: 1 })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a store, a branch, a row and a return");
+    let spelt = spelled(|emission| {
+        emission.emit_Xadd64(&first)?;
+        emission.emit_BrIfXeq32I8(&branch)?;
+        emission.emit_Xadd64(&landed)?;
+        emission.emit_label(Labeled { step: 1 })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a store, a branch, a row and a return");
+
+    assert!(
+        closed.len() < spelt.len(),
+        "the closed arm spells {} bytes and the filed arm spells {}",
+        closed.len(),
+        spelt.len(),
+    );
+
+    let mut linear = [u8::default(); 8];
+    let mut taken = [u64::default(); REGISTER_SET_WIDTH];
+    taken[usize::from(Guest::R1.number())] = 1;
+    taken[usize::from(Guest::R2.number())] = 2;
+    let mut taken_filed = taken;
+    let mut missed = [u64::default(); REGISTER_SET_WIDTH];
+    missed[usize::from(Guest::R1.number())] = 5;
+    missed[usize::from(Guest::R2.number())] = 6;
+    let mut missed_filed = missed;
+
+    assert_eq!(ran(&closed, &mut taken, &mut linear), 0);
+    assert_eq!(ran(&spelt, &mut taken_filed, &mut linear), 0);
+    assert_eq!(taken, taken_filed);
+    assert_eq!(taken[usize::from(Guest::R5.number())], u64::default());
+
+    assert_eq!(ran(&closed, &mut missed, &mut linear), 0);
+    assert_eq!(ran(&spelt, &mut missed_filed, &mut linear), 0);
+    assert_eq!(missed, missed_filed);
+    assert_eq!(missed[usize::from(Guest::R5.number())], 10);
+}
+
+/// A forwarded cell read back whole is not spelled at all.
+///
+/// The narrow canary above closes its reload into a move of a register onto
+/// itself, which at that width clears the upper half of the register and is
+/// therefore a value. At the full width of the machine the same move leaves
+/// every bit as it found it, so the three bytes that spell it are three bytes
+/// that say nothing, and the arm below holds that they are absent.
+///
+/// The denominator is the same pair of rows with nothing said, which spells
+/// the reload out of the file. The two answers are held against each other
+/// byte for byte, so a withdrawal that wound back too far — over the store
+/// that fills the cell, or over the row before it — is caught by the bytes
+/// that went missing beside it rather than by a length written down here.
+#[test]
+fn a_forwarded_cell_read_whole_is_not_spelled_at_all() {
+    let first = carried::Xadd64 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let second = carried::Xadd64 {
+        into: guest(Guest::R5),
+        lhs: guest(Guest::R4),
+        rhs: guest(Guest::R2),
+    };
+
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd64(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Integer,
+                register: Guest::R4,
+            }));
+            emission.emit_Xadd64(&second)
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47,
+            0x20, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x28,
+        ]),
+        "movq 8(%rdi), %rax; addq 16(%rdi), %rax; movq %rax, 32(%rdi); addq \
+         16(%rdi), %rax; movq %rax, 40(%rdi)",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd64(&first)?;
+            emission.emit_Xadd64(&second)
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47,
+            0x20, 0x48, 0x8b, 0x47, 0x20, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89,
+            0x47, 0x28,
+        ]),
+        "nothing said reloads the whole cell out of the file",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd64(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Float,
+                register: Guest::R4,
+            }));
+            emission.emit_Xadd64(&second)
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47,
+            0x20, 0x48, 0x8b, 0x47, 0x20, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89,
+            0x47, 0x28,
+        ]),
+        "a floating cell of the same number is a different cell",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xadd64(&first)?;
+            emission.forwarded(through_next_step(Forwarded {
+                bank: Bank::Integer,
+                register: Guest::R1,
+            }));
+            emission.emit_Xadd64(&second)
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47,
+            0x20, 0x48, 0x8b, 0x47, 0x20, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89,
+            0x47, 0x28,
+        ]),
+        "a cell the step before did not write is read out of the file",
+    );
+}
+
+/// A reload that was never spelled leaves the file where spelling it would
+/// have.
+///
+/// The canary above holds the bytes; this one runs them. Both spellings are
+/// entered over the same file and the two files are compared against each
+/// other rather than against a number written here, so a withdrawal that
+/// dropped an instruction the guest needed is caught by the arm it disagrees
+/// with.
+#[test]
+fn a_withdrawn_reload_leaves_the_file_where_the_reload_would_have() {
+    let first = carried::Xadd64 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let second = carried::Xadd64 {
+        into: guest(Guest::R5),
+        lhs: guest(Guest::R4),
+        rhs: guest(Guest::R2),
+    };
+    let withdrawn = spelled(|emission| {
+        emission.emit_Xadd64(&first)?;
+        emission.forwarded(through_next_step(Forwarded {
+            bank: Bank::Integer,
+            register: Guest::R4,
+        }));
+        emission.emit_Xadd64(&second)?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two whole rows and a return");
+    let spelt = spelled(|emission| {
+        emission.emit_Xadd64(&first)?;
+        emission.emit_Xadd64(&second)?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two whole rows and a return");
+
+    assert!(
+        withdrawn.len() < spelt.len(),
+        "the withdrawn arm spells {} bytes and the filed arm spells {}",
+        withdrawn.len(),
+        spelt.len(),
+    );
+
+    let mut linear = [u8::default(); 8];
+    let mut left = [u64::default(); REGISTER_SET_WIDTH];
+    left[usize::from(Guest::R1.number())] = 0x1111_1111_1111_1111;
+    left[usize::from(Guest::R2.number())] = 0x2222_2222_2222_2222;
+    let mut right = left;
+
+    assert_eq!(ran(&withdrawn, &mut left, &mut linear), 0);
+    assert_eq!(ran(&spelt, &mut right, &mut linear), 0);
+    assert_eq!(left, right);
+    assert_eq!(
+        left[usize::from(Guest::R4.number())],
+        0x3333_3333_3333_3333
+    );
+    assert_eq!(
+        left[usize::from(Guest::R5.number())],
+        0x5555_5555_5555_5555
+    );
+}
+
+/// A closed reload leaves the register file where spelling it would have.
+///
+/// The canary above holds the bytes; this one runs them. Both spellings are
+/// entered over the same file and the two files are compared against each
+/// other rather than against a number written here, so a closure that read
+/// the wrong register is caught by the row it disagrees with rather than by
+/// an expectation that was filled in from the same mistake.
+#[test]
+fn a_closed_reload_leaves_the_file_where_the_reload_would_have() {
+    let first = carried::Xadd32 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let second = carried::Xadd32 {
+        into: guest(Guest::R5),
+        lhs: guest(Guest::R4),
+        rhs: guest(Guest::R2),
+    };
+    let closed = spelled(|emission| {
+        emission.emit_Xadd32(&first)?;
+        emission.forwarded(through_next_step(Forwarded {
+            bank: Bank::Integer,
+            register: Guest::R4,
+        }));
+        emission.emit_Xadd32(&second)?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two rows and a return");
+    let spelt = spelled(|emission| {
+        emission.emit_Xadd32(&first)?;
+        emission.emit_Xadd32(&second)?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two rows and a return");
+
+    let mut linear = [u8::default(); 8];
+    let mut left = [u64::default(); REGISTER_SET_WIDTH];
+    left[usize::from(Guest::R1.number())] = 0x1111_1111;
+    left[usize::from(Guest::R2.number())] = 0x2222_2222;
+    let mut right = left;
+
+    assert_eq!(ran(&closed, &mut left, &mut linear), 0);
+    assert_eq!(ran(&spelt, &mut right, &mut linear), 0);
+    assert_eq!(left, right);
+    assert_eq!(left[usize::from(Guest::R4.number())], 0x3333_3333);
+    assert_eq!(left[usize::from(Guest::R5.number())], 0x5555_5555);
+}
+
+/// A reversed comparison is the same instructions under another condition.
+///
+/// The bytes are LLVM's, and the two widths are held together because the
+/// widening prefix is the whole difference between them: a wide body that
+/// dropped it would answer a thirty-two-bit question about a register the
+/// guest wrote sixty-four bits of.
+#[test]
+fn a_reversed_comparison_spells_the_test_under_the_turned_condition() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xsgt32(&carried::Xsgt32 {
+            into: guest(Guest::R0),
+            lhs: guest(Guest::R1),
+            rhs: guest(Guest::R2),
+        })),
+        Some(vec![
+            0x8b, 0x47, 0x08, 0x3b, 0x47, 0x10, 0x0f, 0x9f, 0xc0, 0x0f, 0xb6,
+            0xc0, 0x48, 0x89, 0x07,
+        ]),
+        "movl 8(%rdi), %eax; cmpl 16(%rdi), %eax; setg %al; movzbl %al, \
+         %eax; movq %rax, (%rdi)",
+    );
+    assert_eq!(
+        spelled(|emission| emission.emit_Xugteq64(&carried::Xugteq64 {
+            into: guest(Guest::R0),
+            lhs: guest(Guest::R1),
+            rhs: guest(Guest::R2),
+        })),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x3b, 0x47, 0x10, 0x0f, 0x93, 0xc0,
+            0x0f, 0xb6, 0xc0, 0x48, 0x89, 0x07,
+        ]),
+        "movq 8(%rdi), %rax; cmpq 16(%rdi), %rax; setae %al; movzbl %al, \
+         %eax; movq %rax, (%rdi)",
+    );
+}
+
+/// The eight reversed comparisons name eight conditions and no two agree.
+///
+/// The denominator is every reversed comparison this emitter answers, four at
+/// each width, and what is asserted of each is the one byte that separates it
+/// from its neighbours. Two rows folded onto one condition would answer the
+/// same number to different questions, and no other canary here would see it.
+#[test]
+fn the_eight_reversed_comparisons_name_eight_conditions() {
+    let into = guest(Guest::R0);
+    let lhs = guest(Guest::R1);
+    let rhs = guest(Guest::R2);
+    let narrow = [
+        spelled(|emission| {
+            emission.emit_Xsgt32(&carried::Xsgt32 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_Xsgteq32(&carried::Xsgteq32 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_Xugt32(&carried::Xugt32 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_Xugteq32(&carried::Xugteq32 { into, lhs, rhs })
+        }),
+    ];
+    let wide = [
+        spelled(|emission| {
+            emission.emit_Xsgt64(&carried::Xsgt64 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_Xsgteq64(&carried::Xsgteq64 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_Xugt64(&carried::Xugt64 { into, lhs, rhs })
+        }),
+        spelled(|emission| {
+            emission.emit_Xugteq64(&carried::Xugteq64 { into, lhs, rhs })
+        }),
+    ];
+    let conditions: Vec<Option<u8>> = narrow
+        .iter()
+        .map(|spelling| {
+            spelling.as_ref().and_then(|bytes| bytes.get(7)).copied()
+        })
+        .collect();
+    assert_eq!(
+        conditions,
+        vec![Some(0x9f), Some(0x9d), Some(0x97), Some(0x93)],
+        "setg, setge, seta, setae",
+    );
+    let conditions: Vec<Option<u8>> = wide
+        .iter()
+        .map(|spelling| {
+            spelling.as_ref().and_then(|bytes| bytes.get(9)).copied()
+        })
+        .collect();
+    assert_eq!(
+        conditions,
+        vec![Some(0x9f), Some(0x9d), Some(0x97), Some(0x93)],
+        "setg, setge, seta, setae",
+    );
+}
+
+/// The eight reversed branches name eight conditions and no two agree.
+#[test]
+fn the_eight_reversed_branches_name_eight_conditions() {
+    let lhs = guest(Guest::R1);
+    let rhs = guest(Guest::R2);
+    let target = u32::default();
+    let narrow = [
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXsgt32(&carried::BrIfXsgt32 { lhs, rhs, target })
+        }),
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXsgteq32(&carried::BrIfXsgteq32 {
+                lhs,
+                rhs,
+                target,
+            })
+        }),
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXugt32(&carried::BrIfXugt32 { lhs, rhs, target })
+        }),
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXugteq32(&carried::BrIfXugteq32 {
+                lhs,
+                rhs,
+                target,
+            })
+        }),
+    ];
+    let wide = [
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXsgt64(&carried::BrIfXsgt64 { lhs, rhs, target })
+        }),
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXsgteq64(&carried::BrIfXsgteq64 {
+                lhs,
+                rhs,
+                target,
+            })
+        }),
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXugt64(&carried::BrIfXugt64 { lhs, rhs, target })
+        }),
+        spelled(|emission| {
+            emission.emit_label(Labeled { step: target })?;
+            emission.emit_BrIfXugteq64(&carried::BrIfXugteq64 {
+                lhs,
+                rhs,
+                target,
+            })
+        }),
+    ];
+    let conditions: Vec<Option<u8>> = narrow
+        .iter()
+        .map(|spelling| {
+            spelling.as_ref().and_then(|bytes| bytes.get(7)).copied()
+        })
+        .collect();
+    assert_eq!(
+        conditions,
+        vec![Some(0x8f), Some(0x8d), Some(0x87), Some(0x83)],
+        "jg, jge, ja, jae",
+    );
+    let conditions: Vec<Option<u8>> = wide
+        .iter()
+        .map(|spelling| {
+            spelling.as_ref().and_then(|bytes| bytes.get(9)).copied()
+        })
+        .collect();
+    assert_eq!(
+        conditions,
+        vec![Some(0x8f), Some(0x8d), Some(0x87), Some(0x83)],
+        "jg, jge, ja, jae",
+    );
+}
+
+/// Reversing a branch is not negating it.
+///
+/// The two operations answer different rows and the difference shows only
+/// where the sources are equal, which is exactly where a body that confused
+/// them would run and answer something else. `BrIfXslt32` is spelled `jl`;
+/// the row it is *negated* to is `BrIfXsgteq32`, spelled `jge`, and the row
+/// it is *reversed* to is `BrIfXsgt32`, spelled `jg`. Held as a negative
+/// canary beside the positive ones because the two reversed rows above are
+/// the two a consumer picking the wrong one would reach.
+#[test]
+fn reversing_a_branch_is_not_negating_it() {
+    let lhs = guest(Guest::R1);
+    let rhs = guest(Guest::R2);
+    let target = u32::default();
+    let condition = |spelling: Option<Vec<u8>>| {
+        spelling.and_then(|bytes| bytes.get(7).copied())
+    };
+    let ordered = condition(spelled(|emission| {
+        emission.emit_label(Labeled { step: target })?;
+        emission.emit_BrIfXslt32(&carried::BrIfXslt32 { lhs, rhs, target })
+    }));
+    let reversed = condition(spelled(|emission| {
+        emission.emit_label(Labeled { step: target })?;
+        emission.emit_BrIfXsgt32(&carried::BrIfXsgt32 { lhs, rhs, target })
+    }));
+    let negated = condition(spelled(|emission| {
+        emission.emit_label(Labeled { step: target })?;
+        emission.emit_BrIfXsgteq32(&carried::BrIfXsgteq32 {
+            lhs,
+            rhs,
+            target,
+        })
+    }));
+    assert_eq!(ordered, Some(0x8c), "jl");
+    assert_eq!(reversed, Some(0x8f), "jg");
+    assert_eq!(negated, Some(0x8d), "jge");
+    assert_ne!(reversed, negated, "jg is not jge");
+}
+
+/// A reversed comparison answers what its twin answers, sources exchanged.
+///
+/// Run rather than read, and held against its twin rather than against a
+/// number written here: the reversed row's whole claim is that it answers
+/// *the same question* the unreversed one does, so the two spellings are
+/// entered over the same file and the files compared. The third arm is the
+/// negative one — the reversed row written with the sources left alone
+/// answers the other number — which is what makes the first two an
+/// assertion about the exchange and not about the condition alone.
+#[test]
+fn a_reversed_comparison_answers_its_twin_with_the_sources_exchanged() {
+    let below = spelled(|emission| {
+        emission.emit_Xslt32(&carried::Xslt32 {
+            into: guest(Guest::R3),
+            lhs: guest(Guest::R1),
+            rhs: guest(Guest::R2),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a comparison and a return");
+    let turned = spelled(|emission| {
+        emission.emit_Xsgt32(&carried::Xsgt32 {
+            into: guest(Guest::R3),
+            lhs: guest(Guest::R2),
+            rhs: guest(Guest::R1),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a comparison and a return");
+    let unexchanged = spelled(|emission| {
+        emission.emit_Xsgt32(&carried::Xsgt32 {
+            into: guest(Guest::R3),
+            lhs: guest(Guest::R1),
+            rhs: guest(Guest::R2),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a comparison and a return");
+
+    let mut linear = [u8::default(); 8];
+    let mut left = [u64::default(); REGISTER_SET_WIDTH];
+    left[usize::from(Guest::R1.number())] = 1;
+    left[usize::from(Guest::R2.number())] = 2;
+    let mut right = left;
+    let mut wrong = left;
+
+    assert_eq!(ran(&below, &mut left, &mut linear), 0);
+    assert_eq!(ran(&turned, &mut right, &mut linear), 0);
+    assert_eq!(ran(&unexchanged, &mut wrong, &mut linear), 0);
+    assert_eq!(left, right);
+    assert_eq!(left[usize::from(Guest::R3.number())], 1);
+    assert_eq!(wrong[usize::from(Guest::R3.number())], 0);
+}
+
+/// The reversed row closes the load the unreversed one could not.
+///
+/// This is what the family is for. The machine's permission reaches the first
+/// address of a step and no other, so the source a row *loads* is the only
+/// one a held cell can be answered out of. Both spellings below ask the same
+/// question of the same two registers with the same cell held; the reversed
+/// one names the held cell first and the load is withdrawn, the unreversed
+/// one names it second and the load stands. The shorter spelling is the seat,
+/// and the two files are compared so that shorter is not also different.
+#[test]
+fn a_reversed_comparison_closes_the_load_its_twin_could_not() {
+    let formed = carried::Xadd32 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let turned = spelled(|emission| {
+        emission.emit_Xadd32(&formed)?;
+        emission.forwarded(through_next_step(Forwarded {
+            bank: Bank::Integer,
+            register: Guest::R4,
+        }));
+        emission.emit_Xsgt32(&carried::Xsgt32 {
+            into: guest(Guest::R5),
+            lhs: guest(Guest::R4),
+            rhs: guest(Guest::R2),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two rows and a return");
+    let ordered = spelled(|emission| {
+        emission.emit_Xadd32(&formed)?;
+        emission.forwarded(through_next_step(Forwarded {
+            bank: Bank::Integer,
+            register: Guest::R4,
+        }));
+        emission.emit_Xslt32(&carried::Xslt32 {
+            into: guest(Guest::R5),
+            lhs: guest(Guest::R2),
+            rhs: guest(Guest::R4),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two rows and a return");
+
+    assert_eq!(
+        ordered.len().checked_sub(turned.len()),
+        Some(1),
+        "the withdrawn load is one byte of displacement shorter than the \
+         register the reversed row reads instead",
+    );
+
+    let mut linear = [u8::default(); 8];
+    let mut left = [u64::default(); REGISTER_SET_WIDTH];
+    left[usize::from(Guest::R1.number())] = 0x1111_1111;
+    left[usize::from(Guest::R2.number())] = 0x2222_2222;
+    let mut right = left;
+
+    assert_eq!(ran(&turned, &mut left, &mut linear), 0);
+    assert_eq!(ran(&ordered, &mut right, &mut linear), 0);
+    assert_eq!(left, right);
+    assert_eq!(left[usize::from(Guest::R4.number())], 0x3333_3333);
+    assert_eq!(left[usize::from(Guest::R5.number())], 1);
+}
+
+/// A forwarded cell a row does not read first is reached all the same, once
+/// the machine reads the bytes between rather than counting on position.
+///
+/// **The permission is read and no longer spent.** While adjacency was the
+/// whole rule, the only address a permission could reach was a row's first,
+/// because every later one was spelled after something might have written the
+/// register — and the machine had no way to know whether anything had. It has
+/// one now: it walks its own bytes. So a row whose forwarded operand is its
+/// *second* read reaches it exactly when the first read left the carrier
+/// alone.
+///
+/// The row here loads its address operand into the eleventh register and its
+/// value operand into the accumulator, in that order. The forwarded cell is
+/// the value, so the seat is the second load — and because that load reads
+/// the cell into the very register it was written out of, at the machine's own
+/// width, it is the move a register makes to itself and is not spelled at all.
+///
+/// The denominator is the same pair with nothing said, which spells the load.
+/// Four bytes separate the arms and every byte after them moves, so a wrongly
+/// wound emission cannot pass.
+///
+/// This is the narrow arm of the contract and not the wide one: the read is
+/// in the step directed next. What it shows is that the widening had a second
+/// thing standing in its way, and that this was it.
+#[test]
+fn a_forwarded_cell_a_row_reads_second_is_reached_where_the_first_read_spares_it()
+{
+    let first = carried::Xadd32 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let second = carried::XStore32LeO32 {
+        value: guest(Guest::R4),
+        base: guest(Guest::R2),
+        displacement: 0x30,
+    };
+    let cell = Forwarded {
+        bank: Bank::Integer,
+        register: Guest::R4,
+    };
+    let row = move |permission| {
+        move |emission: &mut NativeEmitter<'_>| {
+            emission.forwarded(None);
+            emission.emit_Xadd32(&first)?;
+            emission.forwarded(permission);
+            emission.emit_XStore32LeO32(&second)
+        }
+    };
+    let reloaded = Some(vec![
+        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x44,
+        0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x20, 0x4c, 0x03, 0xde, 0x41,
+        0x89, 0x43, 0x30,
+    ]);
+
+    assert_eq!(
+        seated(row(through_next_step(cell))),
+        Some(vec![
+            0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x44,
+            0x8b, 0x5f, 0x10, 0x4c, 0x03, 0xde, 0x41, 0x89, 0x43, 0x30,
+        ]),
+        "movl 8(%rdi), %eax; addl 16(%rdi), %eax; movq %rax, 32(%rdi); movl \
+         16(%rdi), %r11d; addq %rsi, %r11; movl %eax, 0x30(%r11)",
+    );
+    assert_eq!(
+        seated(row(None)),
+        reloaded,
+        "nothing said spells the reload of the cell into the accumulator",
+    );
+    assert_eq!(
+        seated(row(until_carrier_written(cell))),
+        seated(row(through_next_step(cell))),
+        "the step directed next reaches the cell under either arm",
+    );
+    assert_eq!(
+        spelled(row(until_carrier_written(cell))),
+        reloaded,
+        "a permission spent at the row's first address never reaches its \
+         second, whatever the lifetime says",
+    );
+}
+
+/// A permission that outlives one step closes a reload the narrow one cannot,
+/// and the machine reads the step in between out of its own bytes to say so.
+///
+/// **The positive half of the widened contract.** Three steps: one writes a
+/// cell out of the accumulator, one writes a *different* cell without
+/// touching the accumulator at all, and the third reads the first cell back.
+/// Under [`Standing::ThroughNextStep`] the permission has already ended by
+/// the third step and the reload is spelled; under
+/// [`Standing::UntilCarrierWritten`] it has not, and the load is answered out
+/// of the register.
+///
+/// The denominators are the same three steps with the narrow permission and
+/// with nothing said at all, and both reach the file. What separates the arms
+/// is one instruction of two bytes against one of three, so an emission wound
+/// to the wrong byte moves every byte after it and cannot be missed.
+///
+/// The step in between is the whole of the point. It writes the file — which
+/// is the one thing that could make the held value stale — and it writes a
+/// cell forty-eight bytes down where the held one sits at thirty-two, so the
+/// machine has to have read the displacement back and compared it rather than
+/// stopping at the base register.
+///
+/// [`Standing::ThroughNextStep`]: ::polytime_core::machine::Standing::ThroughNextStep
+/// [`Standing::UntilCarrierWritten`]: ::polytime_core::machine::Standing::UntilCarrierWritten
+#[test]
+fn a_permission_that_outlives_one_step_closes_a_reload_the_narrow_one_keeps() {
+    let first = carried::Xadd32 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let between = carried::Xzero {
+        into: guest(Guest::R6),
+    };
+    let third = carried::Xadd32 {
+        into: guest(Guest::R5),
+        lhs: guest(Guest::R4),
+        rhs: guest(Guest::R2),
+    };
+    let cell = Forwarded {
+        bank: Bank::Integer,
+        register: Guest::R4,
+    };
+    let filed = Some(vec![
+        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x48,
+        0xc7, 0x47, 0x30, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x47, 0x20, 0x03,
+        0x47, 0x10, 0x48, 0x89, 0x47, 0x28,
+    ]);
+
+    let three = move |permission| {
+        move |emission: &mut NativeEmitter<'_>| {
+            emission.forwarded(None);
+            emission.emit_Xadd32(&first)?;
+            emission.forwarded(None);
+            emission.emit_Xzero(&between)?;
+            emission.forwarded(permission);
+            emission.emit_Xadd32(&third)
+        }
+    };
+
+    assert_eq!(
+        walked(three(until_carrier_written(cell))),
+        Some(vec![
+            0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x48,
+            0xc7, 0x47, 0x30, 0x00, 0x00, 0x00, 0x00, 0x8b, 0xc0, 0x03, 0x47,
+            0x10, 0x48, 0x89, 0x47, 0x28,
+        ]),
+        "movl 8(%rdi), %eax; addl 16(%rdi), %eax; movq %rax, 32(%rdi); movq \
+         $0, 48(%rdi); movl %eax, %eax; addl 16(%rdi), %eax; movq %rax, \
+         40(%rdi)",
+    );
+    assert_eq!(
+        walked(three(through_next_step(cell))),
+        filed,
+        "a permission that reaches the step directed next has already ended \
+         by the step after it",
+    );
+    assert_eq!(
+        walked(three(None)),
+        filed,
+        "nothing said reloads the cell out of the file",
+    );
+    assert_eq!(
+        spelled(three(until_carrier_written(cell))),
+        filed,
+        "a machine that reads nothing back can vouch for nothing, so the \
+         widest permission there is reaches no further than the byte after \
+         the store",
+    );
+}
+
+/// A widened permission whose carrier the step between wrote is refused, and
+/// one whose read a landing stands before is not.
+///
+/// **The negative half, and the one thing beside it that is not this
+/// machine's to refuse.** What ends a window inside the run the walk gave its
+/// permission over is a write only the machine sees, and the carrier being
+/// written is one: the step between loads its own operand into the very
+/// register the held value stands in, which destroys the value, and both arms
+/// of the contract fall.
+///
+/// A landing is the other thing that stands between a write and a read, and
+/// it is not the same thing at all. It spells no bytes, so there is nothing
+/// here for this machine to read back; what it would be answering is which
+/// roads reach the byte and what each leaves in the register, and that is the
+/// walk's question over the whole body. The walk asks it — a reading step
+/// that landed is granted nothing unless every road reaching it wrote the
+/// cell — so a machine that took the pair here would be refusing the one
+/// permission that had already been vouched for. It is refused nowhere and
+/// costs the head of every loop its carried value: the whole of
+/// `malloc-0-uninit-1000-x` is one such head, at 98.86 ns answered out of the
+/// register against 247 ns read back out of the file.
+///
+/// The denominator for both is the same emission with nothing said, which
+/// reaches the file. The adjacency canary next door is the other denominator:
+/// the widened permission is refused *here* for the carrier and granted
+/// *there*, so a machine that had stopped folding altogether would fail that
+/// one instead of passing this.
+#[test]
+fn a_widened_permission_ends_where_the_machine_writes_over_what_it_rests_on() {
+    let first = carried::Xadd32 {
+        into: guest(Guest::R4),
+        lhs: guest(Guest::R1),
+        rhs: guest(Guest::R2),
+    };
+    let between = carried::XStore32LeO32 {
+        value: guest(Guest::R1),
+        base: guest(Guest::R2),
+        displacement: 0x30,
+    };
+    let third = carried::Xadd32 {
+        into: guest(Guest::R5),
+        lhs: guest(Guest::R4),
+        rhs: guest(Guest::R2),
+    };
+    let cell = Forwarded {
+        bank: Bank::Integer,
+        register: Guest::R4,
+    };
+    let carrier = |permission| {
+        walked(move |emission| {
+            emission.forwarded(None);
+            emission.emit_Xadd32(&first)?;
+            emission.forwarded(None);
+            emission.emit_XStore32LeO32(&between)?;
+            emission.forwarded(permission);
+            emission.emit_Xadd32(&third)
+        })
+    };
+    let landed = |permission| {
+        walked(move |emission| {
+            emission.forwarded(None);
+            emission.emit_Xadd32(&first)?;
+            emission.emit_label(Labeled { step: 1 })?;
+            emission.forwarded(permission);
+            emission.emit_Xadd32(&third)
+        })
+    };
+
+    assert_eq!(
+        carrier(until_carrier_written(cell)),
+        carrier(None),
+        "the step between reads its own operand into the accumulator, so the \
+         value the permission rested on is gone",
+    );
+    assert_eq!(
+        carrier(until_carrier_written(cell)),
+        carrier(through_next_step(cell)),
+        "neither arm of the contract survives the carrier being written",
+    );
+    assert_ne!(
+        landed(until_carrier_written(cell)),
+        landed(None),
+        "a landing spells no bytes, so it is not this machine's to refuse: \
+         the walk asks whether every road reaching the landing wrote the \
+         cell before it grants the permission at all, and a machine that \
+         took the pair here would refuse the one permission that had already \
+         been vouched for",
+    );
+    assert_eq!(
+        landed(until_carrier_written(cell)),
+        landed(through_next_step(cell)),
+        "a landing ends neither arm of the contract, so both answer alike",
+    );
+}
+
+/// Every ending this machine can name says which half of the permission it
+/// overwrote, or says nothing at all — and the two that say nothing are not
+/// the same as nothing being written.
+///
+/// **The arm-by-arm canary.** [`Overwritten`] has two arms and this machine
+/// sees ten endings, so the mapping is where the two vocabularies meet and
+/// where a wrong answer would be silent: an ending handed over as [`None`]
+/// reads at [`Forwarding::stands_after`] as *nothing was written*, which
+/// grants the widened permission. So each of the ten is written out on its
+/// own line, and an ending added beside them stops the build at
+/// [`super::Ending::overwriting`] rather than falling to a wildcard that
+/// would have granted it.
+///
+/// The seven that answer nothing are held here beside the three that answer
+/// something, because it is exactly those seven whose refusal is spelled at
+/// the site rather than by the contract.
+///
+/// [`Forwarding::stands_after`]: ::polytime_core::machine::Forwarding::stands_after
+#[test]
+fn each_ending_names_the_half_of_the_permission_it_overwrote() {
+    assert_eq!(Ending::Accumulator.overwriting(), Some(Overwritten::Carrier));
+    assert_eq!(Ending::Stored.overwriting(), Some(Overwritten::Cell));
+    assert_eq!(Ending::Cell.overwriting(), Some(Overwritten::Cell));
+    assert_eq!(Ending::Landing.overwriting(), None);
+    assert_eq!(Ending::Called.overwriting(), None);
+    assert_eq!(Ending::Hosted.overwriting(), None);
+    assert_eq!(Ending::Returned.overwriting(), None);
+    assert_eq!(Ending::Trapped.overwriting(), None);
+    assert_eq!(Ending::Record.overwriting(), None);
+    assert_eq!(Ending::Unread.overwriting(), None);
+
+    let widened = Forwarding {
+        cell: Forwarded {
+            bank: Bank::Integer,
+            register: Guest::R4,
+        },
+        standing: Standing::UntilCarrierWritten,
+    };
+    assert!(
+        widened.stands_after(None),
+        "nothing written is the one thing that keeps the widened permission",
+    );
+    assert!(
+        widened.stands_after(Ending::Landing.overwriting()),
+        "a landing answers no overwrite, so a site that asked the contract \
+         about one would be told the permission still stands — which is why \
+         the seven endings that answer nothing are refused where they are \
+         found and never handed over",
+    );
 }

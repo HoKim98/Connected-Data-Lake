@@ -85,7 +85,10 @@ impl Emitter {
 /// One call site is left pending per directive at most, so this is also the
 /// exact bound on the pending table one record needs, and that table takes no
 /// budget of its own.
-fn widest_record(bodies: &::polytime_backend_jit::analysis::Bodies) -> usize {
+fn widest_record(
+    bodies: &::polytime_backend_jit::analysis::Bodies,
+    shape: &::polytime_backend_jit::analysis::ShapeOptions,
+) -> usize {
     use ::wasm_direct_core::primitive::ShortPrimitive;
 
     let mut counting = ::polytime_backend_jit::Counting {
@@ -103,6 +106,9 @@ fn widest_record(bodies: &::polytime_backend_jit::analysis::Bodies) -> usize {
                 scratch: &mut scratch,
                 placed: &[],
                 here: usize::from(::polytime_core::consts::DEFAULT_MACHINE),
+                forwarding: shape.forward_register_cells,
+                widening: shape.widen_forwarded_cells,
+                turning: shape.turn_forwarded_comparisons,
             },
         )
         .is_err()
@@ -359,7 +365,7 @@ pub(crate) fn compile_shared_object(
     let lent = records.max(1);
 
     let native = NativeMachineOptions::default();
-    let widest = self::widest_record(&bodies).max(1);
+    let widest = self::widest_record(&bodies, &options.shape).max(1);
     let mut trial_code =
         vec![0_u8; widest * MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE];
     let mut trial_landings: Vec<Option<usize>> = vec![None; widest];
@@ -388,6 +394,13 @@ pub(crate) fn compile_shared_object(
     })?;
 
     let here = usize::from(::polytime_core::consts::DEFAULT_MACHINE);
+    // The trial walk, the counting walk and the walk that writes bytes are
+    // one walk asked three times, so all three are given the same answer
+    // here. A counting walk told something the spelling walk was not would
+    // budget for a body the machine then spells differently.
+    let forwarding = options.shape.forward_register_cells;
+    let widening = options.shape.widen_forwarded_cells;
+    let turning = options.shape.turn_forwarded_comparisons;
     let mut scratch = Vec::new();
     #[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
     let mut compiled = 0_usize;
@@ -406,6 +419,9 @@ pub(crate) fn compile_shared_object(
             scratch: &mut scratch,
             placed: &[],
             here,
+            forwarding,
+            widening,
+            turning,
         });
         for landing in &mut trial_landings {
             *landing = None;
@@ -435,6 +451,9 @@ pub(crate) fn compile_shared_object(
                 scratch: &mut scratch,
                 placed: &[],
                 here,
+                forwarding,
+                widening,
+                turning,
             }),
             Err(refusal) => Err(refusal),
         };
@@ -468,7 +487,6 @@ pub(crate) fn compile_shared_object(
             }
             continue;
         }
-        let opened = machine.output().current_offset;
         direct(Directing {
             bodies: &bodies,
             body,
@@ -477,8 +495,23 @@ pub(crate) fn compile_shared_object(
             scratch: &mut scratch,
             placed: &[],
             here,
+            forwarding,
+            widening,
+            turning,
         })?;
         let closed = machine.output().current_offset;
+        // The machine may spend bytes reaching the boundary it opens a record
+        // on, so where the record's first instruction stands is the machine's
+        // own answer and not the offset this loop stood at beforehand. A
+        // record placed at the earlier offset would name that filling as its
+        // opening, and every entry would run it.
+        let Some(opened) = machine.output().record_offset else {
+            refuse!(
+                InvalidData,
+                "record {} closed and the machine names no byte it began at",
+                body.record
+            )
+        };
         let (Some(code), Some(code_len)) = (
             u32::try_from_usize(opened),
             closed.checked_sub(opened).and_then(u32::try_from_usize),

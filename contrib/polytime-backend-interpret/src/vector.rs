@@ -415,7 +415,8 @@ fn lane_of(step: &Step) -> Result<usize> {
         | OperandLayout::SixRegisters
         | OperandLayout::AtomicLoad
         | OperandLayout::AtomicStore
-        | OperandLayout::Atomic => bail!(
+        | OperandLayout::Atomic
+        | OperandLayout::SteppedTarget => bail!(
             InvalidData,
             "{:?} indexes a lane and carries a schema that states no field \
              for the index",

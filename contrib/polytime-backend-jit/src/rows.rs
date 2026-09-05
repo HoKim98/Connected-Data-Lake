@@ -78,6 +78,14 @@ pub struct Issue {
     /// Bytes from the record's own start, so a machine that lays the records
     /// down adds this to where it put the one [`Issue::target_index`] names.
     pub target_offset: u32,
+    /// The amount a stepped branch adds to its register before it tests it.
+    ///
+    /// Its own field and never folded into [`Issue::immediate`] or
+    /// [`Issue::aux`]. `XaddBrIfXneq32I32` carries three constants — the
+    /// step, the value the sum is compared against and the landing — and
+    /// those two fields already hold two of them, so a step handed over in
+    /// either would reach a machine as the comparand or as the landing.
+    pub step: i32,
     /// The wide constant the row's operand signature names, where it names
     /// one.
     pub wide: Option<u128>,
@@ -263,6 +271,29 @@ where
     Ok(narrowed)
 }
 
+/// Answers the frame extent one row reserves, where it reserves any.
+///
+/// The extent travels in the signed immediate, which is where
+/// [`::polytime_core::portable::decode`] puts it and so where a step read
+/// through either door carries it. What comes back is an
+/// [`::core::num::NonZeroU32`] behind an [`Option`] and never a width of
+/// zero: a frame that reserves nothing is a frame that is not there, and the
+/// registry says so in the type rather than leaving every reader to know that
+/// one particular number means "no frame". A width that will not fit an
+/// unsigned word is a refusal, because a negative reservation is a frame
+/// growing the wrong way and there is no honest narrowing of it.
+pub fn extent(issue: &Issue) -> Result<Option<::core::num::NonZeroU32>> {
+    let Ok(width) = u32::try_from(issue.immediate) else {
+        bail!(
+            InvalidData,
+            "{:?} reserves {} bytes of frame, which is no width",
+            issue.opcode,
+            issue.immediate
+        )
+    };
+    Ok(::core::num::NonZeroU32::new(width))
+}
+
 /// Refuses the landings of a table this walk expands rather than directs.
 ///
 /// A jump table becomes one equality branch per arm and an unconditional
@@ -303,6 +334,12 @@ macro_rules! operand {
     };
     ($issued:ident [$kind:ty] (unsigned)) => {
         $crate::rows::unsigned::<$kind>($issued)?
+    };
+    ($issued:ident [$kind:ty] (extent)) => {
+        $crate::rows::extent($issued)?
+    };
+    ($issued:ident [$kind:ty] (step)) => {
+        $issued.step
     };
     ($issued:ident [$kind:ty] (wide)) => {
         $crate::rows::wide($issued)?

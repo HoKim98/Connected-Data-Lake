@@ -42,6 +42,8 @@
 //! and not the same bytes, which is the whole argument for
 //! [`crate::identity`] existing beside this.
 
+use ::core::num::NonZeroU32;
+
 use ::polyasm_format::{
     access::GuardedRegisters,
     executable::{
@@ -2236,6 +2238,1110 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     }
 
     #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXsgt32;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXsgteq32;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXugt32;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXugteq32;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXsgt64;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXsgteq64;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXugt64;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
+        let named = [row.lhs.register.number(), row.rhs.register.number()];
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::BrIfXugteq64;
+            let operand_runs: &[&[u8]] = &[&named];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named.len()),
+                origin,
+                step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
     fn emit_BrIfXslt32(
         &mut self,
         row: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
@@ -4002,6 +5108,294 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
                 at: at.saturating_add(named.len()),
                 origin,
                 step: row.target,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        let head = [row.lhs.register.number()];
+        let stepped = row.by.to_le_bytes();
+        let compared = row.rhs.to_le_bytes();
+        let named = head
+            .len()
+            .saturating_add(stepped.len())
+            .saturating_add(compared.len());
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::XaddBrIfXneq32I32;
+            let operand_runs: &[&[u8]] = &[&head, &stepped, &compared];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named),
+                origin,
+                step: row.landing,
+            };
+            let slot =
+                self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further transfer"
+                    )
+                })?;
+            *slot = Fixup {
+                at: u32::try_from(at).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine outgrew what an index can name"
+                    )
+                })?,
+                origin,
+                step,
+            };
+            self.fixup_count += 1;
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        let head = [row.lhs.register.number()];
+        let stepped = row.by.to_le_bytes();
+        let compared = row.rhs.to_le_bytes();
+        let named = head
+            .len()
+            .saturating_add(stepped.len())
+            .saturating_add(compared.len());
+        let origin = self.pc;
+        let at = {
+            let opcode = Opcode::XaddBrIfXneq64I32;
+            let operand_runs: &[&[u8]] = &[&head, &stepped, &compared];
+            let reserved_bytes = DISPLACEMENT_BYTES;
+            let operand_len = operand_runs.iter().try_fold(
+                reserved_bytes,
+                |length, operand_run| {
+                    length.checked_add(operand_run.len()).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })
+                },
+            )?;
+            let start = self.written;
+            let end = start.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            let mut operand_at = start;
+            for operand_run in operand_runs {
+                let run_end = operand_at
+                    .checked_add(operand_run.len())
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?;
+                self.code
+                    .get_mut(operand_at..run_end)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "this machine holds no further operand byte"
+                        )
+                    })?
+                    .copy_from_slice(operand_run);
+                operand_at = run_end;
+            }
+            self.code
+                .get_mut(operand_at..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .fill(0);
+            let operand_len = u16::try_from(operand_len).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "an instruction outgrew what an operand length names"
+                )
+            })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        {
+            let Noting { at, origin, step } = Noting {
+                at: at.saturating_add(named),
+                origin,
+                step: row.landing,
             };
             let slot =
                 self.fixups.get_mut(self.fixup_count).ok_or_else(|| {
@@ -13247,6 +14641,214 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     }
 
     #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let source = row.from.register;
+            let width = row.by;
+            let packed = u16::from(destination.number())
+                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(width) << (2 * PACKED_REGISTER_BITS));
+            let encoded_width = u8::try_from(
+                (packed >> (2 * PACKED_REGISTER_BITS))
+                    & PACKED_SHIFT_AMOUNT_MASK,
+            )
+            .map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a low-bit width outgrew its packed field"
+                )
+            })?;
+            (encoded_width == width).then_some(packed).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a low-bit row names a width the halfword cannot hold"
+                )
+            })?
+        };
+        {
+            let opcode = Opcode::Xlowbits32U6;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let source = row.from.register;
+            let width = row.by;
+            let packed = u16::from(destination.number())
+                | (u16::from(source.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(width) << (2 * PACKED_REGISTER_BITS));
+            let encoded_width = u8::try_from(
+                (packed >> (2 * PACKED_REGISTER_BITS))
+                    & PACKED_SHIFT_AMOUNT_MASK,
+            )
+            .map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a low-bit width outgrew its packed field"
+                )
+            })?;
+            (encoded_width == width).then_some(packed).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a low-bit row names a width the halfword cannot hold"
+                )
+            })?
+        };
+        {
+            let opcode = Opcode::Xlowbits64U6;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Xshl32U6(
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl32U6<'_>,
@@ -14839,6 +16441,710 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         };
         {
             let opcode = Opcode::Xslteq32;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xsgt32;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xsgteq32;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xugt32;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xugteq32;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xsgt64;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xsgteq64;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xugt64;
+            let operand_bytes: &[u8] = &packed.to_le_bytes();
+            let start = self.written;
+            let end =
+                start.checked_add(operand_bytes.len()).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?;
+            self.open.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "a directive arrived with no record open"
+                )
+            })?;
+            self.code
+                .get_mut(start..end)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further operand byte"
+                    )
+                })?
+                .copy_from_slice(operand_bytes);
+            let operand_len =
+                u16::try_from(operand_bytes.len()).map_err(|_| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an operand length names"
+                    )
+                })?;
+            let advance =
+                OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "an instruction outgrew what an advance names"
+                    )
+                })?;
+            let operands = u32::try_from(start).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "this machine outgrew what an index can name"
+                )
+            })?;
+            let slot =
+                self.frames.get_mut(self.frame_count).ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "this machine holds no further instruction"
+                    )
+                })?;
+            *slot = Frame {
+                opcode,
+                advance,
+                operand_offset: OPCODE_TAG_BYTES,
+                operands,
+                operand_len,
+                pc: self.pc,
+            };
+            self.frame_count += 1;
+            self.written = end;
+            self.pc += u32::from(advance);
+            start
+        };
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "a record carries more steps than an ordinal"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
+        let packed = {
+            let destination = row.into.register;
+            let lhs = row.lhs.register;
+            let rhs = row.rhs.register;
+            u16::from(destination.number())
+                | (u16::from(lhs.number()) << PACKED_REGISTER_BITS)
+                | (u16::from(rhs.number()) << (2 * PACKED_REGISTER_BITS))
+        };
+        {
+            let opcode = Opcode::Xugteq64;
             let operand_bytes: &[u8] = &packed.to_le_bytes();
             let start = self.written;
             let end =
@@ -20256,7 +22562,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::PushFrameSave<'_>,
     ) -> Result<()> {
         let opcode = Opcode::PushFrameSave;
-        let extent = row.extent;
+        let extent = row.extent.map_or(0, NonZeroU32::get);
         let preserved = row.preserved;
         let Some(word) = carried(FrameSave {
             extent_bytes: extent,
@@ -20350,7 +22656,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         row: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
     ) -> Result<()> {
         let opcode = Opcode::PopFrameRestore;
-        let extent = row.extent;
+        let extent = row.extent.map_or(0, NonZeroU32::get);
         let preserved = row.preserved;
         let Some(word) = carried(FrameSave {
             extent_bytes: extent,

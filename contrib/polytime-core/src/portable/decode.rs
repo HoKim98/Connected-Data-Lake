@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use polyasm_format::{
     access::{GuardedRegisters, guarded_immediate},
     bank::SCHEMA_SLOTS,
+    census::Census,
     decode::{Fields, decoded},
     error::{Error as FormatError, ErrorKind as FormatErrorKind},
     executable::{
@@ -50,6 +51,16 @@ pub struct Instruction {
     pub address_target_offset: u32,
     pub aux: u32,
     pub immediate: i64,
+    /// The step a `SteppedTarget` row adds before it compares, zero for every
+    /// row whose schema names none.
+    ///
+    /// A field of its own and not `immediate`, because that field already
+    /// carries this row's landing the way it carries every branch row's, and
+    /// a row is the first of this registry to carry a landing *and* two
+    /// constants. Folded into either of the other two the step would be read
+    /// as the bound the sum is compared against, and the loop would end on the
+    /// wrong turn with nothing refusing it.
+    pub step: i32,
     /// Wide immediate of the byte shuffles and the vector constant, zero for
     /// every other opcode.
     ///
@@ -194,6 +205,7 @@ impl Program {
                 | OperandLayout::TwoRegistersTarget
                 | OperandLayout::RegisterImmediate8Target
                 | OperandLayout::RegisterImmediate32Target
+                | OperandLayout::SteppedTarget
                 | OperandLayout::JumpTable
                 | OperandLayout::TwoRegisters
                 | OperandLayout::RegisterI8
@@ -591,6 +603,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         address_target_offset: 0,
         aux: 0,
         immediate: 0,
+        step: 0,
         mask: 0,
         function: 0,
         next,
@@ -664,6 +677,12 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
         }
         OperandLayout::RegisterImmediate32Target => {
             instruction.regs[0] = Some(cursor.reg()?);
+            instruction.aux = cursor.u32()?;
+            instruction.immediate = i64::from(cursor.target(pc)?);
+        }
+        OperandLayout::SteppedTarget => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.step = cursor.i32()?;
             instruction.aux = cursor.u32()?;
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
@@ -959,7 +978,8 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 | OperandLayout::RegisterTarget
                 | OperandLayout::TwoRegistersTarget
                 | OperandLayout::RegisterImmediate8Target
-                | OperandLayout::RegisterImmediate32Target => {
+                | OperandLayout::RegisterImmediate32Target
+                | OperandLayout::SteppedTarget => {
                     match target.and_then(index_of) {
                         Some(index)
                             if usize::try_from(index).is_ok_and(|index| {
@@ -1385,25 +1405,7 @@ impl IrProgram for Program {
     /// within its record is not that number and answering it here would put
     /// every record's refusal at a counter belonging to the first record.
     fn at(&self, site: IrSite) -> Option<OpCode<'_>> {
-        let function = self.function_by_record(site.record)?;
-        let instruction = self.instruction_at(site)?;
-        decoded(&Fields {
-            opcode: instruction.opcode,
-            registers: instruction.regs,
-            immediate: instruction.immediate,
-            auxiliary: instruction.aux,
-            mask: instruction.mask,
-            landing: self.landing(Landing {
-                function,
-                instruction,
-            }),
-            address: instruction.address,
-            target_index: instruction.address_target_index,
-            target_offset: instruction.address_target_offset,
-            arms: &instruction.arms,
-            site: instruction.pc,
-        })
-        .ok()
+        decoded(&self.fields(self.instruction_at(site)?)?).ok()
     }
 
     /// Answers the record one call step enters.
@@ -1477,6 +1479,80 @@ impl IrProgram for Program {
 }
 
 impl Program {
+    /// Answers this whole image counted on every axis the format names.
+    ///
+    /// The one call a reader comparing two `.poly` files makes. Every axis is
+    /// the format's own — the registry's rows, the register files, the
+    /// immediate fills and their magnitudes, and the adjacency of two rows
+    /// inside one record — so a reading taken here cannot name a thing the
+    /// format has no word for, and cannot go short by a row somebody added.
+    ///
+    /// A record is opened per body and its steps counted through that borrow,
+    /// so no adjacency is ever formed between the last step of one body and
+    /// the first of the next. A body of no steps is still a record this
+    /// answers, because a lost body is a difference and counting records from
+    /// their first step would hide it.
+    ///
+    /// The steps are handed over as [`Fields`], which is the format's own
+    /// name for what a decoder read for one row, through [`Program::fields`].
+    /// Nothing here re-reads the wire and nothing here spells a second
+    /// reading of the registry.
+    #[must_use]
+    pub fn census(&self) -> Census {
+        let mut census = Census::EMPTY;
+        for function in &self.functions {
+            let mut record = census.record();
+            let Some((_, body)) = self.body_of(function.record) else {
+                continue;
+            };
+            for instruction in body {
+                let Some(fields) = self.fields(instruction) else {
+                    continue;
+                };
+                record.step(&fields);
+            }
+        }
+        census
+    }
+
+    /// Answers what the decoder read for one step, in the format's own words.
+    ///
+    /// The whole of what a consumer needs to ask the format anything about a
+    /// step, and the one place this program spells it. Two readers wrote the
+    /// twelve fields themselves before this existed — the trait's own `at`
+    /// and every tool that walked an image — and a field filled from the
+    /// wrong place in one of them is a step the format answers about
+    /// truthfully and a step the image does not hold.
+    ///
+    /// `None` where the step names a record this program defines no body for,
+    /// which is the one thing that can be missing: a landing is read against
+    /// the numbering of the body the step sits in, and there is no honest
+    /// landing to answer without one.
+    #[must_use]
+    pub fn fields<'a>(
+        &'a self,
+        instruction: &'a Instruction,
+    ) -> Option<Fields<'a>> {
+        let function = self.function_by_record(instruction.function)?;
+        Some(Fields {
+            opcode: instruction.opcode,
+            registers: instruction.regs,
+            immediate: instruction.immediate,
+            auxiliary: instruction.aux,
+            step: instruction.step,
+            mask: instruction.mask,
+            landing: self.landing(Landing {
+                function,
+                instruction,
+            }),
+            address: instruction.address,
+            target_index: instruction.address_target_index,
+            target_offset: instruction.address_target_offset,
+            arms: &instruction.arms,
+            site: instruction.pc,
+        })
+    }
+
     /// Answers the decoded step one site names.
     ///
     /// One bounds check and one index for every accessor that takes a site.
@@ -1779,6 +1855,7 @@ mod tests {
             | OperandLayout::TwoRegistersTarget
             | OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
+            | OperandLayout::SteppedTarget
             | OperandLayout::JumpTable
             | OperandLayout::TwoRegisters
             | OperandLayout::RegisterI8
@@ -2074,6 +2151,7 @@ mod tests {
                 | OperandLayout::TwoRegistersTarget
                 | OperandLayout::RegisterImmediate8Target
                 | OperandLayout::RegisterImmediate32Target
+                | OperandLayout::SteppedTarget
                 | OperandLayout::JumpTable
                 | OperandLayout::RegisterI8
                 | OperandLayout::RegisterI16

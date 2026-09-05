@@ -103,13 +103,121 @@ pub const fn trailing_landing_bytes(opcode: Opcode) -> Option<usize> {
 /// that is not a branch cannot be given one of them without saying so here.
 #[inline]
 pub const fn branches(opcode: Opcode) -> bool {
-    matches!(
-        opcode.operand_layout(),
+    matches!(reach(opcode), Some(Reach::Tested))
+}
+
+/// How one row that takes its landing on its operands gets there.
+///
+/// **The one statement, and [`branches`] and [`steps_and_branches`] are two
+/// readings of it.** They used to be two `matches!` over the operand schema
+/// standing side by side, each answering `bool`, and a consumer asked
+/// whichever one it had heard of. That is what put the ordering rule
+/// [`steps_and_branches`] documents into prose: a consumer that asked "does
+/// this row take a branch?" got `false` for the stepped row and stopped, and
+/// nothing in the format could say it had asked half a question.
+///
+/// A closed answer says it. A consumer that matches this names both arms or
+/// the build stops, and the arm it would have skipped is the one that writes
+/// a register — so the forwarding pass that answered a load from a stale cell
+/// and the definition counter that counted one write where there are two both
+/// fail to compile rather than to run.
+///
+/// # Why the two readings stay
+///
+/// They are what a consumer with one question asks, and each is now derived
+/// from this rather than stated beside it. Two statements of one fact can
+/// part — a schema added to one list and not the other is a row that branches
+/// and does not — and derived readings cannot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The row reads its operands, compares them, and goes. It writes no
+    /// register at all, which is what every schema but one of this family
+    /// means.
+    Tested,
+
+    /// The row adds its step into the register it names, writes the sum back
+    /// into that register, and *then* compares the sum and goes.
+    ///
+    /// So it is a transfer by its tail and a definition by its first operand,
+    /// and both halves are true at once.
+    SteppedThenTested,
+}
+
+/// Answers how one row reaches the landing it takes on its operands, and
+/// nothing for a row that takes none.
+///
+/// Read off [`Opcode::operand_layout`] and knowing no tag, for the reason
+/// [`branches`] was: five schemas carry a landing after a comparison, and a
+/// row added to the registry under one of them is a branch by the fact of its
+/// schema.
+///
+/// `None` is not "reaches nowhere". [`Opcode::Jump`] goes every time it runs
+/// and every call enters a body; neither takes its landing *on its operands*,
+/// which is what this asks. [`trailing_landing_bytes`] is what says where a
+/// displacement sits, whatever this answers.
+#[inline]
+#[must_use]
+pub const fn reach(opcode: Opcode) -> Option<Reach> {
+    match opcode.operand_layout() {
         OperandLayout::RegisterTarget
-            | OperandLayout::TwoRegistersTarget
-            | OperandLayout::RegisterImmediate8Target
-            | OperandLayout::RegisterImmediate32Target
-    )
+        | OperandLayout::TwoRegistersTarget
+        | OperandLayout::RegisterImmediate8Target
+        | OperandLayout::RegisterImmediate32Target => Some(Reach::Tested),
+        OperandLayout::SteppedTarget => Some(Reach::SteppedThenTested),
+        _ => None,
+    }
+}
+
+/// Answers whether one row takes its branch on a register it also writes.
+///
+/// **The one property of this registry that two readings disagree about, and
+/// the disagreement is the point.** Every other row that ends in a landing is
+/// a test and a landing and nothing else: it reads its operands, compares
+/// them, and goes. A `SteppedTarget` row adds its step to a register, writes
+/// the sum back, and *then* compares the sum. So it is a transfer by its tail
+/// and a definition by its first operand, and a consumer that settles it with
+/// one question gets whichever half it asked about.
+///
+/// [`branches`] answers **false** here and that is deliberate. What that
+/// reading is for is "this row's whole content is a test and a landing", and
+/// a pass that treats this row that way loses the write. A reachability walk
+/// still has to follow the landing, and [`trailing_landing_bytes`] is what
+/// says so — the tail is there whatever this answers.
+///
+/// # The trap this exists to close
+///
+/// A consumer that asks "does this row transfer?" before it asks "what does
+/// this row write?" answers *nothing written*, because no other transfer of
+/// this registry writes anything. Two things then go wrong at once and
+/// neither shows up as a refusal: a forwarding pass answers a load from the
+/// register's stale cell, because it does not know the register was just
+/// overwritten; and a definition counter counts one definition where there
+/// are two. Both produce a guest that runs and answers the wrong number.
+///
+/// # The order, and where it is now kept
+///
+/// "Ask this before you ask whether the row transfers" stood here as prose,
+/// and prose is not a contract: **nothing refused a consumer that asked the
+/// other question alone, and nothing in this crate judged the rule at all.**
+/// A rule stated only in a doc comment has never been held to anything.
+///
+/// It is [`Reach`] that keeps it now. One closed answer carries both halves,
+/// so a consumer that matches it names the stepped arm or the build stops,
+/// and there is no order left to get wrong. This reading and [`branches`] are
+/// derived from it and cannot part;
+/// [`the_two_readings_of_one_landing_cannot_part`] holds all three over the
+/// whole tag space.
+///
+/// A row this answers true for writes [`Register`]-many operands the way any
+/// arithmetic row does, and carries a landing besides.
+///
+/// [`Register`]: crate::register::Register
+/// [`the_two_readings_of_one_landing_cannot_part`]:
+///     #method.the_two_readings_of_one_landing_cannot_part
+#[inline]
+#[must_use]
+pub const fn steps_and_branches(opcode: Opcode) -> bool {
+    matches!(reach(opcode), Some(Reach::SteppedThenTested))
 }
 
 /// Answers whether one opcode enters another body.
@@ -149,22 +257,6 @@ pub const fn calls_direct(opcode: Opcode) -> bool {
     )
 }
 
-/// The row that takes the branch exactly where one row does not.
-///
-/// Two facts and not one, because negating a comparison is not always a
-/// change of row alone. `!(a < b)` is `a >= b`, and this registry spells no
-/// `>=` for two registers: it spells `<=` and reads the operands the other
-/// way round. A consumer handed only the opcode would write `b` where the
-/// guest wrote `a` and take the branch on every value where they differ.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Inverse {
-    /// The row whose condition is this row's negation.
-    pub opcode: Opcode,
-
-    /// Whether that row reads the two operands the other way round.
-    pub swapped: bool,
-}
-
 /// States the branch family's inverse relation, once, as pairs.
 ///
 /// Each pair is written once and both directions come out of it, so a
@@ -172,8 +264,23 @@ pub struct Inverse {
 /// judges beside this hold the set to [`branches`] over the whole tag space,
 /// so a branch row added without a partner fails at compile-and-test rather
 /// than answering absence to a lowering that then skips it.
+///
+/// # The second fact this used to carry
+///
+/// The answer was a record of a row **and a flag**, because `!(a < b)` is
+/// `a >= b` and the registry spelled no `>=` between two registers: it
+/// spelled `<=` and had the consumer read the operands backwards. So a
+/// consumer that took the row and dropped the flag wrote `b` where the guest
+/// wrote `a` and branched on every value where they differ, and eight of the
+/// fifty-four rows carried the trap.
+///
+/// The registry spells the `>` and `>=` rows between two registers now, for
+/// the reason [`crate::compose::reversed_form`] states, and every negation is
+/// a change of row alone. The flag would be `false` at every row that
+/// answers, which is a field carrying no fact, so it is gone and this answers
+/// the row.
 macro_rules! inverses {
-    ($($left:ident = $right:ident, $swapped:literal;)+) => {
+    ($($left:ident = $right:ident;)+) => {
         /// Answers the row that branches exactly where one row does not, and
         /// nothing for a row that takes no branch on its operands.
         ///
@@ -197,17 +304,11 @@ macro_rules! inverses {
         ///     #method.every_branch_row_answers_and_no_other_row_does
         #[inline]
         #[must_use]
-        pub const fn inverse(opcode: Opcode) -> Option<Inverse> {
+        pub const fn inverse(opcode: Opcode) -> Option<Opcode> {
             match opcode {
                 $(
-                    Opcode::$left => Some(Inverse {
-                        opcode: Opcode::$right,
-                        swapped: $swapped,
-                    }),
-                    Opcode::$right => Some(Inverse {
-                        opcode: Opcode::$left,
-                        swapped: $swapped,
-                    }),
+                    Opcode::$left => Some(Opcode::$right),
+                    Opcode::$right => Some(Opcode::$left),
                 )+
                 _ => None,
             }
@@ -216,36 +317,40 @@ macro_rules! inverses {
 }
 
 inverses! {
-    BrIf = BrIfNot, false;
+    BrIf = BrIfNot;
 
-    BrIfXeq32 = BrIfXneq32, false;
-    BrIfXeq64 = BrIfXneq64, false;
-    BrIfXslt32 = BrIfXslteq32, true;
-    BrIfXslt64 = BrIfXslteq64, true;
-    BrIfXult32 = BrIfXulteq32, true;
-    BrIfXult64 = BrIfXulteq64, true;
+    BrIfXeq32 = BrIfXneq32;
+    BrIfXeq64 = BrIfXneq64;
+    BrIfXslt32 = BrIfXsgteq32;
+    BrIfXslt64 = BrIfXsgteq64;
+    BrIfXsgt32 = BrIfXslteq32;
+    BrIfXsgt64 = BrIfXslteq64;
+    BrIfXult32 = BrIfXugteq32;
+    BrIfXult64 = BrIfXugteq64;
+    BrIfXugt32 = BrIfXulteq32;
+    BrIfXugt64 = BrIfXulteq64;
 
-    BrIfXeq32I8 = BrIfXneq32I8, false;
-    BrIfXeq64I8 = BrIfXneq64I8, false;
-    BrIfXslt32I8 = BrIfXsgteq32I8, false;
-    BrIfXslt64I8 = BrIfXsgteq64I8, false;
-    BrIfXsgt32I8 = BrIfXslteq32I8, false;
-    BrIfXsgt64I8 = BrIfXslteq64I8, false;
-    BrIfXult32U8 = BrIfXugteq32U8, false;
-    BrIfXult64U8 = BrIfXugteq64U8, false;
-    BrIfXugt32U8 = BrIfXulteq32U8, false;
-    BrIfXugt64U8 = BrIfXulteq64U8, false;
+    BrIfXeq32I8 = BrIfXneq32I8;
+    BrIfXeq64I8 = BrIfXneq64I8;
+    BrIfXslt32I8 = BrIfXsgteq32I8;
+    BrIfXslt64I8 = BrIfXsgteq64I8;
+    BrIfXsgt32I8 = BrIfXslteq32I8;
+    BrIfXsgt64I8 = BrIfXslteq64I8;
+    BrIfXult32U8 = BrIfXugteq32U8;
+    BrIfXult64U8 = BrIfXugteq64U8;
+    BrIfXugt32U8 = BrIfXulteq32U8;
+    BrIfXugt64U8 = BrIfXulteq64U8;
 
-    BrIfXeq32I32 = BrIfXneq32I32, false;
-    BrIfXeq64I32 = BrIfXneq64I32, false;
-    BrIfXslt32I32 = BrIfXsgteq32I32, false;
-    BrIfXslt64I32 = BrIfXsgteq64I32, false;
-    BrIfXsgt32I32 = BrIfXslteq32I32, false;
-    BrIfXsgt64I32 = BrIfXslteq64I32, false;
-    BrIfXult32U32 = BrIfXugteq32U32, false;
-    BrIfXult64U32 = BrIfXugteq64U32, false;
-    BrIfXugt32U32 = BrIfXulteq32U32, false;
-    BrIfXugt64U32 = BrIfXulteq64U32, false;
+    BrIfXeq32I32 = BrIfXneq32I32;
+    BrIfXeq64I32 = BrIfXneq64I32;
+    BrIfXslt32I32 = BrIfXsgteq32I32;
+    BrIfXslt64I32 = BrIfXsgteq64I32;
+    BrIfXsgt32I32 = BrIfXslteq32I32;
+    BrIfXsgt64I32 = BrIfXslteq64I32;
+    BrIfXult32U32 = BrIfXugteq32U32;
+    BrIfXult64U32 = BrIfXugteq64U32;
+    BrIfXugt32U32 = BrIfXulteq32U32;
+    BrIfXugt64U32 = BrIfXulteq64U32;
 }
 
 #[cfg(test)]
@@ -294,7 +399,7 @@ mod tests {
         );
     }
 
-    /// The branch family is the fifty-four rows the schemas reach.
+    /// The branch family is the sixty-two rows the schemas reach.
     ///
     /// The claim the schema reading leaves open: a reading that answered
     /// `false` everywhere would still be a reading. This says how many rows
@@ -306,16 +411,117 @@ mod tests {
     /// [`branches`] asks. Its schema is `JumpTable` and no branch is written
     /// in one.
     #[test]
-    fn the_branch_family_is_the_fifty_four_rows_the_schemas_reach() {
+    fn the_branch_family_is_the_sixty_two_rows_the_schemas_reach() {
         assert_eq!(
             registry()
                 .into_iter()
                 .filter(|opcode| branches(*opcode))
                 .count(),
-            54,
+            62,
             "the branch family is not the size the registry's schemas reach",
         );
         assert!(!branches(Opcode::BrTable32));
+    }
+
+    /// The two readings of one landing cannot part, and both halves of the
+    /// stepped row are true at once.
+    ///
+    /// The judge the ordering rule never had. It walks the whole tag space
+    /// and holds [`branches`] and [`steps_and_branches`] against the one
+    /// answer both are read from, so a row that branched under one reading
+    /// and not the other lands here — and it holds the stepped row's two
+    /// halves together, which is the pair a consumer that asked one question
+    /// used to lose.
+    ///
+    /// The counts are on the line because the sets are what a consumer acts
+    /// on: fifty-four rows are a test and a landing, two are a definition and
+    /// a landing, and a row arriving in either set without a reason is caught
+    /// by arriving.
+    #[test]
+    fn the_two_readings_of_one_landing_cannot_part() {
+        let mut tested = 0;
+        let mut stepped = 0;
+
+        for opcode in registry() {
+            match reach(opcode) {
+                Some(Reach::Tested) => {
+                    tested += 1;
+                    assert!(
+                        branches(opcode),
+                        "{opcode:?} is a test and a landing and answers no \
+                         branch",
+                    );
+                    assert!(
+                        !steps_and_branches(opcode),
+                        "{opcode:?} writes nothing and answers as a row that \
+                         does",
+                    );
+                }
+                Some(Reach::SteppedThenTested) => {
+                    stepped += 1;
+                    assert!(
+                        !branches(opcode),
+                        "{opcode:?} writes a register and answers to the \
+                         reading that means it writes none",
+                    );
+                    assert!(
+                        steps_and_branches(opcode),
+                        "{opcode:?} steps and branches and answers neither",
+                    );
+                    assert_eq!(
+                        trailing_landing_bytes(opcode),
+                        Some(TRANSFER_BYTES),
+                        "{opcode:?} steps and branches and spends its tail \
+                         on something other than the landing",
+                    );
+                    assert!(
+                        !calls(opcode),
+                        "{opcode:?} steps, branches, and enters a body",
+                    );
+                }
+                None => {
+                    assert!(
+                        !branches(opcode) && !steps_and_branches(opcode),
+                        "{opcode:?} takes no landing on its operands and \
+                         answers one of the two readings of one",
+                    );
+                }
+            }
+        }
+
+        assert_eq!(
+            (tested, stepped),
+            (62, 2),
+            "the rows that reach a landing on their operands are not the \
+             sixty-two that only test and the two that step first",
+        );
+    }
+
+    /// A row that goes every time it runs takes no landing on its operands.
+    ///
+    /// The negative canary for [`reach`]. `Jump` reaches somewhere else
+    /// unconditionally, `BrTable32` reaches an arm of its own table every
+    /// time, and a call enters a body: all three move the counter and none of
+    /// them is what [`Reach`] answers. A reading that took every row carrying
+    /// a landing would put all of them in the branch family, which is the
+    /// mistake the schema reading exists to avoid.
+    #[test]
+    fn a_row_that_goes_every_time_takes_no_landing_on_its_operands() {
+        for opcode in [
+            Opcode::Jump,
+            Opcode::BrTable32,
+            Opcode::Call,
+            Opcode::Call1,
+            Opcode::CallIndirect,
+            Opcode::Ret,
+        ] {
+            assert_eq!(
+                reach(opcode),
+                None,
+                "{opcode:?} answers as a row that tests its operands and \
+                 lands",
+            );
+        }
     }
 
     /// A call is a call under both of the two readings a caller has.
@@ -444,37 +650,30 @@ mod tests {
                 .into_iter()
                 .filter(|opcode| inverse(*opcode).is_some())
                 .count(),
-            54,
+            62,
             "the branch family is not the size the inverse relation reaches",
         );
     }
 
-    /// Negating twice is the row itself, and it reads its operands the way it
-    /// started.
+    /// Negating twice is the row itself.
     ///
     /// The claim a pair list makes and cannot check: a relation spelled one
     /// row at a time can send `a` to `b` and `b` to `c`. Walked over every
     /// row rather than over the pairs, so it reads the answer and not the
     /// statement.
-    ///
-    /// The swap is held with it. Two swaps are no swap, so a pair that said
-    /// `true` in one direction and `false` in the other would be a lowering
-    /// that reverses operands on the way out of a rotation and not on the way
-    /// back in.
     #[test]
     fn negating_twice_is_the_row_itself() {
         for opcode in registry() {
             let Some(negated) = inverse(opcode) else {
                 continue;
             };
-            let Some(again) = inverse(negated.opcode) else {
+            let Some(again) = inverse(negated) else {
                 panic!("{opcode:?} negates to a row that negates to nothing")
             };
 
-            assert_eq!(again.opcode, opcode, "{opcode:?}");
-            assert_eq!(again.swapped, negated.swapped, "{opcode:?}");
+            assert_eq!(again, opcode, "{opcode:?}");
             assert_ne!(
-                negated.opcode, opcode,
+                negated, opcode,
                 "{opcode:?} is its own inverse, so it branches both ways at \
                  once"
             );
@@ -493,10 +692,9 @@ mod tests {
     #[test]
     fn a_row_and_its_inverse_read_the_same_operands() {
         for opcode in registry() {
-            let Some(negated) = inverse(opcode) else {
+            let Some(against) = inverse(opcode) else {
                 continue;
             };
-            let against = negated.opcode;
 
             assert_eq!(
                 opcode.operand_layout(),
@@ -522,46 +720,88 @@ mod tests {
         }
     }
 
-    /// The rows that swap their operands are the eight order comparisons
-    /// between two registers.
+    /// No branch row negates by turning its operands around.
     ///
-    /// Swapping is what the registry's own shape forces: it spells `<` and
-    /// `<=` for two registers and spells `>` and `>=` by turning the operands
-    /// around, so the negation of `<` is a `<=` read backwards. Every row
-    /// that compares against an immediate has a `>` spelling of its own —
-    /// the immediate cannot move to the left — so none of those swap.
+    /// The judge that replaces the flag, and the reason the flag could go.
+    /// Negating a row and turning its operands around is a rewrite that
+    /// changes what the row reads as well as what it tests, and the eight
+    /// rows that needed it were the order comparisons between two registers:
+    /// the registry spelled `<` and `<=` there and spelled `>` and `>=` by
+    /// having the consumer read backwards.
     ///
-    /// Written as the whole set because the number is what a consumer acts
-    /// on: eight of the fifty-four, and a ninth appearing means a spelling
-    /// arrived that this reasoning does not cover.
+    /// A negation is a change of row alone exactly when the negated test is
+    /// itself a row of the family, so this holds every branch row's inverse
+    /// against the reversal relation: `a` negated is a row that tests `a`'s
+    /// own operands in `a`'s own order, which is the same as saying the
+    /// inverse is not the reversal of anything. Held from
+    /// [`crate::compose::reversed_form`] rather than from a list of names, so
+    /// a spelling added without its `>` twin lands here.
     #[test]
-    fn the_rows_that_swap_are_the_eight_between_two_registers() {
-        let swapping: Vec<Opcode> = registry()
-            .into_iter()
-            .filter(|opcode| inverse(*opcode).is_some_and(|it| it.swapped))
-            .collect();
+    fn no_branch_row_negates_by_turning_its_operands_around() {
+        let mut walked = 0;
+        for opcode in registry() {
+            let Some(negated) = inverse(opcode) else {
+                continue;
+            };
+            walked += 1;
 
-        assert_eq!(
-            swapping,
-            [
-                Opcode::BrIfXslt32,
-                Opcode::BrIfXslteq32,
-                Opcode::BrIfXult32,
-                Opcode::BrIfXulteq32,
-                Opcode::BrIfXslt64,
-                Opcode::BrIfXslteq64,
-                Opcode::BrIfXult64,
-                Opcode::BrIfXulteq64,
-            ],
-            "the rows that negate by turning their operands around are not \
-             the order comparisons between two registers",
-        );
-        for opcode in swapping {
-            assert_eq!(
-                opcode.operand_layout(),
-                OperandLayout::TwoRegistersTarget,
-                "{opcode:?} swaps operands it does not have two of",
+            let Some(reversed) = crate::compose::reversed_form(negated) else {
+                continue;
+            };
+            assert_ne!(
+                reversed, opcode,
+                "{opcode:?} negates to a row that tests it backwards, so a \
+                 consumer taking the row alone reads the wrong operand",
             );
         }
+
+        assert_eq!(
+            walked, 62,
+            "the branch family is not the size this judge was written \
+             against",
+        );
+    }
+
+    /// The two-register branch family spells the ten tests the immediate one
+    /// does.
+    ///
+    /// The registry's own shape is what forced the flag: the immediate half
+    /// spelled ten tests at each width — `==`, `!=`, and `<`, `>`, `<=`, `>=`
+    /// signed and unsigned — because an immediate cannot move to the left,
+    /// and the two-register half spelled six because a consumer was assumed
+    /// to turn the registers around for free.
+    ///
+    /// That assumption is what [`crate::compose::reversed_form`] answers, and
+    /// it is not free where the operands sit in two different places. So the
+    /// two halves spell the same ten tests now, and this holds the counts
+    /// against each other rather than against a number: twenty rows under the
+    /// two-register schema and twenty under each immediate schema, at the two
+    /// widths together.
+    #[test]
+    fn the_two_register_branch_family_spells_what_the_immediate_one_does() {
+        let counted = |layout: OperandLayout| {
+            registry()
+                .into_iter()
+                .filter(|opcode| opcode.operand_layout() == layout)
+                .count()
+        };
+
+        assert_eq!(
+            counted(OperandLayout::TwoRegistersTarget),
+            counted(OperandLayout::RegisterImmediate8Target),
+            "the two-register branch family spells a different number of \
+             tests than the byte-wide immediate one",
+        );
+        assert_eq!(
+            counted(OperandLayout::RegisterImmediate8Target),
+            counted(OperandLayout::RegisterImmediate32Target),
+            "the two immediate branch families spell different tests",
+        );
+        assert_eq!(
+            counted(OperandLayout::TwoRegistersTarget),
+            20,
+            "the branch family does not spell ten tests at each of the two \
+             widths",
+        );
     }
 }

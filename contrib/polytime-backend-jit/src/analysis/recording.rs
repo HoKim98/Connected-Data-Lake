@@ -30,7 +30,7 @@ use ::polytime_core::{
     Result,
     capability::Capabilities,
     environment::Environment,
-    machine::{Called, Emitter, Labeled, Machine, Trapped},
+    machine::{Called, Emitter, Forwarding, Labeled, Machine, Trapped},
     placement::Placed,
 };
 use ::wasm_direct_core::{
@@ -175,6 +175,19 @@ pub struct RecordingMachine<const REGISTERS: usize> {
     pub registers: [u64; REGISTERS],
     /// How many directed steps the record now open has taken.
     pub steps: u32,
+    /// What every [`Machine::forwarded`] directive said, in the order it was
+    /// said.
+    ///
+    /// Every one of them, absences included, because the directive is said at
+    /// every step and a recorder that wrote down only the cells would answer
+    /// nothing about the thing that makes the permission safe to hold in a
+    /// field: that the walk clears it as often as it sets it. The length of
+    /// this beside the count of directed steps is what a test reads to say so.
+    /// The lifetime travels with the cell, because the directive carries it:
+    /// a recorder that kept the cell alone would answer nothing about how far
+    /// the walk said the permission reaches, which is the half a machine
+    /// cannot supply for itself.
+    pub forwarded: Vec<Option<Forwarding>>,
 }
 
 /// The record a recorder has open, and where its directives began.
@@ -208,6 +221,7 @@ impl<const REGISTERS: usize> Default for RecordingMachine<REGISTERS> {
             open: None,
             registers: [0; REGISTERS],
             steps: 0,
+            forwarded: Vec::new(),
         }
     }
 }
@@ -231,6 +245,17 @@ impl<const REGISTERS: usize> RecordingMachine<REGISTERS> {
             self.opened.iter().find(|opened| opened.record == record)?;
         let first = opened.first.to_usize();
         self.directives.get(first..first + opened.count.to_usize())
+    }
+
+    /// Answers what every [`Machine::forwarded`] directive said.
+    #[inline]
+    pub fn forwarded(&self) -> &[Option<Forwarding>] {
+        &self.forwarded
+    }
+
+    /// Answers how many of them named a cell.
+    pub fn cells(&self) -> usize {
+        self.forwarded.iter().filter(|cell| cell.is_some()).count()
     }
 
     /// Answers how many directives one record took.
@@ -615,6 +640,134 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXulteq32,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXsgt32,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXsgteq32,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXugt32,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXugteq32,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXsgt64,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXsgteq64,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXugt64,
+            reached: Some(operands.target),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::BrIfXugteq64,
             reached: Some(operands.target),
         });
         Ok(())
@@ -1935,6 +2088,74 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     }
 
     #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xlowbits32U6,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xlowbits64U6,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::XaddBrIfXneq32I32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::XaddBrIfXneq64I32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Xrotl32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
@@ -2439,6 +2660,134 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xulteq32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xsgt32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xsgteq32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xugt32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xugteq32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xsgt64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xsgteq64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xugt64,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xugteq64,
             reached: None,
         });
         Ok(())
@@ -10077,6 +10426,17 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
             bytes: count.to_usize(),
         });
         Ok(count.to_usize())
+    }
+
+    /// Writes down what the walk said about a cell already in a register.
+    ///
+    /// Every call, absence and cell alike. What a real machine does with this
+    /// is choose an operand; what a recorder does is keep the sequence, so a
+    /// test can hold the walk to saying it once per step rather than only at
+    /// the interesting ones.
+    #[inline]
+    fn forwarded(&mut self, forwarding: Option<Forwarding>) {
+        self.forwarded.push(forwarding);
     }
 
     /// Writes down a landing, and refuses one that names the wrong step.

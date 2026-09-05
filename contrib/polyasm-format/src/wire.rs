@@ -375,6 +375,12 @@ pub const fn fields(layout: OperandLayout) -> &'static [WireField] {
             WireOperand::Unsigned => Once(Four),
             WireOperand::Target => Once(Four),
         },
+        OperandLayout::SteppedTarget => wire_fields! {
+            WireOperand::Register(SchemaSlot::First) => Once(One),
+            WireOperand::Signed => Once(Four),
+            WireOperand::Unsigned => Once(Four),
+            WireOperand::Target => Once(Four),
+        },
         OperandLayout::JumpTable => wire_fields! {
             WireOperand::Register(SchemaSlot::First) => Once(One),
             WireOperand::ArmCount => Once(Four),
@@ -731,7 +737,7 @@ mod tests {
 
         assert_eq!(
             (mapped, agreeing + packed, agreeing, packed),
-            (every_opcode().len(), mapped, 441, 113),
+            (every_opcode().len(), mapped, 451, 123),
             "the map does not cover every row the registry names",
         );
     }
@@ -834,7 +840,7 @@ mod tests {
 
         assert_eq!(
             (schemas.len(), placed + counted, counted, carries_wide),
-            (52, 136, 1, 2),
+            (53, 140, 1, 2),
             "the maps do not place their fields where they are written",
         );
         assert_eq!(
@@ -907,7 +913,7 @@ mod tests {
                 neither,
                 branching + calling + unconditional + stray + neither,
             ),
-            (54, 5, 1, 0, 494, every_opcode().len()),
+            (62, 5, 3, 0, 504, every_opcode().len()),
             "the transfer readings do not agree with the maps' tails",
         );
     }

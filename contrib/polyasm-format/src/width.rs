@@ -133,6 +133,33 @@
 //! eight bits or sixteen as readily as thirty-two, and it carries whether the
 //! highest bit it read fills the register above itself. [`Extension::extended`]
 //! is [`Width::answered`] for the one family whose fill is not always zero.
+//!
+//! # The four fills, and the day they were four
+//!
+//! Everything above states a fill for one family and states it in that
+//! family's own type. [`extension`] answers an [`Extension`], a narrow load
+//! answers a `bool` beside a [`crate::access::Span`], the low half of the
+//! scalar table answers a [`Width`], and a constant answers an
+//! [`crate::immediate::Immediate`]. Four types, so no two of them could be
+//! compared, so no judge could ask whether two rows seated one width the same
+//! way — and two of them did not. A narrow constant sat sign filled and a
+//! narrow value sat zero filled, and every `icmp eq i8` of two guest images
+//! answered false.
+//!
+//! [`zero_filled`] was written to close that and did not, and the reason is
+//! two counts. Nothing in this tree imports it or calls it: **zero of both**,
+//! against seven imports of [`extension`], twelve of [`condition`], sixteen of
+//! [`precision`] and four of [`operand_precision`]. And its codomain is a
+//! `bool` whose `false` covers "fills with a sign" and "states no fill at all"
+//! alike, so `Xconst8`, `Sext8`, `Xmov` and `Nop` are one answer there and the
+//! disagreement is outside what it can say.
+//!
+//! [`seated`] is the answer: one call, one type, over all four families, so
+//! the two sides of a narrow comparison are compared with `==` and no caller
+//! writes a rule. [`zero_filled`] is derived from it and keeps its meaning.
+//! A hundred and forty-four rows seat, thirty-two with a sign and a hundred
+//! and twelve with zeroes, and that hundred and twelve is [`zero_filled`]'s
+//! own count held against it in this module's tests.
 
 use crate::executable::Opcode;
 
@@ -443,6 +470,7 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::Xctz32
         | Opcode::Xclz32
         | Opcode::Xpopcnt32
+        | Opcode::Xlowbits32U6
         | Opcode::Xrotl32
         | Opcode::Xrotr32
         | Opcode::Xshl32
@@ -462,6 +490,10 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::Xslteq32
         | Opcode::Xult32
         | Opcode::Xulteq32
+        | Opcode::Xsgt32
+        | Opcode::Xsgteq32
+        | Opcode::Xugt32
+        | Opcode::Xugteq32
         | Opcode::Bswap32
         | Opcode::BrIfXeq32
         | Opcode::BrIfXneq32
@@ -469,6 +501,10 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::BrIfXslteq32
         | Opcode::BrIfXult32
         | Opcode::BrIfXulteq32
+        | Opcode::BrIfXsgt32
+        | Opcode::BrIfXsgteq32
+        | Opcode::BrIfXugt32
+        | Opcode::BrIfXugteq32
         | Opcode::BrIfXeq32I8
         | Opcode::BrIfXeq32I32
         | Opcode::BrIfXneq32I8
@@ -488,7 +524,8 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::BrIfXugt32U8
         | Opcode::BrIfXugt32U32
         | Opcode::BrIfXugteq32U8
-        | Opcode::BrIfXugteq32U32 => Width::Low,
+        | Opcode::BrIfXugteq32U32
+        | Opcode::XaddBrIfXneq32I32 => Width::Low,
 
         Opcode::Xadd64
         | Opcode::Xadd64UoverflowTrap
@@ -520,6 +557,7 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::Xctz64
         | Opcode::Xclz64
         | Opcode::Xpopcnt64
+        | Opcode::Xlowbits64U6
         | Opcode::Xrotl64
         | Opcode::Xrotr64
         | Opcode::Xshl64
@@ -539,6 +577,10 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::Xslteq64
         | Opcode::Xult64
         | Opcode::Xulteq64
+        | Opcode::Xsgt64
+        | Opcode::Xsgteq64
+        | Opcode::Xugt64
+        | Opcode::Xugteq64
         | Opcode::Bswap64
         | Opcode::BrIfXeq64
         | Opcode::BrIfXneq64
@@ -546,6 +588,10 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::BrIfXslteq64
         | Opcode::BrIfXult64
         | Opcode::BrIfXulteq64
+        | Opcode::BrIfXsgt64
+        | Opcode::BrIfXsgteq64
+        | Opcode::BrIfXugt64
+        | Opcode::BrIfXugteq64
         | Opcode::BrIfXeq64I8
         | Opcode::BrIfXeq64I32
         | Opcode::BrIfXneq64I8
@@ -565,7 +611,8 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::BrIfXugt64U8
         | Opcode::BrIfXugt64U32
         | Opcode::BrIfXugteq64U8
-        | Opcode::BrIfXugteq64U32 => Width::Whole,
+        | Opcode::BrIfXugteq64U32
+        | Opcode::XaddBrIfXneq64I32 => Width::Whole,
 
         _ => return None,
     })
@@ -690,6 +737,230 @@ pub const fn extension(opcode: Opcode) -> Option<Extension> {
         _ => return None,
     };
     Some(Extension { bits, signed })
+}
+
+/// The six rows that state a seating and nothing else.
+///
+/// Not a second table of what an extension reads: [`extension`] is that, and
+/// this is only the list of rows it answers for, held equal to a walk of the
+/// whole tag space in this module's own tests. Six entries so [`seating_row`]
+/// searches six rows and not sixty-five thousand.
+const EXTENSION_ROWS: [Opcode; 6] = [
+    Opcode::Zext8,
+    Opcode::Zext16,
+    Opcode::Zext32,
+    Opcode::Sext8,
+    Opcode::Sext16,
+    Opcode::Sext32,
+];
+
+/// Answers how one row seats the value it leaves in an integer register, and
+/// nothing for a row that leaves no value narrower than that register.
+///
+/// **This is the one statement four families were each making privately**, and
+/// the day it did not exist cost every `icmp eq i8` in two guest images a
+/// false answer. A narrow constant sat sign filled, because `Xconst8` reads
+/// its field as [`crate::immediate::Immediate::Signed`]; the narrow value it
+/// was compared against sat zero filled, because `XLoad8U32O32` declares
+/// [`crate::access::Value::Integer`] unsigned. Both are eight-bit values in a
+/// sixty-four-bit register and the two registers hold different numbers, so a
+/// comparison at [`Width::Low`] answered false at every value with bit seven
+/// set: `0xffff_ffff` against `0x0000_00ff`.
+///
+/// # Why nothing in this crate could have caught that
+///
+/// Because the two seatings were never one answer. The format states a fill in
+/// four places and each of them is free of the other three:
+///
+/// * [`extension`] states it for six rows, as an [`Extension`];
+/// * [`crate::access::Value::Integer`]'s `signed` states it for a narrow load,
+///   as a `bool` beside a [`crate::access::Span`];
+/// * [`Width::Low`] states it for the low half of the scalar table, as a
+///   consequence of [`Width::answered`];
+/// * [`crate::immediate::immediate`] states it for a constant, as an
+///   [`crate::immediate::Immediate`], which is a third spelling again.
+///
+/// Four spellings of one notion cannot be compared, so no judge could ask
+/// whether two of them agreed. [`zero_filled`] was written to close exactly
+/// this and did not: it reduces all four to one `bool` whose `false` means
+/// *"states no zero fill"* and not *"states a sign fill"*, so `Xconst8` and
+/// `Sext8` and `Xmov` and `Nop` are one answer there. A judge holding that
+/// `bool` cannot tell a row that fills with a sign from a row that fills with
+/// nothing, which is the whole of the question.
+///
+/// It is the same shape [`width`] was in before [`extension`]: a call that
+/// refuses six rows by design, no second call to ask, and six machines
+/// therefore reading the spelling of the name. The frontend that shipped the
+/// fault read the *source language's* type for the value side and the
+/// *registry's* field reading for the constant side, which are two statements,
+/// and nothing existed to make them one.
+///
+/// # What this being one call buys
+///
+/// [`Extension`] derives `PartialEq`, so the two sides are compared with `==`
+/// and a caller writes no rule of its own. That is [`crate::transfer::Reach`]'s
+/// shape: two `bool`s that could disagree replaced by one value that cannot.
+///
+/// # What answers
+///
+/// Every row that leaves fewer than sixty-four defined bits in an integer
+/// register, whether the bits came from another register, from memory, or from
+/// an immediate field, read in that order because a row belongs to at most one
+/// of them. A row that defines the whole register answers `None`, which is
+/// every whole-width operation, `Xconst64`, `Xzero`, `Xone` and `Xmov`; so does
+/// every row that writes no integer register at all.
+#[must_use]
+pub fn seated(opcode: Opcode) -> Option<Extension> {
+    if let Some(carried) = self::extension(opcode) {
+        return Some(carried);
+    }
+    if let Some(access) = opcode.access() {
+        let crate::access::Value::Integer { signed } = access.value else {
+            return None;
+        };
+        let crate::access::Direction::Read = access.direction else {
+            return None;
+        };
+        return self::narrower(access.width.bits(), signed);
+    }
+    if let Some(bits) = self::placed_bits(opcode) {
+        let signed = matches!(
+            crate::immediate::immediate(opcode),
+            Some(crate::immediate::Immediate::Signed)
+        );
+        return self::narrower(bits, signed);
+    }
+    let Some(Width::Low) = self::width(opcode) else {
+        return None;
+    };
+    self::narrower(Width::Low.bits(), false)
+}
+
+/// Answers the row that seats a register value the way `opcode` seats its own,
+/// and nothing where the row seats nothing narrow.
+///
+/// **The call the four patched sites of the LLVM lane needed and did not
+/// have.** A lowering that has placed a narrow constant asks this of the
+/// constant's row and gets the extension that seats the other operand to
+/// match; a lowering that has loaded a narrow value asks this of the load's
+/// row and gets the extension a constant of the same bits must be widened
+/// through. Both directions are the same call over the same [`seated`], so the
+/// two operands of a narrow comparison cannot be seated by two statements.
+///
+/// `seating_row(Xconst8)` is `Sext8` and `seating_row(XLoad8U32O32)` is
+/// `Zext8`, and those two rows being different is the fault, stated as a value
+/// a judge can read.
+///
+/// A row already seated the way it asks about answers itself, which is what
+/// makes this safe to apply unconditionally: `seating_row(Sext8)` is `Sext8`.
+#[must_use]
+pub fn seating_row(opcode: Opcode) -> Option<Opcode> {
+    let carried = self::seated(opcode)?;
+    EXTENSION_ROWS
+        .into_iter()
+        .find(|row| self::extension(*row) == Some(carried))
+}
+
+/// Answers a seating narrower than the register, and nothing at the register's
+/// own width or beyond it.
+///
+/// The one place the word *narrow* is settled, so a load of eight bytes and a
+/// vector load of sixty-four say nothing here rather than claiming a fill over
+/// bits they do not have. Derived from [`Width::Whole`], because how wide a
+/// whole register is has one statement in this format.
+fn narrower(bits: u32, signed: bool) -> Option<Extension> {
+    (bits < Width::Whole.bits()).then_some(Extension { bits, signed })
+}
+
+/// Answers how many bits of immediate one integer constant places, and nothing
+/// for every other row.
+///
+/// Three statements are read and none is written again: [`crate::place`] says
+/// which rows place a constant in an immediate field, [`crate::bank`] says
+/// which register file the placed value lands in, and [`crate::wire`] says how
+/// wide that field is. A width written here instead would be a fourth spelling
+/// of a number the wire format already fixes, and a constant renumbered to a
+/// different schema would leave it behind.
+fn placed_bits(opcode: Opcode) -> Option<u32> {
+    let crate::place::Placement::Immediate = crate::place::placement(opcode)?
+    else {
+        return None;
+    };
+    let &Some(crate::bank::Bank::Integer) =
+        crate::bank::banks(opcode).slots().first()?
+    else {
+        return None;
+    };
+    let field = crate::wire::fields(opcode.operand_layout()).iter().find(
+        |field| {
+            matches!(
+                field.operand,
+                crate::wire::WireOperand::Signed
+                    | crate::wire::WireOperand::Unsigned
+            )
+        },
+    )?;
+    u32::try_from(field.extent.width().bytes())
+        .ok()?
+        .checked_mul(u8::BITS)
+}
+
+/// Answers whether the integer register one row writes is left with zeroes
+/// above bit thirty-one.
+///
+/// **This is the question a narrowing row is emitted to make true**, and
+/// before this call nothing in the format answered it, so every lowering that
+/// wanted a value narrow emitted the narrowing whether or not the value
+/// already was. A shipped object counted at that: of eighty-one `Zext32` rows
+/// in one lane's guest records, seventy-six read and wrote one slot, and
+/// fifty-one of those seventy-six read a slot whose last whole write came out
+/// of a thirty-two-bit answer — a row that could not change a bit. The other
+/// lane counted the same shape at four hundred and forty-four of one thousand
+/// two hundred and ninety-six. The rows are not the machine's: one emitter
+/// wrote both objects, and it wrote what it was handed.
+///
+/// # Why the format is where the answer belongs
+///
+/// It is stated here already, in three places, and stated as a *consequence*
+/// rather than as something askable:
+///
+/// * [`Width::answered`] says a [`Width::Low`] row fills the register with
+///   zeroes above its answer, which is every low row of the scalar table;
+/// * [`Extension::extended`] says an unsigned extension does, and that a
+///   signed one does not;
+/// * [`crate::access::Value::Integer`]'s `signed` says whether a narrow load
+///   does, and [`crate::access::Access::width`] says how far up the load
+///   defines at all.
+///
+/// A lowering could reach all three and combine them, and none of the four
+/// frontends in this tree did — combining them means holding the format's
+/// three sentences at once, which is the reading this module stands beside
+/// the registry to stop each caller from doing privately. So the combination
+/// is here, derived from those same three calls, and no fourth table states
+/// it.
+///
+/// # What `false` says
+///
+/// That the row does not *state* a zero fill, never that it leaves something
+/// above bit thirty-one. A caller reads `false` and emits the narrowing,
+/// which is what every caller does today and is never wrong; a caller reads
+/// `true` and may leave it out. That asymmetry is why this is a `bool` and
+/// not an [`Option`]: absence of a promise and a promise of nothing are one
+/// answer here, and both mean the same thing to the only reader there is.
+///
+/// # Why this is now one line over [`seated`]
+///
+/// It used to walk the same four families itself, and that is what made it
+/// unable to catch the fault [`seated`] documents: a `bool` collapses "fills
+/// with a sign" and "states nothing" into one `false`, so this call is blind
+/// to the difference between `Xconst8` and `Xmov` by construction. It is kept
+/// because the question it asks — *may a lowering leave a narrowing out* — is
+/// a real one and is answered correctly by the collapse. It is derived rather
+/// than restated so that the collapse happens in exactly one place and a
+/// caller that needs the difference reaches [`seated`] instead.
+#[must_use]
+pub fn zero_filled(opcode: Opcode) -> bool {
+    self::seated(opcode).is_some_and(|carried| !carried.is_signed())
 }
 
 /// Answers how wide the value one row writes into the floating bank is,
@@ -985,8 +1256,8 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::{
-        Extension, Width, condition, extension, operand_precision, precision,
-        width,
+        EXTENSION_ROWS, Extension, Width, condition, extension,
+        operand_precision, precision, seated, seating_row, width, zero_filled,
     };
     use crate::{
         access::Direction,
@@ -1022,7 +1293,398 @@ mod tests {
             low, whole,
             "one operation answers at one width and not the other"
         );
-        assert_eq!(low, 76, "the low half holds seventy-six rows");
+        assert_eq!(low, 86, "the low half holds eighty-six rows");
+    }
+
+    /// What the zero-fill answer promises is what the format's own value
+    /// calls perform.
+    ///
+    /// The assertion is a value and not a list. Every row the answer is
+    /// `true` for is asked to leave a probe whose every bit is set with
+    /// nothing above bit thirty-one, through whichever of the format's two
+    /// value calls states its fill, and a row that answered `true` without
+    /// performing it fails here rather than in the lowering that trusted it.
+    #[test]
+    fn every_row_that_promises_a_zero_fill_performs_one() {
+        let probe = u64::MAX;
+        let promised: Vec<Opcode> =
+            every_opcode().filter(|opcode| zero_filled(*opcode)).collect();
+        let arithmetic = promised
+            .iter()
+            .filter(|opcode| width(**opcode).is_some())
+            .count();
+        let widening = promised
+            .iter()
+            .filter(|opcode| extension(**opcode).is_some())
+            .count();
+        assert_eq!(
+            arithmetic, 86,
+            "the low half of the scalar table is a different size here than \
+             it is where it is counted",
+        );
+        assert_eq!(widening, 3, "the unsigned widenings are not three rows");
+        assert_eq!(
+            promised.len(),
+            120,
+            "the rows outside the two families are the narrow unsigned reads \
+             and there are thirty-one of them",
+        );
+        for opcode in promised {
+            if let Some(carried) = extension(opcode) {
+                assert_eq!(
+                    carried.extended(probe) >> Width::Low.bits(),
+                    0,
+                    "{opcode:?} promises a zero fill and extends above it"
+                );
+                continue;
+            }
+            if let Some(access) = opcode.access() {
+                assert!(
+                    access.width.bits() < Width::Whole.bits(),
+                    "{opcode:?} promises a zero fill and defines the whole \
+                     register"
+                );
+                continue;
+            }
+            assert_eq!(
+                width(opcode),
+                Some(Width::Low),
+                "{opcode:?} promises a zero fill and states no low width"
+            );
+            assert_eq!(
+                Width::Low.answered(probe) >> Width::Low.bits(),
+                0,
+                "a low answer reaches above bit thirty-one"
+            );
+        }
+    }
+
+    /// The two rows that shipped the fault seat one width two ways, and the
+    /// two register images are on the line.
+    ///
+    /// **The positive canary.** This is the exact pair a guest image ran:
+    /// `Xconst8` places an eight-bit constant and `XLoad8U32O32` reads an
+    /// eight-bit value, both into a whole register, and the numbers the two
+    /// leave behind for the same eight bits differ. The comparison that read
+    /// them is a [`Width::Low`] one, so what actually parted is the low word,
+    /// and that is what is asserted rather than the whole register: a judge
+    /// asserting only the top half would pass a format that agreed there and
+    /// disagreed at bit thirty-one.
+    ///
+    /// A filter that cannot fail on this is not a filter, so the disagreement
+    /// is held as a value at three levels: the seatings, the rows they name,
+    /// and the two numbers a comparison saw.
+    #[test]
+    fn the_narrow_constant_and_the_narrow_value_seat_one_width_two_ways() {
+        let byte = 0xff;
+        let placed = seated(Opcode::Xconst8)
+            .expect("a narrow constant seats what it places");
+        let loaded = seated(Opcode::XLoad8U32O32)
+            .expect("a narrow load seats what it read");
+        assert_eq!(placed.bits(), loaded.bits(), "two widths, not two seats");
+        assert_ne!(
+            placed, loaded,
+            "the constant and the value seat one width the same way"
+        );
+        assert_eq!(
+            seating_row(Opcode::Xconst8),
+            Some(Opcode::Sext8),
+            "the narrow constant is not seated by the signed widening"
+        );
+        assert_eq!(
+            seating_row(Opcode::XLoad8U32O32),
+            Some(Opcode::Zext8),
+            "the narrow load is not seated by the unsigned widening"
+        );
+        assert_eq!(
+            Width::Low.narrowed(placed.extended(byte)),
+            0xffff_ffff,
+            "the placed byte does not reach the top of the low word"
+        );
+        assert_eq!(
+            Width::Low.narrowed(loaded.extended(byte)),
+            byte,
+            "the loaded byte reaches above its own eight bits"
+        );
+        assert_ne!(
+            Width::Low.narrowed(placed.extended(byte)),
+            Width::Low.narrowed(loaded.extended(byte)),
+            "a low comparison of the two sees one number"
+        );
+    }
+
+    /// A constant seated the way a value is seated compares equal to it, and
+    /// the registry holds a row for both fills at both narrow widths.
+    ///
+    /// **The first negative canary.** An answer that parted every pair would
+    /// pass the test above and be worthless, so the agreeing pairs are held
+    /// here by the same call: the signed widening seats what the signed
+    /// constant places, the unsigned widening seats what the unsigned load
+    /// reads, and each pair leaves one number for one operand.
+    ///
+    /// The eight-bit and sixteen-bit families are both walked because the lane
+    /// that shipped the fault patched both and a judge that read one would
+    /// have passed the other.
+    #[test]
+    fn a_value_seated_to_match_a_constant_is_the_same_register() {
+        let probe = 0xf0f0;
+        for (placed, matching) in [
+            (Opcode::Xconst8, Opcode::Sext8),
+            (Opcode::Xconst16, Opcode::Sext16),
+            (Opcode::Xconst32, Opcode::Sext32),
+            (Opcode::XLoad8U32O32, Opcode::Zext8),
+            (Opcode::XLoad16LeU32O32, Opcode::Zext16),
+            (Opcode::XLoad8S32O32, Opcode::Sext8),
+            (Opcode::XLoad16LeS32O32, Opcode::Sext16),
+        ] {
+            assert_eq!(
+                seating_row(placed),
+                Some(matching),
+                "{placed:?} is seated by some other row"
+            );
+            let left =
+                seated(placed).expect("the walk kept only rows that seat");
+            let right = extension(matching)
+                .expect("a widening states how much it reads");
+            assert_eq!(
+                left, right,
+                "{placed:?} and {matching:?} seat one width two ways"
+            );
+            assert_eq!(
+                left.extended(probe),
+                right.extended(probe),
+                "{placed:?} and {matching:?} leave two registers"
+            );
+        }
+    }
+
+    /// A row that defines its whole register seats nothing, and a row that
+    /// writes no integer register seats nothing.
+    ///
+    /// **The second negative canary, against a plausible answer.** An answer
+    /// that said "sixty-four bits, zero filled" for every row it did not
+    /// recognise would satisfy every equality above and would tell a lowering
+    /// that `Xmov` promises an empty top half. Absence is the answer for a row
+    /// that fills nothing, and it is held against the four families that could
+    /// each have produced a plausible one: the whole half of the scalar table,
+    /// the sixty-four-bit constant, the two opcode-carried constants, and the
+    /// move.
+    #[test]
+    fn a_row_that_defines_its_whole_register_seats_nothing() {
+        for opcode in [
+            Opcode::Xconst64,
+            Opcode::Xzero,
+            Opcode::Xone,
+            Opcode::Xmov,
+            Opcode::Xadd64,
+            Opcode::Nop,
+            Opcode::Ret,
+            Opcode::FConst64,
+            Opcode::Vconst128,
+        ] {
+            assert_eq!(
+                seated(opcode),
+                None,
+                "{opcode:?} claims a fill above bits it defines"
+            );
+        }
+        let whole = every_opcode()
+            .filter(|opcode| {
+                width(*opcode) == Some(Width::Whole) && seated(*opcode).is_some()
+            })
+            .count();
+        assert_eq!(whole, 0, "a whole row seats a value narrower than itself");
+    }
+
+    /// Every seating any row of the registry states is one an extension row
+    /// can write, and both fills occur at every width that seats.
+    ///
+    /// The completeness guard, and the guard against a plausible zero: a
+    /// [`seating_row`] that answered nothing for everything would pass a test
+    /// that only walked pairs, so the count of rows it answers for is on the
+    /// line beside the count of rows that seat at all, and the two are equal.
+    #[test]
+    fn every_seating_the_registry_states_has_a_row_that_writes_it() {
+        let seating: Vec<Opcode> =
+            every_opcode().filter(|opcode| seated(*opcode).is_some()).collect();
+        let written =
+            seating.iter().filter(|opcode| seating_row(**opcode).is_some());
+        assert_eq!(
+            written.count(),
+            seating.len(),
+            "a row seats a value no extension of the registry can write"
+        );
+        let signed = seating
+            .iter()
+            .filter(|opcode| {
+                seated(**opcode).is_some_and(Extension::is_signed)
+            })
+            .count();
+        let unsigned = seating.len() - signed;
+        assert_ne!(signed, 0, "no row of the registry seats with a sign");
+        assert_ne!(unsigned, 0, "no row of the registry seats with zeroes");
+        assert_eq!(
+            (seating.len(), signed, unsigned),
+            (152, 32, 120),
+            "the seating census moved",
+        );
+        assert_eq!(
+            unsigned,
+            every_opcode().filter(|opcode| zero_filled(*opcode)).count(),
+            "the zero-filled half of this census is a different size than the \
+             call derived from it answers for",
+        );
+    }
+
+    /// The narrow constants and the narrow reads part, and the parting is
+    /// counted rather than named.
+    ///
+    /// The census the fault would have been caught by. Every pair of a narrow
+    /// integer constant and a narrow integer read of the same bit count is
+    /// walked, and both halves are held: the pairs that seat alike and the
+    /// pairs that do not. A zero in either column means the walk found nothing
+    /// and the numbers below are what says so.
+    ///
+    /// Every constant of this registry seats with a sign, because every
+    /// integer constant reads its field as
+    /// [`crate::immediate::Immediate::Signed`], so a lowering that wants a
+    /// zero-filled narrow constant has no row to place it with and must place
+    /// the widened value in a wider constant instead. That is the format's
+    /// answer and it is stated here as a count and not as a sentence.
+    #[test]
+    fn every_narrow_constant_parts_from_the_unsigned_reads_of_its_width() {
+        let constants: Vec<Opcode> = every_opcode()
+            .filter(|opcode| {
+                seated(*opcode).is_some()
+                    && crate::place::placement(*opcode)
+                        == Some(crate::place::Placement::Immediate)
+            })
+            .collect();
+        let reads: Vec<Opcode> = every_opcode()
+            .filter(|opcode| {
+                seated(*opcode).is_some() && opcode.access().is_some()
+            })
+            .collect();
+        let pairs = constants.iter().flat_map(|constant| {
+            reads.iter().filter_map(move |read| {
+                let placed = seated(*constant)?;
+                let loaded = seated(*read)?;
+                (placed.bits() == loaded.bits()).then_some(placed == loaded)
+            })
+        });
+        let alike = pairs.clone().filter(|agreed| *agreed).count();
+        let parted = pairs.filter(|agreed| !*agreed).count();
+        assert_ne!(alike, 0, "no narrow constant agrees with any narrow read");
+        assert_ne!(parted, 0, "no narrow constant parts from any narrow read");
+        assert_eq!(
+            (constants.len(), reads.len(), alike, parted),
+            (3, 57, 26, 31),
+            "the constant-against-read census moved",
+        );
+        assert!(
+            constants
+                .iter()
+                .all(|opcode| seated(*opcode).is_some_and(Extension::is_signed)),
+            "an integer constant of the registry seats with zeroes"
+        );
+    }
+
+    /// The six rows the seating search walks are the six rows [`extension`]
+    /// answers for.
+    ///
+    /// The list is a shortcut and never a statement, so it is held equal to a
+    /// walk of the whole tag space. A widening added to the registry that this
+    /// list does not carry fails here rather than making [`seating_row`]
+    /// answer nothing for a row it should have named.
+    #[test]
+    fn the_seating_rows_are_every_row_that_states_an_extension() {
+        let walked: Vec<Opcode> = every_opcode()
+            .filter(|opcode| extension(*opcode).is_some())
+            .collect();
+        let mut listed = EXTENSION_ROWS;
+        listed.sort_unstable();
+        assert_eq!(
+            walked.as_slice(),
+            listed.as_slice(),
+            "the seating search walks a different set from the one that states \
+             an extension",
+        );
+    }
+
+    /// A narrowing laid over a row that already promised one changes no bit.
+    ///
+    /// This is the whole of what the answer is for, held as an equality
+    /// rather than as a claim: the value a promising row leaves behind and
+    /// the value `Zext32` would leave behind after it are the same value, so
+    /// the second row is one a lowering may decline to write. The probe has
+    /// every bit set, so a fill that reached above bit thirty-one would part
+    /// the two sides here.
+    #[test]
+    fn a_narrowing_after_a_promised_zero_fill_is_the_value_it_read() {
+        let narrowing = extension(Opcode::Zext32)
+            .expect("the thirty-two bit widening states what it reads");
+        let promising: Vec<Opcode> = every_opcode()
+            .filter(|opcode| zero_filled(*opcode) && width(*opcode).is_some())
+            .collect();
+        assert!(
+            !promising.is_empty(),
+            "no arithmetic row of the registry states a zero fill"
+        );
+        for opcode in promising {
+            let carried =
+                width(opcode).expect("the walk kept only rows that answer");
+            let left = carried.answered(u64::MAX);
+            assert_eq!(
+                narrowing.extended(left),
+                left,
+                "a narrowing after {opcode:?} changes the register"
+            );
+        }
+    }
+
+    /// The sign is what parts the two halves of the extension family, and a
+    /// signed one promises nothing.
+    ///
+    /// The negative canary beside the two above: were the answer to read the
+    /// six extensions by width alone, `Sext32` would promise a fill it does
+    /// not perform, and a lowering that dropped a narrowing after one would
+    /// carry a sign into the half above bit thirty-one. Both halves are held
+    /// here, and the value that separates them is on the line.
+    #[test]
+    fn a_signed_widening_promises_no_zero_fill_and_leaves_none() {
+        for opcode in [Opcode::Zext8, Opcode::Zext16, Opcode::Zext32] {
+            assert!(zero_filled(opcode), "{opcode:?} fills with its sign");
+        }
+        for opcode in [Opcode::Sext8, Opcode::Sext16, Opcode::Sext32] {
+            assert!(!zero_filled(opcode), "{opcode:?} fills with zeroes");
+            let carried = extension(opcode)
+                .expect("a widening states how much it reads");
+            assert_ne!(
+                carried.extended(u64::MAX) >> Width::Low.bits(),
+                0,
+                "{opcode:?} carries no sign above bit thirty-one"
+            );
+        }
+    }
+
+    /// A whole row states nothing about the half above bit thirty-one.
+    ///
+    /// The other negative canary. Every row of the whole half of the scalar
+    /// table writes bits up there that are its answer, so a lowering reading
+    /// this must not be told the register is narrow after one, and the count
+    /// of such rows is the one [`width`] already answers for rather than a
+    /// list written again.
+    #[test]
+    fn no_whole_row_promises_a_zero_fill() {
+        let promising = every_opcode()
+            .filter(|opcode| {
+                width(*opcode) == Some(Width::Whole) && zero_filled(*opcode)
+            })
+            .count();
+        assert_eq!(
+            promising, 0,
+            "a whole row promises the half above bit thirty-one is empty"
+        );
     }
 
     /// A row that names no arithmetic operand says so, rather than saying

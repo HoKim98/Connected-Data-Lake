@@ -195,6 +195,9 @@ const NO_IMMEDIATE: i64 = 0;
 /// What a row that names no unsigned immediate carries in the field for one.
 const NO_AUXILIARY: u32 = 0;
 
+/// What a row that names no step carries in the field for one.
+const NO_STEP: i32 = 0;
+
 /// The counter the row being asked about stands at.
 ///
 /// The first of the record, because each record here holds the row and the
@@ -767,6 +770,7 @@ fn issued(asked: &Asked) -> Issue {
         ],
         immediate: NO_IMMEDIATE,
         aux: NO_AUXILIARY,
+        step: NO_STEP,
         wide: None,
         site: ASKED_SITE,
         target: None,
@@ -802,6 +806,7 @@ fn returned() -> Issue {
         registers: [UNNAMED; SLOTS],
         immediate: NO_IMMEDIATE,
         aux: NO_AUXILIARY,
+        step: NO_STEP,
         wide: None,
         site: RETURN_SITE,
         target: None,

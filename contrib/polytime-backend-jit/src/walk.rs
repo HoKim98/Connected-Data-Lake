@@ -20,7 +20,7 @@ use crate::analysis::{
 };
 use ::polyasm_format::{
     access::{Direction, RunExtent},
-    bank::{Bank, Banks},
+    bank::{Bank, Banks, SCHEMA_SLOTS},
     compose::{self, Fused},
     executable::{Opcode, OperandLayout, REGISTER_SET_WIDTH},
     fault::Fault,
@@ -35,7 +35,10 @@ use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
     environment::Environment,
-    machine::{Called, Emitter, Labeled, Machine, Promoted, Trapped},
+    machine::{
+        Called, Emitter, Forwarded, Forwarding, Labeled, Machine, Promoted,
+        Standing, Trapped,
+    },
     placement::{Demands, Needs, Placed},
     plugin::{
         Admitting, Counted, Guard, Refusal, Refused, Stretch, Touched,
@@ -324,14 +327,41 @@ impl Shape {
 pub struct Framed {
     /// How many bytes the frame moves by.
     pub bytes: u32,
-    /// The callee-saved bank this directive moves between file and frame.
+    /// The callee-saved bank this directive moves between file and frame, as
+    /// the frame-save word the row carries it in.
     ///
-    /// A [`::polyasm_format::register::RegisterSet`] and not the wire word it
-    /// arrives as, for the reason the two fields are named at all: the extent
-    /// beside it is a `u32` too, and a set of registers written into a byte
-    /// count type-checks. The word is spelled back out only where the format
-    /// itself stores one.
+    /// **The bits are bank-relative and not register numbers.** Bit zero of
+    /// this word names the bank's first register and bit zero of a register
+    /// file word names `R0`; the type is a
+    /// [`::polyasm_format::register::RegisterSet`] because the extent beside
+    /// it is a `u32` too and a bank written into a byte count type-checks,
+    /// and every machine reading a frame row reads this word bit by bit
+    /// through [`::polyasm_format::saved::named`] rather than as a file word.
+    ///
+    /// **A reader wanting the registers themselves calls [`Framed::banked`]
+    /// and never [`::polyasm_format::register::RegisterSet::word`] on this.**
+    /// The two are the same thirty-two bits meaning two different things, and
+    /// asking this one which registers it holds names fifteen it did not mean.
     pub preserved: ::polyasm_format::register::RegisterSet,
+}
+
+impl Framed {
+    /// Answers which registers of the file this frame directive preserves,
+    /// and nothing for a word naming a register no body may preserve.
+    ///
+    /// The one crossing between a bank-relative frame-save word and the
+    /// register file, and it is the format's own
+    /// [`::polyasm_format::saved::banked`] rather than a walk of this crate's.
+    /// A stage that prices a frame, writes its accesses, or asks which
+    /// registers the row reads and ends without naming one of them in an
+    /// operand asks here.
+    #[inline]
+    #[must_use]
+    pub fn banked(
+        &self,
+    ) -> Option<::polyasm_format::register::RegisterSet> {
+        saved::banked(self.preserved.word())
+    }
 }
 
 /// Answers whether one step combines its left operand with a constant.
@@ -443,6 +473,7 @@ fn constant_of(step: &Step) -> Option<u64> {
             | OperandLayout::TwoRegistersTarget
             | OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
+            | OperandLayout::SteppedTarget
             | OperandLayout::JumpTable
             | OperandLayout::TwoRegisters
             | OperandLayout::PackedRegisters
@@ -740,7 +771,7 @@ pub fn framed(step: &Step) -> Result<Option<Moves>> {
             step.immediate
         )
     };
-    if !saved::preservable(step.aux) {
+    if saved::banked(step.aux).is_none() {
         bail!(
             InvalidData,
             "{:?} promises to preserve {:#x}, which names a register no body \
@@ -1215,6 +1246,9 @@ where
         scratch,
         placed,
         here,
+        forwarding,
+        widening,
+        turning,
     } = named;
     let capabilities = machine.capabilities();
     plan::<G>(Planning {
@@ -1269,6 +1303,21 @@ where
         arriving: &arriving,
         chained: &mut chained,
     })?;
+    let mut forwarded = Vec::new();
+    self::forwarding(Permitting {
+        walking,
+        joined: &joined,
+        naming: forwarding,
+        widening,
+        forwarded: &mut forwarded,
+    })?;
+    let mut turned = Vec::new();
+    self::turning(Turning {
+        walking,
+        forwarded: &forwarded,
+        naming: turning,
+        turned: &mut turned,
+    })?;
 
     machine.pressure(self::touching(&walking)?);
     machine.open(body.record)?;
@@ -1296,6 +1345,8 @@ where
             narrow: &narrow,
             at_cell: &at_cell,
             chained: &chained,
+            forwarded: &forwarded,
+            turned: &turned,
             position,
         }) else {
             bail!(
@@ -1305,6 +1356,7 @@ where
             )
         };
         machine.at_pc(step.pc);
+        machine.forwarded(read.forwarded);
         if step.landed {
             let Some((_, ordinal)) = ordinals.get(position).copied() else {
                 bail!(InvalidData, "a landing is planned with no ordinal")
@@ -1328,13 +1380,21 @@ where
             true => machine.on_chain(),
             false => machine.off_chain(),
         }
+        let (spelling, sourced) = match read.turned {
+            None => (step.opcode, step.regs),
+            Some(turned) => (
+                turned.opcode,
+                self::exchanged(&Exchanging { step, turned })?,
+            ),
+        };
         let spelled = Issue {
-            opcode: step.opcode,
-            registers: step.regs,
+            opcode: spelling,
+            registers: sourced,
             immediate: step.immediate,
             aux: step.aux,
             target_index: step.target_index,
             target_offset: step.target_offset,
+            step: step.step,
             wide: bodies.mask_of(step),
             site: step.pc,
             target: if step.reads_target()
@@ -1562,6 +1622,36 @@ where
     pub placed: &'a [Placed],
     /// Which member of the placement this machine is.
     pub here: usize,
+    /// Whether the walk names the cell each step may read out of a host
+    /// register.
+    ///
+    /// Carried on the call and not read from the environment here, because
+    /// the policy that decides this is the same one every pass was given and
+    /// a walk reading its own would be a second policy to keep in step. Off,
+    /// every step is still directed [`None`] — the directive is said at every
+    /// step in both arms, and only what it says differs.
+    pub forwarding: bool,
+    /// Whether a permission may span more than the one pair of steps.
+    ///
+    /// The narrow permission is the one this walk has always given: the step
+    /// directed last wrote the cell and the step directed next reads it, with
+    /// nothing at all in between. Widened, the walk also names the runs that
+    /// carry one written cell across the steps behind it, and each of those
+    /// owes what [`Emitter::forwarded`] asks of every step it spans.
+    ///
+    /// Off, every permission named is [`Standing::ThroughNextStep`], which is
+    /// the arm a measurement of the widening is taken against.
+    pub widening: bool,
+    /// Whether a comparison whose forwarded cell is its second source is
+    /// directed as the row that reads that source first.
+    ///
+    /// A second bool beside [`Self::forwarding`] and not folded into it,
+    /// because the two are separable and one of them is not a permission:
+    /// naming a cell leaves the directed row alone and a machine may decline
+    /// it, while turning one changes which row the guest is written as. Off,
+    /// no row is turned, which is the arm a measurement of this is taken
+    /// against.
+    pub turning: bool,
 }
 
 /// Everything [`demands`] reads about one body.
@@ -1807,6 +1897,178 @@ struct Chaining<'a, 'p> {
     arriving: &'a [u32],
     /// Filled with whether each step sits on a chain a loop carries round.
     chained: &'p mut Vec<bool>,
+}
+
+/// The plan [`forwarding`] runs over, what it was told, and what it fills.
+struct Permitting<'a, 'p> {
+    /// The plan the answer is computed over.
+    walking: Walking<'a>,
+    /// Whether more than one edge arrives at each step, as [`arrivals`]
+    /// answered. A cell cannot travel into a step another edge also reaches,
+    /// because that edge carries its own file.
+    joined: &'a [bool],
+    /// Whether any cell is named at all. Off, every position answers nothing,
+    /// which is the arm a measurement against this walk is taken against.
+    naming: bool,
+    /// Whether a permission may span more than the one pair of steps.
+    ///
+    /// A second flag beside [`Self::naming`] and not a widening of it, because
+    /// the two are separately measurable: the narrow arm is the permission
+    /// this walk has always given, and this says whether the walk also names
+    /// the runs [`Standing::UntilCarrierWritten`] spans. Off, every
+    /// permission named is [`Standing::ThroughNextStep`], which is exactly
+    /// what a machine standing where it stood before the lifetime was carried
+    /// is handed.
+    widening: bool,
+    /// Filled with the cell each step may read out of a host register, and how
+    /// far the permission to read it reaches.
+    forwarded: &'p mut Vec<Option<Forwarding>>,
+}
+
+/// One run of planned positions that one written cell reaches across.
+///
+/// `writer` is the position that put the cell in a host register and `reader`
+/// the last position of the run that reads it back. Two indices of one
+/// numbering with nothing but their types between them, so they are named:
+/// a call with them the other way round names a run that goes backwards.
+struct Spanning<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// Whether more than one edge arrives at each step, as [`arrivals`]
+    /// answered.
+    joined: &'a [bool],
+    /// The position whose step writes the cell.
+    writer: usize,
+    /// The cell that position leaves in a host register.
+    cell: Forwarded,
+}
+
+/// The plan [`turning`] runs over, what it was told, and what it fills.
+struct Turning<'a, 'p> {
+    /// The plan the answer is computed over.
+    walking: Walking<'a>,
+    /// The cell each step may read out of a host register, as [`forwarding`]
+    /// answered. A position naming none is asked nothing: there is no
+    /// permission there for an exchange to move.
+    forwarded: &'a [Option<Forwarding>],
+    /// Whether any row is turned at all. Off, every position answers nothing,
+    /// which is the arm a measurement against this walk is taken against.
+    naming: bool,
+    /// Filled with the row each step is directed as instead of its own, where
+    /// exchanging its sources is what puts the forwarded cell where the
+    /// permission reaches.
+    turned: &'p mut Vec<Option<Turned>>,
+}
+
+/// One comparison directed with its two sources exchanged.
+///
+/// The slots travel with the row because they are not the same two for the
+/// two shapes that answer here: a comparison writes its answer into a
+/// register and names its sources in the two slots behind it, and a branch
+/// writes nothing and names them in the first two. Deriving them at the site
+/// that swaps would be that statement written a second time, and the second
+/// statement is the one that is short by whichever layout the registry gains
+/// next.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Turned {
+    /// The row that states the same test reading the other source first.
+    ///
+    /// [`::polyasm_format::compose::reversed_form`]'s answer and never a
+    /// negation: the test is unmoved and only which source is read first
+    /// changes, so the landing the step named is the landing this row takes.
+    opcode: Opcode,
+    /// The schema slot the row reads its first source out of.
+    first: usize,
+    /// The schema slot the row reads its second source out of.
+    second: usize,
+}
+
+/// One step, and the exchange the row it is directed as was turned by.
+///
+/// The two are held together because neither answers alone: the slots are the
+/// turned row's statement of where its sources stand, and the registers they
+/// name are the step's.
+struct Exchanging<'a> {
+    /// The step whose registers are read.
+    step: &'a Step,
+    /// The turn those registers are read the other way round for.
+    turned: Turned,
+}
+
+/// One step, one of its schema slots, and the cell that slot is asked about.
+///
+/// A slot number and a register would sit beside one another as two numbers
+/// otherwise, and a call with them the other way round asks whether the
+/// register numbered by the slot names the cell.
+struct Sourced<'a> {
+    /// The step whose slot is read.
+    step: &'a Step,
+    /// Which schema slot of it is read.
+    slot: usize,
+    /// The cell the slot is asked to name.
+    cell: Forwarded,
+}
+
+/// The plan [`preceding`] runs over, and what it fills.
+///
+/// No width, for [`Arrivals`]' reason, and this is that same sweep keeping
+/// each edge instead of counting it. [`arrivals`] answers *how many* edges
+/// reach a position, which is all a write-back needs to know; naming a cell
+/// at a landing needs to ask each of those edges a question, so it needs them
+/// one by one.
+struct Preceding<'a, 'p> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// Filled with the positions each position is reached from. The record's
+    /// own entry is not among them, and position zero is refused outright
+    /// rather than carrying a caller's edge nothing here can read.
+    reached: &'p mut Vec<Vec<usize>>,
+}
+
+/// One landing, the edges that arrive at it, and the cell they are asked to
+/// agree about.
+///
+/// Held together because the question is about the relation between them and
+/// not about any one: `cell` is what the position *before* the landing left
+/// in a host register, and the whole of what this asks is whether every other
+/// way in leaves the same value in the same place.
+struct Agreeing<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// The positions each position is reached from, as [`preceding`] answered.
+    reached: &'a [Vec<usize>],
+    /// The landing being asked about.
+    position: usize,
+    /// The cell the step spelled before the landing wrote.
+    cell: Forwarded,
+}
+
+/// One back edge, as the stretch of positions it runs through.
+///
+/// `from` is the landing and `to` is the transfer that goes back to it, and
+/// the positions between them are what the guest walks after the landing's
+/// own step has written the cell and before control arrives at the landing
+/// again. Two indices of one numbering with nothing but their types between
+/// them, so they are named.
+struct Running<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The surviving steps of one body, in the order the record spells them.
+    plan: &'a [(u32, Shape)],
+    /// The positions each position is reached from, as [`preceding`] answered.
+    reached: &'a [Vec<usize>],
+    /// The landing the edge returns to, whose own step writes the cell.
+    from: usize,
+    /// The position the edge leaves from.
+    to: usize,
+    /// The cell the stretch has to carry untouched.
+    cell: Forwarded,
 }
 
 /// The plan [`arrivals`] runs over, and what it fills.
@@ -2178,6 +2440,661 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
 ///
 /// A width this walk cannot spell one bit per register for answers every
 /// position chained, which leaves the machine exactly where it was.
+/// Answers, for each planned position, the cell the step directed before it
+/// wrote and this step reads.
+///
+/// The machine chose a host register for that write and stored it into the
+/// file; the read that follows is a load of an address whose contents are
+/// already in that register. Naming the cell is a permission to skip the
+/// load. It is never an instruction to skip the store, which is
+/// [`Machine::live`]'s question and not this one.
+///
+/// # Every position is answered
+///
+/// The vector is filled to the plan's length and [`None`] is written as often
+/// as a cell is, because a machine may hold this in one field and read it
+/// back at the next step with no clearing of its own. A pass that spoke only
+/// where something forwards would leave the last cell standing over every
+/// step after it, and the machine would answer a load out of a host register
+/// three steps of arithmetic had since overwritten.
+///
+/// # What is asked before a cell is named
+///
+/// Six, and each is refused separately rather than folded into one condition,
+/// because a reader wanting to know why a position answers nothing reads the
+/// arm and not a conjunction:
+///
+/// - **Both positions issue exactly one directive.** A folded position emits
+///   nothing, so the step the machine last saw is somewhere further back and
+///   the two are not adjacent in the instructions at all. A position that
+///   emits two — a materialised constant, a multiply-add — puts a directive
+///   between the write and the read, and the first of the two writes the very
+///   register the step is about to read.
+/// - **The reading position is not landed and not joined, or every edge into
+///   it agrees about the cell.** A landing is a point another edge arrives at
+///   carrying its own register file, so a cell named there is a claim about
+///   every one of those edges and not only about the step spelled before it.
+///
+///   **This is where the whole of a measured guest's time is.**
+///   `demo-guest-yield` spends 42.9% of `malloc-0-uninit-1000-x` in one body
+///   of twenty-nine instructions whose loop is five: the counter is loaded
+///   out of its cell, added to, stored back, compared against its bound out
+///   of the same cell, and branched on. The load is the loop's landing, and
+///   the value is in the same host register on both edges into it, because
+///   the store that put it there is two instructions above the branch on the
+///   back edge and directly above the fall-through.
+///
+///   [`agreeing`] is the question that lets those two in and keeps the rest
+///   out, and what it asks of every edge that is not the fall-through is
+///   stated there.
+/// - **Neither position hands the file to somebody else.** [`surrenders`]
+///   names those, and the list is the same one the liveness walk reads: a
+///   call, a computed call, a host operation, a return, a trap and a refusal
+///   all leave the body, and a refusal and a trap do not even spell the row
+///   their step names. A cell named across one of those is a host register
+///   somebody else's code has written since.
+/// - **The writing step does not transfer.** Where it does, the position
+///   after it is reached by falling through and also by whatever the transfer
+///   names, and the cell holds on one path only.
+/// - **The writing step names exactly one cell, and not a vector one.** Every
+///   call, frame directive, counted run and atomic reaches cells no operand
+///   of theirs names, and those answer nothing rather than a guess; a vector
+///   cell is refused for a different reason, which
+///   [`passes::writes_cell`] states.
+/// - **The reading step reads that cell.** Bank and number both, for the
+///   reason [`Forwarded`] carries the bank: a comparison over numbers alone
+///   answers *equal* for a float cell named against an integer store.
+fn forwarding(named: Permitting<'_, '_>) -> Result<()> {
+    let Permitting {
+        walking: Walking { bodies, plan, .. },
+        joined,
+        naming,
+        widening,
+        forwarded: into,
+    } = named;
+    into.clear();
+    into.resize(plan.len(), None);
+    if !naming {
+        return Ok(());
+    }
+    let mut reached = Vec::new();
+    self::preceding(Preceding {
+        bodies,
+        plan,
+        reached: &mut reached,
+    })?;
+    for position in 1..plan.len() {
+        let Some((index, shape)) = plan.get(position) else {
+            bail!(InvalidData, "a planned position holds no step")
+        };
+        let Some((before, earlier)) = plan.get(position - 1) else {
+            bail!(InvalidData, "a planned position holds no step")
+        };
+        if shape.directives() != 1 || earlier.directives() != 1 {
+            continue;
+        }
+        if self::surrenders(shape) || self::surrenders(earlier) {
+            continue;
+        }
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let Some(written) = bodies.steps().get(before.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        if written.transfers() {
+            continue;
+        }
+        let Some(cell) = passes::writes_cell(written) else {
+            continue;
+        };
+        if !passes::reads_cell(step, cell) {
+            continue;
+        }
+        let arrived = step.landed
+            || joined.get(position).copied().unwrap_or(true)
+            || position == 0;
+        if arrived
+            && !self::agreeing(Agreeing {
+                bodies,
+                plan,
+                reached: &reached,
+                position,
+                cell,
+            })?
+        {
+            continue;
+        }
+        let Some(slot) = into.get_mut(position) else {
+            bail!(InvalidData, "a planned position holds no answer")
+        };
+        *slot = Some(Forwarding {
+            cell,
+            standing: Standing::ThroughNextStep,
+        });
+    }
+    if !widening {
+        return Ok(());
+    }
+    for writer in 0..plan.len() {
+        let Some((index, shape)) = plan.get(writer) else {
+            bail!(InvalidData, "a planned position holds no step")
+        };
+        if shape.directives() != 1 || self::surrenders(shape) {
+            continue;
+        }
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        if step.transfers() {
+            continue;
+        }
+        let Some(cell) = passes::writes_cell(step) else {
+            continue;
+        };
+        let Some(reader) = self::spans(&Spanning {
+            bodies,
+            plan,
+            joined,
+            writer,
+            cell,
+        })?
+        else {
+            continue;
+        };
+        let Some(after) = writer.checked_add(1) else {
+            continue;
+        };
+        for position in after..=reader {
+            let Some(slot) = into.get_mut(position) else {
+                bail!(InvalidData, "a planned position holds no answer")
+            };
+            if slot.is_some() {
+                continue;
+            }
+            *slot = Some(Forwarding {
+                cell,
+                standing: Standing::UntilCarrierWritten,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Answers the last position one written cell may still be read out of a host
+/// register at, where that is further along than the step directed next.
+///
+/// The run starts at the position after the writer and stops at the first
+/// position that cannot be crossed. Every position of it owes what
+/// [`Emitter::forwarded`] lists of a permission that spans more than one
+/// pair, and each is asked here:
+///
+/// - **It issues exactly one directive**, for [`forwarding`]'s reason: a
+///   position that emits two puts a directive the walk cannot see between the
+///   steps the machine is being asked about.
+/// - **It hands the file to nobody else.** [`surrenders`] names those, and a
+///   run crossing one is a host register somebody else's code has written
+///   since.
+/// - **It is not landed and not joined.** Another edge arriving anywhere in
+///   the run carries its own file, and what the machine holds on the way in
+///   is not what it holds on the way round.
+/// - **The walk can name what it writes.** A step whose write answers neither
+///   a cell nor nothing writes registers no operand of it names, and a run
+///   crossing one is a claim about a file the walk did not read.
+///
+/// The run also stops **after** the first position that writes the cell
+/// itself: past that the value in the file is the new one and the host
+/// register holds the old. That position may still read the cell — a step
+/// that adds to a counter reads it and writes it — so it is the run's last
+/// position rather than the one before it.
+///
+/// [`None`] where no position of the run reads the cell, and where the only
+/// one that does is the step directed next: the first is a permission nothing
+/// would take, and the second is what the narrow arm above already named, at
+/// the [`Standing`] it has always been measured at.
+fn spans(named: &Spanning<'_>) -> Result<Option<usize>> {
+    let &Spanning {
+        bodies,
+        plan,
+        joined,
+        writer,
+        cell,
+    } = named;
+    let Some(first) = writer.checked_add(1) else {
+        return Ok(None);
+    };
+    let mut reader = None;
+    for position in first..plan.len() {
+        let Some((index, shape)) = plan.get(position) else {
+            bail!(InvalidData, "a planned position holds no step")
+        };
+        if shape.directives() != 1 || self::surrenders(shape) {
+            break;
+        }
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        if step.landed || joined.get(position).copied().unwrap_or(true) {
+            break;
+        }
+        let names = passes::writes_cell(step);
+        if names.is_none() && !passes::writes_no_cell(step) {
+            break;
+        }
+        if passes::reads_cell(step, cell) {
+            reader = Some(position);
+        }
+        if names == Some(cell) {
+            break;
+        }
+    }
+    Ok(match reader {
+        Some(position) if position > first => Some(position),
+        Some(_) | None => None,
+    })
+}
+
+/// Answers whether one schema slot of a step names one cell.
+///
+/// Both halves of the name are compared, for the reason
+/// [`passes::reads_cell`] compares both and [`Forwarded`] states: the same
+/// register number names one cell of the integer file and a different one of
+/// the floating file, so a comparison over numbers alone answers *equal* for
+/// a floating operand named against an integer cell.
+///
+/// A slot past the end of the step's schema names nothing rather than
+/// answering for whatever the array holds there.
+#[inline]
+fn sources(named: &Sourced<'_>) -> bool {
+    let &Sourced { step, slot, cell } = named;
+    let banks: Banks = step.opcode.banks();
+    banks.slots().get(slot).copied().flatten() == Some(cell.bank)
+        && step.regs.get(slot).copied().flatten() == Some(cell.register)
+}
+
+/// Answers, for every planned position, the row it is directed as instead of
+/// its own.
+///
+/// # Why a comparison and not every row
+///
+/// The permission [`forwarding`] names reaches **one** operand. A machine
+/// holds the host register the step before wrote the cell out of and the
+/// place that register is still the one it wrote is the first time this row
+/// reads the file; every later read of the row has instructions of that same
+/// row standing in front of it. So a comparison whose forwarded cell is its
+/// *second* source pays the reload the permission exists to close, and the
+/// permission is spent on a read that cannot take it.
+///
+/// The registry states the row that performs the same test reading the other
+/// source first, and directing that row with the two sources exchanged puts
+/// the cell where the permission reaches. Forty rows answer, of which the
+/// eight equality spellings answer themselves — an equality read the other
+/// way round is the same row — and that is exactly the set this may turn.
+///
+/// # What is asked before a row is turned
+///
+/// * **A cell is named here at all**, because there is otherwise nothing for
+///   the exchange to move.
+/// * **The step is directed as its own row.** [`Shape::Binary`] and
+///   [`Shape::Branch`] are the two shapes that hand a machine the step's own
+///   opcode and the step's own registers; every other shape spells a row this
+///   walk chose, and turning the step's opcode would leave the spelled row
+///   untouched and the registers exchanged under it.
+/// * **The registry names a reversal**, which is what refuses the immediate
+///   forms and the stepped branches: those read one source out of the file
+///   and one out of their own bytes, and there is no second source to bring
+///   forward.
+/// * **The cell does not already stand in the first source**, because the
+///   permission reaches it where it stands and an exchange would carry it
+///   away.
+/// * **The cell stands in the second source.** A cell read at neither is a
+///   destination the step writes, and a turn there moves nothing.
+///
+/// # What this is not
+///
+/// It is not [`::polyasm_format::transfer::inverse`]. That one branches
+/// exactly where the row does not; this one keeps the test and changes which
+/// source is read first. `BrIfXslt32` negates to `BrIfXsgteq32` and reverses
+/// to `BrIfXsgt32`, and a walk that reached for the negation would direct a
+/// body that runs and takes the other way round.
+fn turning(named: Turning<'_, '_>) -> Result<()> {
+    let Turning {
+        walking: Walking { bodies, plan, .. },
+        forwarded,
+        naming,
+        turned: into,
+    } = named;
+    into.clear();
+    into.resize(plan.len(), None);
+    if !naming {
+        return Ok(());
+    }
+    for (position, (index, shape)) in plan.iter().enumerate() {
+        let Some(Forwarding { cell, .. }) =
+            forwarded.get(position).copied().flatten()
+        else {
+            continue;
+        };
+        if !matches!(shape, Shape::Binary | Shape::Branch) {
+            continue;
+        }
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let Some(exchanged) = compose::reversed_form(step.opcode) else {
+            continue;
+        };
+        let first = usize::from(passes::writes_cell(step).is_some());
+        let Some(second) = first.checked_add(1) else {
+            continue;
+        };
+        if self::sources(&Sourced { step, slot: first, cell }) {
+            continue;
+        }
+        if !self::sources(&Sourced { step, slot: second, cell }) {
+            continue;
+        }
+        let Some(slot) = into.get_mut(position) else {
+            bail!(InvalidData, "a planned position holds no answer")
+        };
+        *slot = Some(Turned {
+            opcode: exchanged,
+            first,
+            second,
+        });
+    }
+    Ok(())
+}
+
+/// Answers one step's registers with the two sources a turn names exchanged.
+///
+/// Every slot the turn does not name is left where it stands. A comparison
+/// writes its answer into the slot in front of its two sources and a turn is
+/// about the sources alone, so a destination carried across is the same
+/// register the step named — and a walk that moved it would write the guest's
+/// answer into whichever register the comparison happened to read.
+fn exchanged(
+    named: &Exchanging<'_>,
+) -> Result<[Option<Register>; SCHEMA_SLOTS]> {
+    let &Exchanging {
+        step,
+        turned: Turned { first, second, .. },
+    } = named;
+    let (Some(head), Some(tail)) =
+        (step.regs.get(first).copied(), step.regs.get(second).copied())
+    else {
+        bail!(
+            InvalidData,
+            "a turned row names a source its operand schema does not"
+        )
+    };
+    let mut registers = step.regs;
+    let Some(slot) = registers.get_mut(first) else {
+        bail!(
+            InvalidData,
+            "a turned row names a source its operand schema does not"
+        )
+    };
+    *slot = tail;
+    let Some(slot) = registers.get_mut(second) else {
+        bail!(
+            InvalidData,
+            "a turned row names a source its operand schema does not"
+        )
+    };
+    *slot = head;
+    Ok(registers)
+}
+
+/// Answers, for every planned position, which positions reach it.
+///
+/// One forward sweep over the plan, pushing the position being left onto
+/// every position it reaches. [`arrivals`] is the same sweep counting instead
+/// of keeping, and everything it says about the exactness of the count holds
+/// here of the list: every transfer this backend plans names a step of the
+/// same record, and a shape whose target could not be resolved belongs to a
+/// body this backend already refuses to emit.
+///
+/// The record's own entry is not pushed anywhere. A caller's edge arrives at
+/// position zero carrying a file this walk never saw, and the one reader of
+/// this refuses position zero outright rather than reading an empty list as
+/// "nothing arrives here".
+fn preceding(named: Preceding<'_, '_>) -> Result<()> {
+    let Preceding {
+        bodies,
+        plan,
+        reached: into,
+    } = named;
+    into.clear();
+    into.resize_with(plan.len(), Vec::new);
+    let mut indices = Vec::with_capacity(plan.len());
+    for (index, _) in plan {
+        indices.push(*index);
+    }
+    let mut next = Vec::new();
+    for position in 0..plan.len() {
+        self::successors(Successors {
+            bodies,
+            plan,
+            indices: &indices,
+            position,
+            into: &mut next,
+        })?;
+        for there in next.iter() {
+            let Some(slot) = into.get_mut(*there) else {
+                bail!(InvalidData, "a successor names no planned position")
+            };
+            slot.push(position);
+        }
+    }
+    Ok(())
+}
+
+/// Answers whether every edge into one landing leaves the same cell in the
+/// same host register.
+///
+/// The fall-through edge is the machine's own question and not this one. It
+/// wrote the cell out of a host register one instruction ago and it knows
+/// which register that was, so it is asked nothing here beyond what
+/// [`forwarding`] already asked of the step spelled before the landing.
+///
+/// Every other edge is this walk's, and it is refused unless all of the
+/// following hold. Each closes a way the value could be somewhere else by the
+/// time control arrives:
+///
+/// - **The landing is not the record's first position.** A caller's edge
+///   arrives there carrying a file this walk never saw.
+/// - **The cell is of the integer file.** It is the only bank a machine reads
+///   this permission for, and it is the only one whose host register this can
+///   reason about at all.
+/// - **The landing's own step writes that same cell.** This is what makes the
+///   landing the last writer of the cell on every way round: the stretch
+///   below writes nothing, so the value in the host register when control
+///   leaves the back edge is the one the landing itself put there.
+/// - **Every other edge comes from at or after the landing.** An edge from
+///   earlier in the record is a path that never passed the landing's own
+///   store, and what it carries is whatever its own last step left.
+/// - **The stretch that edge runs through carries the cell untouched**, which
+///   is [`running`]'s question.
+fn agreeing(named: Agreeing<'_>) -> Result<bool> {
+    let Agreeing {
+        bodies,
+        plan,
+        reached,
+        position,
+        cell,
+    } = named;
+    let Some(previous) = position.checked_sub(1) else {
+        return Ok(false);
+    };
+    if cell.bank != Bank::Integer {
+        return Ok(false);
+    }
+    let Some((index, _)) = plan.get(position) else {
+        bail!(InvalidData, "a planned position holds no step")
+    };
+    let Some(step) = bodies.steps().get(index.to_usize()) else {
+        bail!(InvalidData, "a planned step names nothing in the arena")
+    };
+    if passes::writes_cell(step) != Some(cell) {
+        return Ok(false);
+    }
+    let Some(edges) = reached.get(position) else {
+        bail!(InvalidData, "a planned position holds no arriving edges")
+    };
+    for edge in edges {
+        if *edge == previous {
+            continue;
+        }
+        if *edge < position {
+            return Ok(false);
+        }
+        if !self::running(Running {
+            bodies,
+            plan,
+            reached,
+            from: position,
+            to: *edge,
+            cell,
+        })? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Answers whether one back edge's stretch leaves the cell where the landing
+/// put it.
+///
+/// The stretch is every position after the landing up to and including the
+/// transfer that goes back to it. Control that arrives at the landing along
+/// that edge walked the landing's own step — which wrote the cell — and then
+/// exactly these, so what is asked of them is that none of them can have
+/// written over the value on its way past.
+///
+/// - **Each is reached from the position before it and from nowhere else.**
+///   A position some other edge also arrives at is a way into the stretch
+///   that never passed the landing's store, and a position the record's own
+///   entry reaches is another. The list [`preceding`] answers is compared
+///   whole rather than counted, so both are refused by one reading.
+/// - **None of them writes any cell.** [`passes::writes_no_cell`] and not
+///   "writes some cell other than this one": a machine forms every answer it
+///   writes into the file in a host register first, and that register is the
+///   one this permission is about.
+/// - **None of them hands the file to somebody else**, which is the same
+///   [`surrenders`] the rest of this walk reads.
+/// - **Each is a jump naming no register, or a branch comparing this very
+///   cell against an immediate that fits a doubleword.** This is the narrow
+///   part, and it is narrow because the question underneath it is a machine's:
+///   *does the instruction this becomes write the register the machine forms
+///   its answers in?* A jump with no operands spells one transfer. A branch
+///   that compares a cell against a doubleword immediate spells the
+///   comparison against the cell's own address in the file and reads no value
+///   into a register at all — which is what the five instructions this whole
+///   extension exists for do, and it is why the counter's cell survives the
+///   comparison that stands between its store and the branch. A branch
+///   naming a second register, or one whose immediate is wider than the
+///   comparison can spell, is a value a machine has to form somewhere first,
+///   and this refuses both rather than guessing where.
+fn running(named: Running<'_>) -> Result<bool> {
+    let Running {
+        bodies,
+        plan,
+        reached,
+        from,
+        to,
+        cell,
+    } = named;
+    for member in (from + 1)..=to {
+        let Some(edges) = reached.get(member) else {
+            bail!(InvalidData, "a planned position holds no arriving edges")
+        };
+        let Some(only) = member.checked_sub(1) else {
+            return Ok(false);
+        };
+        if edges.as_slice() != [only] {
+            return Ok(false);
+        }
+        let Some((index, shape)) = plan.get(member) else {
+            bail!(InvalidData, "a planned position holds no step")
+        };
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        if step.landed {
+            return Ok(false);
+        }
+        if !passes::writes_no_cell(step) {
+            return Ok(false);
+        }
+        if self::surrenders(shape) {
+            return Ok(false);
+        }
+        match shape {
+            Shape::Jump => {
+                if step.regs.iter().any(Option::is_some) {
+                    return Ok(false);
+                }
+            }
+            Shape::Branch => {
+                if !crate::schema::schema(step.opcode).compares_immediate {
+                    return Ok(false);
+                }
+                if i32::try_from(step.immediate).is_err() {
+                    return Ok(false);
+                }
+                let banks = step.opcode.banks();
+                let spared = banks
+                    .slots()
+                    .iter()
+                    .zip(step.regs.iter())
+                    .all(|(bank, named)| match named {
+                        None => true,
+                        Some(register) => {
+                            *bank == Some(cell.bank)
+                                && *register == cell.register
+                        }
+                    });
+                if !spared {
+                    return Ok(false);
+                }
+            }
+            Shape::AddWide
+            | Shape::Atomic
+            | Shape::Binary
+            | Shape::BinaryConstant
+            | Shape::BinaryMaterialised(_)
+            | Shape::Call(_)
+            | Shape::CallIndirect
+            | Shape::Constant
+            | Shape::Fence
+            | Shape::Folded
+            | Shape::FrameClose(_)
+            | Shape::FrameOpen(_)
+            | Shape::FramePointer
+            | Shape::HostCall
+            | Shape::Lane
+            | Shape::Load
+            | Shape::MemoryRun
+            | Shape::Move
+            | Shape::MultiplyAccumulate
+            | Shape::MultiplyAdd(_)
+            | Shape::MultiplyWide
+            | Shape::Refused
+            | Shape::Return
+            | Shape::ReturnAddress
+            | Shape::Select
+            | Shape::Shuffle
+            | Shape::Store
+            | Shape::Table(_)
+            | Shape::Trap
+            | Shape::Unary
+            | Shape::Vector => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 fn chained(named: Chaining<'_, '_>) -> Result<()> {
     let Chaining {
         walking: Walking {
@@ -2460,16 +3377,20 @@ struct Parallel<'a> {
     at_cell: &'a [bool],
     /// Whether each step sits on a chain a loop carries round.
     chained: &'a [bool],
-    /// The position in the plan all six are read at.
+    /// The cell each step may read out of a host register, where one forwards.
+    forwarded: &'a [Option<Forwarding>],
+    /// The row each step is directed as instead of its own, where one is.
+    turned: &'a [Option<Turned>],
+    /// The position in the plan all eight are read at.
     position: usize,
 }
 
 /// One position's worth of [`Parallel`], read as one answer or none.
 ///
-/// Six reads and one absence. A position missing from any one of the six is
+/// Eight reads and one absence. A position missing from any one of them is
 /// the passes and the plan having come apart, and there is nothing to direct
 /// after that; answering `None` once is what lets the caller say so in one
-/// refusal instead of six substitutions nobody sees.
+/// refusal instead of seven substitutions nobody sees.
 #[derive(Copy, Clone, Debug)]
 struct Beside {
     /// What is live where this step is arrived at.
@@ -2484,6 +3405,10 @@ struct Beside {
     at_cell: bool,
     /// Whether this step sits on a chain a loop carries round.
     chained: bool,
+    /// The cell this step may read out of a host register, where one forwards.
+    forwarded: Option<Forwarding>,
+    /// The row this step is directed as instead of its own, where one is.
+    turned: Option<Turned>,
 }
 
 impl Beside {
@@ -2497,6 +3422,8 @@ impl Beside {
             narrow,
             at_cell,
             chained,
+            forwarded,
+            turned,
             position,
         } = named;
         Some(Self {
@@ -2506,6 +3433,8 @@ impl Beside {
             narrow: narrow.get(position).copied()?,
             at_cell: at_cell.get(position).copied()?,
             chained: chained.get(position).copied()?,
+            forwarded: *forwarded.get(position)?,
+            turned: *turned.get(position)?,
         })
     }
 }
@@ -2779,6 +3708,86 @@ impl Emitter for Counting {
         operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
     ) -> Result<()> {
         let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
         self.directives = self.directives.saturating_add(1);
         self.opened = self.opened.saturating_add(1);
         Ok(())
@@ -3698,6 +4707,50 @@ impl Emitter for Counting {
     }
 
     #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Xrotl32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
@@ -3989,6 +5042,86 @@ impl Emitter for Counting {
         operands: &::polyasm_format::operands::carried::Xslt32<'_>,
     ) -> Result<()> {
         let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
         self.directives = self.directives.saturating_add(1);
         self.opened = self.opened.saturating_add(1);
         Ok(())

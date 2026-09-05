@@ -63,11 +63,11 @@ pub const BYTES: usize = FIELDS * 4;
 /// The number of counts one image header carries.
 ///
 /// A generator that answers only a length has nowhere to report what it
-/// removed, so the counts travel in the emitted image's own header. Seventeen
-/// is the number of counters the passes in this crate publish, and the reader
+/// removed, so the counts travel in the emitted image's own header. Twenty is
+/// the number of counters the passes in this crate publish, and the reader
 /// and the writer both size their block from this one declaration so a
 /// mismatch is impossible.
-pub const FIELDS: usize = 17;
+pub const FIELDS: usize = 20;
 
 /// How many cells one straight run remembers the contents of by default.
 ///
@@ -75,6 +75,17 @@ pub const FIELDS: usize = 17;
 /// fact: sixteen is the width at which the walk still costs less than the
 /// reloads it removes on the bodies this crate is measured against.
 pub const FORWARD_CELLS: usize = 16;
+
+/// How many rounds one register's liveness may take to settle.
+///
+/// The answer grows only from false to true, so the walk settles on its own;
+/// the bound is what makes a body whose transfers form a long chain cost a
+/// fixed amount rather than the body's length squared. A walk that has not
+/// settled within it answers that the register escapes, which refuses the
+/// rewrite rather than resting on a half-computed answer — an unsettled walk
+/// under-states liveness, and under-stated liveness is the one direction that
+/// deletes a value something still reads.
+pub const LIVENESS_ROUNDS: usize = 16;
 
 /// The fewest times the pass list is run over one body.
 ///

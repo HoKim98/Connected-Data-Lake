@@ -150,6 +150,9 @@ fn declined(declining: Declined<'_>) -> Vec<Refused> {
             scratch: &mut scratch,
             placed: &[],
             here: 0,
+            forwarding: true,
+            widening: true,
+            turning: true,
         });
     }
     guard.refused.borrow().clone()
@@ -247,6 +250,9 @@ fn refusals(bodies: &Bodies) -> Vec<(u32, String)> {
             scratch: &mut scratch,
             placed: &[],
             here: 0,
+            forwarding: true,
+            widening: true,
+            turning: true,
         }) {
             answer.push((body.record, format!("{error}")));
         }

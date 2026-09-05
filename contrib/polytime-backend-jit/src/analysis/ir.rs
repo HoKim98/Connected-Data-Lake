@@ -136,6 +136,7 @@ impl Bodies {
                     aux: 0,
                     target_index: 0,
                     target_offset: 0,
+                    step: 0,
                     target: None,
                     address: 0,
                     table: 0,
@@ -397,6 +398,7 @@ impl Program for Bodies {
             address: step.address,
             target_index: step.target_index,
             target_offset: step.target_offset,
+            step: step.step,
             arms: self.table(step),
             site: step.pc,
         })
@@ -616,6 +618,14 @@ macro_rules! read_operand {
         (unsigned)) => {
         $held.aux = u32::from($c.$p);
     };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (extent)) => {
+        $held.immediate = i64::from(
+            $c.$p.map_or(0, ::core::num::NonZeroU32::get)
+        );
+    };
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (step)) => {
+        $held.step = $c.$p;
+    };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (pc)) => {
         $held.pc = $c.$p;
     };
@@ -732,6 +742,16 @@ macro_rules! written_operand {
     }};
     ($held:ident $window:ident $c:ident $p:ident (unsigned)) => {{
         $held.aux = u32::from($c.$p);
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (extent)) => {{
+        $held.immediate = i64::from(
+            $c.$p.map_or(0, ::core::num::NonZeroU32::get)
+        );
+        Ok(())
+    }};
+    ($held:ident $window:ident $c:ident $p:ident (step)) => {{
+        $held.step = $c.$p;
         Ok(())
     }};
     ($held:ident $window:ident $c:ident $p:ident (pc)) => {{
@@ -988,6 +1008,7 @@ mod tests {
                 aux: 0,
                 target_index: 303,
                 target_offset: 404,
+                step: 0,
             },
         });
 
@@ -999,6 +1020,7 @@ mod tests {
             aux: data_step.aux,
             target_index: data_step.target_index,
             target_offset: data_step.target_offset,
+            step: data_step.step,
             wide: None,
             site: data_step.pc,
             target: None,
@@ -1022,6 +1044,7 @@ mod tests {
             aux: function_step.aux,
             target_index: function_step.target_index,
             target_offset: function_step.target_offset,
+            step: function_step.step,
             wide: None,
             site: function_step.pc,
             target: None,
@@ -1049,6 +1072,9 @@ mod tests {
             scratch: &mut scratch,
             placed: &[],
             here: 0,
+            forwarding: true,
+            widening: true,
+            turning: true,
         })
         .expect("both relocation rows issue through the walk");
 

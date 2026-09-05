@@ -845,6 +845,29 @@ impl Capabilities {
     /// by its own word there, which is a finer answer than a set bit: a target
     /// that spells three of the four says so by spelling three, where one flag
     /// would make it claim four or none.
+    ///
+    /// # Why the vector stops at sixteen bytes
+    ///
+    /// The silicon spells more and the machine that lands this image does
+    /// not. `polytime-machine-host` refuses every one of the twenty-four
+    /// `X256` and `X512` rows in one sentence — the wide prefix is not in its
+    /// alphabet — so a claim of [`Instructions::VECTOR256`] here is a width a
+    /// lowering may size a lane against and then hand over a row that comes
+    /// straight back as a refusal. Those twenty-four are the refusals this
+    /// tree still carries, and none of them is reached by a body that was
+    /// never told the wide lane exists.
+    ///
+    /// Widening instead was measured and buys nothing to pay for the
+    /// alphabet. In two shipped objects of the same guest, the guest records
+    /// hold forty-eight vector instructions in twenty-three thousand six
+    /// hundred and eighty-one and sixteen in fourteen thousand three hundred
+    /// and one — two parts in a thousand and one — and not one of them is
+    /// wider than sixteen bytes. A prefix written for that is rows without a
+    /// slot, which is the thing this tree does not add.
+    ///
+    /// [`Self::POLYASM64`] keeps the whole suite, because the ISA names it
+    /// and a lowering targets the ISA before a machine is chosen. This is the
+    /// machine.
     pub const NATIVE: Self = Self {
         arch: Arch::X86_64,
         ground: Ground::Hosted,
@@ -854,7 +877,6 @@ impl Capabilities {
         endian: Endian::Little,
         ordering: Ordering::Sequential,
         instructions: Instructions::VECTOR128
-            .union(Instructions::VECTOR256)
             .union(Instructions::VECTOR_BITMASK)
             .union(Instructions::FUSED_BRANCH)
             .union(Instructions::FOLD_IMMEDIATE)
@@ -1325,6 +1347,42 @@ mod tests {
     fn a_machine_with_no_vector_family_names_no_vector_width() {
         assert_eq!(Capabilities::VERILOG.vector_bytes(), None);
         assert_eq!(Capabilities::default().vector_bytes(), None);
+    }
+
+    /// The host names the widest lane its own machine writes, and the ISA
+    /// names the widest lane the format carries.
+    ///
+    /// The two were the same number and the machine was not asked. A width
+    /// claimed here is a width a lowering sizes a lane against, and the
+    /// machine that lands the image spells no prefix above sixteen bytes, so
+    /// the claim was a row selected and then refused. The virtual target
+    /// keeps the whole suite because nothing lands it.
+    #[test]
+    fn the_host_names_the_lane_its_machine_writes_and_the_isa_names_its_own() {
+        assert_eq!(Capabilities::NATIVE.vector_bytes(), NonZeroU32::new(16));
+        assert_eq!(
+            Capabilities::NATIVE_BARE.vector_bytes(),
+            NonZeroU32::new(16),
+            "the bare host and the hosted one run on one silicon"
+        );
+        assert_eq!(
+            Capabilities::POLYASM64.vector_bytes(),
+            NonZeroU32::new(64),
+            "the ISA carries a row the format spells and no machine bounds"
+        );
+    }
+
+    /// Narrowing the host's lane takes nothing else away with it.
+    ///
+    /// A search vectorises on a lane mask and a lane to mask, and the host
+    /// keeps both; a set that named a wider family without the narrower one
+    /// would be refused outright. Both are asked here so the narrowing is
+    /// held to changing one answer and not three.
+    #[test]
+    fn the_host_still_masks_a_lane_and_still_holds_together() {
+        assert!(Capabilities::NATIVE.vectorises_search());
+        assert!(Capabilities::NATIVE.checked().is_ok());
+        assert!(Capabilities::NATIVE_BARE.checked().is_ok());
     }
 
     #[test]

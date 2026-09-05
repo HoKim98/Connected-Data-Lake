@@ -527,7 +527,7 @@ mod tests {
     /// together: a row added anywhere changes this, and a row added in one of
     /// the two wide schemas changes both.
     #[test]
-    fn the_rest_of_the_registry_is_five_hundred_and_forty_five_rows() {
+    fn the_rest_of_the_registry_is_five_hundred_and_sixty_nine_rows() {
         let rows = registry().len();
         let wide = registry()
             .into_iter()
@@ -541,7 +541,7 @@ mod tests {
             .count();
         assert_eq!(
             (rows, rows - wide),
-            (554, 549),
+            (574, 569),
             "the registry is not the size this file's prose counts from",
         );
     }

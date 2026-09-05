@@ -939,7 +939,7 @@ fn every_register_a_frame_save_promises_comes_back_holding_what_it_held() {
     Emitter::emit(
         &mut body,
         &OpCode::PushFrameSave(operands::PushFrameSave {
-            extent: 128,
+            extent: ::core::num::NonZeroU32::new(128),
             preserved: ::polyasm_format::saved::every(),
         }),
     )
@@ -960,7 +960,7 @@ fn every_register_a_frame_save_promises_comes_back_holding_what_it_held() {
     Emitter::emit(
         &mut body,
         &OpCode::PopFrameRestore(operands::PopFrameRestore {
-            extent: 128,
+            extent: ::core::num::NonZeroU32::new(128),
             preserved: ::polyasm_format::saved::every(),
         }),
     )
@@ -1020,7 +1020,7 @@ fn a_frame_promising_the_stack_pointer_is_refused() {
     let answer = Emitter::emit(
         &mut body,
         &OpCode::PushFrameSave(operands::PushFrameSave {
-            extent: 128,
+            extent: ::core::num::NonZeroU32::new(128),
             preserved: 1 << hole,
         }),
     );

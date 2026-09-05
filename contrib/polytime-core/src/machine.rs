@@ -32,7 +32,8 @@ use crate::{
 use ::polyasm_format::fault::Refusal;
 use ::polyasm_format::ir::{Program, Site as IrSite};
 use ::polyasm_format::operands::OpCode;
-use ::polyasm_format::register::RegisterSet;
+use ::polyasm_format::bank::Bank;
+use ::polyasm_format::register::{Register, RegisterSet};
 
 /// What a machine writes where a guard closed a site.
 ///
@@ -157,6 +158,397 @@ pub struct Promoted {
     /// other compiled at every site that builds this record; named, neither
     /// can be written where the other belongs.
     pub saved: RegisterSet,
+}
+
+/// One cell of the guest register file whose value a host register already
+/// holds.
+///
+/// The step directed last wrote this cell out of a host register it chose,
+/// and the step directed next reads the same cell with nothing between them,
+/// so the read is a load of an address whose contents are already in a
+/// register.
+///
+/// # Why the bank travels with the register
+///
+/// **A guest register number names one cell per bank and the file holds three
+/// runs of them.** A machine that lays the file out as one region per bank
+/// reaches the integer cell of register `n` and the floating cell of register
+/// `n` at two different addresses, and the two are deliberately unspellable
+/// by one value there. A directive that named the number alone would put that
+/// overlap back on the receiving side: the machine holds "the cell I stored
+/// to last" and compares this against it, and a comparison that reads only
+/// the number answers *equal* for a floating cell named against an integer
+/// store. It would then read a host register holding an integer where the
+/// guest asked for a float, at every step of a body that mixes the banks, and
+/// nothing would refuse.
+///
+/// The machine cannot supply the missing half itself. It knows which cell it
+/// wrote, but what it needs to know is which cell the step directed *next*
+/// reads, and that is the walk's fact and no one else's.
+///
+/// # What is not carried
+///
+/// No width, and no host register. How wide the value is and which host
+/// register holds it are both the machine's own answers — it chose the
+/// register and it wrote the bytes — and a second statement of either here
+/// would be a number the machine has to agree with rather than one it needs.
+///
+/// No address either, for the reason [`Promoted`] carries base registers
+/// rather than a number: a machine cannot compute a guest address while it
+/// emits, and the register file is the one region whose cells a walk can name
+/// without one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Forwarded {
+    /// Which of the three runs of the file the cell sits in.
+    pub bank: Bank,
+
+    /// The guest register whose cell of that bank the value belongs to.
+    pub register: Register,
+}
+
+/// How far one forwarding permission reaches.
+///
+/// **The lifetime of one window, said as a value.** [`Forwarded`] names
+/// *which* cell a host register already holds; nothing in it says how long
+/// that stays true, and the contract of the directive that carries it said
+/// only "the step directed last wrote it, the step directed next reads it".
+/// That sentence is a lifetime of exactly one step, and it lived in prose.
+///
+/// # Why prose was not enough
+///
+/// A machine widening the window and a walk widening the window are two
+/// sides that each hold their own answer. The machine keeps one field; to
+/// let a permission outlive the step it was said at, the machine gains a
+/// second thing beside that field — "and it still stands" — and the walk
+/// gains the matching one. Two answers to one question are two `bool`s that
+/// can part, and the parting is silent: the machine reads a host register the
+/// walk had stopped promising, and the guest runs and answers the wrong
+/// number. It is the shape [`Reach`] closed for the row that branches and
+/// writes, and it is closed here the same way.
+///
+/// A closed answer says it instead. A machine that matches this names both
+/// arms or the build stops, so a machine that only ever understood adjacency
+/// cannot accept a widened permission by ignoring the half it never heard of.
+///
+/// # What the walk owes, per arm
+///
+/// Both arms owe what the directive's own contract lists: the cell was
+/// written by the step directed last, it is read by a step directed after,
+/// nothing between hands the file to somebody else, and no landing stands
+/// between. [`Self::UntilCarrierWritten`] owes all of that over *every* step
+/// it spans rather than over one pair, which is the whole of the difference.
+///
+/// [`Reach`]: ::polyasm_format::transfer::Reach
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The permission reaches the step directed next and ends there,
+    /// whatever that step does.
+    ///
+    /// Nothing the machine emits can shorten it, because nothing stands
+    /// between the write and the read, and nothing can lengthen it either.
+    /// This is what the directive has always meant.
+    ThroughNextStep,
+
+    /// The permission reaches every step directed after it and ends at the
+    /// first one that overwrites what it rests on.
+    ///
+    /// What it rests on is two things and [`Overwritten`] names both: the
+    /// host register the machine chose to write the cell out of, and the cell
+    /// itself. Both are writes the machine emits, so the machine sees the end
+    /// of the window without being told about it — which is the point, since
+    /// the walk cannot name a step it has not reached yet.
+    UntilCarrierWritten,
+}
+
+/// What a machine wrote at the step it has just emitted, asked of a
+/// permission it is still holding.
+///
+/// Absence is [`None`] and never an arm meaning none: a step that writes
+/// neither is the common step, and the two arms here are the uncommon ones.
+///
+/// The two are apart because they end the window for two different reasons
+/// and a machine that held one name for both would answer the wrong one of
+/// them. Overwriting the carrier destroys the *value*; overwriting the cell
+/// out of some other register leaves the carrier intact and makes it *stale*.
+/// A machine that only watched the carrier would forward a value the file has
+/// since moved past.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Overwritten {
+    /// The host register the forwarded value sits in.
+    Carrier,
+
+    /// The cell of the guest file the forwarded value belongs to.
+    Cell,
+}
+
+/// How far past the step that wrote a cell the step now asking stands.
+///
+/// **The distance, said once and inside the contract.** A machine keeping a
+/// count of its own beside [`Forwarding::stands`] holds a second rule: the
+/// walk names a pair of *positions* and the machine measures a pair of its
+/// own *emissions*, and the two numberings part the moment a step stands
+/// between them that writes no cell of the file. The parting is silent and it
+/// is paid for at every rotation — the read the walk named is answered out of
+/// memory while the permission it was named for is still standing.
+///
+/// A closed pair and never a count, because the only distinction the contract
+/// draws is this one: the step directed next, and everything further along.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Reaching {
+    /// The step directed immediately after the one that wrote the cell.
+    Next,
+
+    /// A step further along than that one.
+    Beyond,
+}
+
+/// Why the step being asked about was handed a permission at all.
+///
+/// **The half the lifetime never said.** [`Standing`] answers *how long a
+/// permission stands*. A run of steps that one written cell reaches across is
+/// named at every position of the run, and only the last position of it reads
+/// the cell back; every other position is carried past. A permission taken
+/// where nothing reads the cell buys no memory read at all, and holds the
+/// carrier for a read that is not that step's.
+///
+/// So *the permission still stands* and *taking it here is a gain* are two
+/// questions, and a contract answering only the first hands a machine one
+/// answer for both. That is how forwarding **more** costs more: a walk that
+/// names a run names every step of it, and a machine holding one answer takes
+/// every one of them.
+///
+/// This is the statement the two are told apart by, and it is asked of the
+/// same [`Forwarding::stands`] the lifetime is asked of, so a machine cannot
+/// answer one of the two questions and believe it answered both.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Serving {
+    /// The step reads the cell back. The permission exists for this step, and
+    /// taking it here spends the file read the walk named it to close.
+    Reader,
+
+    /// The run reaches across this step and this step reads nothing of the
+    /// cell. The permission is carried past it and is not its to take.
+    Crossed,
+}
+
+/// What one step is to do with a permission it was directed.
+///
+/// A closed pair and never a `bool`, for the reason [`Overwritten`] is two
+/// arms: a site holding a `bool` beside these would be holding the question a
+/// second time, and the two spellings part.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Worth {
+    /// Read the cell out of the host register the permission names.
+    Taken,
+
+    /// Read it out of the file. Never wrong — it costs the reload — which is
+    /// what makes a machine answering this correct before it has learned to
+    /// widen anything.
+    Declined,
+}
+
+/// Everything one step knows when it asks what to do with a permission.
+///
+/// Named fields and never a positional list: [`Reaching`] and [`Serving`] are
+/// both closed pairs of two arms, so a call with the two the other way round
+/// is a call the compiler takes and the guest pays for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// How far past the write the step asking stands.
+    pub reaching: Reaching,
+
+    /// Why the step asking holds the permission.
+    pub serving: Serving,
+
+    /// What the step just emitted wrote of what the permission rests on, and
+    /// [`None`] where it wrote neither of the two.
+    pub overwritten: Option<Overwritten>,
+}
+
+/// One cell a host register holds, and how long it holds it for.
+///
+/// The pair is one value because the two halves are one permission. Held
+/// apart — a cell in the machine's field and a lifetime anywhere else — they
+/// are the two answers [`Standing`] exists to stop from parting.
+///
+/// [`Forwarded`] stays exactly what it was: a step that writes a cell names a
+/// cell, and how long anybody may read it back is not a fact of that step. So
+/// what computes the cell keeps answering [`Forwarded`], and what gives the
+/// permission answers this.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Forwarding {
+    /// The cell of the guest register file whose value is already in a host
+    /// register.
+    pub cell: Forwarded,
+
+    /// How far the permission to read it out of that register reaches.
+    pub standing: Standing,
+}
+
+impl Forwarding {
+    /// Answers what the step asking is to do with the permission.
+    ///
+    /// **The one statement, and the only place any rule about this permission
+    /// lives.** A machine asks this and holds nothing of its own — not the
+    /// lifetime, not the distance, and not whether the taking pays — so a
+    /// machine and a walk cannot believe two of anything: there is one to
+    /// believe.
+    ///
+    /// # What each arm of the answer rests on
+    ///
+    /// * **A step the run merely crosses declines**, whatever else is true of
+    ///   it. It reads nothing of the cell, so there is no file read for the
+    ///   taking to close, and the only thing taking would buy is a carrier held
+    ///   for somebody else's read. This is the arm [`Serving`] exists for and
+    ///   the arm the lifetime alone never had.
+    /// * **A write of either thing the permission rests on declines it**,
+    ///   because [`Overwritten`] names the two and both end the window.
+    /// * **The step directed next takes it whatever arm of [`Standing`] it
+    ///   carries.** The directive's own contract has always reached that step,
+    ///   so it is not the widening and does not ask for it.
+    /// * **Further along than that is the widening**, and there the two arms of
+    ///   [`Standing`] part: that is the whole of the difference between them
+    ///   and the only place it shows.
+    ///
+    /// Written as one walk over the closed product of the four, so an arm
+    /// added to any of them is named here by the compiler rather than falling
+    /// to a wildcard that would have granted a permission.
+    #[inline]
+    #[must_use]
+    pub const fn stands(&self, asked: Asked) -> Worth {
+        match (
+            asked.serving,
+            asked.overwritten,
+            asked.reaching,
+            self.standing,
+        ) {
+            (Serving::Crossed, _, _, _) => Worth::Declined,
+            (Serving::Reader, Some(_), _, _) => Worth::Declined,
+            (Serving::Reader, None, Reaching::Next, _) => Worth::Taken,
+            (
+                Serving::Reader,
+                None,
+                Reaching::Beyond,
+                Standing::ThroughNextStep,
+            ) => Worth::Declined,
+            (
+                Serving::Reader,
+                None,
+                Reaching::Beyond,
+                Standing::UntilCarrierWritten,
+            ) => Worth::Taken,
+        }
+    }
+
+    /// Answers whether taking the permission at the step asking is a gain.
+    ///
+    /// The reading of [`Self::stands`] that holds the lifetime still and asks
+    /// only the half [`Serving`] added, so a consumer weighing the taking
+    /// cannot weigh it against a lifetime it never asked about.
+    ///
+    /// Derived and never stated beside the statement, for the reason
+    /// [`Reach`]'s readings are derived: two spellings of one rule part
+    /// exactly the way two `bool`s do.
+    ///
+    /// [`Reach`]: ::polyasm_format::transfer::Reach
+    #[inline]
+    #[must_use]
+    pub const fn worth(&self, serving: Serving) -> Worth {
+        self.stands(Asked {
+            reaching: Reaching::Next,
+            serving,
+            overwritten: None,
+        })
+    }
+
+    /// Answers whether the permission still stands once the step directed
+    /// next has been emitted and has written what is named.
+    ///
+    /// The reading a machine asks where the read stands further along than
+    /// the step directed next, which is the one place the two arms of
+    /// [`Standing`] answer differently.
+    ///
+    /// [`Standing::ThroughNextStep`] answers false whatever was written,
+    /// because the window it names is that step and no more. False is never
+    /// wrong — it costs the reload — which is what makes a machine that
+    /// answers this correct before it has learned to widen anything.
+    #[inline]
+    #[must_use]
+    pub const fn stands_after(&self, overwritten: Option<Overwritten>) -> bool {
+        matches!(
+            self.stands(Asked {
+                reaching: Reaching::Beyond,
+                serving: Serving::Reader,
+                overwritten,
+            }),
+            Worth::Taken
+        )
+    }
+
+    /// Answers whether the permission reaches past the step directed next.
+    ///
+    /// Derived from [`Self::stands_after`] rather than stated beside it, for
+    /// the reason [`Reach`]'s two readings are derived from it: a consumer
+    /// with one question asks the reading it has heard of, and two
+    /// statements of one lifetime can part exactly the way two `bool`s do.
+    ///
+    /// [`Reach`]: ::polyasm_format::transfer::Reach
+    #[inline]
+    #[must_use]
+    pub const fn outlives_one_step(&self) -> bool {
+        self.stands_after(None)
+    }
+}
+
+/// One step's whole question about the forwarding permission standing at it.
+///
+/// Both halves travel together because the answer needs both and a machine
+/// holding them apart is exactly the defect this closes: the permission says
+/// what may be taken and [`Asked`] says what this step is, and a machine that
+/// had the first without the second answered the lifetime and called it a
+/// permission.
+///
+/// The permission is an [`Option`] and not a [`Forwarding`] with a reserved
+/// arm, because *no permission stands here* is the ordinary case at most
+/// steps of every body and it is an absence, not a permission of some third
+/// lifetime.
+#[derive(Copy, Clone, Debug)]
+pub struct Taking<'a> {
+    /// What this step is, in the four the permission is weighed against.
+    pub asked: Asked,
+
+    /// The permission standing at this step, absent where none does.
+    pub permission: Option<&'a Forwarding>,
+}
+
+/// Answers what one step gains by taking the permission standing at it.
+///
+/// **The handle a machine calls where it would otherwise carry a `bool`.**
+///
+/// A machine that holds `permitted: bool` has collapsed two questions into
+/// one name. Over the closed product [`Forwarding::stands`] walks, taking is
+/// a gain in **three** asks and the lifetime alone stands in **four**: the
+/// arm they part on is a permission carried past a step that reads nothing of
+/// it, where the window is still open and taking it only holds the carrier
+/// for somebody else's read. A `bool` answers *permitted* there and the
+/// machine takes it.
+///
+/// The absence answers [`Worth::Declined`] rather than the caller matching it
+/// first, because a caller that matched would write the refusal itself and
+/// two spellings of one refusal part exactly the way two `bool`s do. There is
+/// no `bool` anywhere in this signature, which is the whole of what it is
+/// for.
+#[inline]
+#[must_use]
+pub const fn taken(taking: Taking<'_>) -> Worth {
+    let Taking {
+        asked,
+        permission,
+    } = taking;
+    let Some(permission) = permission else {
+        return Worth::Declined;
+    };
+    permission.stands(asked)
 }
 
 /// One step, and the room the instructions it becomes are selected into.
@@ -375,6 +767,106 @@ pub trait Emitter: Environment {
     /// call.
     #[inline]
     fn reaching(&mut self, _registers: u32) {}
+
+    /// Names the one cell of the guest register file the step directed next
+    /// reads out of the step directed last, rather than out of the file.
+    ///
+    /// A step writes its answer to the file and the step beside it reads the
+    /// same cell straight back, and the two are adjacent in the emission with
+    /// nothing at all between them. The host register the write came out of
+    /// still holds the value at the read, so the read is a load of a cell
+    /// whose contents are already in a register, and the store buffer is what
+    /// answers it.
+    ///
+    /// It carries a [`Forwarded`] and never a bare register, and the reason
+    /// is stated there: a register number alone names one cell per bank, and
+    /// a machine holding the cell it wrote last compares this against it. A
+    /// comparison that reads only the number answers *equal* across two banks
+    /// and hands back a host register holding the other file's value.
+    ///
+    /// # The lifetime is carried too
+    ///
+    /// It is a [`Forwarding`], so every permission arrives with the
+    /// [`Standing`] that says how far it reaches, and a machine that matches
+    /// it names both arms or the build stops. The cell alone was a lifetime
+    /// of one step written nowhere but in this comment; a machine widening
+    /// the window and a walk widening the window then each held their own
+    /// answer to how long it lasts, and two answers to one question part
+    /// without anything refusing. [`Forwarding::stands_after`] is where the
+    /// rule now lives, and a machine holds none of its own.
+    ///
+    /// A machine that has not learned to widen anything is still correct: it
+    /// may treat every arrival as [`Standing::ThroughNextStep`], because
+    /// forwarding less is a reload and never a wrong value. What it may not
+    /// do is take a widened permission for the narrow one it understood,
+    /// which is what a bare cell let it do silently.
+    ///
+    /// Absence is [`None`] and never a cell that means none. Every register
+    /// of every bank is a register some step writes, so a reserved name would
+    /// be a name a step could carry, and the point where nothing forwards is
+    /// the common point rather than the odd one.
+    ///
+    /// # Directed before every step, and not only where one forwards
+    ///
+    /// [`None`] is said as often as a cell is, the way [`Self::at_pc`] names
+    /// a counter at every step rather than at the interesting ones. **That is
+    /// what makes the permission safe to hold in a field.** A directive said
+    /// only where something forwards leaves the last cell standing over every
+    /// step after it, and a machine reading a field it was never told to
+    /// clear answers a load out of a host register three steps of arithmetic
+    /// have since overwritten. A machine may therefore keep one field, write
+    /// whatever this says into it, and read it back at the next step with no
+    /// clearing of its own.
+    ///
+    /// # What the walk owes before it names one
+    ///
+    /// The permission is the walk's to give and every one of these is the
+    /// walk's to check, because none of them is visible from inside a single
+    /// `emit_*`:
+    ///
+    /// - The step directed last wrote that register, and a step directed after
+    ///   it reads it.
+    /// - Every step the [`Standing`] spans lies on one edge. A landing among
+    ///   them is a point another edge arrives at carrying its own file, so
+    ///   [`Self::joined`] and this never stand at the same point.
+    /// - Nothing among them can have written the cell from outside this
+    ///   emission: a call, a computed call, a host operation, a return and a
+    ///   trap all hand the file to somebody else, and a step that is one of
+    ///   those ends the run.
+    ///
+    /// [`Standing::ThroughNextStep`] asks those of one pair of steps.
+    /// [`Standing::UntilCarrierWritten`] asks them of every step it spans,
+    /// which is the whole of what widening the window costs the walk. What
+    /// the walk does *not* owe under the wide arm is the end of the window:
+    /// that end is a write the machine itself emits, and
+    /// [`Forwarding::stands_after`] is what the machine asks about it.
+    ///
+    /// A walk that cannot answer all four names nothing, which costs the
+    /// reload and is never wrong.
+    ///
+    /// # Where the state goes
+    ///
+    /// Not in an `emit_*` body. The body that reads an operand asks for the
+    /// operand and writes one instruction; a body that asked *whether* the
+    /// operand forwards would carry the walk's own answer as a branch of its
+    /// own, which is the shape this trait refuses everywhere else. The state
+    /// belongs beside [`Self::promote`]'s: a field this directive writes, read
+    /// by whatever the machine already calls to turn a guest register into an
+    /// operand, so every body stays exactly the instruction it was.
+    ///
+    /// # What it does not say
+    ///
+    /// It gives no permission to drop the *write*. The cell is written
+    /// whatever this says, and which writes a later reader exists for is
+    /// [`Self::live`]'s answer and not this one. This closes the load alone.
+    ///
+    /// The default accepts it and does nothing, for the reason
+    /// [`Self::live`]'s does: a machine that reads every operand out of the
+    /// file is correct whatever this says, so this is a permission to read
+    /// less and never an instruction to read differently. A walk that answers
+    /// nothing leaves every machine exactly where it stands.
+    #[inline]
+    fn forwarded(&mut self, _forwarding: Option<Forwarding>) {}
 
     /// Names the guest registers a machine may hold in host ones for the whole
     /// of this record.
@@ -1210,6 +1702,81 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
     ) -> Result<()>;
 
+    /// Writes the low bits of a guest register and zeroes what is above them.
+    ///
+    /// `by` is how many of the low bits survive, read at the row's own width
+    /// the way every other `U6` amount is. Zero is a count and not an absence:
+    /// no bit survives, and the answer is zero.
+    ///
+    /// **The row exists because the two shifts that spell it cannot be folded
+    /// after the fact.** A guest register is a slot of the register file, so a
+    /// machine writes each step's answer back to memory and the next step
+    /// loads it again; a left shift and a right shift by the same amount are
+    /// therefore six instructions and two round trips through one slot, where
+    /// the operation is one instruction on every target that has it. The
+    /// folding cannot live in the machine, because an `emit_*` body sees one
+    /// row and holds nothing from the row before it, and a body that did hold
+    /// something would be a lease. So the pair is stated as a row and the
+    /// machine writes what a row means.
+    #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()>;
+
+    /// Writes the low bits of a guest register at the whole register's width.
+    ///
+    /// [`Emitter::emit_Xlowbits32U6`]'s row at sixty-four bits, and the one
+    /// the priority-one lane actually spells: `shl $0x3f` and `shr $0x3f` on
+    /// one slot are this row with `by` of one.
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()>;
+
+    /// Adds a step to a guest register and takes the landing while the sum
+    /// differs from a bound, at thirty-two bits.
+    ///
+    /// **A counted loop's whole back edge, as one row.** The two rows it
+    /// replaces are an add-immediate and a compare-immediate-and-branch, and
+    /// between them the sum goes to the register file and comes back: the
+    /// shipped image spells the turn as a load, an add, a store, a compare
+    /// against the slot just stored, and the branch. The compare's operand is
+    /// the value the store wrote and the add already had in a host register,
+    /// so what the turn waits on is the store forwarding to the load and not
+    /// the arithmetic.
+    ///
+    /// The folding cannot be done after the fact, for the reason
+    /// [`Emitter::emit_Xlowbits32U6`] states: an `emit_*` body sees one row
+    /// and holding the row before it is a lease. So the pair is a row.
+    ///
+    /// # It transfers and it writes, in that order
+    ///
+    /// Every other row of this trait that carries a landing writes nothing,
+    /// and a pass that settles "what does this row write" by first asking
+    /// "does this row transfer" answers *nothing* here and is wrong twice: a
+    /// forwarding reads the register's stale slot, and a definition count
+    /// comes up one short. `polyasm_format::transfer::steps_and_branches` is
+    /// the reading that says so, and it is asked before the transfer reading
+    /// and not after.
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()>;
+
+    /// Adds a step to a guest register and takes the landing while the sum
+    /// differs from a bound, at sixty-four bits.
+    ///
+    /// [`Emitter::emit_XaddBrIfXneq32I32`]'s row at the whole width, and
+    /// everything stated there holds of this one.
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()>;
+
     #[inline]
     fn emit_Xrotl32(
         &mut self,
@@ -1388,6 +1955,102 @@ pub trait Emitter: Environment {
     fn emit_Xulteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
     ) -> Result<()>;
 
     #[inline]
@@ -4226,6 +4889,18 @@ pub trait Emitter: Environment {
             OpCode::Xshl64U6(operands) => self.emit_Xshl64U6(operands),
             OpCode::Xshr64SU6(operands) => self.emit_Xshr64SU6(operands),
             OpCode::Xshr64UU6(operands) => self.emit_Xshr64UU6(operands),
+            OpCode::Xlowbits32U6(operands) => {
+                self.emit_Xlowbits32U6(operands)
+            }
+            OpCode::Xlowbits64U6(operands) => {
+                self.emit_Xlowbits64U6(operands)
+            }
+            OpCode::XaddBrIfXneq32I32(operands) => {
+                self.emit_XaddBrIfXneq32I32(operands)
+            }
+            OpCode::XaddBrIfXneq64I32(operands) => {
+                self.emit_XaddBrIfXneq64I32(operands)
+            }
             OpCode::Xneg32(operands) => self.emit_Xneg32(operands),
             OpCode::Xneg64(operands) => self.emit_Xneg64(operands),
             OpCode::Xeq64(operands) => self.emit_Xeq64(operands),
@@ -4240,6 +4915,22 @@ pub trait Emitter: Environment {
             OpCode::Xslteq32(operands) => self.emit_Xslteq32(operands),
             OpCode::Xult32(operands) => self.emit_Xult32(operands),
             OpCode::Xulteq32(operands) => self.emit_Xulteq32(operands),
+            OpCode::Xsgt32(operands) => self.emit_Xsgt32(operands),
+            OpCode::Xsgteq32(operands) => self.emit_Xsgteq32(operands),
+            OpCode::Xugt32(operands) => self.emit_Xugt32(operands),
+            OpCode::Xugteq32(operands) => self.emit_Xugteq32(operands),
+            OpCode::Xsgt64(operands) => self.emit_Xsgt64(operands),
+            OpCode::Xsgteq64(operands) => self.emit_Xsgteq64(operands),
+            OpCode::Xugt64(operands) => self.emit_Xugt64(operands),
+            OpCode::Xugteq64(operands) => self.emit_Xugteq64(operands),
+            OpCode::BrIfXsgt32(operands) => self.emit_BrIfXsgt32(operands),
+            OpCode::BrIfXsgteq32(operands) => self.emit_BrIfXsgteq32(operands),
+            OpCode::BrIfXugt32(operands) => self.emit_BrIfXugt32(operands),
+            OpCode::BrIfXugteq32(operands) => self.emit_BrIfXugteq32(operands),
+            OpCode::BrIfXsgt64(operands) => self.emit_BrIfXsgt64(operands),
+            OpCode::BrIfXsgteq64(operands) => self.emit_BrIfXsgteq64(operands),
+            OpCode::BrIfXugt64(operands) => self.emit_BrIfXugt64(operands),
+            OpCode::BrIfXugteq64(operands) => self.emit_BrIfXugteq64(operands),
             OpCode::XLoad8U32O32(operands) => self.emit_XLoad8U32O32(operands),
             OpCode::XLoad8S32O32(operands) => self.emit_XLoad8S32O32(operands),
             OpCode::XLoad16LeU32O32(operands) => {
@@ -5972,6 +6663,38 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     }
 
     #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xlowbits32U6(operands)
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xlowbits64U6(operands)
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        (**self).emit_XaddBrIfXneq32I32(operands)
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        (**self).emit_XaddBrIfXneq64I32(operands)
+    }
+
+    #[inline]
     fn emit_Xrotl32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
@@ -6209,6 +6932,134 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
     ) -> Result<()> {
         (**self).emit_Xulteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgteq64(operands)
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgt32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugt32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgt64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugt64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugteq64(operands)
     }
 
     #[inline]
@@ -9748,6 +10599,12 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     #[inline]
     fn reaching(&mut self, registers: u32) {
         (**self).reaching(registers)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn forwarded(&mut self, forwarding: Option<Forwarding>) {
+        (**self).forwarded(forwarding)
     }
 
     /// Forwards to the value borrowed.
@@ -10644,6 +11501,38 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     }
 
     #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xlowbits32U6(operands)
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xlowbits64U6(operands)
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        (**self).emit_XaddBrIfXneq32I32(operands)
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        (**self).emit_XaddBrIfXneq64I32(operands)
+    }
+
+    #[inline]
     fn emit_Xrotl32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
@@ -10881,6 +11770,134 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
     ) -> Result<()> {
         (**self).emit_Xulteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugt32(operands)
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugteq32(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xsgteq64(operands)
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugt64(operands)
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xugteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgt32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugt32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugteq32(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgt64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXsgteq64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugt64(operands)
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
+        (**self).emit_BrIfXugteq64(operands)
     }
 
     #[inline]
@@ -14424,6 +15441,12 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
 
     /// Forwards to the value borrowed.
     #[inline]
+    fn forwarded(&mut self, forwarding: Option<Forwarding>) {
+        (**self).forwarded(forwarding)
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
     fn resident(&mut self, registers: u32) -> Result<()> {
         (**self).resident(registers)
     }
@@ -14711,14 +15734,18 @@ mod tests {
     use ::alloc::{boxed::Box, format, string::String, vec::Vec};
 
     use ::polyasm_format::{
-        bank::IntegerFile,
+        bank::{Bank, IntegerFile},
         executable::Opcode,
         operands::{OpCode, carried},
         register::{Banked, Register},
     };
     use ::wasm_direct_core::error::bail;
 
-    use super::{Called, Emitter, Finishing, Labeled, Selecting, Trapped};
+    use super::{
+        Asked, Called, Emitter, Finishing, Forwarded, Forwarding, Labeled,
+        Overwritten, Reaching, Selecting, Serving, Standing, Taking, Trapped,
+        Worth, taken,
+    };
     use crate::{
         Result,
         capability::Capabilities,
@@ -16001,6 +17028,54 @@ mod tests {
         }
 
         #[inline]
+        fn emit_Xlowbits32U6(
+            &mut self,
+            operands: &carried::Xlowbits32U6<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xlowbits32U6,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xlowbits64U6(
+            &mut self,
+            operands: &carried::Xlowbits64U6<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xlowbits64U6,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_XaddBrIfXneq32I32(
+            &mut self,
+            operands: &carried::XaddBrIfXneq32I32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::XaddBrIfXneq32I32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_XaddBrIfXneq64I32(
+            &mut self,
+            operands: &carried::XaddBrIfXneq64I32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::XaddBrIfXneq64I32,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn emit_Xrotl32(
             &mut self,
             operands: &carried::Xrotl32<'_>,
@@ -16350,6 +17425,198 @@ mod tests {
             self.reached.push(Reached {
                 operands: format!("{operands:?}"),
                 row: Opcode::Xulteq32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgt32(
+            &mut self,
+            operands: &carried::Xsgt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xsgt32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgteq32(
+            &mut self,
+            operands: &carried::Xsgteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xsgteq32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugt32(
+            &mut self,
+            operands: &carried::Xugt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xugt32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugteq32(
+            &mut self,
+            operands: &carried::Xugteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xugteq32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgt64(
+            &mut self,
+            operands: &carried::Xsgt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xsgt64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgteq64(
+            &mut self,
+            operands: &carried::Xsgteq64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xsgteq64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugt64(
+            &mut self,
+            operands: &carried::Xugt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xugt64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugteq64(
+            &mut self,
+            operands: &carried::Xugteq64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xugteq64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgt32(
+            &mut self,
+            operands: &carried::BrIfXsgt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXsgt32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgteq32(
+            &mut self,
+            operands: &carried::BrIfXsgteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXsgteq32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugt32(
+            &mut self,
+            operands: &carried::BrIfXugt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXugt32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugteq32(
+            &mut self,
+            operands: &carried::BrIfXugteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXugteq32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgt64(
+            &mut self,
+            operands: &carried::BrIfXsgt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXsgt64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgteq64(
+            &mut self,
+            operands: &carried::BrIfXsgteq64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXsgteq64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugt64(
+            &mut self,
+            operands: &carried::BrIfXugt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXugt64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugteq64(
+            &mut self,
+            operands: &carried::BrIfXugteq64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::BrIfXugteq64,
             });
             Ok(())
         }
@@ -22627,6 +23894,54 @@ mod tests {
         }
 
         #[inline]
+        fn emit_Xlowbits32U6(
+            &mut self,
+            _operands: &carried::Xlowbits32U6<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xlowbits64U6(
+            &mut self,
+            _operands: &carried::Xlowbits64U6<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_XaddBrIfXneq32I32(
+            &mut self,
+            _operands: &carried::XaddBrIfXneq32I32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_XaddBrIfXneq64I32(
+            &mut self,
+            _operands: &carried::XaddBrIfXneq64I32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn emit_Xrotl32(
             &mut self,
             _operands: &carried::Xrotl32<'_>,
@@ -22972,6 +24287,198 @@ mod tests {
         fn emit_Xulteq32(
             &mut self,
             _operands: &carried::Xulteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgt32(
+            &mut self,
+            _operands: &carried::Xsgt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgteq32(
+            &mut self,
+            _operands: &carried::Xsgteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugt32(
+            &mut self,
+            _operands: &carried::Xugt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugteq32(
+            &mut self,
+            _operands: &carried::Xugteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgt64(
+            &mut self,
+            _operands: &carried::Xsgt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xsgteq64(
+            &mut self,
+            _operands: &carried::Xsgteq64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugt64(
+            &mut self,
+            _operands: &carried::Xugt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xugteq64(
+            &mut self,
+            _operands: &carried::Xugteq64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgt32(
+            &mut self,
+            _operands: &carried::BrIfXsgt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgteq32(
+            &mut self,
+            _operands: &carried::BrIfXsgteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugt32(
+            &mut self,
+            _operands: &carried::BrIfXugt32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugteq32(
+            &mut self,
+            _operands: &carried::BrIfXugteq32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgt64(
+            &mut self,
+            _operands: &carried::BrIfXsgt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXsgteq64(
+            &mut self,
+            _operands: &carried::BrIfXsgteq64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugt64(
+            &mut self,
+            _operands: &carried::BrIfXugt64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_BrIfXugteq64(
+            &mut self,
+            _operands: &carried::BrIfXugteq64<'_>,
         ) -> Result<()> {
             self.reached.push(Reached {
                 operands: String::new(),
@@ -28865,6 +30372,38 @@ mod tests {
         }
 
         #[inline]
+        fn emit_Xlowbits32U6(
+            &mut self,
+            _operands: &carried::Xlowbits32U6<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xlowbits64U6(
+            &mut self,
+            _operands: &carried::Xlowbits64U6<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_XaddBrIfXneq32I32(
+            &mut self,
+            _operands: &carried::XaddBrIfXneq32I32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_XaddBrIfXneq64I32(
+            &mut self,
+            _operands: &carried::XaddBrIfXneq64I32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
         fn emit_Xrotl32(
             &mut self,
             _operands: &carried::Xrotl32<'_>,
@@ -29094,6 +30633,134 @@ mod tests {
         fn emit_Xulteq32(
             &mut self,
             _operands: &carried::Xulteq32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xsgt32(
+            &mut self,
+            _operands: &carried::Xsgt32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xsgteq32(
+            &mut self,
+            _operands: &carried::Xsgteq32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xugt32(
+            &mut self,
+            _operands: &carried::Xugt32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xugteq32(
+            &mut self,
+            _operands: &carried::Xugteq32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xsgt64(
+            &mut self,
+            _operands: &carried::Xsgt64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xsgteq64(
+            &mut self,
+            _operands: &carried::Xsgteq64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xugt64(
+            &mut self,
+            _operands: &carried::Xugt64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xugteq64(
+            &mut self,
+            _operands: &carried::Xugteq64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXsgt32(
+            &mut self,
+            _operands: &carried::BrIfXsgt32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXsgteq32(
+            &mut self,
+            _operands: &carried::BrIfXsgteq32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXugt32(
+            &mut self,
+            _operands: &carried::BrIfXugt32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXugteq32(
+            &mut self,
+            _operands: &carried::BrIfXugteq32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXsgt64(
+            &mut self,
+            _operands: &carried::BrIfXsgt64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXsgteq64(
+            &mut self,
+            _operands: &carried::BrIfXsgteq64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXugt64(
+            &mut self,
+            _operands: &carried::BrIfXugt64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_BrIfXugteq64(
+            &mut self,
+            _operands: &carried::BrIfXugteq64<'_>,
         ) -> Result<()> {
             bail!(Unsupported, "this machine has answered no row")
         }
@@ -32799,5 +34466,775 @@ mod tests {
             reached: &boxed.reached,
             rows: &rows,
         }));
+    }
+
+    /// One register number is one cell per bank, and the directive keeps the
+    /// three apart.
+    ///
+    /// The defect the rebuild closed. [`Emitter::forwarded`] carried a bare
+    /// [`Register`], and the receiving side of it is a machine comparing what
+    /// it was told against the cell it wrote last. That comparison reads
+    /// whatever the directive carries, so with a number alone it answered
+    /// *equal* for the floating cell of register `n` against an integer store
+    /// to register `n`, and the load it then skipped handed back the other
+    /// file's value.
+    ///
+    /// Walked over every register of the file rather than one, and over every
+    /// bank the format names rather than two, so a bank added to
+    /// [`Bank`] is judged here by arriving rather than by anybody
+    /// remembering to come back.
+    #[test]
+    fn one_register_number_is_one_cell_per_bank() {
+        let banks = [Bank::Float, Bank::Integer, Bank::Vector];
+        let mut held = 0_usize;
+
+        for number in 0..=u8::MAX {
+            let Some(register) = Register::named(number) else {
+                continue;
+            };
+            held += 1;
+
+            for (index, bank) in banks.iter().enumerate() {
+                for other in banks.iter().skip(index + 1) {
+                    assert_ne!(
+                        Forwarded {
+                            bank: *bank,
+                            register
+                        },
+                        Forwarded {
+                            bank: *other,
+                            register
+                        },
+                        "the {bank:?} and {other:?} cells of register \
+                         {number} are one value, so a machine comparing what \
+                         it wrote last against what it is told reads them \
+                         alike",
+                    );
+                }
+            }
+
+            assert_eq!(
+                Forwarded {
+                    bank: Bank::Integer,
+                    register
+                },
+                Forwarded {
+                    bank: Bank::Integer,
+                    register
+                },
+                "one cell of the file is not equal to itself, so a machine \
+                 comparing what it wrote last against what it is told never \
+                 forwards at all",
+            );
+        }
+
+        assert_eq!(
+            held,
+            ::polyasm_format::executable::INTEGER_REGISTERS,
+            "the file does not hold the registers this judge walked",
+        );
+    }
+
+    /// Absence is [`None`] and the directive takes it.
+    ///
+    /// What [`Emitter::forwarded`]'s contract rests on: the walk says nothing
+    /// forwards as often as it says something does, so a machine holding one
+    /// field is told to clear it rather than having to notice. A directive
+    /// that could not carry absence would leave the machine guessing, and the
+    /// guess is a load skipped over a register three steps have overwritten.
+    #[test]
+    fn nothing_forwarding_is_a_value_the_directive_carries() {
+        let mut machine = Naming::default();
+        machine.forwarded(None);
+        machine.forwarded(Some(Forwarding {
+            cell: Forwarded {
+                bank: Bank::Integer,
+                register: Register::named(0).unwrap(),
+            },
+            standing: Standing::ThroughNextStep,
+        }));
+        machine.forwarded(None);
+
+        assert!(
+            machine.reached.is_empty(),
+            "a directive that names no row reached a row's method",
+        );
+    }
+
+    /// The positive half: a widened permission is still standing at a step
+    /// the narrow one had already ended at.
+    ///
+    /// Without this the whole statement could be satisfied by a lifetime that
+    /// never outlives anything, and every widening the walk offers would be
+    /// answered by a reload. It is the arm that reaches the 156,422 sites
+    /// adjacency does not.
+    #[test]
+    fn a_widened_window_outlives_the_step_it_was_said_at() {
+        let permission = Forwarding {
+            cell: Forwarded {
+                bank: Bank::Integer,
+                register: Register::named(0).unwrap(),
+            },
+            standing: Standing::UntilCarrierWritten,
+        };
+
+        assert!(
+            permission.stands_after(None),
+            "a widened window ends at a step that overwrites nothing, so it \
+             is the narrow window under another name",
+        );
+        assert!(
+            permission.outlives_one_step(),
+            "the reading of the widened window says it does not outlive one \
+             step, so a consumer asking it forwards nowhere",
+        );
+    }
+
+    /// The negative half: every way a window ends, ends it, and the narrow
+    /// arm ends whatever happens.
+    ///
+    /// Walked over both arms and over every answer the machine can give about
+    /// what it just wrote, so an arm added to [`Standing`] or to
+    /// [`Overwritten`] is judged here by arriving. The expected answer is
+    /// written out arm by arm rather than by calling the thing under judgment,
+    /// which is what makes this a judge and not a restatement.
+    #[test]
+    fn every_way_a_window_ends_ends_it() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let overwrites =
+            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let mut judged = 0_usize;
+
+        for standing in standings {
+            for overwritten in overwrites {
+                let permission = Forwarding {
+                    cell: Forwarded {
+                        bank: Bank::Integer,
+                        register: Register::named(1).unwrap(),
+                    },
+                    standing,
+                };
+                let expected = match (standing, overwritten) {
+                    (Standing::ThroughNextStep, _) => false,
+                    (Standing::UntilCarrierWritten, None) => true,
+                    (
+                        Standing::UntilCarrierWritten,
+                        Some(Overwritten::Carrier),
+                    ) => false,
+                    (
+                        Standing::UntilCarrierWritten,
+                        Some(Overwritten::Cell),
+                    ) => false,
+                };
+                judged += 1;
+
+                assert_eq!(
+                    permission.stands_after(overwritten),
+                    expected,
+                    "a {standing:?} window that saw {overwritten:?} written \
+                     stands the other way, so the machine reads a host \
+                     register the walk stopped promising",
+                );
+            }
+        }
+
+        assert_eq!(
+            judged,
+            standings.len() * overwrites.len(),
+            "the judge walked a different number of lifetimes than there are",
+        );
+    }
+
+    /// One cell forwarded two ways is two permissions, over the whole file.
+    ///
+    /// The defect this closes is the one the lifetime exists for. A machine
+    /// holding the cell alone and a lifetime of its own compares what it was
+    /// told against what it holds; with the lifetime outside the value that
+    /// comparison answers *equal* for a permission that ended and one that
+    /// stands, and the load it then skips reads a register the walk stopped
+    /// promising. Carried in the value, the two are never one.
+    #[test]
+    fn one_cell_forwarded_two_ways_is_two_permissions() {
+        let banks = [Bank::Float, Bank::Integer, Bank::Vector];
+        let mut held = 0_usize;
+
+        for number in 0..=u8::MAX {
+            let Some(register) = Register::named(number) else {
+                continue;
+            };
+            held += 1;
+
+            for bank in banks {
+                let cell = Forwarded { bank, register };
+
+                assert_ne!(
+                    Forwarding {
+                        cell,
+                        standing: Standing::ThroughNextStep,
+                    },
+                    Forwarding {
+                        cell,
+                        standing: Standing::UntilCarrierWritten,
+                    },
+                    "the narrow and the widened permission over the {bank:?} \
+                     cell of register {number} are one value, so a machine \
+                     comparing them reads them alike",
+                );
+                assert_eq!(
+                    Forwarding {
+                        cell,
+                        standing: Standing::ThroughNextStep,
+                    },
+                    Forwarding {
+                        cell,
+                        standing: Standing::ThroughNextStep,
+                    },
+                    "one permission is not equal to itself, so a machine \
+                     comparing what it holds against what it is told \
+                     forwards nothing at all",
+                );
+            }
+        }
+
+        assert_eq!(
+            held,
+            ::polyasm_format::executable::INTEGER_REGISTERS,
+            "the file does not hold the registers this judge walked",
+        );
+    }
+
+    /// The two readings of one lifetime cannot part.
+    ///
+    /// [`Forwarding::outlives_one_step`] is derived from
+    /// [`Forwarding::stands_after`] rather than stated beside it, and this is
+    /// what holds the derivation over every arm. Two statements of one
+    /// lifetime standing side by side are the two `bool`s the whole statement
+    /// exists to collapse.
+    #[test]
+    fn the_two_readings_of_one_lifetime_cannot_part() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let mut judged = 0_usize;
+
+        for standing in standings {
+            let permission = Forwarding {
+                cell: Forwarded {
+                    bank: Bank::Float,
+                    register: Register::named(2).unwrap(),
+                },
+                standing,
+            };
+            judged += 1;
+
+            assert_eq!(
+                permission.outlives_one_step(),
+                permission.stands_after(None),
+                "the reading and the statement answer differently for a \
+                 {standing:?} window, so a consumer gets whichever half it \
+                 asked about",
+            );
+        }
+
+        assert_eq!(
+            judged,
+            standings.len(),
+            "the judge walked a different number of lifetimes than there are",
+        );
+    }
+
+    /// Every situation a step can ask from, walked, with the answer written
+    /// out arm by arm.
+    ///
+    /// The twenty-four are the closed product of [`Reaching`], [`Serving`],
+    /// [`Overwritten`]'s three answers and [`Standing`]'s two arms, and this
+    /// is the table the whole permission is. What it holds still is the one
+    /// thing a reading of it cannot: that the two arms of [`Standing`] part
+    /// in **two** of the twenty-four and answer alike in the other
+    /// twenty-two, so a site that reads a refusal as *the lifetime ended*
+    /// reads twenty-two refusals that the lifetime had nothing to do with.
+    #[test]
+    fn every_situation_a_step_can_ask_from_answers_once() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let reaches = [Reaching::Next, Reaching::Beyond];
+        let directions = [Serving::Reader, Serving::Crossed];
+        let overwrites =
+            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let mut judged = 0_usize;
+        let mut parted = 0_usize;
+
+        for reaching in reaches {
+            for serving in directions {
+                for overwritten in overwrites {
+                    let asked = Asked {
+                        reaching,
+                        serving,
+                        overwritten,
+                    };
+                    let narrow = Forwarding {
+                        cell: Forwarded {
+                            bank: Bank::Integer,
+                            register: Register::named(3).unwrap(),
+                        },
+                        standing: Standing::ThroughNextStep,
+                    };
+                    let widened = Forwarding {
+                        cell: narrow.cell,
+                        standing: Standing::UntilCarrierWritten,
+                    };
+                    let expected = match (serving, overwritten, reaching) {
+                        (Serving::Crossed, _, _) => {
+                            [Worth::Declined, Worth::Declined]
+                        }
+                        (Serving::Reader, Some(_), _) => {
+                            [Worth::Declined, Worth::Declined]
+                        }
+                        (Serving::Reader, None, Reaching::Next) => {
+                            [Worth::Taken, Worth::Taken]
+                        }
+                        (Serving::Reader, None, Reaching::Beyond) => {
+                            [Worth::Declined, Worth::Taken]
+                        }
+                    };
+                    judged += 1;
+                    parted += usize::from(expected[0] != expected[1]);
+
+                    assert_eq!(
+                        [narrow.stands(asked), widened.stands(asked)],
+                        expected,
+                        "{asked:?} is answered the other way, so a machine \
+                         reads a host register the walk stopped promising or \
+                         pays a reload the walk closed",
+                    );
+
+                    for standing in standings {
+                        assert_eq!(
+                            Forwarding {
+                                cell: narrow.cell,
+                                standing,
+                            }
+                            .stands(asked),
+                            match standing {
+                                Standing::ThroughNextStep => expected[0],
+                                Standing::UntilCarrierWritten => expected[1],
+                            },
+                            "a {standing:?} permission asked {asked:?} \
+                             answers away from the table",
+                        );
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            judged,
+            reaches.len() * directions.len() * overwrites.len(),
+            "the judge walked a different number of situations than there \
+             are",
+        );
+        assert_eq!(
+            parted, 1,
+            "the two arms of the lifetime part in a different number of \
+             situations than the one the widening is measured at",
+        );
+    }
+
+    /// The positive canary of the worth: a step the permission was named for
+    /// takes it, under either lifetime.
+    ///
+    /// Without this arm the whole statement could be satisfied by a worth
+    /// that declines everywhere, and every permission the walk names would be
+    /// answered by a reload — which is the 246.86 ns arm and not the 98.81 ns
+    /// one.
+    #[test]
+    fn a_reader_takes_the_permission_it_was_named_for() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let mut judged = 0_usize;
+
+        for standing in standings {
+            let permission = Forwarding {
+                cell: Forwarded {
+                    bank: Bank::Integer,
+                    register: Register::named(4).unwrap(),
+                },
+                standing,
+            };
+            judged += 1;
+
+            assert_eq!(
+                permission.worth(Serving::Reader),
+                Worth::Taken,
+                "a {standing:?} permission declines the very step it was \
+                 named for, so the walk names runs nothing takes",
+            );
+        }
+
+        assert_eq!(
+            judged,
+            standings.len(),
+            "the judge walked a different number of lifetimes than there are",
+        );
+    }
+
+    /// The negative canary of the worth, and the hole it closes.
+    ///
+    /// A permission carried past a step that reads nothing of it declines
+    /// **while still standing**. Those two answers to one permission are the
+    /// gap the lifetime alone could not say: [`Forwarding::stands_after`]
+    /// answers *true* here and [`Forwarding::worth`] answers
+    /// [`Worth::Declined`], so neither is derivable from the other and a
+    /// machine holding only the lifetime takes every step of every run the
+    /// walk names.
+    ///
+    /// Walked over every lifetime and every write, because a worth that
+    /// leaked the lifetime would answer [`Worth::Taken`] in exactly the arm
+    /// the widening is measured at.
+    #[test]
+    fn a_crossed_step_declines_while_the_permission_still_stands() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let reaches = [Reaching::Next, Reaching::Beyond];
+        let overwrites =
+            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let mut judged = 0_usize;
+        let mut standing_yet_declined = 0_usize;
+
+        for standing in standings {
+            let permission = Forwarding {
+                cell: Forwarded {
+                    bank: Bank::Float,
+                    register: Register::named(5).unwrap(),
+                },
+                standing,
+            };
+
+            assert_eq!(
+                permission.worth(Serving::Crossed),
+                Worth::Declined,
+                "a {standing:?} permission is taken at a step that reads \
+                 nothing of it, so the carrier is held for somebody else's \
+                 read",
+            );
+
+            for reaching in reaches {
+                for overwritten in overwrites {
+                    judged += 1;
+
+                    assert_eq!(
+                        permission.stands(Asked {
+                            reaching,
+                            serving: Serving::Crossed,
+                            overwritten,
+                        }),
+                        Worth::Declined,
+                        "a {standing:?} permission crossed at {reaching:?} \
+                         after {overwritten:?} is taken, so the worth is the \
+                         lifetime under another name",
+                    );
+                }
+            }
+
+            standing_yet_declined += usize::from(
+                permission.stands_after(None)
+                    && permission.worth(Serving::Crossed) == Worth::Declined,
+            );
+        }
+
+        assert_eq!(
+            judged,
+            standings.len() * reaches.len() * overwrites.len(),
+            "the judge walked a different number of crossings than there are",
+        );
+        assert_eq!(
+            standing_yet_declined, 1,
+            "no permission both stands and declines, so the two questions are \
+             one question and the walk has nothing to name a run's middle \
+             with",
+        );
+    }
+
+    /// The whole closed product of the four, counted.
+    ///
+    /// The denominator the two canaries above are shares of. Every reading of
+    /// a permission so far has been reported as an arm — *this arm declines,
+    /// that arm stands* — and an arm with no denominator is the shape eleven
+    /// counts went wrong in today. [`Forwarding::stands`] is a walk over a
+    /// closed product of four named sets, so the product has a size and each
+    /// answer has a count, and both are values a reader can hold against a
+    /// machine's own reading.
+    ///
+    /// The number that matters to a machine holding a `bool` where a
+    /// [`Worth`] belongs: taking is a gain in **three** of the twenty-four
+    /// asks. A `bool` that carried the lifetime alone would answer *permitted*
+    /// in four, so the three arms it adds are three arms of held carriers.
+    #[test]
+    fn the_closed_product_of_the_four_is_counted() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let directions = [Serving::Reader, Serving::Crossed];
+        let reaches = [Reaching::Next, Reaching::Beyond];
+        let overwrites =
+            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let mut asks = 0_usize;
+        let mut taken = 0_usize;
+        let mut lifetime = 0_usize;
+
+        for standing in standings {
+            let permission = Forwarding {
+                cell: Forwarded {
+                    bank: Bank::Integer,
+                    register: Register::named(7).unwrap(),
+                },
+                standing,
+            };
+
+            for serving in directions {
+                for reaching in reaches {
+                    for overwritten in overwrites {
+                        asks += 1;
+                        taken += usize::from(
+                            permission.stands(Asked {
+                                reaching,
+                                serving,
+                                overwritten,
+                            }) == Worth::Taken,
+                        );
+                        lifetime +=
+                            usize::from(permission.stands_after(overwritten));
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            asks,
+            standings.len()
+                * directions.len()
+                * reaches.len()
+                * overwrites.len(),
+            "the walk is not the closed product of the four",
+        );
+        assert_eq!(
+            asks, 24,
+            "the closed product of the four is not twenty-four asks",
+        );
+        assert_eq!(
+            taken, 3,
+            "taking the permission is not a gain in three of the asks",
+        );
+        assert_eq!(
+            lifetime, 4,
+            "the lifetime alone does not stand in four of the asks, so the \
+             arms a bool would add are not the ones the machine holds",
+        );
+    }
+
+    /// The handle answers the statement where a permission stands, and
+    /// declines where none does.
+    ///
+    /// The positive and the negative of [`taken`]. The negative is the half a
+    /// machine holding a `bool` writes for itself: an absent permission is a
+    /// refusal, and a refusal written at the call site is a second statement
+    /// of one rule.
+    #[test]
+    fn the_handle_answers_the_statement_and_declines_an_absence() {
+        let permission = Forwarding {
+            cell: Forwarded {
+                bank: Bank::Integer,
+                register: Register::named(4).unwrap(),
+            },
+            standing: Standing::UntilCarrierWritten,
+        };
+        let served = Asked {
+            reaching: Reaching::Next,
+            serving: Serving::Reader,
+            overwritten: None,
+        };
+
+        assert_eq!(
+            taken(Taking {
+                asked: served,
+                permission: Some(&permission),
+            }),
+            Worth::Taken,
+        );
+        assert_eq!(
+            taken(Taking {
+                asked: served,
+                permission: None,
+            }),
+            Worth::Declined,
+            "an absent permission is taken, so the refusal is written at \
+             every call site instead of here",
+        );
+    }
+
+    /// The handle parts from the lifetime in exactly one arm, and that arm is
+    /// the one a `bool` gets wrong.
+    ///
+    /// The whole reason the handle answers a [`Worth`]. The permission stands
+    /// past the step directed next and the step crossing it gains nothing, so
+    /// a machine reading the lifetime takes a carrier it holds for somebody
+    /// else's read.
+    #[test]
+    fn the_handle_parts_from_the_lifetime_at_the_crossed_step() {
+        let permission = Forwarding {
+            cell: Forwarded {
+                bank: Bank::Integer,
+                register: Register::named(3).unwrap(),
+            },
+            standing: Standing::UntilCarrierWritten,
+        };
+
+        assert!(
+            permission.stands_after(None),
+            "the permission does not stand, so there is no parting to name",
+        );
+        assert_eq!(
+            taken(Taking {
+                asked: Asked {
+                    reaching: Reaching::Next,
+                    serving: Serving::Crossed,
+                    overwritten: None,
+                },
+                permission: Some(&permission),
+            }),
+            Worth::Declined,
+            "the handle answers the lifetime under another name",
+        );
+    }
+
+    /// The closed product the handle walks, counted with the absence in it.
+    ///
+    /// The denominator of the handle itself: every ask of
+    /// [`Forwarding::stands`] taken twice, once with a permission and once
+    /// without. Taking is a gain in three of the forty-eight, and the
+    /// twenty-four the absence adds are all refusals — which is the property
+    /// that lets a caller stop matching the [`Option`] itself.
+    #[test]
+    fn the_handles_closed_product_is_counted() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let directions = [Serving::Reader, Serving::Crossed];
+        let reaches = [Reaching::Next, Reaching::Beyond];
+        let overwrites =
+            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let mut asks = 0_usize;
+        let mut taken_at = 0_usize;
+        let mut absent_taken = 0_usize;
+
+        for standing in standings {
+            let permission = Forwarding {
+                cell: Forwarded {
+                    bank: Bank::Float,
+                    register: Register::named(2).unwrap(),
+                },
+                standing,
+            };
+
+            for serving in directions {
+                for reaching in reaches {
+                    for overwritten in overwrites {
+                        let asked = Asked {
+                            reaching,
+                            serving,
+                            overwritten,
+                        };
+                        asks += 2;
+                        taken_at += usize::from(
+                            taken(Taking {
+                                asked,
+                                permission: Some(&permission),
+                            }) == Worth::Taken,
+                        );
+                        absent_taken += usize::from(
+                            taken(Taking {
+                                asked,
+                                permission: None,
+                            }) == Worth::Taken,
+                        );
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            asks, 48,
+            "the handle's closed product is not forty-eight asks",
+        );
+        assert_eq!(
+            taken_at, 3,
+            "taking a standing permission is not a gain in three of the asks",
+        );
+        assert_eq!(
+            absent_taken, 0,
+            "an absent permission is a gain somewhere, so the absence is a \
+             permission of some third lifetime",
+        );
+    }
+
+    /// The readings of the one statement cannot part from it.
+    ///
+    /// [`Forwarding::stands_after`] and [`Forwarding::worth`] are both
+    /// derived from [`Forwarding::stands`], and this holds each derivation
+    /// over every arm it is defined at. Two spellings of one rule standing
+    /// side by side are the two `bool`s the whole statement exists to
+    /// collapse.
+    #[test]
+    fn the_readings_of_the_one_statement_cannot_part() {
+        let standings =
+            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let directions = [Serving::Reader, Serving::Crossed];
+        let overwrites =
+            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let mut judged = 0_usize;
+
+        for standing in standings {
+            let permission = Forwarding {
+                cell: Forwarded {
+                    bank: Bank::Integer,
+                    register: Register::named(6).unwrap(),
+                },
+                standing,
+            };
+
+            for overwritten in overwrites {
+                judged += 1;
+
+                assert_eq!(
+                    permission.stands_after(overwritten),
+                    permission.stands(Asked {
+                        reaching: Reaching::Beyond,
+                        serving: Serving::Reader,
+                        overwritten,
+                    }) == Worth::Taken,
+                    "the lifetime reading of a {standing:?} permission after \
+                     {overwritten:?} answers away from the statement",
+                );
+            }
+
+            for serving in directions {
+                judged += 1;
+
+                assert_eq!(
+                    permission.worth(serving),
+                    permission.stands(Asked {
+                        reaching: Reaching::Next,
+                        serving,
+                        overwritten: None,
+                    }),
+                    "the worth reading of a {standing:?} permission at \
+                     {serving:?} answers away from the statement",
+                );
+            }
+        }
+
+        assert_eq!(
+            judged,
+            standings.len() * (overwrites.len() + directions.len()),
+            "the judge walked a different number of readings than there are",
+        );
     }
 }

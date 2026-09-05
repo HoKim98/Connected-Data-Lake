@@ -12,7 +12,9 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::executable::{ByteOrder, Opcode, OperandLayout};
+use ::polyasm_format::frame::Frame;
 use ::polyasm_format::register::Register;
+use ::polytime_core::machine::Forwarded;
 use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
 
 use crate::analysis::{
@@ -20,7 +22,9 @@ use crate::analysis::{
     options::ShapeOptions,
     steps::{self, Bodies, Body, Rewritten, Step},
 };
-use crate::consts::{MINIMUM_SWEEPS, UNGUARDED_ADDRESS_BYTES};
+use crate::consts::{
+    LIVENESS_ROUNDS, MINIMUM_SWEEPS, UNGUARDED_ADDRESS_BYTES,
+};
 
 pub use ::polyasm_format::access::{
     Access, AddressFamily, Direction, Span, Value,
@@ -164,6 +168,19 @@ enum Written {
 
 /// Answers what one step leaves in the register file.
 ///
+/// # A row may transfer and still write
+///
+/// This asked `Step::transfers` first and answered `None` for everything it
+/// said yes to, on the reading that a branch tests registers and changes
+/// none. `SteppedTarget` breaks that reading: it adds its step into `lhs`
+/// **and then** branches on the sum, so it is a transfer and a write at once.
+/// Left under the transfer arm it would report that it writes nothing, and
+/// every reader of this would then hold a value in a register the row had
+/// just overwritten — [`forward_memory`] would answer a load out of a stale
+/// cell and [`coalesce_carried_copies`] would find one definition of a
+/// counter where there are two. So the layout is asked before the transfer
+/// question and never after it.
+///
 /// The schema match below names **every** operand schema and carries no `_`
 /// arm. A catch-all here reads as caution and is the opposite: a schema split
 /// in two upstream keeps compiling and every row that moved lands silently on
@@ -178,6 +195,9 @@ fn written(step: &Step) -> Written {
     }
     if matches!(step.opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore) {
         return Written::Unknown;
+    }
+    if ::polyasm_format::transfer::steps_and_branches(step.opcode) {
+        return names_first(step).map_or(Written::Unknown, Written::One);
     }
     if step.transfers() {
         return Written::None;
@@ -220,6 +240,7 @@ fn written(step: &Step) -> Written {
         | OperandLayout::TwoRegistersU32
         | OperandLayout::SelectRegisters
         | OperandLayout::AccumulateRegisters
+        | OperandLayout::SteppedTarget
         | OperandLayout::ThreeRegisters => {
             names_first(step).map_or(Written::Unknown, Written::One)
         }
@@ -673,11 +694,15 @@ pub fn drop_unreachable(named: Passing<'_>) {
 /// every turn, because a list somebody wrote covered the register-against-
 /// register forms and stopped.
 ///
-/// `swapped` is read and is not optional. The registry spells only `<` and
-/// `<=` between two registers and says `>` by reading the operands the other
-/// way round, so the negation of `a < b` is `<=` read backwards. Dropping the
-/// swap on those eight rows compiles, rotates, and compares the guest's `b`
-/// where it wrote `a`.
+/// The operands are carried across untouched, and that is the registry's
+/// doing rather than this function's. The answer used to be a row *and* a
+/// `swapped: bool`, because the registry spelled only `<` and `<=` between
+/// two registers and said `>` by having the caller read the operands
+/// backwards; a caller that took the row and dropped the flag compared the
+/// guest's second source where it wrote its first. The registry now spells
+/// `>` and `>=` as rows of their own, so the exchange is the row's identity
+/// and no longer a thing this has to perform. There is nothing left here to
+/// drop.
 ///
 /// It answers the whole row and not an opcode beside some registers, because
 /// thirty-two of the fifty-four branch rows carry their comparand in the
@@ -685,19 +710,15 @@ pub fn drop_unreachable(named: Passing<'_>) {
 /// word behind, and the rotated branch would compare against whatever the
 /// step it overwrote had been carrying.
 fn inverted(head: &Step) -> Option<Rewritten> {
-    let inverse = ::polyasm_format::transfer::inverse(head.opcode)?;
-    let mut regs = head.regs;
-    if inverse.swapped {
-        regs[0] = head.regs[1];
-        regs[1] = head.regs[0];
-    }
+    let opcode = ::polyasm_format::transfer::inverse(head.opcode)?;
     Some(Rewritten {
-        opcode: inverse.opcode,
-        regs,
+        opcode,
+        regs: head.regs,
         immediate: head.immediate,
         aux: head.aux,
         target_index: head.target_index,
         target_offset: head.target_offset,
+        step: head.step,
     })
 }
 
@@ -801,6 +822,31 @@ struct Carried {
     defined: usize,
 }
 
+/// Answers whether one step is a frame directive.
+///
+/// The two of them are the reason [`coalesce_carried_copies`] reached two
+/// turns out of the two thousand one hundred and thirty-one the image carries
+/// the shape of. [`written`] answers `Unknown` for both — correctly, because
+/// a restore writes registers no operand of it names — and the pass read that
+/// as "this body cannot be reasoned about" and left every body with a frame
+/// alone. That is every body that is not a leaf, which is most of them.
+///
+/// What the two actually do is narrower than `Unknown` says, and it is what
+/// lets them back in:
+///
+/// * `PushFrameSave` **writes no register at all**. It stores the bank into
+///   the frame, so a rename it stands in front of cannot be seen through it.
+/// * `PopFrameRestore` writes the bank back to exactly what the save read.
+///   Standing before a turn it is overwritten by the turn; standing after it,
+///   it restores the same entry values whether or not the turn was renamed.
+///
+/// Neither reading holds *inside* a turn, where a restore would put an entry
+/// value back on top of the value the turn is carrying, so a candidate whose
+/// definition and copy straddle either one is refused separately.
+const fn frames(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore)
+}
+
 /// Answers whether one step names `register` in a slot of the integer file.
 ///
 /// The file is read off the registry beside each slot, for the reason
@@ -832,6 +878,86 @@ fn writes_integer(step: &Step) -> Option<Register> {
         }
         Written::One(_) | Written::None | Written::Unknown => None,
     }
+}
+
+/// Answers the cell one step leaves its value in, where it leaves exactly one.
+///
+/// [`Written::One`] restated as the type the trait carries. The bank travels
+/// with the number for the reason [`Forwarded`] states and [`Filed`] states
+/// again: the same number names one cell of the integer file and a different
+/// one of the floating file, and a permission that named the number alone
+/// would answer *equal* across the two and hand a machine an integer host
+/// register where the guest asked for a float.
+///
+/// [`Written::Unknown`] answers nothing rather than guessing. That arm is
+/// every call, every frame directive, every counted run and every atomic —
+/// each of them writes cells no operand of theirs names — and a permission
+/// built on a guess about one of those is a load out of a register somebody
+/// else's code has since written.
+pub fn writes_cell(step: &Step) -> Option<Forwarded> {
+    match written(step) {
+        // The vector file is refused here and not left to the machine. A
+        // forwarded cell is a value a host register already holds, and a
+        // vector value is wider than one — the same reason [`vector_access`]
+        // stands apart from [`access`] rather than inside it. A machine
+        // handed this bank would be told one register holds what several of
+        // its own do, and the one that takes the permission today happens to
+        // read the file for everything but integers, which is a machine's
+        // choice and not a guarantee this may lean on.
+        Written::One(Filed {
+            bank: Bank::Vector, ..
+        }) => None,
+        Written::One(Filed { bank, register }) => {
+            Some(Forwarded { bank, register })
+        }
+        Written::None | Written::Unknown => None,
+    }
+}
+
+/// Answers whether one step leaves the whole register file as it found it.
+///
+/// [`Written::None`] and nothing else. The other two arms both answer `false`,
+/// and the second of them is the reason this is a question of its own rather
+/// than `writes_cell(step).is_none()`: [`Written::Unknown`] answers no cell
+/// *and* leaves the file changed in a way this pass cannot name, so a reader
+/// asking whether the file stood still would read `None` as a promise where
+/// the pass meant a shrug.
+pub fn writes_no_cell(step: &Step) -> bool {
+    match written(step) {
+        Written::None => true,
+        Written::One(_) | Written::Unknown => false,
+    }
+}
+
+/// Answers whether one step reads `cell` out of the register file.
+///
+/// The destination slot is skipped and the rest are read, because slot zero
+/// is the value at every layout that writes one and a step naming its own
+/// destination there is writing that cell and not reading it. A row that
+/// reads what it writes names the register a second time in a later slot —
+/// `add x1, x1, x2` is `[dst lhs rhs]` and `x1` stands in slot one — so
+/// skipping slot zero loses no read that a row actually performs.
+///
+/// Where the step writes nothing this pass can name, every slot is a read.
+/// A store is the case that matters: its first slot is the value it reads,
+/// [`written`] answers [`Written::None`] for it, and a rule that skipped slot
+/// zero unconditionally would never forward a value into the store that
+/// consumes it.
+///
+/// The bank is compared beside the number at every slot, for the reason
+/// [`names_integer`] compares it: a search over numbers alone finds a float
+/// operand where an integer cell was named.
+pub fn reads_cell(step: &Step, cell: Forwarded) -> bool {
+    let skip = usize::from(matches!(written(step), Written::One(_)));
+    step.opcode
+        .banks()
+        .slots()
+        .iter()
+        .zip(step.regs.iter())
+        .skip(skip)
+        .any(|(bank, named)| {
+            *bank == Some(cell.bank) && *named == Some(cell.register)
+        })
 }
 
 /// Rewrites a turn that carries its value through two registers to use one.
@@ -897,10 +1023,17 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
         let range = Bodies::range(body);
         let opaque = bodies.window(body).iter().any(|step| {
             step.live
+                && !frames(step.opcode)
                 && (matches!(written(step), Written::Unknown)
                     || step.opcode == Opcode::BrTable32)
         });
         if opaque {
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!(
+                record = body.record,
+                "carried copy refused: the body holds a step whose write \
+                 this pass cannot name",
+            );
             continue;
         }
         for copy in range.clone() {
@@ -949,9 +1082,22 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                 defined = Some(at);
             }
             let Some(defined) = defined.filter(|_| !again) else {
+                #[cfg(feature = "tracing")]
+                ::tracing::debug!(
+                    record = body.record,
+                    again,
+                    "carried copy refused: the source is written by other \
+                     than one live step",
+                );
                 continue;
             };
             if defined < header || defined >= copy {
+                #[cfg(feature = "tracing")]
+                ::tracing::debug!(
+                    record = body.record,
+                    "carried copy refused: the definition stands outside \
+                     the turn",
+                );
                 continue;
             }
             let Some(seed) = bodies.steps().get(defined) else {
@@ -968,29 +1114,68 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                         && *named == Some(from)
                 });
             if seeds_elsewhere {
+                #[cfg(feature = "tracing")]
+                ::tracing::debug!(
+                    record = body.record,
+                    "carried copy refused: the definition reads the register \
+                     it writes",
+                );
                 continue;
             }
-            let confined = range.clone().all(|at| {
-                let Some(other) = bodies.steps().get(at) else {
-                    return true;
+            let escapes = range.clone().find(|at| {
+                let Some(other) = bodies.steps().get(*at) else {
+                    return false;
                 };
-                if !other.live {
-                    return true;
-                }
-                let inside = at >= defined && at <= copy;
-                let between = at > defined && at < copy;
-                let landed = at > defined && at <= copy && other.landed;
-                let backwards = inside
-                    && other
-                        .target
-                        .is_some_and(|at| at.to_usize() < defined);
-                (inside || !names_integer(other, from))
-                    && (at <= copy || !names_integer(other, into))
-                    && (!between || !names_integer(other, into))
-                    && !landed
-                    && !backwards
+                let inside = *at >= defined && *at <= copy;
+                other.live && !inside && names_integer(other, from)
             });
+            let survives = range.clone().find(|at| {
+                let Some(other) = bodies.steps().get(*at) else {
+                    return false;
+                };
+                other.live && *at > copy && names_integer(other, into)
+            });
+            let shadowed = range.clone().find(|at| {
+                let Some(other) = bodies.steps().get(*at) else {
+                    return false;
+                };
+                let between = *at > defined && *at < copy;
+                other.live && between && names_integer(other, into)
+            });
+            let entered = range.clone().find(|at| {
+                let Some(other) = bodies.steps().get(*at) else {
+                    return false;
+                };
+                other.live && *at > defined && *at <= copy && other.landed
+            });
+            let leaves = range.clone().find(|at| {
+                let Some(other) = bodies.steps().get(*at) else {
+                    return false;
+                };
+                let inside = *at >= defined && *at <= copy;
+                other.live
+                    && inside
+                    && (frames(other.opcode)
+                        || other
+                            .target
+                            .is_some_and(|to| to.to_usize() < defined))
+            });
+            let confined = escapes.is_none()
+                && survives.is_none()
+                && shadowed.is_none()
+                && entered.is_none()
+                && leaves.is_none();
             if !confined {
+                #[cfg(feature = "tracing")]
+                ::tracing::debug!(
+                    record = body.record,
+                    escapes,
+                    survives,
+                    shadowed,
+                    entered,
+                    leaves,
+                    "carried copy refused: the turn is not confined",
+                );
                 continue;
             }
             carried.push(Carried {
@@ -1022,6 +1207,7 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
             let aux = step.aux;
             let target_index = step.target_index;
             let target_offset = step.target_offset;
+            let stepped = step.step;
             let banks = opcode.banks();
             let mut regs = was;
             for (slot, named) in regs.iter_mut().enumerate() {
@@ -1045,6 +1231,7 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                     aux,
                     target_index,
                     target_offset,
+                    step: stepped,
                 },
             });
         }
@@ -1054,6 +1241,716 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
         step.live = false;
         metrics.carried_copies_coalesced += 1;
     }
+}
+
+/// One straight copy, and the step whose destination can take its place.
+///
+/// Three indices and registers held together rather than passed side by side,
+/// for the reason [`Carried`] states: `defined` is the step *immediately*
+/// before `copy`, it writes `from` and nothing else, and `into` is what the
+/// copy leaves. Handed over as a tuple, a caller could name the copy's source
+/// where its destination goes and rename a value into the register it was
+/// read out of.
+#[derive(Copy, Clone, Debug)]
+struct Adjacent {
+    /// The step holding the copy.
+    copy: usize,
+    /// The register the copy writes.
+    into: Register,
+    /// The register the copy reads, which `defined` writes.
+    from: Register,
+    /// The live step directly before the copy.
+    defined: usize,
+}
+
+/// Answers whether one register is where a call places an argument.
+///
+/// Asked of [`::polyasm_format::consts::INTEGER_ARGUMENT_REGISTERS`] and the
+/// register file's own order rather than compared against a number, because
+/// which registers carry arguments is the format's statement and restating it
+/// here is a second place for it to be wrong.
+///
+/// **It is what keeps this pass away from the two registers a body does not
+/// own.** A call reaches its arguments through no operand any step names, so
+/// a search that reads operands alone cannot see that reach; and a body
+/// answers through the same low registers, so a copy whose source is one of
+/// them may be the answer itself. Dropping the write to such a register is
+/// invisible to every check below and visible to the caller. Every register
+/// above them is either volatile across a call or named by the frame save
+/// word, and a body that dropped a write to one of those changed nothing any
+/// other body can read.
+fn argued(register: Register) -> bool {
+    Register::EVERY
+        .iter()
+        .take(::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS)
+        .any(|named| *named == register)
+}
+
+/// Every register a body's caller can read without a step of the body naming
+/// it, as the mask the liveness walk adds where that reach happens.
+///
+/// The same statement [`argued`] reads, gathered instead of asked one
+/// register at a time, because the walk wants all of them at once and a
+/// second list here would be the format's number written twice.
+///
+/// **This is what lets a walk answer about an argument register at all.**
+/// Refusing those registers outright is the other way to be safe about them,
+/// and it costs every one of the low registers a frontend hands out as
+/// working storage: the reach a call has and the reach a return has are two
+/// places, and naming those two places is narrower than refusing a register
+/// everywhere it stands.
+fn abi() -> u32 {
+    Register::EVERY
+        .iter()
+        .take(::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS)
+        .filter_map(|named| self::bit(*named))
+        .fold(0_u32, |gathered, bit| gathered | bit)
+}
+
+/// Answers the integer register one step leaves a new value in without
+/// reading the old one.
+///
+/// [`writes_integer`] answers what the step writes, which is not the same
+/// question. A read-modify-write access names its register in slot zero and
+/// reads it there as well, so a walk that read slot zero as a destination
+/// alone would say such a step ends the register's life where it extends it.
+///
+/// `SteppedTarget` is the second such row and the one with no access to be
+/// asked about: it adds its step **into** `lhs` and branches on the sum, so
+/// `lhs` is read and written by the one step. [`written`] answers `One` for
+/// it, correctly, and a walk that read that answer as "the old value is gone"
+/// would end a counter's life at the very step that carries it round.
+fn overwrites_integer(step: &Step) -> Option<Register> {
+    let modified = matches!(
+        self::access(step.opcode).map(|shape| shape.direction),
+        Some(Direction::ReadModifyWrite)
+    ) || ::polyasm_format::transfer::steps_and_branches(step.opcode);
+    match modified {
+        true => None,
+        false => self::writes_integer(step),
+    }
+}
+
+/// Answers the bit one integer register holds in a set of them.
+///
+/// The register's place in [`Register::EVERY`] and not its number. A file
+/// wider than a word has registers no word can hold a bit for, and those
+/// answer nothing rather than folding onto a bit some other register already
+/// owns — which is the one way a set of registers can be wrong without being
+/// empty.
+fn bit(register: Register) -> Option<u32> {
+    let at = Register::EVERY
+        .iter()
+        .position(|named| *named == register)?;
+    u32::try_from(at).ok().and_then(|at| 1_u32.checked_shl(at))
+}
+
+/// The integer registers one step reads, and the one it ends the life of.
+///
+/// Two sets and not one, because a step that names a register can be reading
+/// it or replacing it and the walk that reads this has to tell them apart at
+/// every step of every body.
+#[derive(Copy, Clone, Debug, Default)]
+struct Touched {
+    /// The registers the step reads.
+    reads: u32,
+    /// The registers the step leaves a new value in without reading the old
+    /// one.
+    ///
+    /// One bit for every step that names its destination in a slot, and
+    /// fifteen for the one row that names none: a frame restore loads the
+    /// whole preserved bank back out of its window, so every register of the
+    /// bank ends its life there and nothing written into one between the save
+    /// and the restore can be read after it.
+    kills: u32,
+}
+
+/// What one frame row reads and what it ends, neither of which any operand of
+/// it names.
+///
+/// `PushFrameSave` stores the bank its word promises and `PopFrameRestore`
+/// loads it back, and no slot of either row names a single one of those
+/// registers — [`Opcode::banks`] answers an empty list for both. A walk
+/// deriving register traffic from the operand schema alone therefore reads a
+/// save as touching nothing, and a definition standing before it as never
+/// read again; the marker a body seats in the bank and the frame that
+/// promises to carry it are then both dropped, and the register comes back
+/// holding what it never got.
+///
+/// The bank arrives as a word whose bit zero names the bank's first register
+/// and not `R0`, so the row is read through [`crate::walk::framed`] — the one
+/// reading of a frame row this crate has — and the word is crossed to the
+/// register file through [`crate::walk::Framed::banked`], which is the
+/// format's own single crossing and not a walk written again here. The bits
+/// below are then this pass's own: [`bit`] answers a register's place in
+/// [`Register::EVERY`], a third meaning again for the same thirty-two bits.
+///
+/// A row whose word this cannot read answers nothing rather than guessing,
+/// and nothing is the safe answer on both sides: an unread save under-states
+/// reads, and the definition it would have kept is dropped only where the
+/// walk over-stated them, while an unread restore under-states kills and
+/// keeps every definition alive across it. Such a row is a malformed program
+/// [`crate::walk::framed`] refuses before anything is written.
+fn preserved(step: &Step) -> Touched {
+    let Ok(Some(moves)) = crate::walk::framed(step) else {
+        return Touched::default();
+    };
+    let Some(preserving) = moves.framed.banked() else {
+        return Touched::default();
+    };
+    let bank = Register::EVERY
+        .iter()
+        .filter(|named| preserving.contains(**named))
+        .filter_map(|named| self::bit(*named))
+        .fold(0_u32, |gathered, bit| gathered | bit);
+    match moves.direction {
+        Frame::Reserve => Touched {
+            reads: bank,
+            kills: 0,
+        },
+        Frame::Release => Touched {
+            reads: 0,
+            kills: bank,
+        },
+    }
+}
+
+/// Answers what one step reads and what it ends.
+///
+/// Every slot the schema names is a read but a destination the step does not
+/// also read. A step whose write this pass cannot name therefore reads every
+/// register it names and ends none, which is what keeps a counted run or an
+/// atomic from reading as a step that ends a value's life.
+///
+/// A call reads what no operand of it names. Its arguments arrive in the
+/// registers [`abi`] gathers, and no slot of the call row names one of them,
+/// so a walk reading operands alone would answer that a value placed in an
+/// argument register and then called upon is dead at the very step that
+/// reads it. The mask is added here rather than guarded against elsewhere,
+/// so the one place a call's reach is stated is the place the walk asks.
+fn touched(step: &Step) -> Touched {
+    let overwritten = self::overwrites_integer(step);
+    let banks = step.opcode.banks();
+    let reached = match ::polyasm_format::transfer::calls(step.opcode) {
+        true => self::abi(),
+        false => 0_u32,
+    };
+    let framing = self::preserved(step);
+    let mut reads = reached | framing.reads;
+    for (slot, (bank, named)) in
+        banks.slots().iter().zip(step.regs.iter()).enumerate()
+    {
+        let (Some(Bank::Integer), Some(register)) = (bank, *named) else {
+            continue;
+        };
+        let Some(bit) = self::bit(register) else {
+            continue;
+        };
+        if slot == 0 && overwritten == Some(register) {
+            continue;
+        }
+        reads |= bit;
+    }
+    Touched {
+        reads,
+        kills: overwritten.and_then(self::bit).unwrap_or_default()
+            | framing.kills,
+    }
+}
+
+/// What one body's liveness walk answered.
+///
+/// The two edge tables are kept beside the answer rather than recomputed,
+/// because the walk reads them once per step per round and a reader that
+/// asked the arena for the next live step at each of them turned a pass over
+/// a body into a search per step per round per candidate. It was that, and a
+/// guest of five thousand records did not finish compiling.
+struct Walked {
+    /// The registers live where each step of the body begins.
+    live: Vec<u32>,
+    /// The live step each step falls into, where it has one.
+    behind: Vec<Option<usize>>,
+    /// The live step each step transfers to, where it names one.
+    taken: Vec<Option<usize>>,
+    /// The body's first step, which the two tables are indexed from.
+    first: usize,
+    /// The registers a caller reads where the body ends.
+    ///
+    /// Held rather than asked, because [`Walked::after`] is read once per
+    /// step per round and gathering the mask there turned a fold over the
+    /// argument registers into the innermost thing the walk does.
+    leaving: u32,
+}
+
+impl Walked {
+    /// Answers the registers live once the body has run one step.
+    ///
+    /// A step reaching neither a step behind it nor a landing is where the
+    /// body ends, and what a caller reads there is the second reach no
+    /// operand names. [`abi`] answers it, so an argument register carrying a
+    /// value out of the body is live at the exit and a walk may be asked
+    /// about that register instead of refusing it wherever it stands.
+    ///
+    /// The mask is added wherever a step has no live step behind it inside
+    /// the body, and not only where it has no landing either. A body whose
+    /// last step is a branch leaves through the edge that is *not* taken, and
+    /// that edge names no step here; asking for both to be absent would
+    /// answer nothing live on the one path out of such a body. The price is
+    /// that a jump carries the mask it does not need, and the price is small:
+    /// a step that overwrites one of those registers clears it again for
+    /// everything above, so what the mask actually protects is the last
+    /// writer of each of them and not the run in front of it.
+    ///
+    /// # Where a body ends is not where its steps run out
+    ///
+    /// "No live step behind it" is an index-order reading, and a return is
+    /// the step that breaks it: a body with an early answer carries a `Ret`
+    /// with more of its own steps written after it, so the index-order
+    /// reading gave that return the *next block's* live-in as its live-out
+    /// and withheld the caller's mask, because a step did stand behind it.
+    /// The answer registers were then dead at every early return of every
+    /// body that has one, and the last write of the answer before such a
+    /// return — the `+8` a chunk becomes its memory by — was a definition
+    /// nothing read.
+    ///
+    /// [`leaves`] is what says a step ends the body, and [`walked`] clears
+    /// the step behind it for exactly the steps it names, the way it already
+    /// clears it for a jump.
+    fn after(&self, at: usize) -> Option<u32> {
+        let slot = at.checked_sub(self.first)?;
+        let behind = *self.behind.get(slot)?;
+        let taken = *self.taken.get(slot)?;
+        let ends = behind.is_none();
+        let leaving = match ends {
+            true => self.leaving,
+            false => 0_u32,
+        };
+        let fallen = self.reading(behind)?;
+        let jumped = self.reading(taken)?;
+        Some(fallen | jumped | leaving)
+    }
+
+    /// Answers the registers live where one step begins, and none where the
+    /// body reaches nothing.
+    fn reading(&self, at: Option<usize>) -> Option<u32> {
+        let Some(at) = at else {
+            return Some(0);
+        };
+        self.live.get(at.checked_sub(self.first)?).copied()
+    }
+}
+
+/// Answers whether one step ends the body it stands in.
+///
+/// Two rows and no third. A return hands control to the caller and a trap
+/// stops the program; neither reaches the step written after it, and neither
+/// is a transfer, so [`Step::transfers`] answers `false` for both and a walk
+/// reading that alone gives each of them the step behind it in index order as
+/// its one successor.
+///
+/// **That reading is what dropped a live definition.** A body with an early
+/// answer carries a return with its remaining blocks written after it, and
+/// the return then inherited the live-in of a block it never reaches while
+/// [`Walked::after`] withheld the caller's mask, because a step stood behind
+/// it. Every answer register was dead at that return, and the write that put
+/// the answer there was a definition nothing read.
+///
+/// The two are named here and not asked of `polyasm-format`, because the
+/// registry has no reading of "this row ends a body": `transfer::reach`
+/// answers where a row takes a landing on its operands and `transfer::calls`
+/// answers what enters another body, and a return takes no landing and enters
+/// nothing. [`crate::walk`] names the same two rows in the same way, so this
+/// is the crate's one reading written where the walk reads it.
+fn leaves(step: &Step) -> bool {
+    matches!(step.opcode, Opcode::Ret | Opcode::Trap)
+}
+
+/// Walks one body backwards and answers which registers are live where.
+///
+/// A walk over the body's own transfers and not a scan in index order. A turn
+/// whose back edge carries a read *above* the step being asked about is
+/// exactly the case an index-order scan calls dead and the machine calls
+/// live, and it is the case that decides whether dropping a write is safe.
+///
+/// **It answers nothing for everything it cannot see.** A jump table's arms
+/// live outside [`Step::target`]; a transfer whose target the decoder did not
+/// resolve names no step; a target landing outside the body is a path out of
+/// the walk. Each of those refuses the whole body rather than resting on a
+/// walk that stopped early, and a walk that has not settled within
+/// [`LIVENESS_ROUNDS`] refuses for the same reason: the answer grows from
+/// empty, so an unsettled walk under-states liveness, and under-stated
+/// liveness is the one direction that drops a value something still reads.
+///
+/// A call reads what no operand of it names, and so does the body's exit.
+/// Both reaches are stated inside the walk rather than guarded around it:
+/// [`touched`] gives a call the whole of [`abi`] as reads, and [`Walked`]
+/// gives the step reaching nothing the same mask as its live-out. Refusing
+/// every argument register instead was the other way to be safe, and it cost
+/// every low register a frontend hands out as working storage — which is
+/// where the copies a shaping pass exists to remove actually stand.
+///
+/// Which steps reach elsewhere is [`Step::transfers`]'s answer and not
+/// [`::polyasm_format::transfer::branches`]'s. The two differ by exactly the
+/// stepped branch, which carries an addition beside its landing and so is not
+/// one of the four layouts that function names; asked the narrow way, that
+/// row's taken edge is a path this walk never follows, and a path not
+/// followed is liveness under-stated. A jump goes to its target and nowhere
+/// else, a call comes back, a table reaches arms this cannot see and refuses
+/// the body, a return and a trap reach nothing at all — which is [`leaves`]'s
+/// answer and not [`Step::transfers`]'s — and everything else reaches the
+/// step behind it. A step with nothing behind it inside its own body reaches
+/// nothing — a body's steps end where the body does, and what a caller reads
+/// once it has ended is [`argued`]'s question and already answered.
+fn walked(bodies: &Bodies, body: &Body) -> Option<Walked> {
+    let range = Bodies::range(body);
+    let width = range.end.checked_sub(range.start)?;
+    let mut behind: Vec<Option<usize>> = alloc::vec![None; width];
+    let mut taken: Vec<Option<usize>> = alloc::vec![None; width];
+    let mut touching: Vec<Touched> = alloc::vec![Touched::default(); width];
+    let mut seen: Option<usize> = None;
+    for at in range.clone().rev() {
+        let step = bodies.steps().get(at)?;
+        let slot = at.checked_sub(range.start)?;
+        *behind.get_mut(slot)? = seen;
+        *touching.get_mut(slot)? = self::touched(step);
+        if step.live {
+            seen = Some(at);
+        }
+    }
+    for at in range.clone() {
+        let step = bodies.steps().get(at)?;
+        let slot = at.checked_sub(range.start)?;
+        if !step.live {
+            continue;
+        }
+        if step.opcode == Opcode::BrTable32 {
+            return None;
+        }
+        if self::leaves(step) {
+            *behind.get_mut(slot)? = None;
+            continue;
+        }
+        let jumps = step.opcode == Opcode::Jump;
+        let calls = ::polyasm_format::transfer::calls(step.opcode);
+        if !step.transfers() || calls {
+            continue;
+        }
+        let landing = step.target.map(ShortPrimitive::to_usize)?;
+        let landing = bodies
+            .live_within(u32::try_from_usize(landing))
+            .map(ShortPrimitive::to_usize);
+        let landing = landing.filter(|at| range.contains(at));
+        *taken.get_mut(slot)? = Some(landing?);
+        if jumps {
+            *behind.get_mut(slot)? = None;
+        }
+    }
+    let mut walk = Walked {
+        live: alloc::vec![0_u32; width],
+        behind,
+        taken,
+        first: range.start,
+        leaving: self::abi(),
+    };
+    for _ in 0..LIVENESS_ROUNDS {
+        let mut moved = false;
+        for at in range.clone().rev() {
+            let step = bodies.steps().get(at)?;
+            if !step.live {
+                continue;
+            }
+            let slot = at.checked_sub(range.start)?;
+            let onward = walk.after(at)?;
+            let Touched { reads, kills } = *touching.get(slot)?;
+            let now = reads | (onward & !kills);
+            let held = walk.live.get_mut(slot)?;
+            moved = moved || (now | *held) != *held;
+            *held |= now;
+        }
+        if !moved {
+            return Some(walk);
+        }
+    }
+    None
+}
+
+/// Rewrites a value computed into one register and copied straight into
+/// another to be computed into the second.
+///
+/// The register file is memory. A step that writes `from` is a store, and the
+/// copy behind it is a load of that store followed by a store to `into` — so
+/// two steps that say "put this in `into`" cost four memory operations and a
+/// store-to-load wait between them. Written into `into` directly, they cost
+/// two and wait for nothing.
+///
+/// It is not [`coalesce_carried_copies`]. That one closes a *turn*: it needs
+/// a back edge, it renames every naming of the register between the
+/// definition and the copy, and it refuses a body holding any step whose
+/// write it cannot name — which is every body that calls anything, and the
+/// bodies that call are where the allocation scenarios spend their time. This
+/// one reads two adjacent steps, rewrites one destination slot, and needs
+/// nothing about the shape they sit in.
+///
+/// # What is asked before a body is touched
+///
+/// For one copy:
+///
+/// * the copy is a plain move between two different integer registers;
+/// * nothing lands on the copy, so it cannot be reached on a path that never
+///   ran the step before it;
+/// * the copy's source is not a register a call places an argument in or a
+///   body answers through, which [`argued`] states and this pass never
+///   restates;
+/// * the live step directly before the copy writes exactly that source and
+///   writes nothing else this pass cannot name, which rules out every call,
+///   every frame directive, every counted run and every atomic;
+/// * and the source is dead once the copy has run, which [`escapes`] answers
+///   by walking the body's own transfers backwards.
+///
+/// **The last one is the whole of it, and a scan in index order is not it.**
+/// A frontend hands the same working register to every value it needs one
+/// for, so a register named nowhere else in a body is a register no real
+/// program has: asked that way this pass rewrites nothing and reports a zero
+/// that reads like a program with nothing in it. Asked as liveness, the
+/// question is about the one value, and the back edge that carries a read
+/// above the copy is seen rather than walked past.
+///
+/// Accepted copies of one body are kept apart by index: a copy whose
+/// definition is the copy a previous rewrite has already dropped would be
+/// proved against a step that is no longer there.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "coalesce_defined_copies",
+    level = tracing::Level::INFO,
+    skip(named),
+))]
+pub fn coalesce_defined_copies(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
+    if !options.coalesce_defined_copies {
+        return;
+    }
+    bodies.mark_landings();
+    let mut found: Vec<Adjacent> = Vec::new();
+    for body in bodies.bodies() {
+        let range = Bodies::range(body);
+        let carries = bodies.window(body).iter().any(|step| {
+            step.live && step.opcode == Opcode::Xmov && !step.landed
+        });
+        if !carries {
+            continue;
+        }
+        let Some(walk) = self::walked(bodies, body) else {
+            continue;
+        };
+        let mut settled: Option<usize> = None;
+        let mut defined: Option<usize> = None;
+        for copy in range.clone() {
+            let Some(step) = bodies.steps().get(copy) else {
+                continue;
+            };
+            if !step.live {
+                continue;
+            }
+            let seeded = defined;
+            defined = Some(copy);
+            if step.opcode != Opcode::Xmov || step.landed {
+                continue;
+            }
+            let (Some(into), Some(from)) = (step.regs[0], step.regs[1]) else {
+                continue;
+            };
+            if into == from || self::argued(from) {
+                continue;
+            }
+            let Some(seeded) = seeded else {
+                continue;
+            };
+            if settled.is_some_and(|last| seeded <= last) {
+                continue;
+            }
+            let Some(seed) = bodies.steps().get(seeded) else {
+                continue;
+            };
+            if self::writes_integer(seed) != Some(from) {
+                continue;
+            }
+            let Some(bit) = self::bit(from) else {
+                continue;
+            };
+            let Some(onward) = walk.after(copy) else {
+                continue;
+            };
+            if onward & bit != 0 {
+                continue;
+            }
+            settled = Some(copy);
+            found.push(Adjacent {
+                copy,
+                into,
+                from,
+                defined: seeded,
+            });
+        }
+    }
+    for one in found {
+        let Adjacent {
+            copy,
+            into,
+            from,
+            defined,
+        } = one;
+        let Some(step) = bodies.steps().get(defined) else {
+            continue;
+        };
+        if !step.live || self::writes_integer(step) != Some(from) {
+            continue;
+        }
+        let opcode = step.opcode;
+        let immediate = step.immediate;
+        let aux = step.aux;
+        let target_index = step.target_index;
+        let target_offset = step.target_offset;
+        let stepped = step.step;
+        let mut regs = step.regs;
+        let Some(slot) = regs.first_mut() else {
+            continue;
+        };
+        *slot = Some(into);
+        bodies.rewrite(&steps::Rewriting {
+            index: defined,
+            into: Rewritten {
+                opcode,
+                regs,
+                immediate,
+                aux,
+                target_index,
+                target_offset,
+                step: stepped,
+            },
+        });
+        let Some(step) = bodies.steps_mut().get_mut(copy) else {
+            continue;
+        };
+        step.live = false;
+        metrics.defined_copies_coalesced += 1;
+    }
+}
+
+/// Drops a step whose value nothing reads.
+///
+/// The register file is memory, so a step that writes a register nothing
+/// reads is a store to an address nothing loads — the whole step is the cost
+/// of writing a value into a place it is never taken out of. There is no
+/// other pass here that removes one: [`drop_unreachable`] removes steps
+/// nothing *reaches*, and a dead definition is reached every turn.
+///
+/// # What is asked before a step goes
+///
+/// * the step writes exactly one integer register and nothing else this pass
+///   cannot name, which rules out every call, every frame directive, every
+///   counted run, every wide multiply and every atomic;
+/// * the register is dead across the two reaches no operand names as well as
+///   the ones operands do, which [`touched`] and [`Walked::after`] answer by
+///   giving a call and the body's exit the whole of [`abi`] — an argument
+///   register is asked about here rather than refused, because refusing it
+///   gave up every low register a frontend hands out as working storage;
+/// * the row refuses on nothing, which
+///   [`::polyasm_format::fault`] states: a division by zero and an
+///   overflow-trapping add are refusals a guest can observe, and a refusal
+///   dropped because its *answer* was unread is a program that stops stopping;
+/// * the row touches no memory at all — not the families [`access`] admits
+///   but every one the registry declares — because a load is a read of the
+///   guest's own address space and a store is a write to it, and neither is
+///   answered for by the fate of the register;
+/// * the step transfers nowhere, so dropping it cannot drop an edge;
+/// * and the register is dead on every path out of the step, which
+///   [`escaping`] answers by walking the body's transfers backwards.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "drop_dead_definitions",
+    level = tracing::Level::INFO,
+    skip(named),
+))]
+pub fn drop_dead_definitions(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
+    if !options.drop_dead_definitions {
+        return;
+    }
+    let mut dropped: Vec<usize> = Vec::new();
+    for body in bodies.bodies() {
+        let range = Bodies::range(body);
+        let holds = bodies
+            .window(body)
+            .iter()
+            .any(|step| step.live && self::spare(step).is_some());
+        if !holds {
+            continue;
+        }
+        let Some(walk) = self::walked(bodies, body) else {
+            continue;
+        };
+        for at in range.clone() {
+            let Some(step) = bodies.steps().get(at) else {
+                continue;
+            };
+            if !step.live {
+                continue;
+            }
+            let Some(register) = self::spare(step) else {
+                continue;
+            };
+            let Some(bit) = self::bit(register) else {
+                continue;
+            };
+            let Some(onward) = walk.after(at) else {
+                continue;
+            };
+            if onward & bit != 0 {
+                continue;
+            }
+            dropped.push(at);
+        }
+    }
+    for at in dropped {
+        let Some(step) = bodies.steps_mut().get_mut(at) else {
+            continue;
+        };
+        if !step.live {
+            continue;
+        }
+        step.live = false;
+        metrics.dead_definitions_removed += 1;
+    }
+}
+
+/// Answers the integer register one step exists only to write.
+///
+/// Nothing for a step that does anything else. The four questions are asked
+/// of the registry and never of a list here: what the row writes, what it
+/// refuses on, what memory it reaches and where it goes. A row added to any
+/// of those families is answered by the registry the day it lands, which is
+/// the difference between a guard and a list somebody wrote once.
+fn spare(step: &Step) -> Option<Register> {
+    let register = self::writes_integer(step)?;
+    if ::polyasm_format::fault::fault(step.opcode).is_some() {
+        return None;
+    }
+    if ::polyasm_format::access::access(step.opcode).is_some() {
+        return None;
+    }
+    if ::polyasm_format::access::run(step.opcode).is_some() {
+        return None;
+    }
+    if step.transfers() {
+        return None;
+    }
+    Some(register)
 }
 
 /// Rewrites a branch that leaps over a jump into the branch that jump made.
@@ -1142,6 +2039,196 @@ pub fn fold_branch_over_jump(named: Passing<'_>) {
         };
         step.live = false;
         metrics.branches_folded += 1;
+    }
+}
+
+/// One comparison and the branch that is its only reader.
+///
+/// Five values held together rather than passed side by side. `branch` and
+/// `compared` are two indices into one arena and the same type, and `lhs` and
+/// `rhs` are two registers of one comparison and the same type; a caller
+/// handing them over as a tuple could name the branch where the comparison
+/// goes, or read a comparison the other way round, and both compile.
+#[derive(Copy, Clone, Debug)]
+struct Branched {
+    /// The branch that tests the comparison's answer.
+    branch: usize,
+    /// The comparison standing directly in front of it.
+    compared: usize,
+    /// The row that does both, which the registry names.
+    fused: Opcode,
+    /// The comparison's left operand.
+    lhs: Register,
+    /// The comparison's right operand.
+    rhs: Register,
+}
+
+/// Rewrites a comparison and the branch that reads it into the one row that
+/// does both.
+///
+/// The register file is memory. A comparison answers into a register and the
+/// branch behind it tests that register, so a pair that exists to take one
+/// transfer costs a condition set, a widening, a store into the file, a load
+/// back out of it, a test and the transfer — and the store and the load in
+/// the middle are a wait in series with everything either row does. The
+/// registry names the row that compares and goes, and where the answer has no
+/// other reader the pair is that row.
+///
+/// [`::polyasm_format::compose::branch_form`] is what names it, and this pass
+/// never spells the relation itself: twelve comparisons answer their branch
+/// and everything else answers nothing, held over the whole tag space by the
+/// format's own judge rather than by a table here that would go short the day
+/// a comparison is added.
+///
+/// # What is asked before a pair is fused
+///
+/// * the branch is [`Opcode::BrIf`], which takes its transfer when the
+///   register it names holds something — the fused rows take theirs when the
+///   comparison holds, so the two agree without an inversion;
+/// * **nothing lands on the branch**, because a fused row recomputes the
+///   comparison where the pair read a register somebody else may have filled,
+///   and a path that reached the branch without running the comparison would
+///   be answered out of two registers it never set;
+/// * the live step directly in front of the branch is a comparison the
+///   registry names a branch form for, and it writes exactly the register the
+///   branch tests;
+/// * and that register is dead once the branch has run, on the taken edge and
+///   the fallen-through one alike, which [`Walked::after`] answers.
+///
+/// Nothing is asked about a landing on the *comparison*. A path arriving
+/// there ran the pair from its first row, and the fused row is that pair; the
+/// arena's own [`Bodies::live_within`] moves such a landing onto the row that
+/// replaced it.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "fuse_branched_comparisons",
+    level = tracing::Level::INFO,
+    skip(named),
+))]
+pub fn fuse_branched_comparisons(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
+    if !options.fuse_branched_comparisons {
+        return;
+    }
+    bodies.mark_landings();
+    let mut found: Vec<Branched> = Vec::new();
+    for body in bodies.bodies() {
+        let range = Bodies::range(body);
+        let carries = bodies.window(body).iter().any(|step| {
+            step.live && step.opcode == Opcode::BrIf && !step.landed
+        });
+        if !carries {
+            continue;
+        }
+        let Some(walk) = self::walked(bodies, body) else {
+            continue;
+        };
+        let mut behind: Option<usize> = None;
+        for at in range.clone() {
+            let Some(step) = bodies.steps().get(at) else {
+                continue;
+            };
+            if !step.live {
+                continue;
+            }
+            let tested = behind;
+            behind = Some(at);
+            if step.opcode != Opcode::BrIf || step.landed {
+                continue;
+            }
+            let Some(condition) = step.regs[0] else {
+                continue;
+            };
+            let Some(tested) = tested else {
+                continue;
+            };
+            let Some(compared) = bodies.steps().get(tested) else {
+                continue;
+            };
+            let Some(fused) =
+                ::polyasm_format::compose::branch_form(compared.opcode)
+            else {
+                continue;
+            };
+            if self::writes_integer(compared) != Some(condition) {
+                continue;
+            }
+            let (Some(lhs), Some(rhs)) = (compared.regs[1], compared.regs[2])
+            else {
+                continue;
+            };
+            let Some(bit) = self::bit(condition) else {
+                continue;
+            };
+            let Some(onward) = walk.after(at) else {
+                continue;
+            };
+            if onward & bit != 0 {
+                continue;
+            }
+            found.push(Branched {
+                branch: at,
+                compared: tested,
+                fused,
+                lhs,
+                rhs,
+            });
+        }
+    }
+    for one in found {
+        let Branched {
+            branch,
+            compared,
+            fused,
+            lhs,
+            rhs,
+        } = one;
+        let Some(seed) = bodies.steps().get(compared) else {
+            continue;
+        };
+        if !seed.live {
+            continue;
+        }
+        let Some(step) = bodies.steps().get(branch) else {
+            continue;
+        };
+        if !step.live || step.opcode != Opcode::BrIf {
+            continue;
+        }
+        let immediate = step.immediate;
+        let aux = step.aux;
+        let target_index = step.target_index;
+        let target_offset = step.target_offset;
+        let stepped = step.step;
+        let mut regs = step.regs;
+        let Some((left, rest)) = regs.split_first_mut() else {
+            continue;
+        };
+        *left = Some(lhs);
+        let Some(right) = rest.first_mut() else {
+            continue;
+        };
+        *right = Some(rhs);
+        bodies.rewrite(&steps::Rewriting {
+            index: branch,
+            into: Rewritten {
+                opcode: fused,
+                regs,
+                immediate,
+                aux,
+                target_index,
+                target_offset,
+                step: stepped,
+            },
+        });
+        let Some(step) = bodies.steps_mut().get_mut(compared) else {
+            continue;
+        };
+        step.live = false;
+        metrics.comparisons_branched += 1;
     }
 }
 
@@ -1298,6 +2385,25 @@ impl Cell {
 /// answered out of a cell is read before it, because the read of a load
 /// happens before its write and a load through its own base is exactly that
 /// order.
+///
+/// # A load into its own base opens no cell
+///
+/// Applying the write to the standing table is not the whole of it, because
+/// the cell the load opens is not in the table yet when the write is applied.
+/// A load whose destination is the register its address was formed from is
+/// the one case where the two collide: the cell would be keyed on a base the
+/// load has just written over, so it is stale in the instant it is opened,
+/// and the next load spelling the same base and displacement is a load from
+/// somewhere else entirely that this table answers out of a register.
+///
+/// What came out was a move where a load belonged. `regex-stage-1` and
+/// `regex-stage-2` both stopped on it: a discriminant read that way stood at
+/// the *address* of the element rather than its value, `0x00098130` where
+/// `0x00000001` was owed, and a switch over it left by the arm that panics.
+/// With the cell refused both exports walk, and the load is emitted.
+///
+/// Only the integer file is asked about, because a float destination is not a
+/// register any address is formed from and cannot be the base of anything.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "forward_memory",
     level = tracing::Level::INFO,
@@ -1380,19 +2486,24 @@ pub fn forward_memory(named: Passing<'_>) {
                                 && cell.base == answered.register)
                             && !cell.names(&naming)
                     });
-                    push_cell(Pushing {
-                        cells: &mut cells,
-                        capacity: options.forward_cells,
-                        cell: Cell {
-                            family: memory.family,
-                            base,
-                            offset,
-                            width: memory.width,
-                            held: answered,
-                            whole: true,
-                            store: None,
-                        },
+                    let base_survives = !(answered.bank == Bank::Integer
+                        && answered.register == base);
+                    let opened = base_survives.then_some(Cell {
+                        family: memory.family,
+                        base,
+                        offset,
+                        width: memory.width,
+                        held: answered,
+                        whole: true,
+                        store: None,
                     });
+                    if let Some(cell) = opened {
+                        push_cell(Pushing {
+                            cells: &mut cells,
+                            capacity: options.forward_cells,
+                            cell,
+                        });
+                    }
                 }
                 Some(memory) => {
                     let (Some(base), Some(stored)) =
@@ -1482,6 +2593,7 @@ pub fn forward_memory(named: Passing<'_>) {
                     aux: 0,
                     target_index: 0,
                     target_offset: 0,
+                    step: 0,
                 },
             });
         }
@@ -1619,7 +2731,22 @@ pub fn run(named: Passing<'_>) {
             options,
             metrics,
         });
+        coalesce_defined_copies(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        drop_dead_definitions(Passing {
+            bodies,
+            options,
+            metrics,
+        });
         fold_branch_over_jump(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        fuse_branched_comparisons(Passing {
             bodies,
             options,
             metrics,

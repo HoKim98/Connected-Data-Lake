@@ -73,6 +73,15 @@ pub struct Rewritten {
     /// The distance into that record the relocation names, in bytes from the
     /// record's own start.
     pub target_offset: u32,
+    /// The amount a stepped branch adds to its register before it tests it.
+    ///
+    /// Its own field and never folded into [`Self::immediate`] or
+    /// [`Self::aux`]. `XaddBrIfXneq32I32` carries three constants — the step,
+    /// the value it compares the sum against and the landing — and those two
+    /// fields already hold two of them, so a step written into either would
+    /// be read back as the comparand or as the landing and the turn would end
+    /// on the wrong pass with nothing refusing.
+    pub step: i32,
 }
 
 /// One decoded instruction in the form the passes rewrite.
@@ -100,6 +109,10 @@ pub struct Step {
     /// The distance into that record the relocation named, in bytes from the
     /// record's own start.
     pub target_offset: u32,
+    /// The amount a stepped branch adds to its register before it tests it.
+    ///
+    /// The reason it is a field of its own is [`Rewritten::step`]'s.
+    pub step: i32,
     /// Index of the step this transfer names, absent where this step names
     /// no transfer or where the decoder could not resolve one.
     ///
@@ -162,10 +175,24 @@ impl Step {
     }
 
     /// Answers whether this step may reach somewhere other than the next one.
+    ///
+    /// The stepped branch is asked by its **layout** and not by
+    /// [`::polyasm_format::transfer::branches`], which names the four layouts
+    /// whose whole content is a test and a landing. `SteppedTarget` is not one
+    /// of them — it carries an addition as well — so the registry answers `no`
+    /// for it, correctly, to the question that function asks.
+    ///
+    /// The question here is the other one: can this step reach somewhere other
+    /// than the next. It can, and a row that carried a landing while this
+    /// answered `false` would be a transfer no reachability walk followed and
+    /// no pass treated as ending a straight run.
     pub const fn transfers(&self) -> bool {
         matches!(
             self.opcode,
             Opcode::Jump | Opcode::BrTable32
+        ) || matches!(
+            self.opcode.operand_layout(),
+            ::polyasm_format::executable::OperandLayout::SteppedTarget
         ) || ::polyasm_format::transfer::branches(self.opcode)
             || ::polyasm_format::transfer::calls(self.opcode)
     }
@@ -446,6 +473,7 @@ impl Bodies {
                     aux: instruction.aux,
                     target_index: instruction.address_target_index,
                     target_offset: instruction.address_target_offset,
+                    step: instruction.step,
                     target: instruction.target_index,
                     address: instruction.address,
                     table,
@@ -776,6 +804,7 @@ impl Bodies {
         step.aux = into.aux;
         step.target_index = into.target_index;
         step.target_offset = into.target_offset;
+        step.step = into.step;
     }
 
     /// Answers the first live step at or after `index` **without leaving the

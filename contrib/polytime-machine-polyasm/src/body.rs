@@ -35,6 +35,8 @@
 //! through this rather than carrying a copy of it.
 
 use ::alloc::{string::String, vec::Vec};
+use ::core::num::NonZeroU32;
+
 use ::polyasm_format::{
     access::GuardedRegisters,
     executable::{
@@ -2074,6 +2076,54 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.landing)?;
+        let mut operands = Vec::with_capacity(13);
+        operands.push(row.lhs.register.number());
+        operands.extend_from_slice(&row.by.to_le_bytes());
+        operands.extend_from_slice(&row.rhs.to_le_bytes());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::XaddBrIfXneq32I32,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 9,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.landing)?;
+        let mut operands = Vec::with_capacity(13);
+        operands.push(row.lhs.register.number());
+        operands.extend_from_slice(&row.by.to_le_bytes());
+        operands.extend_from_slice(&row.rhs.to_le_bytes());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::XaddBrIfXneq64I32,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 9,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Xadd32U8(
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd32U8<'_>,
@@ -2750,6 +2800,46 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let from = u16::from(row.from.register.number());
+        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
+        let packed = into
+            | (from << PACKED_REGISTER_BITS)
+            | (by << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xlowbits32U6,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let from = u16::from(row.from.register.number());
+        let by = u16::from(row.by) & PACKED_SHIFT_AMOUNT_MASK;
+        let packed = into
+            | (from << PACKED_REGISTER_BITS)
+            | (by << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xlowbits64U6,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Xshl32U6(
         &mut self,
         row: &::polyasm_format::operands::carried::Xshl32U6<'_>,
@@ -3100,6 +3190,350 @@ impl Emitter for Body {
             opcode: Opcode::Xslteq32,
             operands: packed.to_le_bytes().into(),
             patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xsgt32,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xsgteq32,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xugt32,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xugteq32,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xsgt64,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xsgteq64,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xugt64,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
+        let into = u16::from(row.into.register.number());
+        let lhs = u16::from(row.lhs.register.number());
+        let rhs = u16::from(row.rhs.register.number());
+        let packed = into
+            | (lhs << PACKED_REGISTER_BITS)
+            | (rhs << (PACKED_REGISTER_BITS * 2));
+        self.pending.push(Pending {
+            opcode: Opcode::Xugteq64,
+            operands: packed.to_le_bytes().into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXsgt32,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXsgteq32,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXugt32,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXugteq32,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXsgt64,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXsgteq64,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXugt64,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
+        let label = self.target_label(row.target)?;
+        let mut operands = Vec::with_capacity(6);
+        operands.push(row.lhs.register.number());
+        operands.push(row.rhs.register.number());
+        operands.extend_from_slice(&0_i32.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::BrIfXugteq64,
+            operands: operands,
+            patches: Vec::from([Patch {
+                at: 2,
+                origin: 0,
+                label,
+            }]),
             retracted: false,
         });
         Ok(())
@@ -4113,7 +4547,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PushFrameSave<'_>,
     ) -> Result<()> {
         let Some(word) = carried(FrameSave {
-            extent_bytes: row.extent,
+            extent_bytes: row.extent.map_or(0, NonZeroU32::get),
             preserved_mask: row.preserved,
         }) else {
             bail!(
@@ -4136,7 +4570,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
     ) -> Result<()> {
         let Some(word) = carried(FrameSave {
-            extent_bytes: row.extent,
+            extent_bytes: row.extent.map_or(0, NonZeroU32::get),
             preserved_mask: row.preserved,
         }) else {
             bail!(

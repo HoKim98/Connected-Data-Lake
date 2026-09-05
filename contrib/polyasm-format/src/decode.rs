@@ -16,10 +16,21 @@
 //!
 //! # Where each piece comes from
 //!
-//! Seven of the nine sources are wire-local: the register slots, the signed
-//! immediate, the unsigned one, the wide one and the relocated address all
-//! come out of the bytes the decoder walked. `(pc)` is the counter the row
-//! sits at, which the decoder knows because it is where the row was read.
+//! Eight of the ten sources are wire-local: the register slots, the signed
+//! immediate, the frame extent, the unsigned one, the wide one and the
+//! relocated address all come out of the bytes the decoder walked. `(pc)` is
+//! the counter the row sits at, which the decoder knows because it is where
+//! the row was read.
+//!
+//! `(extent)` reads the same field `(signed)` does and answers a different
+//! type for it. A frame extent of no bytes is a row that reserves nothing,
+//! and a machine handed the number zero writes an adjustment of the stack
+//! pointer by zero: three thousand one hundred and fourteen such adjustments
+//! stood in one shipped image, and no machine could drop them without a
+//! branch in an `emit_*` body, which this crate's owner forbids. Absence is
+//! an [`Option`] here for the same reason it is one everywhere else, and the
+//! machine that reads it writes an adjustment for a `Some` and nothing at all
+//! for a `None` with nothing to test.
 //!
 //! Two are not, and they are the whole of what the caller supplies:
 //!
@@ -104,6 +115,14 @@ pub struct Fields<'a> {
     /// The unsigned immediate the row's schema named.
     pub auxiliary: u32,
 
+    /// The step a row adds to its own operand before it reads it.
+    ///
+    /// One row family carries a landing and two constants, and the two other
+    /// immediate fields are spent on the landing and on the constant the sum
+    /// is compared against. A third field says so rather than a reader
+    /// guessing which of the two a step is.
+    pub step: i32,
+
     /// The hundred-and-twenty-eight-bit immediate the row's schema named.
     pub mask: u128,
 
@@ -164,7 +183,7 @@ pub struct Fields<'a> {
 /// Reads one operand out of the field the signature says it came from.
 ///
 /// The source column of [`crate::signature`], read the other way round. The
-/// rules are in source order and not row order, so this is nine rules for
+/// rules are in source order and not row order, so this is ten rules for
 /// five hundred and fifty rows.
 macro_rules! read {
     ($fields:ident, $kind:ty, (register $slot:literal)) => {
@@ -180,6 +199,15 @@ macro_rules! read {
     ($fields:ident, $kind:ty, (unsigned)) => {
         <$kind>::try_from($fields.auxiliary)
             .map_err(|_| Error::module(ErrorKind::InvalidSection))?
+    };
+    ($fields:ident, $kind:ty, (step)) => {
+        $fields.step
+    };
+    ($fields:ident, $kind:ty, (extent)) => {
+        ::core::num::NonZeroU32::new(
+            u32::try_from($fields.immediate)
+                .map_err(|_| Error::module(ErrorKind::InvalidSection))?,
+        )
     };
     ($fields:ident, $kind:ty, (wide)) => {
         $fields.mask
@@ -300,6 +328,7 @@ mod tests {
             registers: [Some(Register::R0); SCHEMA_SLOTS],
             immediate: 0,
             auxiliary: 0,
+            step: 0,
             mask: 0,
             landing: Some(0),
             address: 0,
@@ -378,7 +407,7 @@ mod tests {
             );
         }
 
-        assert_eq!(walked, 554, "the walk did not reach every row");
+        assert_eq!(walked, 574, "the walk did not reach every row");
     }
 
     #[test]
@@ -464,9 +493,79 @@ mod tests {
         );
         assert_eq!(
             refused.len() + built.len(),
-            554,
+            574,
             "the walk did not reach every row of the registry",
         );
+    }
+
+    /// The word a frame row carries comes back as the two operands it packs.
+    ///
+    /// **The round trip nothing judged.** The extent and the bank leave a
+    /// producer as two numbers, are packed into one word by
+    /// [`crate::saved::carried`], are taken apart again into the two fields a
+    /// decoder fills, and arrive here as the row's own operands. Four
+    /// statements, and until this walked them together the only thing that
+    /// read them end to end was a guest whose frame moved by a register mask.
+    ///
+    /// Absence is walked beside the counts, because the extent is an
+    /// [`Option`] and the word is not: a frame reserving nothing packs the
+    /// same zero a frame of one byte does not, and what has to hold is that
+    /// the zero comes back as `None` and never as a reservation of no bytes.
+    /// The bank travels the whole way beside it, so a halving that moved
+    /// would be read here as an extent carrying the mask rather than in the
+    /// machine that subtracted it from a stack pointer.
+    #[test]
+    fn a_frame_word_comes_back_as_the_extent_and_the_bank_it_packs() {
+        let arms = [];
+        let mut walked = 0;
+        for opcode in [Opcode::PushFrameSave, Opcode::PopFrameRestore] {
+            for reserved in [
+                None,
+                ::core::num::NonZeroU32::new(1),
+                ::core::num::NonZeroU32::new(128),
+                ::core::num::NonZeroU32::new(0xffff),
+            ] {
+                for mask in [0_u32, 1, crate::saved::every()] {
+                    walked += 1;
+                    let word = crate::saved::carried(crate::saved::FrameSave {
+                        extent_bytes: reserved
+                            .map_or(0, ::core::num::NonZeroU32::get),
+                        preserved_mask: mask,
+                    })
+                    .expect("a frame the format packs");
+
+                    let mut fields = nothing(opcode, &arms);
+                    fields.immediate = i64::from(crate::saved::extent(word));
+                    fields.auxiliary = crate::saved::preserved(word);
+
+                    let built =
+                        decoded(&fields).expect("a frame row assembles");
+                    let (extent, preserved) = match built {
+                        OpCode::PushFrameSave(operands) => {
+                            (operands.extent, operands.preserved)
+                        }
+                        OpCode::PopFrameRestore(operands) => {
+                            (operands.extent, operands.preserved)
+                        }
+                        _ => panic!("{opcode:?} assembled as another row"),
+                    };
+
+                    assert_eq!(
+                        extent, reserved,
+                        "{opcode:?} carried {reserved:?} bytes of frame in \
+                         {word:#x} and answered {extent:?}",
+                    );
+                    assert_eq!(
+                        preserved, mask,
+                        "{opcode:?} carried the bank {mask:#x} in {word:#x} \
+                         and answered {preserved:#x}",
+                    );
+                }
+            }
+        }
+
+        assert_eq!(walked, 24, "the walk did not reach both rows at every \
+                                extent and every bank");
     }
 
     /// The one row that borrows keeps the slice it was handed.
@@ -556,7 +655,7 @@ mod tests {
         );
         assert_eq!(
             (refused.len(), built.len(), refused.len() + built.len()),
-            (60, 494, 554),
+            (70, 504, 574),
             "the walk did not reach every row of the registry",
         );
     }

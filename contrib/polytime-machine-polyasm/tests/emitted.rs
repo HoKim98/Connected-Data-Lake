@@ -17,6 +17,8 @@
 //! wrong about the bytes, and how long it took to be right about them says
 //! nothing about either this machine or the target.
 
+use ::core::num::NonZeroU32;
+
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use ::polyasm_format::access::GuardedRegisters;
@@ -1103,7 +1105,7 @@ fn writes_a_frame_save_word_as_the_two_halves_the_format_packs() {
     Emitter::emit(
         &mut machine,
         &OpCode::PushFrameSave(operands::PushFrameSave {
-            extent: 32,
+            extent: NonZeroU32::new(32),
             preserved,
         }),
     )
@@ -1111,7 +1113,7 @@ fn writes_a_frame_save_word_as_the_two_halves_the_format_packs() {
     Emitter::emit(
         &mut machine,
         &OpCode::PopFrameRestore(operands::PopFrameRestore {
-            extent: 32,
+            extent: NonZeroU32::new(32),
             preserved,
         }),
     )
@@ -1136,7 +1138,7 @@ fn refuses_a_frame_save_word_naming_a_bank_no_body_may_preserve() {
         Emitter::emit(
             &mut machine,
             &OpCode::PushFrameSave(operands::PushFrameSave {
-                extent: 32,
+                extent: NonZeroU32::new(32),
                 preserved: u32::MAX,
             }),
         )

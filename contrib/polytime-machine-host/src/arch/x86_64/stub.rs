@@ -16,8 +16,8 @@ use super::{
     ArithmeticExtension, Condition, Conditioned, Escaped, Extended, Folded,
     ModRm, Mode, OperandSize, Presence, Primary, Register, Rex, Scale,
     SetExtension, ShiftExtension, Sib, TransferExtension, address_scratch,
-    guest_frame, linear_memory, register_file, scaled_index_follows, scratch,
-    word_bytes,
+    guest_frame, instruction_relative, linear_memory, register_file,
+    scaled_index_follows, scratch, word_bytes,
 };
 use crate::native::{
     NativeEntryStub, NativeIndirectStub, NativeManifestLengthStub,
@@ -468,7 +468,7 @@ impl StubEmission {
         self.operands(ModRm {
             mode: Mode::Indirect,
             register: destination.field(),
-            memory: Register::Rbp.field(),
+            memory: instruction_relative(),
         });
         self.relocations.push(NativeStubRelocation {
             offset: self.offset(),

@@ -65,6 +65,13 @@ pub struct NativeMachineOutput<'seen> {
     pub current_offset: usize,
     /// Every call site that still requires an object relocation.
     pub pending_relocations: &'seen [Option<Pending>],
+    /// The byte the code of the record that closed most recently began at.
+    ///
+    /// A machine may spend bytes between one record and the next, so the
+    /// offset a caller reads before directing a body is not the byte that
+    /// body's first instruction stands at. This is that byte, and it is
+    /// absent until a record has closed.
+    pub record_offset: Option<usize>,
     /// The object and stub layout required by this machine.
     pub stub_abi: NativeStubAbi,
 }
@@ -81,6 +88,18 @@ pub struct NativeStubAbi {
     /// The bytes occupied by one indirect-index entry.
     pub index_entry_bytes: usize,
     /// The alignment required by the thread-local guest register file.
+    ///
+    /// The alignment required by the thread-local guest register file.
+    ///
+    /// It is a page, and what a page buys was read off an artifact rather
+    /// than assumed: lowering it lets the object's thread-locals be reached
+    /// without a call into the loader, which is worth two and a third
+    /// nanoseconds off every entry, and cost twenty-eight nanoseconds on the
+    /// body that enters once and runs a thousand times. Both a line and the
+    /// widest register were tried and the second reading did not move, so
+    /// what the page is holding is not the alignment of the file but where
+    /// the shorter entry stubs place every record after them. Until that is
+    /// measured with the placement held still, the page stays.
     pub register_file_alignment: usize,
     /// The bytes required by the thread-local guest register file.
     pub register_file_bytes: usize,

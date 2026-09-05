@@ -36,16 +36,22 @@ SAMPLE_SIZE='10'
 
 MEASUREMENT_TIME='1s'
 WARMUP_TIME='1s'
+IO_TIMEOUT='1m'
+HOST_BUILD_TIMEOUT='15m'
+GUEST_BUILD_TIMEOUT='30m'
+BENCH_TIMEOUT='10m'
+FLAMEGRAPH_TIMEOUT='5m'
 
 printf 'src_bytes\t'
-dd if="/dev/random" of=$EPIPE_FS_SRC bs=4K count="${DATA_SIZE}" 2>&1 | tail -1
+timeout --signal=TERM --kill-after=30s "$IO_TIMEOUT" dd if="/dev/random" of=$EPIPE_FS_SRC bs=4K count="${DATA_SIZE}" 2>&1 | tail -1
 rm -f "$EPIPE_FS_SINK"
 
 # rm -rf \
 #     /mnt/build/connected-data-lake/poly-target-custom-2/profile \
 #     /mnt/build/connected-data-lake/poly-target-custom-2/polyasm-unknown-unknown
+rm -rf /mnt/build/connected-data-lake/poly-target-custom-2/polyasm-unknown-unknown
 
-"$CARGO" build --manifest-path "$REPO_ROOT/Cargo.toml" --profile "$BENCH_PROFILE" --package wasm-direct --no-default-features --features "$BENCH_FEATURES" && host_build_exit=0 || host_build_exit=$?
+timeout --signal=TERM --kill-after=30s "$HOST_BUILD_TIMEOUT" "$CARGO" build --manifest-path "$REPO_ROOT/Cargo.toml" --profile "$BENCH_PROFILE" --package wasm-direct --no-default-features --features "$BENCH_FEATURES" && host_build_exit=0 || host_build_exit=$?
 printf 'host_build_exit\t%s\n' "$host_build_exit"
 test "$host_build_exit" -eq 0 || exit "$host_build_exit"
 
@@ -55,7 +61,7 @@ test "$host_build_exit" -eq 0 || exit "$host_build_exit"
 # "$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --features unwind --artifact-dir "$ART/native"
 # printf 'guest_build_native_exit\t%s\n' "$?"
 
-"$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --artifact-dir "$ART/polytime" && guest_build_polytime_exit=0 || guest_build_polytime_exit=$?
+timeout --signal=TERM --kill-after=30s "$GUEST_BUILD_TIMEOUT" "$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --artifact-dir "$ART/polytime" && guest_build_polytime_exit=0 || guest_build_polytime_exit=$?
 printf 'guest_build_polytime_exit\t%s\n' "$guest_build_polytime_exit"
 test "$guest_build_polytime_exit" -eq 0 || exit "$guest_build_polytime_exit"
 
@@ -75,12 +81,12 @@ test "$guest_build_polytime_exit" -eq 0 || exit "$guest_build_polytime_exit"
 # dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
 # rm -f "$EPIPE_FS_SINK"
 
-env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=14 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
+timeout --signal=TERM --kill-after=30s "$BENCH_TIMEOUT" env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=14 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
     "$ART/polytime/demo_guest_yield.poly" ${@:1} \
-    && sleep 5 && mv perf.data perf-polytime.data && flamegraph --perfdata perf-polytime.data -o flamegraph-polytime.svg
+    && sleep 5 && mv perf.data perf-polytime.data && timeout --signal=TERM --kill-after=30s "$FLAMEGRAPH_TIMEOUT" flamegraph --perfdata perf-polytime.data -o flamegraph-polytime.svg
 printf 'bench_polytime_exit\t%s\n' "$?"
 printf 'sink_after_polytime\t'
-dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
+timeout --signal=TERM --kill-after=30s "$IO_TIMEOUT" dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
 rm -f "$EPIPE_FS_SINK"
 
 # printf '\n=== overhead frames above wasm-direct (polytime) ===\n'

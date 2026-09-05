@@ -187,7 +187,7 @@ const SHAPES: &[Shaped] = &[
         source: LANE_GATHER,
         entry: "lowest_lane_that_differs",
         body: "lowest_lane_that_differs",
-        steps: steps(75),
+        steps: steps(64),
     },
     Shaped {
         source: LANE_ELSEWHERE,
@@ -371,22 +371,105 @@ struct Counted {
 /// would fall with it — which is why the two are held apart: a census that
 /// summed a refusal as a body of no steps would get cheaper as the frontend
 /// got worse.
-const LOWERED_FIXTURES: usize = 114;
+const LOWERED_FIXTURES: usize = 116;
 
 /// Every body of every lowered fixture.
-const BODIES: usize = 643;
+///
+/// Six more than it was, and all six are `narrow-constant-tags.ll`, which
+/// `running.rs` reads a byte's equality out of. Nothing that stood here
+/// before moved: `every_body_is_spelled_as_many_steps_as_it_was` beside this
+/// answers every recorded body unchanged across the same door, so the rise
+/// is the set growing and not one body of it costing more.
+///
+/// Three more again, and all three are `vector-gathered-lanes.ll`: the byte
+/// gather the vendored compiler spells one lane at a time, the same gather
+/// with its index cut down before it is read, and the same gather with a
+/// half of it read a second time. The first folds into one step and the
+/// other two are the shapes that must not.
+const BODIES: usize = 652;
 
 /// What those bodies are spelled as, all together.
-const STEPS: usize = 21_038;
+///
+/// It went up by twenty-nine when a byte vector narrower than any register
+/// began to lower, and that rise is the census reading right rather than the
+/// tree getting worse: `splat_ninety_six` of `vector-ninety-six.ll` was a
+/// one-step stub and is now the thirty steps that move twelve bytes through
+/// the lane window. A stub is one step and an answer is many, so a body that
+/// starts answering always raises this.
+///
+/// It went up by five more when a bitcast between a scalar register and the
+/// lanes of a vector one stopped being a refusal. Three of those five are
+/// that bitcast itself, which is a zero, a broadcast of it and one lane
+/// insertion where nothing stood before; the other two are the body that
+/// carries them holding a value it never held. A body that starts answering
+/// always raises this, and `vector-undefined-lane.ll` lowered it back by none
+/// of it: the order it names was already one step and stays one, because the
+/// lane LLVM leaves undefined now reads as the lowest one and the shuffle
+/// stays the broadcast it always was.
+///
+/// It went up by forty two for the six bodies of `narrow-constant-tags.ll`,
+/// which is the whole of the rise: a truncation into a byte answers `Zext8`
+/// where it answered a move, one row for one row, and a narrow constant
+/// masked to its own width is the same `Xconst32` it always was with another
+/// number in it. The signed narrow comparison is the one that could have
+/// cost, and no recorded body holds one.
+///
+/// It went up by eighteen when the other seven predicates began settling a
+/// narrow pair as well. A signed ordering already sign extended both of its
+/// operands before comparing them, and the two equalities and the four
+/// unsigned orderings compared whatever the twenty-four bits above an `i8`
+/// happened to hold — so a byte a load left as `0x000000ff` and a byte an
+/// addition left as `0x000001ff` were the same `i8` and answered unequal.
+/// Nine such comparisons stand in the set and each takes two extensions.
+/// `every_body_is_spelled_as_many_steps_as_it_was` beside this did not move
+/// at all, so the eighteen are spread over bodies no number here records.
+///
+/// It went up by four hundred and sixty-two when `vector-gathered-lanes.ll`
+/// entered the set, and the whole of that rise is the two bodies that must
+/// not fold. The one that does is eleven steps — two loads, one shuffle, one
+/// store and the frame rows — where the same sixteen lanes spelled one at a
+/// time are more than two hundred, and it is that ratio the fold is worth.
+/// `every_body_is_spelled_as_many_steps_as_it_was` beside this did not move,
+/// so no body that stood here before got longer or shorter for it.
+const STEPS: usize = 21_411;
 
 /// How many frame words they write between them.
-const FRAME_WORDS: usize = 366;
+///
+/// One more than it was, and it is the same bitcast: a body that holds a
+/// vector register it did not hold before is a body with one more thing to
+/// put down when it runs out of seats.
+///
+/// One more again, and it is `byte_read_from_memory_is_all_ones` of
+/// `narrow-constant-tags.ll`: a body that writes a byte into its own frame
+/// and reads it back is a body with a frame.
+///
+/// Three more again, one for each body of `vector-gathered-lanes.ll`. Two of
+/// them move sixteen lanes through the window and want a frame for that; the
+/// folded one holds two vector registers and a pointer and wants a frame for
+/// nothing else, and it writes the row all the same because it holds a
+/// register the file speaks for.
+const FRAME_WORDS: usize = 372;
 
 /// How many bank registers those words promise between them.
-const PROMISED: usize = 2_904;
+///
+/// Fifty-three fewer than it was, over the same 649 bodies writing the same
+/// 369 frame words and spelled as the same 20,949 steps. Nothing about what
+/// a body computes moved: what moved is that a register handed to a value of
+/// the floating-point or the vector file is no longer promised as a register
+/// of the integer file, which is the only file a frame save speaks for.
+const PROMISED: usize = 2_854;
 
 /// How many of those bodies promise every register the file can hand out.
-const WHOLE_FILE_PROMISES: usize = 93;
+///
+/// Three fewer than it was. A frame save's word names the integer file and
+/// this frontend's register file hands one set of numbers to every value, so
+/// a body that seated a `double` in the bank used to promise the integer
+/// register of that number and never write it. `Registers::filed` says which
+/// file a value was handed a register for and `Registers::handed_bank` takes
+/// the promise back where every value of a register filed elsewhere, which is
+/// three whole-file promises here and 868 promised registers over the
+/// standing guest.
+const WHOLE_FILE_PROMISES: usize = 89;
 
 /// Walks every fixture and answers what the whole set costs.
 ///
@@ -513,3 +596,4 @@ fn every_fixture_together_costs_what_it_did() {
         refused.join("\n")
     );
 }
+

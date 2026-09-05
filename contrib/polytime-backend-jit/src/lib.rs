@@ -184,6 +184,9 @@ impl<M, L> JitBackend<M, L> {
                 scratch: &mut scratch,
                 placed: &[],
                 here: ::polytime_core::consts::DEFAULT_MACHINE.to_usize(),
+                forwarding: self.options.shape.forward_register_cells,
+                widening: self.options.shape.widen_forwarded_cells,
+                turning: self.options.shape.turn_forwarded_comparisons,
             })?;
             plugin.settled(body.record)?;
             opened += 1;

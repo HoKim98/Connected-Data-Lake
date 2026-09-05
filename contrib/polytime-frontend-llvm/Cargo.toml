@@ -111,6 +111,10 @@ path = "src/bin/polyasm-llvm-emit/main.rs"
 # code with nothing said, so it is declared to need what it reports through.
 required-features = ["tracing"]
 
+[[bin]]
+name = "polyasm-poly-dump"
+path = "src/bin/polyasm-poly-dump/main.rs"
+
 [[bench]]
 harness = false
 name = "scenarios"

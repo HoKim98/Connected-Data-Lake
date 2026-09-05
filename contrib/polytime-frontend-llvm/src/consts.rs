@@ -356,6 +356,16 @@ pub(crate) const SINGLE_FUSED: &str = "fmaf";
 /// nothing and not folding costs a register and an instruction per use.
 pub(crate) const FOLD_IMMEDIATES: bool = true;
 
+/// Whether a counter's step is folded into the branch that reads it.
+///
+/// The fused row steps a register in place and branches on what it wrote,
+/// which is one step where an addition, a comparison and a branch were three.
+/// A body whose step is folded holds no register for the sum until the branch
+/// runs, so this is also the one door through which a reading of that sum can
+/// be answered by the wrong number, and turning it off is how a lowering is
+/// asked whether the fold is what moved an answer.
+pub(crate) const FUSE_COUNTED_BRANCHES: bool = true;
+
 /// Byte alignment every frame slot is rounded up to.
 ///
 /// Sixteen is the widest alignment any PolyASM scalar asks for, so a slot at

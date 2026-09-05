@@ -91,6 +91,9 @@ fn walked(bodies: &Bodies) -> Vec<(u32, Result<Recorder, ()>)> {
                 scratch: &mut scratch,
                 placed: &[],
                 here: 0,
+                forwarding: true,
+                widening: true,
+                turning: true,
             });
             (
                 body.record,
@@ -105,12 +108,15 @@ fn walked(bodies: &Bodies) -> Vec<(u32, Result<Recorder, ()>)> {
 
 /// Every row one body may be directed, read off the body and off its plan.
 ///
-/// Two sources and no list. A step's own row is the first, and the second is
-/// the plan itself: a folded immediate names the register-operand form it
-/// widens into and a fused multiply-add names the pair it becomes, and both
-/// carry that row in the shape they are planned as. Reading the shape is the
-/// walk answering what it chose, where a list written here would be a second
-/// statement of the choice.
+/// Three sources and no list. A step's own row is the first. The second is
+/// the registry's statement of that row's reversal, which is the row a
+/// comparison reading its forwarded cell second is directed as: the same test
+/// with the sources exchanged, and never the negation, which is a different
+/// row the registry names elsewhere. The third is the plan itself — a folded
+/// immediate names the register-operand form it widens into and a fused
+/// multiply-add names the pair it becomes, and both carry that row in the
+/// shape they are planned as. All three are the walk answering what it chose,
+/// where a list written here would be a second statement of the choice.
 ///
 /// A struct and not two arguments, for the reason every ordered pair in this
 /// tree is one: the shaped program and the record ordinal are told apart by
@@ -133,6 +139,15 @@ fn allowed(allowing: Allowing<'_>) -> Vec<Opcode> {
                 .iter()
                 .filter(|step| step.live)
                 .map(|step| step.opcode),
+        );
+        named.extend(
+            bodies
+                .window(body)
+                .iter()
+                .filter(|step| step.live)
+                .filter_map(|step| {
+                    ::polyasm_format::compose::reversed_form(step.opcode)
+                }),
         );
         let planned =
             ::polytime_backend_jit::walk::plan(::polytime_backend_jit::walk::Planning {
@@ -240,6 +255,9 @@ fn the_counter_and_the_recorder_agree_on_every_body() {
             scratch: &mut scratch,
             placed: &[],
             here: 0,
+            forwarding: true,
+                widening: true,
+                turning: true,
         });
         let mut counter = Counting {
             capabilities: Capabilities::NATIVE,
@@ -253,6 +271,9 @@ fn the_counter_and_the_recorder_agree_on_every_body() {
             scratch: &mut scratch,
             placed: &[],
             here: 0,
+            forwarding: true,
+                widening: true,
+                turning: true,
         });
         let (Ok(_), Ok(_)) = (recorded, counted) else {
             continue;

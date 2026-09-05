@@ -170,6 +170,20 @@ pub struct LlvmFrontendOptions {
     )]
     pub fold_immediates: bool,
 
+    /// Whether a counter's step is folded into the branch that reads it.
+    ///
+    /// One row where an addition, a comparison and a branch were three. It is
+    /// also the one place where the sum has no register of its own until the
+    /// branch runs, so turning it off is how a lowering is asked whether the
+    /// fold is what moved an answer.
+    #[arg(
+        long = "llvm-fuse-counted-branches",
+        env = "POLYTIME_LLVM_FUSE_COUNTED_BRANCHES",
+        action = ArgAction::Set,
+        default_value_t = crate::consts::FUSE_COUNTED_BRANCHES
+    )]
+    pub fuse_counted_branches: bool,
+
     /// Whether a body this selection cannot spell becomes a trapping record.
     ///
     /// One instruction it has no spelling for otherwise refuses the whole

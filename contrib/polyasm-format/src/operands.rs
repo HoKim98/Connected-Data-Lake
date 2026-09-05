@@ -818,10 +818,10 @@ mod tests {
     /// do, so this cannot go short of the registry — but it can go short of
     /// what a reader believes, and the number is what a reader acts on.
     #[test]
-    fn the_registry_is_five_hundred_and_fifty_rows() {
+    fn the_registry_is_five_hundred_and_seventy_four_rows() {
         assert_eq!(
             (0..=u16::MAX).filter_map(Opcode::from_tag).count(),
-            554,
+            574,
             "the registry changed size, so the struct count changed with it",
         );
     }

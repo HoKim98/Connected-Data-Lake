@@ -16,6 +16,8 @@
 //! reproduces the first walk's offsets exactly. That is what lets a transfer
 //! be resolved without a map buffer beside the emits.
 
+use ::core::num::NonZeroU32;
+
 use ::polyasm_format::{
     access::{AddressFamily, GuardedRegisters, access},
     executable::{
@@ -69,6 +71,21 @@ pub struct Selected {
 
     /// The unsigned immediate the step's schema named.
     pub auxiliary: u32,
+
+    /// The amount a stepped transfer adds to the register it tests.
+    ///
+    /// Apart from [`Selected::immediate`] because a row carrying one carries
+    /// an unsigned comparand beside it and a displacement besides: folding
+    /// the three into two fields would make a reader guess which of them a
+    /// schema meant. Absent where the row names no step, so a zero step
+    /// stays distinguishable from a schema that has none.
+    pub step: Option<i32>,
+
+    /// The count a two-halved row names, absent where it names none.
+    ///
+    /// Carried under the format's own type, which already spells the absence,
+    /// so nothing here re-decides what a missing count means.
+    pub extent: Option<NonZeroU32>,
 
     /// The wide immediate a lane order is spelled as.
     ///
@@ -142,6 +159,8 @@ impl Default for Selected {
             registers: [None; SCHEMA_SLOTS],
             immediate: 0,
             auxiliary: 0,
+            step: None,
+            extent: None,
             mask: 0,
             target: None,
             address: None,
@@ -209,6 +228,7 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::TwoRegistersU32 => 6,
         OperandLayout::RegisterImmediate8Target => 6,
         OperandLayout::RegisterImmediate32Target => 9,
+        OperandLayout::SteppedTarget => 13,
         OperandLayout::RegisterI64 => 9,
         OperandLayout::RegisterF64 => 9,
         OperandLayout::RegisterU128 => {
@@ -522,6 +542,21 @@ pub fn encode(
                 _ => selected.immediate,
             };
             immediate(opcode, value, 1, &mut at, into)?;
+        }
+        OperandLayout::SteppedTarget => {
+            let Some(Some(register)) = registers.first() else {
+                bail!(InvalidData, "{opcode:?} names a register a step lacks")
+            };
+            let Some(by) = selected.step else {
+                bail!(InvalidData, "{opcode:?} names a step a selection lacks")
+            };
+            byte(register.number(), &mut at, into)?;
+            for value in by.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
+            for value in selected.auxiliary.to_le_bytes() {
+                byte(value, &mut at, into)?;
+            }
         }
         OperandLayout::TwoRegistersU32 => {
             for index in 0..2 {

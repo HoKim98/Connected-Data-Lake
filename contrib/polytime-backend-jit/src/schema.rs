@@ -223,7 +223,8 @@ pub const fn schema(opcode: Opcode) -> Schema {
             ..NOTHING
         },
         OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => Schema {
+        | OperandLayout::RegisterImmediate32Target
+        | OperandLayout::SteppedTarget => Schema {
             compares_immediate: true,
             names_a_landing: true,
             ..NOTHING

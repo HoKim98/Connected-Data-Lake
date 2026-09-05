@@ -40,7 +40,7 @@ use crate::executable::{Opcode, RelocationKind};
 /// consumers and a `bool` invites the reading "is this a number with a
 /// sign", which a floating-point constant answers with neither yes nor no
 /// while still having one correct extension.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Immediate {
     /// The field's top bit fills the width above it.
     ///
@@ -178,6 +178,7 @@ mod tests {
             | OperandLayout::AddressIndexedStore
             | OperandLayout::AtomicLoad
             | OperandLayout::AtomicStore
+            | OperandLayout::SteppedTarget
             | OperandLayout::Atomic => Some(Immediate::Signed),
             OperandLayout::TwoRegistersU8
             | OperandLayout::PackedU6
@@ -220,7 +221,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 502);
+        assert_eq!(covered, 522);
         assert_eq!(
             every_opcode().len() - covered,
             52,
@@ -374,10 +375,10 @@ mod tests {
             }
         }
 
-        assert_eq!(signed, 233);
-        assert_eq!(unsigned, 94);
-        assert_eq!(absent, 227);
-        assert_eq!(signed + unsigned + absent, 554);
+        assert_eq!(signed, 235);
+        assert_eq!(unsigned, 96);
+        assert_eq!(absent, 243);
+        assert_eq!(signed + unsigned + absent, 574);
     }
 
     /// The registry holds no four-byte integer constant read as unsigned.

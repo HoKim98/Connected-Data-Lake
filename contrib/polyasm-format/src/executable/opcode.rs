@@ -67,6 +67,7 @@ pub enum OperandLayout {
     TwoRegistersTarget,
     RegisterImmediate8Target,
     RegisterImmediate32Target,
+    SteppedTarget,
     JumpTable,
     TwoRegisters,
     RegisterI8,
@@ -2376,6 +2377,26 @@ macro_rules! opcode_registry {
                     => integer(IntegerAccess {
                         direction: Write, family: Indexed, address_bytes: 8, width: Eight,
                         signed: false, order: ByteOrder::Little });
+                Xsgt32 = 4918 => PackedRegisters => [Integer Integer Integer] => None;
+                Xsgteq32 = 4919 => PackedRegisters => [Integer Integer Integer] => None;
+                Xugt32 = 4920 => PackedRegisters => [Integer Integer Integer] => None;
+                Xugteq32 = 4921 => PackedRegisters => [Integer Integer Integer] => None;
+                Xsgt64 = 4922 => PackedRegisters => [Integer Integer Integer] => None;
+                Xsgteq64 = 4923 => PackedRegisters => [Integer Integer Integer] => None;
+                Xugt64 = 4924 => PackedRegisters => [Integer Integer Integer] => None;
+                Xugteq64 = 4925 => PackedRegisters => [Integer Integer Integer] => None;
+                BrIfXsgt32 = 4926 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXsgteq32 = 4927 => TwoRegistersTarget => [Integer Integer]
+                    => None;
+                BrIfXugt32 = 4928 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXugteq32 = 4929 => TwoRegistersTarget => [Integer Integer]
+                    => None;
+                BrIfXsgt64 = 4930 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXsgteq64 = 4931 => TwoRegistersTarget => [Integer Integer]
+                    => None;
+                BrIfXugt64 = 4932 => TwoRegistersTarget => [Integer Integer] => None;
+                BrIfXugteq64 = 4933 => TwoRegistersTarget => [Integer Integer]
+                    => None;
                 MemoryCopy = 5120 => CountedCopy => [Integer Integer Integer] => None
                     => copies(CopyRun { extent: Counted, disjoint: true });
                 MemoryMove = 5121 => CountedCopy => [Integer Integer Integer] => None
@@ -2390,6 +2411,12 @@ macro_rules! opcode_registry {
                     => copies(CopyRun { extent: Fixed(SixtyFour), disjoint: true });
                 DataAddress = 5136 => RegisterRelocation => [Integer] => None;
                 FunctionAddress = 5137 => RegisterRelocation => [Integer] => None;
+                Xlowbits32U6 = 5138 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                Xlowbits64U6 = 5139 => PackedU6 => [Integer Integer] => Some(Unsigned);
+                XaddBrIfXneq32I32 = 5140 => SteppedTarget => [Integer]
+                    => Some(Signed);
+                XaddBrIfXneq64I32 = 5141 => SteppedTarget => [Integer]
+                    => Some(Signed);
         }
     };
 }

@@ -80,6 +80,12 @@ macro_rules! carried {
     ($selected:ident, $value:expr, (wide)) => {
         $selected.mask = $value;
     };
+    ($selected:ident, $value:expr, (step)) => {
+        $selected.step = Some($value);
+    };
+    ($selected:ident, $value:expr, (extent)) => {
+        $selected.extent = $value;
+    };
     ($selected:ident, $value:expr, (target)) => {
         $selected.target = Some($value);
     };

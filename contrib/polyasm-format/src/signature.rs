@@ -195,7 +195,20 @@ macro_rules! operand_signature {
         $name:ident TwoU16 $($rest:tt)*) => {
         $crate::operand_signature! {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
-            [extent: u32 = (signed), preserved: u32 = (unsigned)] }
+            [extent: ::core::option::Option<::core::num::NonZeroU32> = (extent),
+             preserved: u32 = (unsigned)] }
+    };
+
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident SteppedTarget $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
+            lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 0)>
+                = (register 0),
+            by: i32 = (step),
+            rhs: u32 = (unsigned),
+            landing: u32 = (target)
+        ] }
     };
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
@@ -931,7 +944,7 @@ mod tests {
     fn the_banks_handed_over_are_the_banks_the_row_declares() {
         let rows = handed();
 
-        assert_eq!(rows.len(), 554, "the walk did not reach every row");
+        assert_eq!(rows.len(), 574, "the walk did not reach every row");
         for row in rows {
             assert_eq!(
                 row.banks,
@@ -1040,7 +1053,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1768,
+            checked, 1830,
             "the registry hands over a different count of operands, so this \
              walk no longer covers what it claims to"
         );
@@ -1059,7 +1072,7 @@ mod tests {
              above is an empty walk and not a boundary",
         );
         assert_eq!(
-            loose, 928,
+            loose, 942,
             "the unbounded net catches a different count, so the walk it \
              shares with the bounded one has moved",
         );
@@ -1107,7 +1120,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1351,
+            checked, 1397,
             "the registry hands over a different count of register slots"
         );
     }
@@ -1161,13 +1174,13 @@ mod tests {
 
         assert_eq!(
             (checked, registers.len()),
-            (1351, 1351),
+            (1397, 1397),
             "the types name a different count of register operands than the \
              sources hand over",
         );
         assert_eq!(
             others,
-            1768 - 1351,
+            1830 - 1397,
             "the operands that are not registers are a different count, so \
              the rule telling the two apart has moved",
         );
