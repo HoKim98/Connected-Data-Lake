@@ -165,6 +165,21 @@ pub(crate) fn write(
     };
     let start = object.append_section_data(text, image.code, text_alignment);
 
+    // The table spells an absent allocator with a sentinel rather than with
+    // an absence, so the number reaches here as an ordinary record and would
+    // be bound like one. Nothing defines a body for it, so every lifecycle
+    // entry point of every work would enter the refusal stub, and the run
+    // would answer that the guest trapped rather than that the image
+    // publishes no allocator at all.
+    let heap_record = image.lifecycle.heap_alloc;
+    if heap_record == ::polyasm_format::work::NO_FUNCTION {
+        refuse!(
+            InvalidData,
+            "the image publishes no guest heap allocator, so no lifecycle \
+             entry point has a record to reserve a work's memory through"
+        )
+    }
+
     let mut works: Vec<(&Work, &str, &str)> = Vec::new();
     let mut reserved: Vec<String> = Vec::new();
     for work in &image.lifecycle.works {
@@ -557,10 +572,24 @@ pub(crate) fn write(
             }
         }
         for role in Work::roles() {
+            // The same sentinel the allocator is refused for, asked of the
+            // one work and the one role it stands against: a role the table
+            // names no record for is a role this library cannot publish an
+            // entry point for, and publishing one anyway hands a caller a
+            // symbol that resolves and enters nothing.
+            let record = work.function(role);
+            if record == ::polyasm_format::work::NO_FUNCTION {
+                refuse!(
+                    InvalidData,
+                    "the work entered as {namespace}::{name} names no record \
+                     for its {:?} lifecycle role",
+                    Work::kind(role),
+                )
+            }
             let stub = image.machine.emit_entry_stub(NativeEntryStub {
-                heap_record: image.lifecycle.heap_alloc,
+                heap_record,
                 pointer_width: image.pointer_width,
-                record: work.function(role),
+                record,
                 role,
                 stack_pointer: image.stack,
             })?;

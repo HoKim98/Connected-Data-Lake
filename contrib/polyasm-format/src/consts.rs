@@ -11,7 +11,10 @@
 //! re-exported from the module that owns its subject, so the public paths are
 //! unchanged.
 
+use ::core::num::NonZeroUsize;
+
 use crate::{
+    access::Span,
     executable::{AbiParam, Extension, Opcode, Purpose, ScalarType},
     register::Register,
     syscall::Param,
@@ -119,11 +122,16 @@ pub const DEBUG_VARIABLE_HEADER_SIZE: usize = 20;
 
 /// Spells one PolyASM heap symbol.
 ///
-/// The three arms below are the only place any of these names is written. The
+/// The two arms below are the only place either of these names is written. The
 /// constants beside this macro read it, and so does every macro that has to
 /// put a name where a `#[link_name]` or an `#[export_name]` goes, because an
 /// attribute takes a literal and takes no constant. A consumer that spelled
 /// one for itself would be a second owner of a name this crate exists to own.
+///
+/// A third arm spelled `polyasm::heap-bytes` and nothing anywhere read it. The
+/// length of the heap is what the two ends already say, so a symbol for it was
+/// a second owner of a fact the pair states; [`heap_bytes`] answers it from the
+/// pair instead, and there is nothing for a linker to place.
 #[macro_export]
 macro_rules! heap_symbol {
     (base) => {
@@ -131,9 +139,6 @@ macro_rules! heap_symbol {
     };
     (end) => {
         "polyasm::heap-end"
-    };
-    (bytes) => {
-        "polyasm::heap-bytes"
     };
 }
 
@@ -222,6 +227,69 @@ pub fn boundary(name: &str) -> Option<Boundary> {
     [Boundary::Base, Boundary::End]
         .into_iter()
         .find(|end| end.symbol() == name)
+}
+
+/// The grain the guest heap is placed and divided at.
+///
+/// **PolyASM has no page, and this is what a guest allocator asking for one is
+/// answered with.** The format carries WebAssembly's family and none of its
+/// instructions, so nothing grows a heap: an image states its memory in bytes
+/// ([`crate::container::Header::memory_bytes`] is a length and never a page
+/// count, for the reason stated there), and the linker fixes the one extent a
+/// guest gets. What is left to state is how coarse that extent is cut, and
+/// this is it.
+///
+/// It answers a [`Span`] and not a number, because the grain *is* one: a heap
+/// whose first byte sits finer than the widest access this instruction set can
+/// name has a first byte that no whole-width access can land on, and
+/// [`Span::SixtyFour`] is that widest access. Read from the scale the registry
+/// already carries rather than written again as a byte count, so a scale that
+/// grows a wider access moves this with it. A consumer wanting the count asks
+/// [`Span::bytes`], which cannot answer zero.
+///
+/// The number a host maps at is a different fact with a different owner, and
+/// it is not this one: an image is as valid on a host with a wider page as on
+/// one with a narrower, and `polytime-core`'s `geometry` answers that from the
+/// host it is running on.
+#[inline]
+#[must_use]
+pub const fn heap_grain() -> Span {
+    Span::SixtyFour
+}
+
+/// The two addresses the linker placed the guest heap between.
+///
+/// One argument and not two. Both ends are plain addresses of the same width,
+/// so a positional pair let a caller hand them over the other way round and
+/// still compile: the difference is then a number the allocator reads as a
+/// length, and it is the length of nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct HeapExtent {
+    /// The first byte of the heap, where [`Boundary::Base`] was placed.
+    pub base: usize,
+
+    /// The byte past the heap, where [`Boundary::End`] was placed.
+    pub end: usize,
+}
+
+/// Answers how many bytes the linker gave the guest heap, or `None` where the
+/// pair names no heap at all.
+///
+/// The length is the linker's answer and never this format's, so there is no
+/// constant here: an allocator reads the two boundary symbols and asks this
+/// what they come to. Absence is an [`Option`] and not a zero, and it is the
+/// case that actually arrives — an image linked by something that placed
+/// neither boundary leaves both symbols at the same address, and the
+/// subtraction answers zero for a heap that does not exist rather than for one
+/// that is empty.
+#[inline]
+#[must_use]
+pub const fn heap_bytes(extent: HeapExtent) -> Option<NonZeroUsize> {
+    let HeapExtent { base, end } = extent;
+    match end.checked_sub(base) {
+        Some(bytes) => NonZeroUsize::new(bytes),
+        None => None,
+    }
 }
 
 /// First PolyASM-owned atomic instruction.

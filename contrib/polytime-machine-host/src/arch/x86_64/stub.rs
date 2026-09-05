@@ -846,7 +846,7 @@ impl Emission<'_> {
     ) -> Result<NativeStub> {
         let NativeIndirectStub { indexed_records } = command;
         let index = Register::R10;
-        let high = Register::R11;
+        let high = Register::Rcx;
         let low = Register::R8;
         let probe = Register::R9;
         let value = Register::Rdx;

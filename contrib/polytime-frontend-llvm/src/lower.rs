@@ -6,8 +6,9 @@ use ::inkwell::{
     targets::TargetData,
     types::{AsTypeRef, BasicTypeEnum},
     values::{
-        AnyValue, AsValueRef, BasicValueEnum, FunctionValue, InstructionOpcode,
-        InstructionValue, Operand, PhiValue, PointerValue, VectorValue,
+        AnyValue, AsValueRef, BasicValue, BasicValueEnum, FunctionValue,
+        InstructionOpcode, InstructionValue, Operand, PhiValue, PointerValue,
+        VectorValue,
     },
 };
 use ::polyasm_format::{
@@ -1072,9 +1073,117 @@ enum Touch {
     Read,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// One span of a layout that a closing edge turns through.
+///
+/// The first block is the one the edge reaches and the last is the one it
+/// leaves, so every block between them is one a turn reads again.
+struct TurnSpan {
+    first: usize,
+    last: usize,
+}
+
+impl TurnSpan {
+    /// How many blocks the span stands over.
+    ///
+    /// Asked so the narrowest span holding one block can be picked out of
+    /// several that hold it, which for a nest of loops is the innermost of
+    /// them.
+    #[inline]
+    const fn width(&self) -> usize {
+        self.last.saturating_sub(self.first)
+    }
+
+    /// Whether one block of the layout stands inside this span.
+    #[inline]
+    const fn holds(&self, block: usize) -> bool {
+        self.first <= block && block <= self.last
+    }
+}
+
+/// What one walk over a body's terminators says about the loops it closes.
+struct Turning {
+    /// Whether a turn reads each block of the layout again.
+    inside: Vec<bool>,
+
+    /// Every span one closing edge turns through.
+    spans: Vec<TurnSpan>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// Why a frame writing made where the selection stands is no answer for one
+/// value.
+///
+/// [`Lowering::unwritable`] answers one of these and nothing where the
+/// writing stands. They are five facts and not one, so the eviction that has
+/// to refuse a whole file can say which of the five every value it passed
+/// over left by.
+enum Unwritable {
+    /// No block is bound yet, so there is no point for the writing to stand
+    /// at and nothing to ask dominance of.
+    NoBlockStandsYet,
+
+    /// The selection stands inside a turn of a loop and the survey names no
+    /// block that defines the value, so nothing says the turn remakes it. A
+    /// parameter is the shape of this: it is defined by its arrival and by no
+    /// instruction of any block.
+    DefinedWhereTheSurveyNamesNoBlock,
+
+    /// The selection stands inside a turn of a loop and the value is defined
+    /// outside that turn, so the turn reaches this writing again with the
+    /// register holding whatever the eviction handed it to.
+    DefinedOutsideTheTurn,
+
+    /// The value is defined inside the same turn, but in a block a turn can
+    /// reach this one without passing, so a turn can reach the writing with
+    /// the definition unmade.
+    DefinedWhereTheTurnMayNotPass,
+
+    /// A turn of a loop reads the value again out of the register this
+    /// writing hands away.
+    ReadAgainByATurn,
+
+    /// A comparison standing here has still to read the value, and it reads
+    /// it out of the register.
+    OwedToAComparison,
+
+    /// A reading of the value stands where this writing does not reach.
+    ReadWhereThisDoesNotReach,
+}
+
 struct InlineAssembly {
     template: String,
     constraints: String,
+}
+
+#[derive(Copy, Clone)]
+enum PreloadedValue<'ctx> {
+    Integer {
+        value: i64,
+    },
+    Address {
+        key: usize,
+        value: BasicValueEnum<'ctx>,
+    },
+}
+
+#[derive(Copy, Clone)]
+struct UseFrequency {
+    uses: u32,
+    turning_uses: u32,
+    ordinal: usize,
+}
+
+#[derive(Copy, Clone)]
+struct AddressFrequency<'ctx> {
+    value: BasicValueEnum<'ctx>,
+    frequency: UseFrequency,
+}
+
+#[derive(Copy, Clone)]
+struct RankedPreload<'ctx> {
+    value: PreloadedValue<'ctx>,
+    frequency: UseFrequency,
 }
 
 /// One function being selected.
@@ -1084,8 +1193,11 @@ pub struct Lowering<'a, 'ctx> {
     function: FunctionValue<'ctx>,
     aggregates: HashMap<usize, Vec<Register>>,
     aggregates_held: HashSet<usize>,
-    constant_plan: Vec<i64>,
+    aliases: HashMap<usize, BasicValueEnum<'ctx>>,
+    branch_comparisons: HashSet<usize>,
+    preload_plan: Vec<PreloadedValue<'ctx>>,
     constants: HashMap<i64, Register>,
+    addresses: HashMap<usize, Register>,
     crossing: HashSet<usize>,
     escaping: HashSet<usize>,
     /// Values whose reading a loop reaches again after their last one.
@@ -1102,7 +1214,7 @@ pub struct Lowering<'a, 'ctx> {
 
     /// Values a turn of a loop carries through that no turn of it defines.
     ///
-    /// [`Lowering::writable`] refuses to write a value to the frame wherever
+    /// [`Lowering::unwritable`] refuses to write a value to the frame wherever
     /// the selection stands inside a turn the value's own definition is
     /// outside of, and it is right to: the store is reached again on the next
     /// turn, by which time the register it stores has been handed to
@@ -1132,6 +1244,13 @@ pub struct Lowering<'a, 'ctx> {
     /// of the block a reading stood in.
     turning: Vec<bool>,
 
+    /// Every span of the layout a closing edge turns through.
+    ///
+    /// The flags above answer "does a turn read this block again" and these
+    /// answer "which turn", which is what [`Lowering::unwritable`] needs to
+    /// tell a definition the turn remakes from one it does not.
+    turns: Vec<TurnSpan>,
+
     /// Which block of the layout each value is defined in.
     ///
     /// The survey knows it and the selection needs it for one question: a
@@ -1154,6 +1273,18 @@ pub struct Lowering<'a, 'ctx> {
     counted: HashMap<usize, (BasicValueEnum<'ctx>, usize)>,
     count_only: HashSet<usize>,
     last_use: HashMap<usize, usize>,
+
+    /// How many readings of each value the selection has still to emit.
+    ///
+    /// The survey counts every operand that names a value and this is that
+    /// count worn down: [`Lowering::read_once`] takes one off wherever a
+    /// reading is actually emitted, so a value standing at nought here is one
+    /// whose every counted reading has been made. It is the fact
+    /// [`Lowering::last_use`] cannot state — a position says where a reading
+    /// was *written down*, and this frontend emits several of them somewhere
+    /// else — and it is what lets a seat be handed back while the body is
+    /// still being selected.
+    owing: HashMap<usize, u32>,
     copy8_sources: HashMap<usize, PointerValue<'ctx>>,
     copy8_destinations: HashMap<usize, PointerValue<'ctx>>,
     copy8_stores: HashSet<usize>,
@@ -1237,7 +1368,7 @@ pub struct Lowering<'a, 'ctx> {
     /// The entry answers itself and a block no edge reaches answers nothing,
     /// so a walk up the chain either arrives at the block asked about or ends,
     /// and neither ever runs on. It is the whole of what
-    /// [`Lowering::writable`] asks: a writing made in one block is read by
+    /// [`Lowering::unwritable`] asks: a writing made in one block is read by
     /// every reading in a block this chain reaches that block from.
     idom: Vec<Option<usize>>,
     /// Values a later pass reads again in a block no survey names.
@@ -1277,13 +1408,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             environment,
             aggregates: HashMap::new(),
             aggregates_held: HashSet::new(),
-            constant_plan: Vec::new(),
+            aliases: HashMap::new(),
+            branch_comparisons: HashSet::new(),
+            preload_plan: Vec::new(),
             constants: HashMap::new(),
+            addresses: HashMap::new(),
             crossing: HashSet::new(),
             escaping: HashSet::new(),
             replayed: HashSet::new(),
             held_through: HashSet::new(),
             turning: Vec::new(),
+            turns: Vec::new(),
             defined_in: HashMap::new(),
             function,
             guarded: Vec::new(),
@@ -1301,6 +1436,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             counted: HashMap::new(),
             count_only: HashSet::new(),
             last_use: HashMap::new(),
+            owing: HashMap::new(),
             copy8_sources: HashMap::new(),
             copy8_destinations: HashMap::new(),
             copy8_stores: HashSet::new(),
@@ -1770,11 +1906,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// terminators can answer without a second walk over dominance. A block
     /// no edge closes over answers `false`, which is a body with no loop
     /// answering nothing for every block it has.
+    /// The spans are answered beside the flags rather than thrown away,
+    /// because "is this block turned through" and "are these two blocks
+    /// turned through by the same edge" are two questions and the second one
+    /// decides whether a definition standing above a writing is remade before
+    /// the turn reaches that writing again.
     fn turning(
         layout: &[BasicBlock<'ctx>],
         blocks: &HashMap<usize, usize>,
-    ) -> Vec<bool> {
-        let mut turning = vec![false; layout.len()];
+    ) -> Turning {
+        let mut inside_a_turn = vec![false; layout.len()];
+        let mut spans = Vec::new();
         for (index, block) in layout.iter().enumerate() {
             let Some(terminator) = block.get_terminator() else {
                 continue;
@@ -1790,16 +1932,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 if reached > index {
                     continue;
                 }
+                spans.push(TurnSpan {
+                    first: reached,
+                    last: index,
+                });
                 let mut inside = reached;
                 while inside <= index {
-                    if let Some(held) = turning.get_mut(inside) {
+                    if let Some(held) = inside_a_turn.get_mut(inside) {
                         *held = true;
                     }
                     inside = inside.saturating_add(1);
                 }
             }
         }
-        turning
+        Turning {
+            inside: inside_a_turn,
+            spans,
+        }
     }
 
     /// Walks the body once to learn what it needs before anything is emitted.
@@ -1809,6 +1958,205 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// cannot be revisited.
     fn survey(&mut self) -> Result<()> {
         self.number();
+        for block in self.layout.clone() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != InstructionOpcode::Call {
+                    continue;
+                }
+                let arity = instruction.get_num_operands().saturating_sub(1);
+                if arity != 1 {
+                    continue;
+                }
+                let Some(BasicValueEnum::PointerValue(pointer)) = instruction
+                    .basic_operand(arity)
+                    .and_then(|operand| operand.value())
+                else {
+                    continue;
+                };
+                let Some(assembly) = inline_assembly(pointer) else {
+                    continue;
+                };
+                if !assembly.template.is_empty()
+                    || assembly.constraints != "=r,0,~{memory}"
+                {
+                    continue;
+                }
+                let Ok(answered) =
+                    BasicTypeEnum::try_from(instruction.get_type())
+                else {
+                    continue;
+                };
+                if !matches!(
+                    answered,
+                    BasicTypeEnum::IntType(_) | BasicTypeEnum::PointerType(_)
+                ) {
+                    continue;
+                }
+                let Some(source) = instruction
+                    .basic_operand(0)
+                    .and_then(|operand| operand.value())
+                else {
+                    continue;
+                };
+                self.aliases.insert(key_value(instruction), source);
+            }
+        }
+        for block in self.layout.clone() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != InstructionOpcode::ICmp {
+                    continue;
+                }
+                let Ok(BasicTypeEnum::IntType(answered)) =
+                    BasicTypeEnum::try_from(instruction.get_type())
+                else {
+                    continue;
+                };
+                let mut only_transparent = true;
+                let mut reader = instruction.get_first_use();
+                while let Some(reading) = reader {
+                    let read_by = reading.get_user();
+                    let user = match read_by {
+                        ::inkwell::values::AnyValueEnum::InstructionValue(
+                            user,
+                        ) => user,
+                        _ => {
+                            only_transparent = false;
+                            break;
+                        }
+                    };
+                    if user.get_opcode() != InstructionOpcode::Call
+                        || !transparent(user)
+                    {
+                        only_transparent = false;
+                        break;
+                    }
+                    reader = reading.get_next_use();
+                }
+                if only_transparent {
+                    self.aliases.insert(
+                        key_value(instruction),
+                        answered.const_zero().as_basic_value_enum(),
+                    );
+                    continue;
+                }
+                let (Some(left), Some(right)) = (
+                    instruction.basic_operand(0).and_then(|held| held.value()),
+                    instruction.basic_operand(1).and_then(|held| held.value()),
+                ) else {
+                    continue;
+                };
+                let left = self.resolved(left);
+                let right = self.resolved(right);
+                let equal_constants = match (left, right) {
+                    (
+                        BasicValueEnum::IntValue(left),
+                        BasicValueEnum::IntValue(right),
+                    ) if left.is_const()
+                        && right.is_const()
+                        && !left.is_undef()
+                        && !right.is_undef()
+                        && !left.is_poison()
+                        && !right.is_poison()
+                        && left.get_type().get_bit_width()
+                            == right.get_type().get_bit_width() =>
+                    {
+                        match (
+                            left.get_zero_extended_constant(),
+                            right.get_zero_extended_constant(),
+                        ) {
+                            (Some(left), Some(right)) => left == right,
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                if !equal_constants {
+                    continue;
+                }
+                let Some(predicate) = instruction.get_icmp_predicate() else {
+                    continue;
+                };
+                let answer = matches!(
+                    predicate,
+                    IntPredicate::EQ
+                        | IntPredicate::SLE
+                        | IntPredicate::SGE
+                        | IntPredicate::ULE
+                        | IntPredicate::UGE
+                );
+                self.aliases.insert(
+                    key_value(instruction),
+                    answered
+                        .const_int(u64::from(answer), false)
+                        .as_basic_value_enum(),
+                );
+            }
+        }
+        for block in self.layout.clone() {
+            let Some(branch) = block.get_terminator() else {
+                continue;
+            };
+            if branch.get_opcode() != InstructionOpcode::Br
+                || branch.get_num_operands() != 3
+            {
+                continue;
+            }
+            let Some(condition) =
+                branch.basic_operand(0).and_then(|operand| operand.value())
+            else {
+                continue;
+            };
+            let condition = self.resolved(condition);
+            let Some(comparison) = condition.as_instruction_value() else {
+                continue;
+            };
+            if comparison.get_opcode() != InstructionOpcode::ICmp
+                || readers_of(comparison) != 1
+                || comparison
+                    .get_parent()
+                    .is_none_or(|parent| key_block(parent) != key_block(block))
+                || !matches!(
+                    comparison.get_icmp_predicate(),
+                    Some(IntPredicate::EQ | IntPredicate::NE)
+                )
+            {
+                continue;
+            }
+            let (Some(left), Some(right)) = (
+                comparison.basic_operand(0).and_then(|held| held.value()),
+                comparison.basic_operand(1).and_then(|held| held.value()),
+            ) else {
+                continue;
+            };
+            let left = self.resolved(left);
+            let right = self.resolved(right);
+            let (varying, constant) = match (left, right) {
+                (varying, BasicValueEnum::IntValue(constant))
+                    if literal(varying).is_none() =>
+                {
+                    (varying, constant)
+                }
+                (BasicValueEnum::IntValue(constant), varying)
+                    if literal(varying).is_none() =>
+                {
+                    (varying, constant)
+                }
+                _ => continue,
+            };
+            let BasicValueEnum::IntValue(varying) = varying else {
+                continue;
+            };
+            if varying.get_type().get_bit_width() != 32
+                || constant.get_type().get_bit_width() != 32
+                || !constant.is_const()
+                || constant.is_undef()
+                || constant.is_poison()
+                || constant.get_zero_extended_constant().is_none()
+            {
+                continue;
+            }
+            self.branch_comparisons.insert(key_value(comparison));
+        }
         let align = self.environment.options.frame_align.max(1);
         let mut frame = 0_u32;
         let mut order = 0_usize;
@@ -1820,6 +2168,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut defined_in = HashMap::new();
         for (index, block) in layout.iter().enumerate() {
             for instruction in block.get_instructions() {
+                if self.aliases.contains_key(&key_value(instruction))
+                    || self.branch_comparisons.contains(&key_value(instruction))
+                {
+                    continue;
+                }
                 defined_in.insert(key_value(instruction), index);
             }
         }
@@ -1909,8 +2262,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
         }
         self.defined_in.clone_from(&defined_in);
-        let turning = Self::turning(&layout, &blocks);
+        let Turning {
+            inside: turning,
+            spans,
+        } = Self::turning(&layout, &blocks);
         self.turning.clone_from(&turning);
+        self.turns = spans;
         self.idom = Self::dominating(&layout, &blocks);
         let mut reads: HashMap<usize, (u32, u32)> = HashMap::new();
         let mut terminators = Vec::new();
@@ -1921,7 +2278,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let opcode = instruction.get_opcode();
                 let copy8_store =
                     self.copy8_stores.contains(&key_value(instruction));
-                defined_at.insert(key_value(instruction), order);
+                if !self.aliases.contains_key(&key_value(instruction))
+                    && !self
+                        .branch_comparisons
+                        .contains(&key_value(instruction))
+                {
+                    defined_at.insert(key_value(instruction), order);
+                }
                 if opcode == InstructionOpcode::Call && transparent(instruction)
                 {
                     order += 1;
@@ -1951,6 +2314,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         continue;
                     };
                     if let Some(value) = held.value() {
+                        let value = self.resolved(value);
                         let key = key_basic(value);
                         self.last_use.insert(key, order);
                         let reading = counts_a_shift(instruction, operand);
@@ -1989,6 +2353,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if *counting > 0 && counting == all {
                 self.count_only.insert(*key);
             }
+            self.owing.insert(*key, *all);
         }
         for block in self.layout.clone() {
             for instruction in block.get_instructions() {
@@ -2002,6 +2367,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     let Some((value, from)) = phi.get_incoming(incoming) else {
                         continue;
                     };
+                    let value = self.resolved(value);
                     let Some(index) = blocks.get(&key_block(from)).copied()
                     else {
                         bail!(Unsupported, "a phi names a foreign block");
@@ -2180,41 +2546,90 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// that links, runs and answers the negation of the right number, and
     /// `lli` reads all fourteen of those arguments as such.
     ///
-    /// What makes the second writing harmless is the definition standing
-    /// beside it. A value defined in this same block is written into its
-    /// register again on every turn, before the store the turn reaches after
-    /// it, so the store carries that turn's own value however many other
-    /// values the register has held in between. That is why the question is
-    /// the defining block and not the loop: a value defined above the loop is
-    /// computed once and stored many times, and it is the only shape that
-    /// goes wrong. Refusing every eviction inside a turn instead was measured
-    /// and it costs the four long divisions of that same fixture, which evict
-    /// nothing but what their own turn defines — 116 arguments refused where
-    /// 14 answered otherwise.
+    /// What makes the second writing harmless is the definition being remade
+    /// before the turn reaches the writing again. A value defined in this
+    /// same block is written into its register again on every turn, before
+    /// the store the turn reaches after it, so the store carries that turn's
+    /// own value however many other values the register has held in between.
+    /// A value defined above the loop is computed once and stored many times,
+    /// and it is the shape that goes wrong. Refusing every eviction inside a
+    /// turn instead was measured and it costs the four long divisions of that
+    /// same fixture, which evict nothing but what their own turn defines —
+    /// 116 arguments refused where 14 answered otherwise.
+    ///
+    /// # Why the block is not the question, and the turn is
+    ///
+    /// "Defined in this same block" is one case of being remade and not the
+    /// whole of it. A value defined in a block the turn passes through before
+    /// it reaches this one is written into its register again on that same
+    /// turn, for exactly the reason the paragraph above gives, and the two
+    /// facts that say so are that the defining block stands inside the same
+    /// turn and that every path to here passes it. The first is
+    /// [`Lowering::innermost_turn`], asked of the narrowest turn holding this
+    /// block so that a body inside a nest answers about the loop that reaches
+    /// it most often rather than about one further out; the second is the
+    /// plain dominance this function already asks of readings.
+    ///
+    /// What the narrower reading cost was a whole class of body. One guest
+    /// lowering stubbed twenty-five records, and every register-file
+    /// exhaustion among them named this door and only this door: twenty-one
+    /// values held, nought refused for dominance, nought for a turn that
+    /// reads them again, nought for a comparison, nought framed, and a free
+    /// list of nought. A loop body whose values are defined across its own
+    /// blocks could evict nothing anywhere in itself, however much arena the
+    /// plan had left — one of them had used 64 of 7608 bytes.
     ///
     /// Nothing is writable before the first block is bound, because there is
     /// no block to ask the question of and the prologue evicts nothing.
-    fn writable(&self, key: usize) -> bool {
+    ///
+    /// # Why this answers a reason and not a bool
+    ///
+    /// Five separate facts refuse here and a refusal that counted them as one
+    /// number said "a reading a writing made here would not reach" of all
+    /// five. A whole guest lowering was read that way: nineteen of its
+    /// twenty-five stubs were this refusal, every one of them naming a count
+    /// between eighteen and twenty-six, and not one of them said which of the
+    /// five doors those values left by. So the answer is which door, and the
+    /// eviction's refusal names each of them apart.
+    fn unwritable(&self, key: usize) -> Option<Unwritable> {
         let Some(standing) = self.witnessing else {
-            return false;
+            return Some(Unwritable::NoBlockStandsYet);
         };
         if self.turning.get(standing).copied().unwrap_or_default()
             && self.defined_in.get(&key).copied() != Some(standing)
         {
-            return false;
+            let Some(defining) = self.defined_in.get(&key).copied() else {
+                return Some(Unwritable::DefinedWhereTheSurveyNamesNoBlock);
+            };
+            let held = self.innermost_turn(standing);
+            if !held.is_some_and(|turn| turn.holds(defining)) {
+                return Some(Unwritable::DefinedOutsideTheTurn);
+            }
+            if !self.dominates(Dominating {
+                above: defining,
+                below: standing,
+            }) {
+                return Some(Unwritable::DefinedWhereTheTurnMayNotPass);
+            }
         }
-        if self.replayed.contains(&key) || self.deferring.contains(&key) {
-            return false;
+        if self.replayed.contains(&key) {
+            return Some(Unwritable::ReadAgainByATurn);
+        }
+        if self.deferring.contains(&key) {
+            return Some(Unwritable::OwedToAComparison);
         }
         match self.read_in.get(&key) {
-            None => true,
-            Some(held) => held.iter().all(|(block, order)| {
+            None => None,
+            Some(held) => match held.iter().all(|(block, order)| {
                 *order < self.staged
                     || self.dominates(Dominating {
                         above: standing,
                         below: *block,
                     })
-            }),
+            }) {
+                true => None,
+                false => Some(Unwritable::ReadWhereThisDoesNotReach),
+            },
         }
     }
 
@@ -2313,12 +2728,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     fn plan(&mut self) {
         let options = self.environment.options;
         let mut uses = HashMap::new();
-        let mut constant_uses: HashMap<i64, u32> = HashMap::new();
-        for block in self.layout.clone() {
+        let mut constant_uses: HashMap<i64, UseFrequency> = HashMap::new();
+        let mut address_uses: HashMap<usize, AddressFrequency<'ctx>> =
+            HashMap::new();
+        let mut observed = 0_usize;
+        for (block_index, block) in self.layout.clone().into_iter().enumerate()
+        {
             for instruction in block.get_instructions() {
                 if instruction.get_opcode() == InstructionOpcode::Call
                     && transparent(instruction)
                 {
+                    continue;
+                }
+                if self.aliases.contains_key(&key_value(instruction)) {
                     continue;
                 }
                 for index in 0..instruction.get_num_operands() {
@@ -2328,16 +2750,64 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     else {
                         continue;
                     };
+                    let value = self.resolved(value);
                     *uses.entry(key_basic(value)).or_insert(0_u32) += 1;
+                    let turning =
+                        self.turning.get(block_index).copied().unwrap_or(false);
                     if let BasicValueEnum::IntValue(integer) = value
                         && integer.is_const()
                         && !integer.is_undef()
                         && !integer.is_poison()
+                        && !self
+                            .branch_comparisons
+                            .contains(&key_value(instruction))
                         && let Some(constant) =
                             integer.get_sign_extended_constant()
                     {
-                        *constant_uses.entry(constant).or_insert(0_u32) += 1;
+                        let frequency = constant_uses
+                            .entry(constant)
+                            .or_insert(UseFrequency {
+                                uses: 0,
+                                turning_uses: 0,
+                                ordinal: observed,
+                            });
+                        frequency.uses = frequency.uses.saturating_add(1);
+                        frequency.turning_uses = frequency
+                            .turning_uses
+                            .saturating_add(u32::from(turning));
                     }
+                    if let BasicValueEnum::PointerValue(pointer) = value
+                        && !pointer.is_null()
+                        && !pointer.is_undef()
+                        && !pointer.is_poison()
+                        // SAFETY: this only asks LLVM what kind of value its
+                        // own non-null pointer is.
+                        && unsafe {
+                            !::llvm_sys::core::LLVMIsAConstant(
+                                pointer.as_value_ref(),
+                            )
+                            .is_null()
+                        }
+                    {
+                        let key = key_basic(value);
+                        let address = address_uses.entry(key).or_insert(
+                            AddressFrequency {
+                                value,
+                                frequency: UseFrequency {
+                                    uses: 0,
+                                    turning_uses: 0,
+                                    ordinal: observed,
+                                },
+                            },
+                        );
+                        address.frequency.uses =
+                            address.frequency.uses.saturating_add(1);
+                        address.frequency.turning_uses = address
+                            .frequency
+                            .turning_uses
+                            .saturating_add(u32::from(turning));
+                    }
+                    observed = observed.saturating_add(1);
                 }
             }
         }
@@ -2352,6 +2822,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     continue;
                 }
                 let key = key_value(instruction);
+                if self.aliases.contains_key(&key)
+                    || self.branch_comparisons.contains(&key)
+                {
+                    continue;
+                }
                 let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
                 let (width, bank) =
                     held.and_then(|ty| self.classed(ty)).unwrap_or((
@@ -2452,17 +2927,55 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.frame_planned(&candidate, align);
         }
 
-        let mut wanted: Vec<(i64, u32)> = constant_uses
+        let mut wanted: Vec<RankedPreload<'ctx>> = constant_uses
             .into_iter()
-            .filter(|(_, count)| *count > 1)
+            .filter(|(_, frequency)| frequency.uses > 1)
+            .map(|(value, frequency)| RankedPreload {
+                value: PreloadedValue::Integer { value },
+                frequency,
+            })
             .collect();
+        wanted.extend(
+            address_uses
+                .into_iter()
+                .filter(|(_, address)| address.frequency.uses > 1)
+                .map(|(key, address)| RankedPreload {
+                    value: PreloadedValue::Address {
+                        key,
+                        value: address.value,
+                    },
+                    frequency: address.frequency,
+                }),
+        );
         wanted.sort_by(|left, right| {
-            right.1.cmp(&left.1).then(left.0.cmp(&right.0))
+            right
+                .frequency
+                .turning_uses
+                .cmp(&left.frequency.turning_uses)
+                .then(right.frequency.uses.cmp(&left.frequency.uses))
+                .then_with(|| match (left.value, right.value) {
+                    (
+                        PreloadedValue::Integer { value: left },
+                        PreloadedValue::Integer { value: right },
+                    ) => left.cmp(&right),
+                    (
+                        PreloadedValue::Integer { .. },
+                        PreloadedValue::Address { .. },
+                    ) => ::core::cmp::Ordering::Less,
+                    (
+                        PreloadedValue::Address { .. },
+                        PreloadedValue::Integer { .. },
+                    ) => ::core::cmp::Ordering::Greater,
+                    (
+                        PreloadedValue::Address { .. },
+                        PreloadedValue::Address { .. },
+                    ) => left.frequency.ordinal.cmp(&right.frequency.ordinal),
+                })
         });
         let room = left.min(usize::from(options.constant_registers));
-        self.constant_plan
-            .extend(wanted.into_iter().take(room).map(|(value, _)| value));
-        left = left.saturating_sub(self.constant_plan.len());
+        self.preload_plan
+            .extend(wanted.into_iter().take(room).map(|wanted| wanted.value));
+        left = left.saturating_sub(self.preload_plan.len());
 
         for candidate in others {
             if turned && self.held_through.contains(&candidate.key) {
@@ -2519,7 +3032,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A parameter is not an instruction, so [`Lowering::plan`] never sees
     /// one: the prologue reads it out of the argument window into a register
     /// of its own and it holds that register until the body returns. Where
-    /// the parameter is one a loop reads, [`Lowering::writable`] refuses to
+    /// the parameter is one a loop reads, [`Lowering::unwritable`] refuses to
     /// write it to the frame wherever the selection stands, so that register
     /// is one the body never gets back and the narrowing ladder cannot reach
     /// it — every rung hands the same parameter the same seat and runs out at
@@ -2722,7 +3235,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// # The second reason a planned value is framed
     ///
     /// A phi is not the only value selection cannot evict. A value a turn of
-    /// a loop reads again is refused by [`Lowering::writable`] wherever the
+    /// a loop reads again is refused by [`Lowering::unwritable`] wherever the
     /// selection stands, so a register holding one is a register the body
     /// never gets back either, and the two are one decision made for two
     /// reasons. So this is asked of any candidate and not only of a phi, and
@@ -2943,7 +3456,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Whether the block this selection stands in is one a loop turns through.
     ///
     /// Asked by the refusal so that a body refused for
-    /// [`Lowering::writable`]'s loop rule says so, rather than saying its
+    /// [`Lowering::unwritable`]'s loop rule says so, rather than saying its
     /// candidates all had readings out of reach when what they had was a
     /// writing that would be made twice over a definition made once.
     #[inline]
@@ -2951,6 +3464,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.witnessing
             .and_then(|standing| self.turning.get(standing).copied())
             .unwrap_or_default()
+    }
+
+    /// Answers the narrowest turn one block stands inside, and nothing where
+    /// no turn reaches it.
+    ///
+    /// A nest of loops holds one block in more than one span, and the
+    /// question a frame writing asks is about the turn that reaches the
+    /// writing most often, which is the innermost of them. Spans are block
+    /// ranges of one layout, so the innermost is the narrowest that holds the
+    /// block, and a body with one loop answers that loop for every block of
+    /// it.
+    #[inline]
+    fn innermost_turn(&self, block: usize) -> Option<TurnSpan> {
+        self.turns
+            .iter()
+            .filter(|span| span.holds(block))
+            .min_by_key(|span| span.width())
+            .copied()
     }
 
     #[inline]
@@ -2988,7 +3519,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// stubs, all of them down the whole narrowing ladder, which is a
     /// frontend answering a wrong body with no body at all. What it rules out
     /// is a value with a reading this write does not stand above, and
-    /// [`Lowering::writable`] is that question asked of the block the
+    /// [`Lowering::unwritable`] is that question asked of the block the
     /// selection stands in. A value read in three blocks the current one
     /// dominates is evicted here and read back from its slot in all three.
     ///
@@ -3013,14 +3544,37 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// four halves nothing may write to the frame.
     fn evict(&mut self) -> Result<Register> {
         let mut chosen = None;
+        let mut walked = 0_usize;
         let mut held_by_an_edge = 0_usize;
         let mut already_framed = 0_usize;
         let mut inside_the_window = 0_usize;
         let mut owed_to_an_edge = 0_usize;
-        let mut read_past_their_block = 0_usize;
+        let mut no_block_stands_yet = 0_usize;
+        let mut defined_where_the_survey_names_no_block = 0_usize;
+        let mut defined_outside_the_turn = 0_usize;
+        let mut defined_where_the_turn_may_not_pass = 0_usize;
+        let mut read_again_by_a_turn = 0_usize;
+        let mut owed_to_a_comparison = 0_usize;
+        let mut read_where_this_does_not_reach = 0_usize;
+        let mut ranked_by_the_plan = 0_usize;
+        let mut carried_through_a_turn = 0_usize;
+        let mut nothing_reads = 0_usize;
+        let mut read_before_here = 0_usize;
         for (key, register) in
             self.registers.assigned.iter().chain(self.pinned.iter())
         {
+            walked += 1;
+            if self.escaping.contains(key) {
+                ranked_by_the_plan += 1;
+            }
+            if self.held_through.contains(key) {
+                carried_through_a_turn += 1;
+            }
+            match self.last_use.get(key).copied() {
+                None => nothing_reads += 1,
+                Some(reach) if reach < self.staged => read_before_here += 1,
+                Some(_) => {}
+            }
             if self.edged.contains(key) {
                 held_by_an_edge += 1;
                 continue;
@@ -3029,8 +3583,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 already_framed += 1;
                 continue;
             }
-            if !self.writable(*key) {
-                read_past_their_block += 1;
+            if let Some(refused) = self.unwritable(*key) {
+                match refused {
+                    Unwritable::NoBlockStandsYet => no_block_stands_yet += 1,
+                    Unwritable::DefinedWhereTheSurveyNamesNoBlock => {
+                        defined_where_the_survey_names_no_block += 1
+                    }
+                    Unwritable::DefinedOutsideTheTurn => {
+                        defined_outside_the_turn += 1
+                    }
+                    Unwritable::DefinedWhereTheTurnMayNotPass => {
+                        defined_where_the_turn_may_not_pass += 1
+                    }
+                    Unwritable::ReadAgainByATurn => read_again_by_a_turn += 1,
+                    Unwritable::OwedToAComparison => owed_to_a_comparison += 1,
+                    Unwritable::ReadWhereThisDoesNotReach => {
+                        read_where_this_does_not_reach += 1
+                    }
+                }
                 continue;
             }
             if self.windowed(*register) {
@@ -3058,7 +3628,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if self.edged.contains(key) || self.strewn.contains_key(key) {
                 continue;
             }
-            if !self.writable(*key) {
+            if self.unwritable(*key).is_some() {
                 spread_read_past_their_block += 1;
                 continue;
             }
@@ -3088,22 +3658,44 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let Some((key, register, _, _)) = chosen else {
             bail!(
                 OutOfMemory,
-                "the guest register file is exhausted: of {} registers, {} \
-                 are phis an edge writes, {} hold a frame slot, {} have a \
-                 reading a writing made here would not reach ({}), {} are \
-                 argument places below the window at {}, {} are sources an \
-                 edge has still to read; of {} values spread over more than \
-                 one register, {} have a reading a writing made here would \
-                 not reach and {} hold an argument place or a guarded \
-                 register; and the frame holds {} of {} \
-                 eviction bytes for {} values; the plan seated {} of the \
-                 file's {} above the window, keeping {} for scratch, {} for \
-                 parameters, {} given up by this attempt, {} framed for a \
-                 turn that reads them, and a bank of {}",
-                self.capacity,
+                "the guest register file is exhausted: the maps name {} \
+                 values, {} of them ranked by the plan, {} carried \
+                 through a turn, {} that nothing reads at all and {} whose \
+                 last reading already stood, of which {} are phis an edge \
+                 writes, {} hold a \
+                 frame slot, {} are argument places below the window at {}, \
+                 {} are sources an edge has still to read, and no frame \
+                 writing answers for {} standing before any block, {} \
+                 defined where the survey names no block, {} \
+                 defined outside the turn this stands in, {} defined where \
+                 the turn may reach here without passing, {} a turn reads \
+                 again, {} a comparison has still to read and {} read where \
+                 the writing would not reach ({}); of {} values spread over \
+                 more than one register, {} have a reading a writing made \
+                 here would not reach and {} hold an argument place or a \
+                 guarded register; the file has {} free and {} guarded, and \
+                 the frame holds {} of {} eviction bytes for {} values; the \
+                 plan seated {} of the file's {} above the window, keeping \
+                 {} for scratch, {} for parameters, {} given up by this \
+                 attempt, {} framed for a turn that reads them, and a bank \
+                 of {}",
+                walked,
+                ranked_by_the_plan,
+                carried_through_a_turn,
+                nothing_reads,
+                read_before_here,
                 held_by_an_edge,
                 already_framed,
-                read_past_their_block,
+                inside_the_window,
+                self.window,
+                owed_to_an_edge,
+                no_block_stands_yet,
+                defined_where_the_survey_names_no_block,
+                defined_outside_the_turn,
+                defined_where_the_turn_may_not_pass,
+                read_again_by_a_turn,
+                owed_to_a_comparison,
+                read_where_this_does_not_reach,
                 match self.turning_here() {
                     true =>
                         "the selection stands inside a turn of a loop, \
@@ -3111,12 +3703,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                              written to the frame",
                     false => "the selection stands in no turn",
                 },
-                inside_the_window,
-                self.window,
-                owed_to_an_edge,
                 spread_values,
                 spread_read_past_their_block,
                 spread_held_by_a_call,
+                self.registers.free.len(),
+                self.guarded.len(),
                 self.arena_used,
                 self.named_arena(),
                 self.demand,
@@ -3369,7 +3960,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if self.edged.contains(key) || self.spilled.contains_key(key) {
                 continue;
             }
-            if !self.writable(*key) {
+            if self.unwritable(*key).is_some() {
                 continue;
             }
             if self.windowed(*register) {
@@ -3633,33 +4224,45 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
     }
 
-    /// Materializes the constants the plan gave a register, once, at entry.
+    /// Materializes the immutable values the plan gave a register, once, at
+    /// entry.
     fn preload(&mut self) -> Result<()> {
-        for value in ::core::mem::take(&mut self.constant_plan) {
-            let register = self.take()?;
-            match i32::try_from(value) {
-                Ok(narrow) => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Xconst32(operands::Xconst32 {
-                        into: Banked {
-                            register: register,
-                            file: IntegerFile,
-                        },
-                        immediate: narrow,
-                    }),
-                )?,
-                Err(_) => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Xconst64(operands::Xconst64 {
-                        into: Banked {
-                            register: register,
-                            file: IntegerFile,
-                        },
-                        immediate: value,
-                    }),
-                )?,
+        for planned in ::core::mem::take(&mut self.preload_plan) {
+            match planned {
+                PreloadedValue::Integer { value } => {
+                    let register = self.take()?;
+                    match i32::try_from(value) {
+                        Ok(narrow) => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xconst32(operands::Xconst32 {
+                                into: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                immediate: narrow,
+                            }),
+                        )?,
+                        Err(_) => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Xconst64(operands::Xconst64 {
+                                into: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                immediate: value,
+                            }),
+                        )?,
+                    }
+                    self.constants.insert(value, register);
+                }
+                PreloadedValue::Address { key, value } => {
+                    let mut temporary = Vec::new();
+                    let register = self.value(value, &mut temporary)?;
+                    temporary.retain(|held| *held != register);
+                    self.discard(temporary);
+                    self.addresses.insert(key, register);
+                }
             }
-            self.constants.insert(value, register);
         }
         Ok(())
     }
@@ -4000,10 +4603,157 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
+    /// Answers which seated value may hold the seat of which seated phi.
+    ///
+    /// A phi is a register an edge writes and the value the edge writes into
+    /// it is a register of its own, so a loop whose counter is a phi and
+    /// whose next counter is one instruction spends two registers and one
+    /// move on a thing that is one value. Where the two hold the same
+    /// register the move is never emitted, because [`Lowering::edge`] drops a
+    /// move whose source and destination read alike, and the loop turns on
+    /// one register instead of two.
+    ///
+    /// What that costs is the phi: the writing of the value stands in the
+    /// same register the phi is read out of, so the phi is gone from the
+    /// instant the value is defined. It is therefore right exactly where
+    /// nothing reads the phi between that writing and the edge that would
+    /// have carried the move, and the conditions below are that sentence
+    /// read off the survey.
+    ///
+    /// * The value is defined in the very block the edge leaves, so the whole
+    ///   path from the writing to the edge is that block's own straight line
+    ///   and no other block can stand in it.
+    /// * Every reading of the phi stands in the phi's own block, and where
+    ///   that block is the one the edge leaves, above the writing. The
+    ///   survey writes an edge's own reading down at the leaving block's
+    ///   terminator, which is below every instruction of it, so a phi some
+    ///   other phi's edge carries is refused by this and needs no rule of its
+    ///   own.
+    /// * Every reading of the value stands in the block the edge leaves, so
+    ///   nothing reads it once the edge has handed the register on.
+    /// * One phi edge names the value and no other, so one seat is promised
+    ///   once.
+    /// * Both are seats the plan handed out, of one register each, of the
+    ///   same width and the same file.
+    ///
+    /// The value is marked [`Lowering::edged`] where this answers, because a
+    /// seat two values read is a seat eviction may not write to the frame:
+    /// the frame would take the value and hand the register to something
+    /// else, and the phi would be read out of it afterwards.
+    fn coalescing(&self) -> HashMap<usize, usize> {
+        let mut blocks = HashMap::new();
+        for (index, block) in self.layout.iter().enumerate() {
+            blocks.insert(key_block(*block), index);
+        }
+        let mut defined = HashMap::new();
+        let mut position = 0_usize;
+        for block in &self.layout {
+            for instruction in block.get_instructions() {
+                defined.insert(key_value(instruction), position);
+                position = position.saturating_add(1);
+            }
+        }
+        let seated: HashSet<usize> = self
+            .held
+            .iter()
+            .filter(|(_, spread)| *spread == 1)
+            .map(|(key, _)| *key)
+            .collect();
+        let mut named: HashMap<usize, u32> = HashMap::new();
+        let mut wanted = Vec::new();
+        for (index, block) in self.layout.iter().enumerate() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != InstructionOpcode::Phi {
+                    continue;
+                }
+                let Ok(phi) = PhiValue::try_from(instruction) else {
+                    continue;
+                };
+                let key = key_value(instruction);
+                for incoming in 0..phi.count_incoming() {
+                    let Some((value, from)) = phi.get_incoming(incoming) else {
+                        continue;
+                    };
+                    let held = key_basic(self.resolved(value));
+                    let count = named.entry(held).or_insert(0);
+                    *count = count.saturating_add(1);
+                    let Some(leaving) = blocks.get(&key_block(from)).copied()
+                    else {
+                        continue;
+                    };
+                    wanted.push((held, key, leaving, index));
+                }
+            }
+        }
+        let mut sharing = HashMap::new();
+        let mut promised = HashSet::new();
+        for (value, phi, leaving, entered) in wanted {
+            if named.get(&value).copied() != Some(1) {
+                continue;
+            }
+            if sharing.contains_key(&value) || promised.contains(&phi) {
+                continue;
+            }
+            if !seated.contains(&value) || !seated.contains(&phi) {
+                continue;
+            }
+            if !self.edged.contains(&phi) {
+                continue;
+            }
+            if self.shapes.contains_key(&value)
+                || self.shapes.contains_key(&phi)
+            {
+                continue;
+            }
+            if self.defined_in.get(&value).copied() != Some(leaving) {
+                continue;
+            }
+            if self.defined_in.get(&phi).copied() != Some(entered) {
+                continue;
+            }
+            let class = self.classes.get(&value).copied();
+            if class.is_none() || class != self.classes.get(&phi).copied() {
+                continue;
+            }
+            let Some(writing) = defined.get(&value).copied() else {
+                continue;
+            };
+            let reaches = self
+                .read_in
+                .get(&value)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if reaches.iter().any(|(block, _)| *block != leaving) {
+                continue;
+            }
+            let joined = self
+                .read_in
+                .get(&phi)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if joined.iter().any(|(block, at)| {
+                *block != entered || (*block == leaving && *at >= writing)
+            }) {
+                continue;
+            }
+            promised.insert(phi);
+            sharing.insert(value, phi);
+        }
+        sharing
+    }
+
     /// Selects every block, holding whatever outlives the block that made it.
     fn blocks(&mut self) -> Result<()> {
+        let sharing = self.coalescing();
         for (key, spread) in ::core::mem::take(&mut self.held) {
             if spread == 1 {
+                if let Some(phi) = sharing.get(&key).copied()
+                    && let Some(register) = self.pinned.get(&phi).copied()
+                {
+                    self.pinned.insert(key, register);
+                    self.edged.insert(key);
+                    continue;
+                }
                 let register = self.take()?;
                 self.pinned.insert(key, register);
                 continue;
@@ -4267,6 +5017,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
+        if self.aliases.contains_key(&key_value(instruction)) {
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        if self.branch_comparisons.contains(&key_value(instruction)) {
+            return Ok(());
+        }
         let opcode = instruction.get_opcode();
         if self.touches_broad(instruction) {
             return self.broad(instruction, order);
@@ -17471,6 +18228,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         value: BasicValueEnum<'ctx>,
         temporary: &mut Vec<Register>,
     ) -> Result<Vec<Register>> {
+        let value = self.resolved(value);
+        self.read_once(key_basic(value));
         if let Some(held) = self.aggregates.get(&key_basic(value)).cloned() {
             return Ok(held);
         }
@@ -24022,6 +24781,26 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// caller went looking for the value as a constant it could fold. What
     /// [`Lowering::ret`] writes and what this reads are now the same count,
     /// answered by the same flattening on both sides of the call.
+    ///
+    /// # Why an argument is placed the moment it is made
+    ///
+    /// Every argument was computed into a working register first and moved
+    /// into its place afterwards, so a call of fifteen flattened arguments
+    /// held fifteen working registers at once and the file above the window
+    /// is what is left over from the window. Six records of `core::fmt` were
+    /// refused there and the refusal says so in its own counts: the maps name
+    /// no value at all, nothing is ranked by the plan, and the file has none
+    /// free — an exhaustion with nothing assigned in it is an exhaustion of
+    /// working registers and of nothing else.
+    ///
+    /// So each argument is moved into its place — a window register, or a
+    /// slot of the block the caller's frame holds — as soon as it exists, and
+    /// the registers it borrowed are handed back before the next one is made.
+    /// One argument's working set is then the widest single argument's rather
+    /// than the whole list's. How many places the window carries and how many
+    /// the block carries is [`split`] asked of the flattening, which is the
+    /// same count [`Lowering::window`] reserved the window against, so
+    /// neither a window width nor a file width is written down here.
     fn call(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -24063,23 +24842,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ) {
                     bail!(Unsupported, "an opaque identity answers {answered}");
                 }
-                let mut temporary = Vec::new();
-                let source = self.operand(instruction, 0, &mut temporary)?;
-                let destination = self.define(instruction, order)?;
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Xmov(operands::Xmov {
-                        into: Banked {
-                            register: destination,
-                            file: IntegerFile,
-                        },
-                        from: Banked {
-                            register: source,
-                            file: IntegerFile,
-                        },
-                    }),
-                )?;
-                self.discard(temporary);
                 self.expire(instruction, order);
                 return Ok(());
             }
@@ -24154,23 +24916,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             Some(_) => None,
             None => Some(self.value(callee, &mut temporary)?),
         };
-        let mut placed = Vec::new();
-        for index in 0..arity {
-            let Some(operand) = instruction
-                .basic_operand(index)
-                .and_then(|held| held.value())
-            else {
-                bail!(Unsupported, "a call names no operand {index}");
-            };
-            placed.extend(self.spread_value(operand, &mut temporary)?);
-        }
         let mut classes = Vec::new();
         for index in 0..arity {
             let Some(operand) = instruction
                 .basic_operand(index)
                 .and_then(|held| held.value())
             else {
-                continue;
+                bail!(Unsupported, "a call names no operand {index}");
             };
             match self.spread_fields(operand.get_type()) {
                 None => classes.push(false),
@@ -24180,39 +24932,70 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             }
         }
         let window = usize::from(self.window);
-        let Divided { carried, spilled } = split(placed.len(), window);
-        if spilled != 0 {
-            let block = self.take()?;
-            Emitter::emit(
-                &mut self.body,
-                &OpCode::Xadd64U32(operands::Xadd64U32 {
-                    into: Banked {
-                        register: block,
-                        file: IntegerFile,
-                    },
-                    from: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    immediate: self.overflow,
-                }),
-            )?;
-            for step in 0..spilled {
-                let Some(value) = placed.get(carried + step).copied() else {
-                    break;
+        let Divided { carried, spilled } = split(classes.len(), window);
+        let block = match spilled {
+            0 => None,
+            _ => {
+                let block = self.take()?;
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xadd64U32(operands::Xadd64U32 {
+                        into: Banked {
+                            register: block,
+                            file: IntegerFile,
+                        },
+                        from: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        immediate: self.overflow,
+                    }),
+                )?;
+                Some(block)
+            }
+        };
+        let mut place = 0_usize;
+        for index in 0..arity {
+            let Some(operand) = instruction
+                .basic_operand(index)
+                .and_then(|held| held.value())
+            else {
+                bail!(Unsupported, "a call names no operand {index}");
+            };
+            let mut borrowed = Vec::new();
+            let produced = self.spread_value(operand, &mut borrowed)?;
+            for value in produced {
+                let float = classes.get(place).copied().unwrap_or(false);
+                if place < carried {
+                    let slot = Register::named(u8::from_usize_or_max(place))
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "an argument place is outside the PolyASM \
+                                 register file"
+                            )
+                        })?;
+                    self.shift(slot, value, float)?;
+                    place += 1;
+                    continue;
+                }
+                let Some(block) = block else {
+                    bail!(
+                        InvalidData,
+                        "an argument stands past the window with no block of \
+                         the caller's frame under it"
+                    );
                 };
-                let float =
-                    classes.get(carried + step).copied().unwrap_or(false);
+                let Ok(at) = i32::try_from(
+                    u32::from_usize_or_max(place.saturating_sub(carried))
+                        .saturating_mul(crate::consts::OVERFLOW_STRIDE),
+                ) else {
+                    bail!(OutOfMemory, "an argument sits past the frame");
+                };
                 let opcode = if float {
                     Opcode::Fstore64LeO32
                 } else {
                     Opcode::XStore64LeO32
-                };
-                let Ok(at) = i32::try_from(
-                    u32::from_usize_or_max(step)
-                        .saturating_mul(crate::consts::OVERFLOW_STRIDE),
-                ) else {
-                    bail!(OutOfMemory, "an argument sits past the frame");
                 };
                 match opcode {
                     Opcode::Fstore64LeO32 => Emitter::emit(
@@ -24248,7 +25031,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         "no typed PolyASM emission row was selected for {other:?}"
                     ),
                 }?;
+                place += 1;
             }
+            self.discard(borrowed);
+        }
+        if let Some(block) = block {
             let slot = Register::named(u8::from_usize_or_max(carried))
                 .ok_or_else(|| {
                     error!(
@@ -24270,17 +25057,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }),
             )?;
             self.registers.release(block);
-        }
-        for (index, value) in placed.iter().take(carried).enumerate() {
-            let slot = Register::named(u8::from_usize_or_max(index))
-                .ok_or_else(|| {
-                    error!(
-                        InvalidData,
-                        "an argument place is outside the PolyASM register file"
-                    )
-                })?;
-            let float = classes.get(index).copied().unwrap_or(false);
-            self.shift(slot, *value, float)?;
         }
         match (resolved, through) {
             (Some((Callee::Record(record), symbol)), _) => {
@@ -35419,8 +36195,33 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 to: target,
             });
         }
+        let Some(condition) = instruction
+            .basic_operand(0)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a branch names no condition");
+        };
+        let condition_value = self.resolved(condition);
+        if let BasicValueEnum::IntValue(integer) = condition_value
+            && integer.is_const()
+            && !integer.is_undef()
+            && !integer.is_poison()
+            && let Some(value) = integer.get_zero_extended_constant()
+        {
+            let target_index = if value == 0 { 1 } else { 2 };
+            let Some(target) = instruction
+                .basic_operand(target_index)
+                .and_then(|operand| operand.block())
+            else {
+                bail!(Unsupported, "a branch names no selected block");
+            };
+            self.expire(instruction, order);
+            return self.transfer(Crossed {
+                from: block,
+                to: target,
+            });
+        }
         let mut temporary = Vec::new();
-        let condition = self.operand(instruction, 0, &mut temporary)?;
         let Some(taken) = instruction
             .basic_operand(2)
             .and_then(|operand| operand.block())
@@ -35433,6 +36234,94 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             bail!(Unsupported, "a branch names no untaken block");
         };
+        if let Some(comparison) = condition_value.as_instruction_value()
+            && self.branch_comparisons.contains(&key_value(comparison))
+        {
+            let (Some(left), Some(right)) = (
+                comparison.basic_operand(0).and_then(|held| held.value()),
+                comparison.basic_operand(1).and_then(|held| held.value()),
+            ) else {
+                bail!(Unsupported, "a fused comparison names no operands");
+            };
+            let left = self.resolved(left);
+            let right = self.resolved(right);
+            let (varying, immediate) = match (left, right) {
+                (varying, BasicValueEnum::IntValue(constant))
+                    if literal(varying).is_none() =>
+                {
+                    (varying, constant)
+                }
+                (BasicValueEnum::IntValue(constant), varying)
+                    if literal(varying).is_none() =>
+                {
+                    (varying, constant)
+                }
+                _ => {
+                    bail!(Unsupported, "a fused comparison names no constant")
+                }
+            };
+            let Some(immediate) = immediate
+                .get_zero_extended_constant()
+                .and_then(|value| u32::try_from(value).ok())
+            else {
+                bail!(Unsupported, "a fused comparison constant is too wide");
+            };
+            let compared = self.value(varying, &mut temporary)?;
+            let landing = self.arrive(taken)?;
+            let target = u32::try_from(landing.label).map_err(|_| {
+                error!(
+                    InvalidData,
+                    "a branch target is outside the PolyASM body"
+                )
+            })?;
+            match comparison.get_icmp_predicate() {
+                Some(IntPredicate::EQ) => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXeq32I32(operands::BrIfXeq32I32 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: immediate,
+                        target,
+                    }),
+                ),
+                Some(IntPredicate::NE) => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXneq32I32(operands::BrIfXneq32I32 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: immediate,
+                        target,
+                    }),
+                ),
+                _ => {
+                    bail!(Unsupported, "a fused comparison names no predicate")
+                }
+            }?;
+            self.discard(temporary);
+            let compared_order = self
+                .ordinal
+                .get(&key_value(comparison))
+                .copied()
+                .unwrap_or(order);
+            self.expire(comparison, compared_order);
+            self.expire(instruction, order);
+            self.transfer(Crossed {
+                from: block,
+                to: other,
+            })?;
+            return self.settle(Settling {
+                crossed: Crossed {
+                    from: block,
+                    to: taken,
+                },
+                landing,
+            });
+        }
+        let condition = self.operand(instruction, 0, &mut temporary)?;
         let landing = self.arrive(taken)?;
         Emitter::emit(
             &mut self.body,
@@ -36298,6 +37187,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// release is held back and made by [`Lowering::spent`] instead, at the
     /// last comparison that names that side.
     fn expire(&mut self, instruction: InstructionValue<'ctx>, order: usize) {
+        self.release_spent();
         if instruction.get_opcode() == InstructionOpcode::Call
             && transparent(instruction)
         {
@@ -36310,6 +37200,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             else {
                 continue;
             };
+            let value = self.resolved(value);
             let key = key_basic(value);
             if self.pinned.contains_key(&key)
                 || self.spilled.contains_key(&key)
@@ -36333,6 +37224,170 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 for register in fields {
                     self.registers.release(register);
                 }
+            }
+        }
+    }
+
+    /// Whether any reading of one value is owed.
+    ///
+    /// The survey records the position of each value's last reading, so a
+    /// value it records none for is a value nothing reads anywhere: no
+    /// instruction names it, no turn of a loop reads it again, and nothing
+    /// after the loop reads it either. The seat such a value holds is owed to
+    /// nobody, whatever the selection has reached.
+    ///
+    /// # Why the position it records is not asked about on its own
+    ///
+    /// "The last reading already stands below where the selection is" reads
+    /// like the same statement and is not one. It was tried, over the same
+    /// saved module, and it took the stub census from 20 to 364: a value's
+    /// last reading is recorded where the instruction that names it stands,
+    /// and this frontend emits several readings somewhere else — a fused
+    /// eight-byte copy reads at the load and is recorded at the store, an
+    /// edge move reads at a terminator no operand walk arrives at, a
+    /// byte-lane comparison is emitted where its answer is consumed. Guarding
+    /// the sets that name those — [`Lowering::replayed`],
+    /// [`Lowering::held_through`], [`Lowering::deferring`],
+    /// [`Lowering::escaping`] and the comparison count — was tried in the
+    /// same place and answered 364 again.
+    ///
+    /// So the position is asked beside a second fact and never alone:
+    /// [`Lowering::owing`] counts the readings the survey wrote down and
+    /// [`Lowering::read_once`] takes one off wherever a reading is emitted,
+    /// so a value standing at nought there is one whose readings were all
+    /// *made* and not merely all *passed*. A seat is handed back only where
+    /// both answer — the recorded position stands below the selection and
+    /// nothing is left to emit — which is what the 364 lacked.
+    #[inline]
+    fn owed(&self, key: usize) -> bool {
+        if !self.last_use.contains_key(&key) {
+            return false;
+        }
+        if self.replayed.contains(&key)
+            || self.held_through.contains(&key)
+            || self.deferred.contains(&key)
+            || self.deferring.contains(&key)
+        {
+            return true;
+        }
+        if self.compared_uses.get(&key).copied().unwrap_or_default() != 0 {
+            return true;
+        }
+        if self.last_use.get(&key).copied().unwrap_or_default() >= self.staged
+        {
+            return true;
+        }
+        match self.owing.get(&key).copied() {
+            None => true,
+            Some(left) => left != 0,
+        }
+    }
+
+    /// Takes one reading off what a value is still owed.
+    ///
+    /// Called at the two doors a value is read out of a register through, so
+    /// the count falls where the reading is *made* rather than where the
+    /// survey wrote it down. Nothing is taken off a value the survey counted
+    /// no reading of, because a count that was never opened is not one this
+    /// can close.
+    #[inline]
+    fn read_once(&mut self, key: usize) {
+        if let Some(left) = self.owing.get_mut(&key) {
+            *left = left.saturating_sub(1);
+        }
+    }
+
+    /// Hands back every register held by a value no reading is still owed.
+    ///
+    /// [`Lowering::expire`] releases a value at the instruction that reads it
+    /// last, which it finds by walking that instruction's operands. A value
+    /// no instruction ever names is therefore a value it never walks past: a
+    /// register goes out at the definition and nothing asks for it back, and
+    /// the body carries that seat to its return.
+    ///
+    /// The same holds of a value whose last reader was an instruction the
+    /// selection never called [`Lowering::expire`] for. A call this frontend
+    /// sees through is one such: it names operands, the survey records those
+    /// readings, and the selection returns from `expire` before it walks
+    /// them. An edge move is another: it reads a phi's source at the
+    /// terminator of the block it stands in, and the survey records that
+    /// reading at that terminator's position, which no instruction's operand
+    /// walk ever arrives at.
+    ///
+    /// That is what spent the file of the loop bodies of one guest lowering.
+    /// Every register-file exhaustion among its stubs read the same:
+    /// twenty-one values held, nought of them ranked by the plan, nought
+    /// carried through a turn, nought framed, nought a phi, and a free list
+    /// of nought. Naming values the survey records no reading of at all took
+    /// the stub census of one saved module from 23 to 20, and the refusals
+    /// left behind said what the rest were: nought that nothing reads and
+    /// twenty-one whose last reading already stood.
+    ///
+    /// # What the seat is owed to, and what it is not
+    ///
+    /// [`Lowering::owed`] is the whole of the question and it asks one thing:
+    /// whether the survey records a reading of the value at all. A value with
+    /// a reading somewhere is left where it stands however long ago that
+    /// reading was emitted, because where a reading is emitted and where it
+    /// is recorded are not the same position in this frontend and acting on
+    /// the difference was measured at 344 more stubs.
+    ///
+    /// The seats are handed back in register order and never in the order a
+    /// hash map happens to walk them, because what a release does is push a
+    /// register onto the free list and what the free list's order decides is
+    /// which register the next value is handed. A body that lowers one way on
+    /// one run and another way on the next is a body nobody can measure.
+    ///
+    /// A seat the plan handed out is left alone however unread the value is.
+    /// [`Lowering::pinned`] is a register the prologue wrote and the epilogue
+    /// may be owed, [`Lowering::spilled`] holds a register only until the
+    /// flush that writes it to its slot, and a guarded register is one an
+    /// edge move has still to read out of.
+    fn release_spent(&mut self) {
+        let mut spent = Vec::new();
+        for (key, register) in &self.registers.assigned {
+            if self.owed(*key) {
+                continue;
+            }
+            if self.pinned.contains_key(key)
+                || self.spilled.contains_key(key)
+                || self.edged.contains(key)
+            {
+                continue;
+            }
+            if self.guarded.contains(register) {
+                continue;
+            }
+            spent.push((*key, *register));
+        }
+        spent.sort_by_key(|(key, register)| (register.number(), *key));
+        for (key, register) in spent {
+            self.registers.assigned.remove(&key);
+            self.registers.release(register);
+        }
+        let mut strewn = Vec::new();
+        for (key, registers) in &self.aggregates {
+            if self.owed(*key)
+                || self.aggregates_held.contains(key)
+                || self.edged.contains(key)
+            {
+                continue;
+            }
+            if registers
+                .iter()
+                .any(|register| self.guarded.contains(register))
+            {
+                continue;
+            }
+            strewn.push(*key);
+        }
+        strewn.sort_unstable();
+        for key in strewn {
+            let Some(registers) = self.aggregates.remove(&key) else {
+                continue;
+            };
+            for register in registers {
+                self.registers.release(register);
             }
         }
     }
@@ -36982,7 +38037,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         value: BasicValueEnum<'ctx>,
         temporary: &mut Vec<Register>,
     ) -> Result<Register> {
+        let value = self.resolved(value);
         let key = key_basic(value);
+        self.read_once(key);
         if let Some(register) = self.pinned.get(&key).copied() {
             return Ok(register);
         }
@@ -37127,6 +38184,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(register);
         }
         if let Some(register) = self.registers.assigned.get(&key).copied() {
+            return Ok(register);
+        }
+        if let Some(register) = self.addresses.get(&key).copied() {
             return Ok(register);
         }
         if let BasicValueEnum::IntValue(integer) = value
@@ -37455,6 +38515,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(Unsupported, "no PolyASM register holds {other:?}")
             }
         }
+    }
+
+    fn resolved(
+        &self,
+        mut value: BasicValueEnum<'ctx>,
+    ) -> BasicValueEnum<'ctx> {
+        while let Some(source) = self.aliases.get(&key_basic(value)).copied() {
+            value = source;
+        }
+        value
     }
 
     /// Hands back every register a selection borrowed.
@@ -39255,7 +40325,7 @@ fn is_zeroed(value: BasicValueEnum<'_>) -> bool {
 /// Every such reading stands in a block no walk over this body names, because
 /// the block is the reader's and the reader is chosen by a later pass. So a
 /// value one of them keeps is one no eviction can promise a frame writing
-/// reaches, and [`Lowering::writable`] refuses it however the dominance over
+/// reaches, and [`Lowering::unwritable`] refuses it however the dominance over
 /// the readings a survey does name comes out. It is asked of the survey and
 /// not of the maps those two passes fill, because the eviction that has to
 /// refuse it can stand before the selection that fills them.

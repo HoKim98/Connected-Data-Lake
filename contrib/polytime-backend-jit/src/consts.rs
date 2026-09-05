@@ -63,11 +63,11 @@ pub const BYTES: usize = FIELDS * 4;
 /// The number of counts one image header carries.
 ///
 /// A generator that answers only a length has nowhere to report what it
-/// removed, so the counts travel in the emitted image's own header. Fifteen
+/// removed, so the counts travel in the emitted image's own header. Seventeen
 /// is the number of counters the passes in this crate publish, and the reader
 /// and the writer both size their block from this one declaration so a
 /// mismatch is impossible.
-pub const FIELDS: usize = 15;
+pub const FIELDS: usize = 17;
 
 /// How many cells one straight run remembers the contents of by default.
 ///

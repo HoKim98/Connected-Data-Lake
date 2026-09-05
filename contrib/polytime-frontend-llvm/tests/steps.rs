@@ -377,7 +377,7 @@ const LOWERED_FIXTURES: usize = 114;
 const BODIES: usize = 643;
 
 /// What those bodies are spelled as, all together.
-const STEPS: usize = 21_047;
+const STEPS: usize = 21_038;
 
 /// How many frame words they write between them.
 const FRAME_WORDS: usize = 366;
@@ -386,7 +386,7 @@ const FRAME_WORDS: usize = 366;
 const PROMISED: usize = 2_904;
 
 /// How many of those bodies promise every register the file can hand out.
-const WHOLE_FILE_PROMISES: usize = 91;
+const WHOLE_FILE_PROMISES: usize = 93;
 
 /// Walks every fixture and answers what the whole set costs.
 ///

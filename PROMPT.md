@@ -24,4 +24,6 @@ opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도�
 
 `SendMessage` 등 agent 에게 중간보고 내리는 방식을 금지한다. agent 를 죽이고 새로 만드는 방법만 허용한다. cfg feature 로 가드된 tracing 만 사용할 수 있으며, print 및 eprint 계열은 그 어떤 방식으로도 사용할 수 없다. `tracing` feature 를 활성화한 상태로 `wasm-direct` 를 컴파일하면 로그를 확인할 수 있다.
 
+벤치마킹 결과는 PERF.csv 에 작성하라. 시각 표현 등 레거시 데이터를 남기지 않도록 하라.
+
 니 목적은 polytime 이 wasmtime 보다 모든 시나리오에서 우수한 성능을 내는 것이다. epipe-yield.sh 로 증명해라. 애초에 리팩터링은 지랄 니놈 새끼는 유능한 클로드가 작성한 리팩토링에서 남은 코드 작성과 버그 수정, 벤치마킹 우위 달성밖에 없다. 벤치마킹 결과 심층 분석은 `tracing` feature, `perf`, `flamegraph`, `gdb`, disassembly 방법 뿐이다, 다른 방법은 그 어떤 경우에도 용납하지 않겠다.

@@ -267,14 +267,25 @@ pub fn reserve_aot_guest_memory(
         ::polytime_machine_host::portable::memory::stack_base(),
     ))?;
     let image = artifact.data();
-    // SAFETY: the reservation covers the whole guest address space and the
-    // image is smaller than it by construction.
+    // The two were reconciled by taking the smaller of them, which copies
+    // what fits and says nothing about the rest. What the rest is is the tail
+    // of the guest's own initialized data, and a guest reads an uncopied tail
+    // as zeros: its statics stand at their const initializers' addresses
+    // holding none of the bytes those initializers wrote, which is an absence
+    // answered as a number rather than refused.
+    if image.len() > bytes {
+        refuse!(
+            OutOfMemory,
+            "the linker placed {} bytes of guest data and this host reserves \
+             {bytes}, so the data past the reservation would be read as zero \
+             rather than as what the linker placed there",
+            image.len(),
+        )
+    }
+    // SAFETY: the reservation is committed for `bytes` at `base`, and the
+    // image is no wider than that, which is what the refusal above settles.
     unsafe {
-        ::core::ptr::copy_nonoverlapping(
-            image.as_ptr(),
-            base,
-            image.len().min(bytes),
-        );
+        ::core::ptr::copy_nonoverlapping(image.as_ptr(), base, image.len());
     }
     self::keep_read_only(base, bytes, artifact.read_only())?;
     Ok(reserved)

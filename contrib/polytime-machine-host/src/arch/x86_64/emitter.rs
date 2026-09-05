@@ -34,6 +34,7 @@ use ::core::mem;
 use ::polyasm_format::{
     convert::{Conversion, converted},
     executable::Opcode,
+    fault::fault,
     ir::Program,
     operands::carried,
     register::Register as GuestRegister,
@@ -442,24 +443,47 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Writes the refusal one guard decided a site needs.
+    /// Stops the guest where one guard decided a site cannot be reached.
     ///
-    /// The status a stopped body answers is [`NativeMachineOptions`]'s, so a
-    /// build that spells it differently spells it in one place, and the
-    /// register a caller reads it out of is [`answer`], which is the
-    /// platform's.
+    /// # Why this does not return
+    ///
+    /// It did, and that was the defect. A stopped site wrote a status into
+    /// [`answer`] and returned, which is the shape the *outermost* body has
+    /// and no other: a body entered from another body returns to guest code,
+    /// and no guest caller in this tree was written to read a status out of
+    /// that register. So a site that could not be reached handed its caller
+    /// the instruction after the call and every value the call was to have
+    /// produced still unproduced. An image opened with a caller reading back
+    /// a null pointer several frames later, and the frame that made it null
+    /// had already returned cleanly.
+    ///
+    /// The invalid-opcode instruction has no such shape. Nothing after it is
+    /// reached, so no caller of a stopped body can be handed an answer it was
+    /// never given, and the register still carries the reason at the byte the
+    /// processor stops on.
+    ///
+    /// # Why the reason is asked for and not spelled
+    ///
+    /// The guard that closed the site already decided it: [`Trapped`] carries
+    /// a [`::polyasm_format::fault::Refusal`] and not a number, so the reason
+    /// reaches this body named,
+    /// and the code the guest is shown is that name's own answer. This
+    /// machine therefore picks nothing. It once wrote
+    /// [`NativeMachineOptions`]'s trapped status here, which is a number a
+    /// build chose and no reader of the format could hold to anything — and
+    /// the number it defaults to is the one the format gives to a machine
+    /// that could not spell a site, whatever the guard had actually decided.
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        let Trapped { .. } = trapped;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
-                     immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+        let Trapped { refusal, .. } = trapped;
+        let reason = refusal.code();
+        let status = i32::try_from(reason).map_err(|_| {
+            error!(
+                Unsupported,
+                "a stopped body answers {reason}, which is wider than the \
+                 immediate it is written as"
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -472,8 +496,9 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler
             .immediate_doubleword(ImmediateDoubleword { value: status })?;
+        self.assembler.escape()?;
         self.assembler.byte(Byte {
-            value: Primary::Return.byte(),
+            value: Escaped::Undefined.byte(),
         })
     }
 
@@ -2275,28 +2300,6 @@ impl Emitter for Emission<'_> {
             )
         };
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -2321,28 +2324,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Leaves for another step of this record where a guest register holds
@@ -10320,11 +10302,23 @@ impl Emitter for Emission<'_> {
 
     /// Stops the body where the guest placed a refusal.
     ///
-    /// The row a guest writes to say a place is not to be reached, and the
-    /// answer is the one a guard's refusal gives: the status a stopped body
-    /// answers is [`NativeMachineOptions`]'s, so a build that spells it
-    /// differently spells it in one place, and the register a caller reads it
-    /// out of is [`answer`], which is the platform's and not this machine's.
+    /// The row a guest writes to say a place is not to be reached, and it
+    /// stops the way [`Self::emit_trap`] stops and for the reason written
+    /// there: a refusal spelled as a return is handed back to a guest caller
+    /// that has no instruction reading it, and the call goes on having
+    /// produced nothing while its caller believes it produced something.
+    /// Nothing after the invalid-opcode instruction is reached, so there is
+    /// no such belief to hold.
+    ///
+    /// The two differ in the reason alone, and neither picks it. That one is
+    /// the machine refusing a site of its own; this one is a *row* refusing,
+    /// so the reason comes the way [`::polyasm_format::fault`] says a row's
+    /// reason comes — the registry is asked what this row refuses on, and the
+    /// answer is asked what a guest reads for it. A registry that renumbered
+    /// its reasons or restated this row's would be followed here without this
+    /// file changing, and a registry that answered nothing for the one row
+    /// whose whole meaning is to refuse is refused by name below rather than
+    /// filled in with a number.
     ///
     /// The site the row carries is not written into the bytes. What a caller
     /// learns is that the body stopped and why; where in the guest's own
@@ -10334,15 +10328,21 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Trap(&mut self, operands: &carried::Trap<'_>) -> Result<()> {
         let carried::Trap { .. } = *operands;
-        let status =
-            i32::try_from(self.options.status_trapped).map_err(|_| {
-                error!(
-                    Unsupported,
-                    "a trapped body answers {}, which is wider than the \
-                     immediate it is written as",
-                    self.options.status_trapped
-                )
-            })?;
+        let Some(declared) = fault(Opcode::Trap) else {
+            bail!(
+                InvalidData,
+                "the registry answers no refusal for the one row whose whole \
+                 meaning is to refuse"
+            )
+        };
+        let reason = declared.refusal().code();
+        let status = i32::try_from(reason).map_err(|_| {
+            error!(
+                Unsupported,
+                "a stopped body answers {reason}, which is wider than the \
+                 immediate it is written as"
+            )
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -10355,8 +10355,9 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler
             .immediate_doubleword(ImmediateDoubleword { value: status })?;
+        self.assembler.escape()?;
         self.assembler.byte(Byte {
-            value: Primary::Return.byte(),
+            value: Escaped::Undefined.byte(),
         })
     }
 
@@ -10952,51 +10953,172 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses, because nothing in this tree says what the row means.
+    /// Spreads whether the low half of one guest register holds anything
+    /// across the low half of another.
     ///
-    /// The name suggests a mask made out of a register, and that is where
-    /// every reading of it stops. `polytime-backend-interpret` says of this
-    /// row and its wide neighbour that no machine in this tree emits one, so
-    /// nothing there states what they mean; the registry declares only two
-    /// integer registers and a width. Whether the mask is spread from the
-    /// lowest bit, from the highest, or from whether the register holds
-    /// anything at all are three different answers, and each is a different
-    /// program.
+    /// The row had stood refused here on the ground that the registry
+    /// declares two integer registers and a width and says no more, so a mask
+    /// spread from the lowest bit, from the highest, or from whether the
+    /// register holds anything at all were three readings and nothing chose
+    /// between them. The reading is not this machine's to invent and was not
+    /// invented: the registry this tree carries is the one `pulley` names
+    /// row for row — `Xmov`, `XmovFp`, `XmovLr`, `Xpcadd`, `Xselect`, `Xzero`
+    /// and `Xone` are that alphabet — and its declaration of this row reads
+    /// `low32(dst) = if low32(src) == 0 { 0 } else { -1 }`, which its own
+    /// runner spells as a zero test and a negative one. That is the third
+    /// reading, said by the tree the names came from rather than by the
+    /// machine that had to answer it.
     ///
-    /// So this refuses rather than choosing one. A body that chose would put
-    /// the choice in the machine, where the one reader that could have
-    /// checked it has already said it has nothing to check against.
+    /// Four instructions, and the middle two are the whole row. A negation
+    /// leaves the borrow flag set exactly when what it negated was not zero,
+    /// and a subtraction with borrow of a register from itself leaves that
+    /// flag's negation: nothing minus nothing minus the borrow is zero when
+    /// the borrow is clear and every bit when it is set. So the test and the
+    /// spread cost one instruction each, and neither needs a landing, a
+    /// conditional set, or a second register to hold a byte in.
+    ///
+    /// The two halves are read and written at the widths [`Self::emit_Xneg32`]
+    /// reads and writes them at: the arithmetic is doubleword-wide, which
+    /// leaves this processor's own zero in the upper half, and the store is
+    /// quadword-wide so the slot carries no bits left over from whatever the
+    /// guest register held before.
     #[inline]
     fn emit_Xbmask32(
         &mut self,
         operands: &carried::Xbmask32<'_>,
     ) -> Result<()> {
         let carried::Xbmask32 { into, from } = *operands;
-        bail!(
-            Unsupported,
-            "a mask is to be made in guest register {} out of guest register \
-             {} across thirty-two bits, and nothing in this tree says which \
-             mask",
-            into.register.number(),
-            from.register.number()
-        )
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: from.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Unary.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: UnaryExtension::Negate.field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::SubtractWithBorrowFromRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: into.register,
+            })?,
+        })
     }
 
-    /// Refuses, for the reason [`Self::emit_Xbmask32`] refuses.
+    /// Spreads whether one whole guest register holds anything across another.
+    ///
+    /// The wide half of what [`Self::emit_Xbmask32`] is the narrow half of,
+    /// declared there as `dst = if src == 0 { 0 } else { -1 }`, and the same
+    /// four instructions at the one width. Every operand is quadword-wide
+    /// here, so the negation tests all sixty-four bits and the spread fills
+    /// all sixty-four, and the store carries a slot that was already whole.
     #[inline]
     fn emit_Xbmask64(
         &mut self,
         operands: &carried::Xbmask64<'_>,
     ) -> Result<()> {
         let carried::Xbmask64 { into, from } = *operands;
-        bail!(
-            Unsupported,
-            "a mask is to be made in guest register {} out of guest register \
-             {} across sixty-four bits, and nothing in this tree says which \
-             mask",
-            into.register.number(),
-            from.register.number()
-        )
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: from.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Unary.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: UnaryExtension::Negate.field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::SubtractWithBorrowFromRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: into.register,
+            })?,
+        })
     }
 
     /// Reads two bytes of the guest's memory, high byte first, at a
@@ -11427,8 +11549,7 @@ impl Emitter for Emission<'_> {
     ///
     /// Two registers are held at once — where the row is writing and what it
     /// is writing there — so the address stands in [`address_scratch`], which
-    /// is put on the stack and taken back because this platform obliges a
-    /// body to leave it as it was found.
+    /// this platform lets a body destroy and no later row reads.
     ///
     /// The pair is turned by rotating the word half its own width, for the
     /// reason [`Self::emit_XLoad16BeU32O32`] rotates rather than reverses,
@@ -11450,17 +11571,6 @@ impl Emitter for Emission<'_> {
                 "one byte is {} bits, which is further than a rotation counts",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -11544,17 +11654,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low four bytes of a guest register into the guest's memory,
@@ -11571,17 +11671,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -11652,17 +11741,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest register into the guest's memory, high byte
@@ -11679,17 +11758,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -11760,17 +11828,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads four bytes of the guest's memory, high byte first, at a
@@ -11966,8 +12024,8 @@ impl Emitter for Emission<'_> {
     /// A store holds two things at once — where it is writing and what it is
     /// writing — so the address is formed in [`address_scratch`] and the
     /// value has [`scratch`] to itself. That register is one this platform
-    /// obliges a body to leave as it found it, so it goes on the stack before
-    /// the row writes it and comes back off after.
+    /// lets a body destroy, so the row writes it and writes nothing beside
+    /// it.
     #[inline]
     fn emit_Fstore32BeO32(
         &mut self,
@@ -11978,17 +12036,6 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -12061,17 +12108,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest floating register into the guest's memory, high
@@ -12088,17 +12125,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -12169,17 +12195,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads four bytes of the guest's memory, low byte first, at a
@@ -12347,17 +12363,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -12416,17 +12421,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest floating register into the guest's memory, low
@@ -12443,17 +12438,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -12512,17 +12496,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads four bytes of the guest's memory, low byte first, at a
@@ -12783,9 +12757,8 @@ impl Emitter for Emission<'_> {
     /// memory, low byte first, at a thirty-two-bit address that may be
     /// nothing.
     ///
-    /// The refusal is written before the address register is taken, so the
-    /// stopped path never stands with a register of this platform's on the
-    /// stack.
+    /// The refusal is written before the address register is taken, so a row
+    /// that stops has formed nothing on the way there.
     #[inline]
     fn emit_Fstore32LeZ(
         &mut self,
@@ -12859,17 +12832,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -12928,17 +12890,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest floating register into the guest's memory, low
@@ -13016,17 +12968,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -13085,17 +13026,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads four bytes of the guest's memory, low byte first, at a
@@ -13454,17 +13385,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -13524,17 +13444,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest floating register into the guest's memory, low
@@ -13622,17 +13532,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -13692,17 +13591,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads sixteen bytes of the guest's memory at a thirty-two-bit address
@@ -13790,8 +13679,8 @@ impl Emitter for Emission<'_> {
     /// Writes a guest vector register into sixteen bytes of the guest's
     /// memory at a thirty-two-bit address.
     ///
-    /// Nothing goes on the stack here, unlike the stores that move a scalar:
-    /// the value travels in a vector register and the address in
+    /// No second address register is taken here, unlike the stores that move
+    /// a scalar: the value travels in a vector register and the address in
     /// [`scratch`], so the two never want the same one.
     #[inline]
     fn emit_Vstore128LeO32(
@@ -16085,17 +15974,6 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::F32FromX64U { into, from } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -16292,17 +16170,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the double-precision float nearest the four low bytes of a
@@ -16522,17 +16390,6 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::F64FromX64U { into, from } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -16729,17 +16586,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -16773,17 +16620,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -16842,17 +16678,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -16895,17 +16720,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -16932,17 +16747,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -17001,17 +16805,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -17040,17 +16833,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -17070,17 +16853,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -17139,17 +16911,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -17192,17 +16953,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -17222,17 +16973,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -17291,17 +17031,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -17330,17 +17059,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -17374,17 +17093,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -17512,17 +17220,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -17558,17 +17255,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -17604,17 +17291,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -17822,17 +17498,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -17868,17 +17533,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -17898,17 +17553,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -18039,17 +17683,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -18085,17 +17718,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -18115,17 +17738,6 @@ impl Emitter for Emission<'_> {
                     self.options.status_trapped
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -18333,17 +17945,6 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Doubleword,
             register: Extended::Low,
             index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
             base: answer().extended(),
         })?;
         self.assembler.byte(Byte {
@@ -18379,17 +17980,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -18442,17 +18033,6 @@ impl Emitter for Emission<'_> {
                  the immediate it is written as"
             )
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -18707,17 +18287,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -18748,17 +18318,6 @@ impl Emitter for Emission<'_> {
                 "the high end {high} of this row's destination is wider than \
                  the immediate it is written as"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
@@ -18987,17 +18546,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -19032,17 +18581,6 @@ impl Emitter for Emission<'_> {
                  the immediate it is written as"
             )
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -19300,17 +18838,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -19337,17 +18865,6 @@ impl Emitter for Emission<'_> {
                 "the high end {high} of this row's destination is wider than \
                  the immediate it is written as"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
@@ -19579,17 +19096,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -19639,17 +19146,6 @@ impl Emitter for Emission<'_> {
                  the immediate it is written as"
             )
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -19850,17 +19346,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a single-precision float, at
@@ -19896,17 +19382,6 @@ impl Emitter for Emission<'_> {
                      than the immediate it is written as"
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarSingle.byte(),
         })?;
@@ -20229,17 +19704,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -20273,17 +19738,6 @@ impl Emitter for Emission<'_> {
                 "the high end {high} of this row's destination is wider than \
                  the immediate it is written as"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
@@ -20491,17 +19945,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers the whole number toward zero of a double-precision float, at
@@ -20531,17 +19975,6 @@ impl Emitter for Emission<'_> {
                      than the immediate it is written as"
                 )
             })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -20867,17 +20300,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers one guest floating register's single-precision magnitude
@@ -20902,17 +20325,6 @@ impl Emitter for Emission<'_> {
         let carried::FCopySign32 { into, lhs, rhs } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -21034,17 +20446,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Answers one guest floating register's double-precision magnitude
@@ -21056,17 +20458,6 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::FCopySign64 { into, lhs, rhs } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -21189,17 +20580,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds two guest floating registers at single precision.
@@ -24556,8 +23937,8 @@ impl Emitter for Emission<'_> {
     /// A store holds two things at once — where it is writing and what it is
     /// writing — so it forms its address in [`address_scratch`] rather than
     /// in [`scratch`], which the value then has to itself. That register is
-    /// one this platform obliges a body to leave as it found it, so it goes
-    /// on the stack before the row writes it and comes back off after.
+    /// one this platform lets a body destroy, so the row writes it and writes
+    /// nothing beside it.
     #[inline]
     fn emit_XStore8O32(
         &mut self,
@@ -24568,17 +23949,6 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -24639,17 +24009,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes two bytes into the guest's memory, low byte first, at a
@@ -24664,17 +24024,6 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -24738,17 +24087,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes four bytes into the guest's memory, low byte first, at a
@@ -24765,17 +24104,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -24834,17 +24162,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes eight bytes into the guest's memory, low byte first, at a
@@ -24861,17 +24179,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -24930,17 +24237,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads one byte of the guest's memory at a thirty-two-bit address that
@@ -25700,9 +24997,8 @@ impl Emitter for Emission<'_> {
     /// Writes one byte into the guest's memory at a thirty-two-bit address
     /// that may be nothing.
     ///
-    /// The refusal is written before the address register is taken, so the
-    /// stopped path never stands with a register of this platform's on the
-    /// stack. After it, the row holds two things at once — where it is
+    /// The refusal is written before the address register is taken, so a row
+    /// that stops has formed nothing on the way there. After it, the row holds two things at once — where it is
     /// writing and what it is writing — so the address moves into
     /// [`address_scratch`] and the value has [`scratch`] to itself.
     #[inline]
@@ -25778,17 +25074,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -25847,17 +25132,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes two bytes into the guest's memory, low byte first, at a
@@ -25935,17 +25210,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -26007,17 +25271,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes four bytes into the guest's memory, low byte first, at a
@@ -26095,17 +25349,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -26164,17 +25407,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes eight bytes into the guest's memory, low byte first, at a
@@ -26252,17 +25485,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -26321,17 +25543,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads one byte of the guest's memory at a thirty-two-bit address held
@@ -27145,9 +26357,8 @@ impl Emitter for Emission<'_> {
     /// Writes one byte into the guest's memory at a thirty-two-bit address
     /// held to a bound.
     ///
-    /// The refusal is written before the address register is taken, so the
-    /// stopped path never stands with a register of this platform's on the
-    /// stack.
+    /// The refusal is written before the address register is taken, so a row
+    /// that stops has formed nothing on the way there.
     #[inline]
     fn emit_XStore8G32(
         &mut self,
@@ -27231,17 +26442,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -27301,17 +26501,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes two bytes into the guest's memory, low byte first, at a
@@ -27399,17 +26589,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -27472,17 +26651,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes four bytes into the guest's memory, low byte first, at a
@@ -27570,17 +26739,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -27640,17 +26798,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes eight bytes into the guest's memory, low byte first, at a
@@ -27738,17 +26886,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -27808,17 +26945,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads one byte of the guest's memory at a thirty-two-bit address held
@@ -28934,9 +28061,8 @@ impl Emitter for Emission<'_> {
     /// Writes one byte into the guest's memory at a thirty-two-bit address
     /// held to a bound that is read from memory.
     ///
-    /// The refusal is written before the address register is taken, so the
-    /// stopped path never stands with a register of this platform's on the
-    /// stack. The limit is read out of memory and the displacement is read as
+    /// The refusal is written before the address register is taken, so a row
+    /// that stops has formed nothing on the way there. The limit is read out of memory and the displacement is read as
     /// two bytes, both for the reasons [`Self::emit_XLoad8U32G32Bne`] states.
     #[inline]
     fn emit_XStore8G32Bne(
@@ -29054,17 +28180,6 @@ impl Emitter for Emission<'_> {
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -29124,17 +28239,7 @@ impl Emitter for Emission<'_> {
                 displacement: access_displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes two bytes into the guest's memory, low byte first, at a
@@ -29255,17 +28360,6 @@ impl Emitter for Emission<'_> {
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -29328,17 +28422,7 @@ impl Emitter for Emission<'_> {
                 displacement: access_displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes four bytes into the guest's memory, low byte first, at a
@@ -29459,17 +28543,6 @@ impl Emitter for Emission<'_> {
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -29529,17 +28602,7 @@ impl Emitter for Emission<'_> {
                 displacement: access_displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes eight bytes into the guest's memory, low byte first, at a
@@ -29660,17 +28723,6 @@ impl Emitter for Emission<'_> {
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -29730,17 +28782,7 @@ impl Emitter for Emission<'_> {
                 displacement: access_displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Opens a frame for the guest.
@@ -34937,9 +33979,8 @@ impl Emitter for Emission<'_> {
     /// is where a row that also reads stands.
     ///
     /// A store holds two things at once, where it is writing and what it is
-    /// writing, so the address stands in [`address_scratch`] and goes on the
-    /// stack first because this platform obliges a body to leave that
-    /// register as it found it.
+    /// writing, so the address stands in [`address_scratch`], which this
+    /// platform lets a body destroy.
     #[inline]
     fn emit_AtomicStoreI8(
         &mut self,
@@ -34950,17 +33991,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -35021,17 +34051,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes two bytes into the guest's memory indivisibly, low byte first.
@@ -35045,17 +34065,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -35119,17 +34128,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes two bytes into the guest's memory indivisibly, high byte first.
@@ -35156,17 +34155,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -35250,17 +34238,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes four bytes into the guest's memory indivisibly, low byte first.
@@ -35274,17 +34252,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -35345,17 +34312,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes four bytes into the guest's memory indivisibly, high byte
@@ -35372,17 +34329,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -35453,17 +34399,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes eight bytes into the guest's memory indivisibly, low byte
@@ -35480,17 +34416,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -35549,17 +34474,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes eight bytes into the guest's memory indivisibly, high byte
@@ -35574,17 +34489,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -35657,17 +34561,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Replaces one byte of the guest's memory indivisibly where it holds what
@@ -35709,17 +34603,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -35836,17 +34719,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Replaces two bytes of the guest's memory indivisibly, low byte first,
@@ -35869,17 +34742,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -35999,17 +34861,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Replaces two bytes of the guest's memory indivisibly, high byte first,
@@ -36050,17 +34902,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -36238,17 +35079,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Replaces four bytes of the guest's memory indivisibly, low byte first,
@@ -36273,17 +35104,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -36396,17 +35216,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Replaces four bytes of the guest's memory indivisibly, high byte first,
@@ -36431,17 +35241,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -36590,17 +35389,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Replaces eight bytes of the guest's memory indivisibly, low byte first,
@@ -36623,17 +35412,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -36746,17 +35524,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Replaces eight bytes of the guest's memory indivisibly, high byte
@@ -36779,17 +35547,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -36938,17 +35695,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds a guest register into one byte of the guest's memory
@@ -36979,17 +35726,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -37082,17 +35818,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds a guest register into two bytes of the guest's memory
@@ -37108,17 +35834,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -37214,17 +35929,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds a guest register into two bytes of the guest's memory
@@ -37277,17 +35982,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37491,17 +36185,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds a guest register into four bytes of the guest's memory
@@ -37522,17 +36206,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -37610,17 +36283,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds a guest register into four bytes of the guest's memory
@@ -37646,17 +36309,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -37832,17 +36484,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds a guest register into eight bytes of the guest's memory
@@ -37859,17 +36501,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -37947,17 +36578,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Adds a guest register into eight bytes of the guest's memory
@@ -37978,17 +36599,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -38166,17 +36776,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Subtracts a guest register from one byte of the guest's memory
@@ -38206,17 +36806,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -38323,17 +36912,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Subtracts a guest register from two bytes of the guest's memory
@@ -38349,17 +36928,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -38469,17 +37037,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Subtracts a guest register from two bytes of the guest's memory
@@ -38517,17 +37075,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -38731,17 +37278,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Subtracts a guest register from four bytes of the guest's memory
@@ -38757,17 +37294,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -38859,17 +37385,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Subtracts a guest register from four bytes of the guest's memory
@@ -38891,17 +37407,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -39077,17 +37582,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Subtracts a guest register from eight bytes of the guest's memory
@@ -39104,17 +37599,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -39206,17 +37690,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Subtracts a guest register from eight bytes of the guest's memory
@@ -39236,17 +37710,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -39424,17 +37887,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into one byte of the guest's memory
@@ -39476,17 +37929,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -39629,17 +38071,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into two bytes of the guest's memory
@@ -39658,17 +38090,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -39817,17 +38238,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into two bytes of the guest's memory
@@ -39864,17 +38275,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -40081,17 +38481,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into four bytes of the guest's memory
@@ -40113,17 +38503,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40263,17 +38642,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into four bytes of the guest's memory
@@ -40295,17 +38664,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40481,17 +38839,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into eight bytes of the guest's memory
@@ -40513,17 +38861,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -40663,17 +39000,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into eight bytes of the guest's memory
@@ -40693,17 +39020,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -40881,17 +39197,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into one byte of the guest's memory and
@@ -40923,17 +39229,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -41090,17 +39385,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into two bytes of the guest's memory and
@@ -41126,17 +39411,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -41302,17 +39576,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into two bytes of the guest's memory and
@@ -41341,17 +39605,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -41575,17 +39828,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into four bytes of the guest's memory and
@@ -41604,17 +39847,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -41770,17 +40002,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into four bytes of the guest's memory and
@@ -41802,17 +40024,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42002,17 +40213,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into eight bytes of the guest's memory and
@@ -42034,17 +40235,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -42198,17 +40388,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Conjoins a guest register into eight bytes of the guest's memory and
@@ -42228,17 +40408,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -42430,17 +40599,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Disjoins a guest register into one byte of the guest's memory
@@ -42461,17 +40620,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -42614,17 +40762,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Disjoins a guest register into two bytes of the guest's memory
@@ -42642,17 +40780,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -42801,17 +40928,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Disjoins a guest register into two bytes of the guest's memory
@@ -42839,17 +40956,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -43056,17 +41162,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Disjoins a guest register into four bytes of the guest's memory
@@ -43084,17 +41180,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -43236,17 +41321,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Disjoins a guest register into four bytes of the guest's memory
@@ -43265,17 +41340,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -43453,17 +41517,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Disjoins a guest register into eight bytes of the guest's memory
@@ -43482,17 +41536,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -43634,17 +41677,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Disjoins a guest register into eight bytes of the guest's memory
@@ -43666,17 +41699,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -43852,17 +41874,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Exclusively disjoins a guest register into one byte of the guest's
@@ -43881,17 +41893,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -44034,17 +42035,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Exclusively disjoins a guest register into two bytes of the guest's
@@ -44063,17 +42054,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -44222,17 +42202,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Exclusively disjoins a guest register into two bytes of the guest's
@@ -44259,17 +42229,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -44476,17 +42435,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Exclusively disjoins a guest register into four bytes of the guest's
@@ -44505,17 +42454,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -44657,17 +42595,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Exclusively disjoins a guest register into four bytes of the guest's
@@ -44689,17 +42617,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -44875,17 +42792,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Exclusively disjoins a guest register into eight bytes of the guest's
@@ -44907,17 +42814,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45057,17 +42953,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Exclusively disjoins a guest register into eight bytes of the guest's
@@ -45087,17 +42973,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -45275,17 +43150,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a guest register into one byte of the guest's memory
@@ -45310,17 +43175,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -45411,17 +43265,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a guest register into two bytes of the guest's memory
@@ -45437,17 +43281,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -45541,17 +43374,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a guest register into two bytes of the guest's memory
@@ -45583,17 +43406,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45723,17 +43535,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a guest register into four bytes of the guest's memory
@@ -45749,17 +43551,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -45835,17 +43626,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a guest register into four bytes of the guest's memory
@@ -45864,17 +43645,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -45972,17 +43742,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a guest register into eight bytes of the guest's memory
@@ -46001,17 +43761,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -46085,17 +43834,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a guest register into eight bytes of the guest's memory
@@ -46114,17 +43853,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -46222,17 +43950,7 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as signed of one byte of the guest's memory and
@@ -46271,17 +43989,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -46451,17 +44158,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as signed of two bytes of the guest's memory and
@@ -46493,17 +44190,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -46673,17 +44359,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as signed of two bytes of the guest's memory and
@@ -46717,17 +44393,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -46955,17 +44620,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as signed of four bytes of the guest's memory
@@ -46987,17 +44642,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47155,17 +44799,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as signed of four bytes of the guest's memory
@@ -47187,17 +44821,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47391,17 +45014,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as signed of eight bytes of the guest's memory
@@ -47423,17 +45036,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -47591,17 +45193,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as signed of eight bytes of the guest's memory
@@ -47621,17 +45213,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -47827,17 +45408,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as signed of one byte of the guest's memory and a
@@ -47860,17 +45431,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -48040,17 +45600,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as signed of two bytes of the guest's memory and
@@ -48070,17 +45620,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -48250,17 +45789,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as signed of two bytes of the guest's memory and
@@ -48287,17 +45816,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -48525,17 +46043,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as signed of four bytes of the guest's memory and
@@ -48557,17 +46065,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -48725,17 +46222,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as signed of four bytes of the guest's memory and
@@ -48757,17 +46244,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -48961,17 +46437,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as signed of eight bytes of the guest's memory
@@ -48993,17 +46459,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -49161,17 +46616,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as signed of eight bytes of the guest's memory
@@ -49191,17 +46636,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -49397,17 +46831,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as unsigned of one byte of the guest's memory
@@ -49429,17 +46853,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -49609,17 +47022,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as unsigned of two bytes of the guest's memory
@@ -49639,17 +47042,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -49819,17 +47211,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as unsigned of two bytes of the guest's memory
@@ -49856,17 +47238,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -50094,17 +47465,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as unsigned of four bytes of the guest's memory
@@ -50126,17 +47487,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50294,17 +47644,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as unsigned of four bytes of the guest's memory
@@ -50326,17 +47666,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50530,17 +47859,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as unsigned of eight bytes of the guest's memory
@@ -50562,17 +47881,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -50730,17 +48038,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the smaller read as unsigned of eight bytes of the guest's memory
@@ -50760,17 +48058,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -50966,17 +48253,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as unsigned of one byte of the guest's memory and
@@ -50996,17 +48273,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -51176,17 +48442,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as unsigned of two bytes of the guest's memory
@@ -51206,17 +48462,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -51386,17 +48631,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as unsigned of two bytes of the guest's memory
@@ -51423,17 +48658,6 @@ impl Emitter for Emission<'_> {
                  carries",
                 u8::BITS
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -51661,17 +48885,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as unsigned of four bytes of the guest's memory
@@ -51693,17 +48907,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -51861,17 +49064,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as unsigned of four bytes of the guest's memory
@@ -51893,17 +49086,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -52097,17 +49279,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as unsigned of eight bytes of the guest's memory
@@ -52129,17 +49301,6 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -52297,17 +49458,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Keeps the larger read as unsigned of eight bytes of the guest's memory
@@ -52327,17 +49478,6 @@ impl Emitter for Emission<'_> {
             displacement,
             operand,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -52533,17 +49673,7 @@ impl Emitter for Emission<'_> {
                 register: second_scratch(),
             }),
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Lets no access of this processor cross it in either direction.
@@ -53293,7 +50423,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.escape()?;
         self.assembler.byte(Byte {
-            value: Escaped::PackedShiftRightLogicalWordByImmediate.byte(),
+            value: Escaped::PackedShiftWordByImmediate.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
@@ -53410,46 +50540,324 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses to shift each byte of a guest vector register towards its
-    /// high end.
+    /// Shifts each byte of a guest vector register towards its high end by a
+    /// count a guest integer register carries.
     ///
     /// This processor shifts packed words, doublewords and quadwords and has
-    /// no shift over packed bytes at all, so the row is spelled by widening
-    /// each byte to a word, shifting the words, and narrowing them back —
-    /// three instructions this alphabet does not name, and two more vector
-    /// registers than it names roles for.
+    /// no shift over packed bytes at all, so the row is spelled the way its
+    /// low-end neighbour is spelled: each half of the vector is widened from
+    /// bytes to words, the words are shifted, and the two halves are
+    /// narrowed back into one vector of bytes. The three registers this
+    /// machine names roles for are enough, because the count arrives in the
+    /// one that formed the zero and is read after that zero has been spent.
     ///
-    /// What the row means where the count reaches the width of a byte is not
-    /// settled either. The registry declares the count as a whole integer
-    /// register and says nothing of what a count of eight or of a thousand
-    /// answers; this processor's packed shifts answer nothing at all past
-    /// the width, and a guest that meant the count read around would get the
-    /// other answer. That is a fact about the row and belongs above this
-    /// machine.
+    /// The widening fills with zero, so each word holds a byte and nothing
+    /// above it. A shift towards the high end then carries bits out of the
+    /// byte and into the seven above it, which the narrowing must not see:
+    /// [`Escaped::PackedPackUnsignedWordToByte`] holds a word above two
+    /// hundred and fifty-five at two hundred and fifty-five rather than
+    /// dropping what a byte does not hold. So each half is shifted the width
+    /// of a byte towards the high end and back again, which leaves each word
+    /// holding the low byte of its own answer and nothing else, and the
+    /// narrowing then holds nothing.
+    ///
+    /// A count that reaches the width of a byte answers nothing, and so does
+    /// a count of a thousand: the word shift answers nothing at all past the
+    /// width of a word, and every count of eight or more empties the low
+    /// byte before the narrowing reads it. That is the answer this machine's
+    /// low-end neighbour already gives, and giving a second answer here
+    /// would make the two rows disagree about the same count.
     #[inline]
     fn emit_VectorShiftLeft8X128(
         &mut self,
         operands: &carried::VectorShiftLeft8X128<'_>,
     ) -> Result<()> {
         let carried::VectorShiftLeft8X128 { into, lhs, rhs } = *operands;
-        bail!(
-            Unsupported,
-            "shifting each byte of vector register {} by integer register {} \
-             into vector register {} needs a packed byte shift, which this \
-             processor does not have, and the row does not settle what a \
-             count past the width of a byte answers",
-            lhs.register.number(),
-            rhs.register.number(),
-            into.register.number()
-        )
+        let width = u8::try_from(u8::BITS).map_err(|_| {
+            error!(
+                Unsupported,
+                "one byte is {} bits, which is further than the count a \
+                 packed shift carries",
+                u8::BITS
+            )
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedExclusiveOr.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_mask().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveLowByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveHighByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_mask().field(),
+            memory: slot(Slot {
+                guest: rhs.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftLeftLogicalWord.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftLeftLogicalWord.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftWordByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: PackedShiftExtension::ShiftLeft.field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: width,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftWordByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: PackedShiftExtension::ShiftRightLogical.field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: width,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftWordByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: PackedShiftExtension::ShiftLeft.field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: width,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftWordByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: PackedShiftExtension::ShiftRightLogical.field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: width,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedPackUnsignedWordToByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: into.register,
+            })?,
+        })
     }
 
-    /// Refuses to shift each byte of a guest vector register towards its low
-    /// end, filling with nothing.
+    /// Shifts each byte of a guest vector register towards its low end,
+    /// filling with nothing, by a count a guest integer register carries.
     ///
-    /// Refused for the reasons the row shifting the other way is refused:
-    /// there is no packed byte shift, and what a count past the width
-    /// answers is not settled.
+    /// This processor has no shift over packed bytes, so each half of the
+    /// vector is widened from bytes to words against a zero, the words are
+    /// shifted, and the two halves are narrowed back. The widening fills
+    /// with zero and the shift is towards the low end, so no word ever grows
+    /// past what a byte holds and
+    /// [`Escaped::PackedPackUnsignedWordToByte`] narrows without ever
+    /// reaching the end it holds at.
+    ///
+    /// A count that reaches the width of a byte answers nothing, and so does
+    /// a count of a thousand: the word shift answers nothing past the width
+    /// of a word, and the byte has already been carried away by a count of
+    /// eight. The two rows shifting the other ways answer the same count the
+    /// same way.
     #[inline]
     fn emit_VectorShiftRightUnsigned8X128(
         &mut self,
@@ -53634,25 +51042,239 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses to shift each byte of a guest vector register towards its low
-    /// end, filling with the sign.
+    /// Shifts each byte of a guest vector register towards its low end,
+    /// filling with the sign, by a count a guest integer register carries.
     ///
-    /// Refused for the reasons the two rows above it are refused.
+    /// Spelled by widening to words and narrowing back, as the two rows
+    /// above it are, and it widens differently from both of them because
+    /// what it fills with is the sign. Each half is interleaved with itself
+    /// rather than with a zero, which puts each byte in the high half of its
+    /// own word; a shift of a byte's width towards the low end filling with
+    /// the sign then leaves the word holding that byte read as signed, with
+    /// the copy that was in the low half shifted away. The count is applied
+    /// to those sign-extended words, so the sign fills from the top of the
+    /// byte and not from the top of the word.
+    ///
+    /// Because the widening is exact, every answer lies within what a byte
+    /// reads as signed, and
+    /// [`Escaped::PackedPackSignedWordToByte`] narrows the two halves back
+    /// without ever reaching the ends it holds at.
+    ///
+    /// Widening this way costs no zero, so the register this machine forms a
+    /// mask in carries only the count, and the three roles it names are
+    /// enough. A count that reaches the width of a byte answers the sign
+    /// alone, and so does a count of a thousand: the word shift holds its
+    /// count at the width of a word, and every count of eight or more has
+    /// already carried the whole byte away.
     #[inline]
     fn emit_VectorShiftRightSigned8X128(
         &mut self,
         operands: &carried::VectorShiftRightSigned8X128<'_>,
     ) -> Result<()> {
         let carried::VectorShiftRightSigned8X128 { into, lhs, rhs } = *operands;
-        bail!(
-            Unsupported,
-            "shifting each byte of vector register {} by integer register {} \
-             into vector register {}, filling with the sign, needs a packed \
-             byte shift, which this processor does not have",
-            lhs.register.number(),
-            rhs.register.number(),
-            into.register.number()
-        )
+        let width = u8::try_from(u8::BITS).map_err(|_| {
+            error!(
+                Unsupported,
+                "one byte is {} bits, which is further than the count a \
+                 packed shift carries",
+                u8::BITS
+            )
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_operand().field(),
+            memory: vector_slot(VectorSlot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveLowByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedInterleaveHighByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: vector_scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftWordByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: PackedShiftExtension::ShiftRightArithmetic.field(),
+            memory: vector_scratch().field(),
+        })?;
+        self.assembler.byte(Byte { value: width })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftWordByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: PackedShiftExtension::ShiftRightArithmetic.field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.byte(Byte { value: width })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: vector_mask().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorLoadDoubleword.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_mask().field(),
+            memory: slot(Slot {
+                guest: rhs.register,
+            })?,
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftRightArithmeticWord.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_operand().extended(),
+            index: Extended::Low,
+            base: vector_mask().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedShiftRightArithmeticWord.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_operand().field(),
+            memory: vector_mask().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Selector::PackedDouble.byte(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: vector_operand().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::PackedPackSignedWordToByte.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: vector_scratch().field(),
+            memory: vector_operand().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::VectorStoreUnaligned.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: vector_scratch().field(),
+            memory: vector_slot(VectorSlot {
+                guest: into.register,
+            })?,
+        })
     }
 
     /// Refuses to rearrange the bytes of two guest vector registers by a
@@ -55459,10 +53081,8 @@ impl Emitter for Emission<'_> {
     ///
     /// A store holds two things at once — where it is writing and what it is
     /// writing — so it forms the address in [`address_scratch`] and the value
-    /// in [`scratch`]. This platform obliges a body to leave the first of
-    /// those as it found it, so the row puts it on the stack before it writes
-    /// there and takes it back after, and the pair brackets the whole body
-    /// rather than the store alone.
+    /// in [`scratch`]. This platform lets a body destroy both of those, so
+    /// the row writes the two and writes nothing beside them.
     ///
     /// One byte and not four: no prefix narrows a store to a single byte, so
     /// the row spells the byte-wide opcode, and the accumulator's low byte is
@@ -55477,17 +53097,6 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
@@ -55548,17 +53157,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low two bytes of a guest register into the guest's memory,
@@ -55578,17 +53177,6 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
@@ -55652,17 +53240,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low four bytes of a guest register into the guest's memory,
@@ -55678,17 +53256,6 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -55748,17 +53315,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest register into the guest's memory, low byte first,
@@ -55774,17 +53331,6 @@ impl Emitter for Emission<'_> {
             displacement,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -55844,17 +53390,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads one byte of the guest's memory at a sixty-four-bit address held
@@ -56678,10 +54214,8 @@ impl Emitter for Emission<'_> {
     ///
     /// The comparison and the refusal stand ahead of everything else, and
     /// that ordering is the row's and not a preference: the refusal leaves
-    /// the body, [`address_scratch`] is what this platform obliges a body to
-    /// leave as it was found, and a refusal written after the register was
-    /// put on the stack would return with the stack one word deep and the
-    /// register never given back.
+    /// the body, so a refusal written after the address was formed would have
+    /// spent instructions on a store that never happened.
     #[inline]
     fn emit_XStore8G64(
         &mut self,
@@ -56765,17 +54299,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -56835,17 +54358,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low two bytes of a guest register into the guest's memory,
@@ -56933,17 +54446,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -57006,17 +54508,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low four bytes of a guest register into the guest's memory,
@@ -57104,17 +54596,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -57174,17 +54655,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest register into the guest's memory, low byte first,
@@ -57272,17 +54743,6 @@ impl Emitter for Emission<'_> {
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved { transfer, landing })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -57342,17 +54802,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads four bytes of the guest's memory, low byte first, at a
@@ -58295,8 +55745,7 @@ impl Emitter for Emission<'_> {
     ///
     /// Two registers are held at once — where the memory begins and how far
     /// into it the index reaches — so the address stands in
-    /// [`address_scratch`], which is put on the stack and taken back because
-    /// this platform obliges a body to leave it as it was found.
+    /// [`address_scratch`], which this platform lets a body destroy.
     #[inline]
     fn emit_XLoad8U32X32(
         &mut self,
@@ -58315,17 +55764,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -58389,17 +55827,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -58437,17 +55864,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -58511,17 +55927,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -58559,17 +55964,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -58633,17 +56027,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -58681,17 +56064,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -58755,17 +56127,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -58803,17 +56164,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -58874,17 +56224,6 @@ impl Emitter for Emission<'_> {
             index: scratch(),
             scale,
             displacement,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -58927,17 +56266,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -58997,17 +56325,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -59045,17 +56362,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -59116,17 +56422,6 @@ impl Emitter for Emission<'_> {
             index: scratch(),
             scale,
             displacement,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -59177,17 +56472,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -59277,17 +56561,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low two bytes of a guest register into the guest's memory,
@@ -59311,17 +56585,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -59417,17 +56680,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low four bytes of a guest register into the guest's memory,
@@ -59454,17 +56707,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -59554,17 +56796,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest register into the guest's memory, low byte first,
@@ -59591,17 +56823,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
             register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
@@ -59691,17 +56912,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Reads one byte of the guest's memory at a sixty-four-bit address, an
@@ -59731,17 +56942,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -59805,17 +57005,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -59853,17 +57042,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -59927,17 +57105,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -59975,17 +57142,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -60049,17 +57205,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -60097,17 +57242,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -60171,17 +57305,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -60219,17 +57342,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -60290,17 +57402,6 @@ impl Emitter for Emission<'_> {
             index: scratch(),
             scale,
             displacement,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -60342,17 +57443,6 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -60413,17 +57503,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -60461,17 +57540,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -60534,17 +57602,6 @@ impl Emitter for Emission<'_> {
             displacement,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -60586,17 +57643,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -60689,17 +57735,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low two bytes of a guest register into the guest's memory,
@@ -60723,17 +57759,6 @@ impl Emitter for Emission<'_> {
                 "an indexed access shifts its index by {scale}, which is \
                  further than this processor's scaled index reaches"
             )
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -60829,17 +57854,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes the low four bytes of a guest register into the guest's memory,
@@ -60865,17 +57880,6 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -60966,17 +57970,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     /// Writes a whole guest register into the guest's memory, low byte first,
@@ -61002,17 +57996,6 @@ impl Emitter for Emission<'_> {
             )
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
             index: Extended::Low,
@@ -61103,17 +58086,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: address_scratch(),
-            }),
-        })
+        Ok(())
     }
 
     #[inline]

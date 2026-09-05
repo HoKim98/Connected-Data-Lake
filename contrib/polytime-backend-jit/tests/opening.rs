@@ -16,6 +16,8 @@
 //! So this reads a real compiled guest, opens it both ways, and holds the two
 //! against each other step by step.
 
+use core::fmt;
+
 use ::polyasm_format::register::Register;
 use ::polytime_backend_jit::analysis::{
     Metrics, ShapeOptions, shape, shape_ir, steps::Bodies,
@@ -97,6 +99,95 @@ fn spelled(bodies: &Bodies) -> Vec<(u32, Vec<(u16, [Option<Register>; 6])>)> {
         .collect()
 }
 
+/// The two readings one image gets, one per door.
+///
+/// Both sides are the same type, so a call that hands them over positionally
+/// can exchange them and report the door that read the image its own way as
+/// the one that read it plainly. Named fields fix which is which.
+struct Doors<'a, Row> {
+    /// What the door that takes container bytes answered.
+    through_bytes: &'a [(u32, Vec<Row>)],
+    /// What the door that takes an already opened form answered.
+    through_ir: &'a [(u32, Vec<Row>)],
+}
+
+/// The one row the two doors first answer differently.
+///
+/// A count of records that part says how much parted and never what parted,
+/// and the whole of both readings is five thousand bodies of rows, which is
+/// a failure a reader has to reproduce the run to act on. This is the half
+/// that is actionable on sight: one record, one position among that record's
+/// live rows, and what each door put there.
+struct Parted<Row> {
+    /// The record the row belongs to.
+    record: u32,
+    /// Where the row sits among that record's live rows.
+    position: usize,
+    /// What the container-bytes door answered there, and nothing where that
+    /// door's record ran out of rows first.
+    through_bytes: Option<Row>,
+    /// What the opened-form door answered there, and nothing where that
+    /// door's record ran out of rows first.
+    through_ir: Option<Row>,
+}
+
+/// Writes the parting as the coordinate and the two readings, so a failure
+/// is acted on from the message rather than from a rerun.
+///
+/// A `Debug` derive would leave every field unread, because a derive is not
+/// a reading; the fields are named here one by one, which is also what fixes
+/// them to the words that describe them.
+impl<Row> fmt::Display for Parted<Row>
+where
+    Row: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            record,
+            position,
+            through_bytes,
+            through_ir,
+        } = self;
+        write!(
+            f,
+            "record {record} row {position}, where the container-bytes door \
+             answers {through_bytes:?} and the opened-form door answers \
+             {through_ir:?}",
+        )
+    }
+}
+
+/// Answers the first row the two doors disagree on, and nothing where they
+/// agree on every row of every record.
+fn first_parted<Row>(doors: &Doors<'_, Row>) -> Option<Parted<Row>>
+where
+    Row: Copy + PartialEq,
+{
+    let &Doors {
+        through_bytes,
+        through_ir,
+    } = doors;
+    for (one, other) in through_bytes.iter().zip(through_ir) {
+        let (record, here) = one;
+        let (_, there) = other;
+        let longest = here.len().max(there.len());
+        for position in 0..longest {
+            let mine = here.get(position).copied();
+            let yours = there.get(position).copied();
+            if mine == yours {
+                continue;
+            }
+            return Some(Parted {
+                record: *record,
+                position,
+                through_bytes: mine,
+                through_ir: yours,
+            });
+        }
+    }
+    None
+}
+
 /// The two doors answer the same form for one real guest.
 ///
 /// The bytes are opened once, and the form that comes out is itself a
@@ -171,9 +262,35 @@ fn the_passes_decide_the_same_thing_through_either_door() {
     let second = shown(&through_ir);
     assert!(!first.is_empty(), "the guest shaped into no bodies at all");
     assert_eq!(
-        first, second,
-        "the passes answer differently on the two doors, so what one of them \
-         decided depends on how the image arrived",
+        first.len(),
+        second.len(),
+        "the two doors answer {} and {} bodies for one image",
+        first.len(),
+        second.len(),
+    );
+    let parted: Vec<u32> = first
+        .iter()
+        .zip(&second)
+        .filter(|(one, other)| one != other)
+        .map(|(one, _)| one.0)
+        .collect();
+    let first_row = match first_parted(&Doors {
+        through_bytes: &first,
+        through_ir: &second,
+    }) {
+        Some(parted) => parted.to_string(),
+        None => String::from(
+            "no single row, so the records that part do so in how many rows \
+             they carry and not in what any one of them says",
+        ),
+    };
+    assert!(
+        parted.is_empty(),
+        "{} of {} records answer differently on the two doors, so what one \
+         of the passes decided depends on how the image arrived: {parted:?}, \
+         and the first row that parts is {first_row}",
+        parted.len(),
+        first.len(),
     );
 }
 
@@ -221,10 +338,21 @@ fn every_row_survives_the_second_door_operand_for_operand() {
         first.len(),
         second.len(),
     );
+    let first_row = match first_parted(&Doors {
+        through_bytes: &first,
+        through_ir: &second,
+    }) {
+        Some(parted) => parted.to_string(),
+        None => String::from(
+            "no single row, so the records that part do so in how many rows \
+             they carry and not in what any one of them says",
+        ),
+    };
     assert!(
         parted.is_empty(),
         "{} of {} records answer different rows through the two doors, so \
-         what a row is depends on which door read it: {parted:?}",
+         what a row is depends on which door read it: {parted:?}, and the \
+         first row that parts is {first_row}",
         parted.len(),
         first.len(),
     );

@@ -233,6 +233,38 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
         image,
     })?;
 
+    let mut function_reach = Vec::new();
+    function_reach
+        .try_reserve_exact(image.functions().len())
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
+    for (record, function) in image.functions().iter().enumerate() {
+        let held = match function_starts.get(record).copied().flatten() {
+            None => None,
+            Some(start) => Some(Reach {
+                end: start
+                    .checked_add(function.code_size())
+                    .ok_or_else(|| overflow(record))?,
+                start,
+            }),
+        };
+        function_reach.push(held);
+    }
+    let mut data_reach = Vec::new();
+    data_reach
+        .try_reserve_exact(image.data().len())
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
+    for (record, object) in image.data().iter().enumerate() {
+        let start = data_starts
+            .get(record)
+            .copied()
+            .ok_or_else(|| invalid(record))?;
+        let end = u32::try_from(object.bytes.len())
+            .ok()
+            .and_then(|len| start.checked_add(len))
+            .ok_or_else(|| overflow(record))?;
+        data_reach.push(Reach { end, start });
+    }
+
     let mut addressed = Vec::new();
     let mut pointers = Vec::new();
     let mut functions = Vec::new();
@@ -246,8 +278,8 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
                 addressed: &mut addressed,
                 base: start,
                 bytes: &mut code,
-                data_starts: &data_starts,
-                function_starts: &function_starts,
+                data_reach: &data_reach,
+                function_reach: &function_reach,
                 origin: 0,
                 pointers: &mut pointers,
                 record: record_ordinal(record)?,
@@ -294,8 +326,8 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
             addressed: &mut addressed,
             base: start,
             bytes: placed,
-            data_starts: &data_starts,
-            function_starts: &function_starts,
+            data_reach: &data_reach,
+            function_reach: &function_reach,
             origin: start,
             pointers: &mut pointers,
             record: record_ordinal(record)?,
@@ -496,10 +528,11 @@ struct Relocating<'a> {
     base: u32,
     /// The carrier's placed bytes, written in place.
     bytes: &'a mut [u8],
-    /// Where each data record was placed, by ordinal.
-    data_starts: &'a [u32],
-    /// Where each function record was placed, absent where none was.
-    function_starts: &'a [Option<u32>],
+    /// Every address a reference to each data record may form, by ordinal.
+    data_reach: &'a [Reach],
+    /// Every address a reference to each function record may form, absent
+    /// where the record was never placed.
+    function_reach: &'a [Option<Reach>],
     /// The address a place-relative field is measured from.
     origin: u32,
     /// Each placed pointer as the place it sits in and the record it names.
@@ -517,8 +550,8 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
         addressed,
         base,
         bytes,
-        data_starts,
-        function_starts,
+        data_reach,
+        function_reach,
         origin,
         pointers,
         record,
@@ -538,15 +571,15 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
             .filter(|end| *end <= bytes.len() && offset >= previous_end)
             .ok_or_else(|| invalid(record))?;
         previous_end = end;
-        let target = match relocation.target {
+        let resolved = match relocation.target {
             RelocationTarget::Function => {
-                let start = usize::try_from(relocation.target_index)
+                let reach = usize::try_from(relocation.target_index)
                     .ok()
-                    .and_then(|index| function_starts.get(index))
+                    .and_then(|index| function_reach.get(index))
                     .copied()
                     .flatten()
                     .ok_or_else(|| invalid(record))?;
-                addressed.push(start);
+                addressed.push(reach.start);
                 let lands_in_data = match site {
                     RelocationSite::Code => false,
                     RelocationSite::Data => true,
@@ -556,20 +589,32 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                         .ok()
                         .and_then(|offset| origin.checked_add(offset))
                         .ok_or_else(|| overflow(record))?;
-                    pointers.push((place, start));
+                    pointers.push((place, reach.start));
                 }
-                start
-                    .checked_add(relocation.target_offset)
-                    .map(u64::from)
-                    .ok_or_else(|| invalid(record))?
+                Resolved {
+                    address: reach
+                        .start
+                        .checked_add(relocation.target_offset)
+                        .map(u64::from)
+                        .ok_or_else(|| invalid(record))?,
+                    reach: Some(reach),
+                }
             }
-            RelocationTarget::Data => usize::try_from(relocation.target_index)
-                .ok()
-                .and_then(|index| data_starts.get(index))
-                .copied()
-                .and_then(|start| start.checked_add(relocation.target_offset))
-                .map(u64::from)
-                .ok_or_else(|| invalid(record))?,
+            RelocationTarget::Data => {
+                let reach = usize::try_from(relocation.target_index)
+                    .ok()
+                    .and_then(|index| data_reach.get(index))
+                    .copied()
+                    .ok_or_else(|| invalid(record))?;
+                Resolved {
+                    address: reach
+                        .start
+                        .checked_add(relocation.target_offset)
+                        .map(u64::from)
+                        .ok_or_else(|| invalid(record))?,
+                    reach: Some(reach),
+                }
+            }
             RelocationTarget::Syscall => {
                 let id = u8::try_from(relocation.target_index)
                     .ok()
@@ -584,16 +629,35 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                 *slot = id;
                 continue;
             }
-            RelocationTarget::FunctionOffset => base
-                .checked_add(relocation.target_offset)
-                .map(u64::from)
-                .ok_or_else(|| overflow(record))?,
+            RelocationTarget::FunctionOffset => Resolved {
+                address: base
+                    .checked_add(relocation.target_offset)
+                    .map(u64::from)
+                    .ok_or_else(|| overflow(record))?,
+                reach: None,
+            },
         };
+        let Resolved { address, reach } = resolved;
         let target = add(Displaced {
             addend: relocation.addend,
-            value: target,
+            value: address,
         })
         .ok_or_else(|| overflow(record))?;
+        if let Some(reach) = reach
+            && !reach.holds(target)
+        {
+            #[cfg(feature = "tracing")]
+            ::tracing::event!(
+                ::tracing::Level::ERROR,
+                end = reach.end,
+                record,
+                start = reach.start,
+                symbol = %relocation.name,
+                target,
+                "a relocation formed an address the record it names does not own",
+            );
+            return Err(invalid(record));
+        }
         match relocation.kind {
             RelocationKind::Absolute32 => {
                 let value = u32::try_from(target)
@@ -702,6 +766,55 @@ fn add(displaced: Displaced) -> Option<u64> {
     let Displaced { addend, value } = displaced;
     let value = i128::from(value).checked_add(i128::from(addend))?;
     u64::try_from(value).ok()
+}
+
+/// Where one record was placed, and every address a reference to it may form.
+///
+/// A relocation names a record and adds a displacement to where the placement
+/// put it. Every address it can legitimately form lands inside that record's
+/// own bytes, or one past the last of them, which is the address a pointer to
+/// the end of a slice holds and the only one outside the object a reference to
+/// it may name.
+///
+/// Anything further is an address the record does not own, and the placement
+/// is what makes that unreadable rather than loud. The data buffer is sized to
+/// the placement and filled with [`NULL_BYTE`], so an address past the last
+/// placed object is not an address at all: it reads back as zeroes, a guest
+/// allocator reads those zeroes as a granularity of none, rounds a request up
+/// to nothing, answers the null pointer, and the guest writes through it. Five
+/// steps separate the relocation that formed the address from the fault, and
+/// none of them can name the symbol that started it. This is the step that
+/// can, so the refusal happens here.
+#[derive(Copy, Clone)]
+struct Reach {
+    /// The address one past the record's last placed byte.
+    end: u32,
+    /// The address the record's first placed byte holds.
+    start: u32,
+}
+
+impl Reach {
+    /// Answers whether one resolved address is one this record owns.
+    #[inline]
+    fn holds(&self, address: u64) -> bool {
+        (u64::from(self.start)..=u64::from(self.end)).contains(&address)
+    }
+}
+
+/// One relocation's target before its displacement, and what bounds it.
+///
+/// The address and the bound stood as one `u64`, which is the bound thrown
+/// away: three of the four targets resolve against a record whose extent the
+/// linker knows, and the fourth resolves against the carrier's own placement
+/// and has no record to stay inside. Carrying the extent alongside the address
+/// says which of the two a target is in the type, so the check below cannot be
+/// written against a target that has nothing to be checked against.
+struct Resolved {
+    /// The address the relocation resolved to, before the addend.
+    address: u64,
+    /// The extent the displaced address has to stay inside, and nothing where
+    /// the relocation names a place in the carrier rather than a record.
+    reach: Option<Reach>,
 }
 
 /// Where every data object of one image is placed, and what of it is
@@ -984,6 +1097,17 @@ fn fingerprint(fingerprinted: Fingerprinted<'_>) -> u64 {
 /// The answer names which records this takes, so the placement loop can pass
 /// over them: their start is an address in the guest's heap and the byte
 /// buffer it fills reaches only to the end of the initialized data.
+///
+/// An extent is a pair, and the three ways an image can fail to state one are
+/// refused here by name rather than placed. An image naming one boundary and
+/// not the other hands an allocator half an extent, which it can only read as
+/// a heap that is not there. An image naming one boundary twice states two
+/// answers to one address. And an image whose lent memory ends where its
+/// initialized data ends states a heap of no bytes, which every allocator
+/// reports as the null pointer its caller then writes through. All three used
+/// to link, and each of them reaches the guest as an address of zero rather
+/// than as a refusal, because zero is the only absence a linked address has
+/// room for.
 /// The one extent an allocator is given, and where the placement writes it.
 ///
 /// `data_len` and `heap_end` are both a place the data ends, one where the
@@ -1004,6 +1128,21 @@ struct HeapBoundaries<'a> {
     image: &'a Image,
 }
 
+/// The record naming each end of the heap, and nothing where none names it.
+///
+/// The two ends stood as a `Vec<usize>` apiece, which is a count where a
+/// presence belongs: a second record naming one boundary appended to its list
+/// and both were placed, so an image stating `polyasm::heap-base` twice linked
+/// and the allocator read whichever of the two the compiler reached first. One
+/// slot per end says a boundary is stated once or not at all, and the pair
+/// says an extent is stated whole or not at all.
+struct StatedBoundaries {
+    /// The record naming the first byte of the guest heap.
+    base: Option<usize>,
+    /// The record naming the byte past the guest heap.
+    end: Option<usize>,
+}
+
 fn place_heap_boundaries(boundaries: HeapBoundaries<'_>) -> Result<Vec<usize>> {
     let HeapBoundaries {
         data_len,
@@ -1011,41 +1150,45 @@ fn place_heap_boundaries(boundaries: HeapBoundaries<'_>) -> Result<Vec<usize>> {
         heap_end,
         image,
     } = boundaries;
-    let mut bases = Vec::new();
-    let mut ends = Vec::new();
+    let mut stated = StatedBoundaries {
+        base: None,
+        end: None,
+    };
     for (record, object) in image.data().iter().enumerate() {
-        if let Some(end) = boundary(&object.name) {
-            match end {
-                Boundary::Base => bases.push(record),
-                Boundary::End => ends.push(record),
-            }
-            if !object.bytes.is_empty() {
-                return Err(invalid(record));
-            }
+        let Some(named) = boundary(&object.name) else {
+            continue;
+        };
+        if !object.bytes.is_empty() {
+            return Err(invalid(record));
+        }
+        let slot = match named {
+            Boundary::Base => &mut stated.base,
+            Boundary::End => &mut stated.end,
+        };
+        if slot.replace(record).is_some() {
+            return Err(invalid(record));
         }
     }
-    let mut taken = Vec::new();
-    if bases.is_empty() && ends.is_empty() {
-        return Ok(taken);
-    }
+    let (base_record, end_record) = match (stated.base, stated.end) {
+        (None, None) => return Ok(Vec::new()),
+        (Some(base), None) => return Err(invalid(base)),
+        (None, Some(end)) => return Err(invalid(end)),
+        (Some(base), Some(end)) => (base, end),
+    };
     let heap_base = data_len.max(NULL_DATA_BYTES);
     let heap_end = heap_end
         .and_then(|end| u32::try_from(end).ok())
-        .filter(|end| *end >= heap_base)
+        .filter(|end| *end > heap_base)
         .ok_or_else(|| module(ErrorKind::InvalidModule))?;
-    for record in bases {
-        let slot =
-            data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
-        *slot = heap_base;
-        taken.push(record);
-    }
-    for record in ends {
-        let slot =
-            data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
-        *slot = heap_end;
-        taken.push(record);
-    }
-    Ok(taken)
+    let base_slot = data_starts
+        .get_mut(base_record)
+        .ok_or_else(|| invalid(base_record))?;
+    *base_slot = heap_base;
+    let end_slot = data_starts
+        .get_mut(end_record)
+        .ok_or_else(|| invalid(end_record))?;
+    *end_slot = heap_end;
+    Ok(vec![base_record, end_record])
 }
 
 /// One rounding of a placement cursor up to what an object asks of it.
@@ -1239,6 +1382,170 @@ mod tests {
         image
     }
 
+    /// The heap boundary records one image states, and the record a body
+    /// takes the address of.
+    ///
+    /// `names` and `read` are both about the same records, one saying which
+    /// exist and one saying which the guest reaches. Loose, the second was a
+    /// `usize` beside a slice, and a call that handed the ordinal of a record
+    /// the image never pushed linked against a data start nothing wrote.
+    struct Stating<'a> {
+        /// The boundary symbols the image carries, in the order it carries
+        /// them.
+        names: &'a [&'a str],
+        /// The data record the one body takes the address of.
+        read: u32,
+    }
+
+    /// Builds an image whose only body loads the address of one boundary.
+    ///
+    /// The address is the whole point: a boundary record holds no bytes, so
+    /// the only thing a guest can learn from it is where it was placed, and
+    /// the immediate this leaves in the linked body is that answer.
+    fn stated_image(stating: Stating<'_>) -> Image {
+        let Stating { names, read } = stating;
+        let (stream, immediate) = constant_stream();
+        let mut image = Image::empty(Some(0));
+        image.push_function(Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: "entry".to_string(),
+            params: vec![],
+            returns: vec![],
+            stream,
+            relocations: vec![Relocation {
+                addend: 0,
+                kind: RelocationKind::Absolute32,
+                name: "boundary".to_string(),
+                offset: immediate,
+                place_offset: 2,
+                target: RelocationTarget::Data,
+                target_index: read,
+                target_offset: 0,
+            }],
+        }));
+        for name in names {
+            image.push_data(Data {
+                alignment: None,
+                bytes: vec![],
+                linkage: Linkage::Local,
+                name: name.to_string(),
+                relocations: vec![],
+                tls: false,
+                writable: false,
+            });
+        }
+        image
+    }
+
+    /// Reads the immediate the one relocated body carries.
+    fn stated_address(linked: &LinkedImage) -> u32 {
+        let (_, immediate) = constant_stream();
+        let offset = usize::try_from(immediate).unwrap();
+        let bytes = &linked.functions[0].code[offset..offset + 4];
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    }
+
+    #[test]
+    fn a_stated_heap_extent_reaches_the_guest_as_two_addresses() {
+        let base = link_image(Linking {
+            entry: Entry::Required,
+            heap_end: Some(4096),
+            image: &stated_image(Stating {
+                names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
+                read: 0,
+            }),
+        })
+        .unwrap();
+        let end = link_image(Linking {
+            entry: Entry::Required,
+            heap_end: Some(4096),
+            image: &stated_image(Stating {
+                names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
+                read: 1,
+            }),
+        })
+        .unwrap();
+
+        assert_eq!(stated_address(&base), NULL_DATA_BYTES);
+        assert_eq!(stated_address(&end), 4096);
+    }
+
+    #[test]
+    fn half_a_heap_extent_is_refused_rather_than_placed() {
+        for names in [
+            &[Boundary::Base.symbol()][..],
+            &[Boundary::End.symbol()][..],
+        ] {
+            assert_eq!(
+                link_image(Linking {
+                    entry: Entry::Required,
+                    heap_end: Some(4096),
+                    image: &stated_image(Stating { names, read: 0 }),
+                })
+                .unwrap_err()
+                .kind(),
+                ErrorKind::InvalidModule
+            );
+        }
+    }
+
+    #[test]
+    fn one_boundary_stated_twice_is_refused() {
+        assert_eq!(
+            link_image(Linking {
+                entry: Entry::Required,
+                heap_end: Some(4096),
+                image: &stated_image(Stating {
+                    names: &[
+                        Boundary::Base.symbol(),
+                        Boundary::End.symbol(),
+                        Boundary::Base.symbol(),
+                    ],
+                    read: 0,
+                }),
+            })
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidModule
+        );
+    }
+
+    #[test]
+    fn a_heap_of_no_bytes_is_refused_rather_than_handed_over() {
+        assert_eq!(
+            link_image(Linking {
+                entry: Entry::Required,
+                heap_end: Some(u64::from(NULL_DATA_BYTES)),
+                image: &stated_image(Stating {
+                    names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
+                    read: 0,
+                }),
+            })
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidModule
+        );
+    }
+
+    #[test]
+    fn a_stated_boundary_without_a_reservation_is_refused() {
+        assert_eq!(
+            link_image(Linking {
+                entry: Entry::Required,
+                heap_end: None,
+                image: &stated_image(Stating {
+                    names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
+                    read: 0,
+                }),
+            })
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidModule
+        );
+    }
+
     #[test]
     fn audit_names_never_select_a_link_target() {
         let left = link_image(Linking {
@@ -1338,8 +1645,8 @@ mod tests {
             addressed: &mut Vec::new(),
             base: 16,
             bytes: &mut bytes,
-            data_starts: &[],
-            function_starts: &[],
+            data_reach: &[],
+            function_reach: &[],
             origin: 0,
             pointers: &mut Vec::new(),
             record: 0,
@@ -1623,6 +1930,89 @@ mod tests {
         );
         assert_eq!(linked.data, [0, 7]);
         assert_eq!(linked.read_only, [0..2]);
+    }
+
+    /// The one data reference an image's only body carries.
+    ///
+    /// The displacement is the whole of it. The record is placed at an address
+    /// the linker fixes and holds a length the image states, so the addend
+    /// alone decides whether the address the linked body ends up carrying is
+    /// one the record owns.
+    struct Reaching {
+        /// What the relocation adds to the address the record was placed at.
+        addend: i64,
+    }
+
+    fn reaching_image(reaching: Reaching) -> Image {
+        let Reaching { addend } = reaching;
+        let (stream, immediate) = constant_stream();
+        let mut image = Image::empty(Some(0));
+        image.push_function(Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: "entry".to_string(),
+            params: vec![],
+            returns: vec![],
+            stream,
+            relocations: vec![Relocation {
+                addend,
+                kind: RelocationKind::Absolute32,
+                name: "constant".to_string(),
+                offset: immediate,
+                place_offset: 2,
+                target: RelocationTarget::Data,
+                target_index: 0,
+                target_offset: 0,
+            }],
+        }));
+        image.push_data(Data {
+            alignment: Some(1),
+            bytes: vec![1, 2, 3, 4],
+            linkage: Linkage::Local,
+            name: "constant".to_string(),
+            relocations: vec![],
+            tls: false,
+            writable: false,
+        });
+        image
+    }
+
+    /// An address past the record that formed it is refused where the symbol
+    /// is still named, rather than placed and handed to the guest.
+    ///
+    /// The placement sizes the data buffer to what it placed and fills it with
+    /// [`NULL_BYTE`], so an address beyond the last placed object reads back as
+    /// zeroes wherever the guest loads it. A guest allocator reads those
+    /// zeroes as a granularity of none, rounds every request up to nothing,
+    /// answers the null pointer, and the first bulk write through it faults.
+    /// Nothing along those five steps can name the symbol whose relocation
+    /// formed the address; this pass can, and this is where it does.
+    ///
+    /// The two displacements are the boundary either side. Four bytes reaches
+    /// one past the record's last byte, which is the address a pointer to the
+    /// end of a slice holds and the furthest a reference to the record may
+    /// name. Five bytes reaches an address the record does not own.
+    #[test]
+    fn a_reference_past_the_record_it_names_is_refused_rather_than_placed() {
+        let held = link_image(Linking {
+            entry: Entry::Required,
+            heap_end: None,
+            image: &reaching_image(Reaching { addend: 4 }),
+        })
+        .unwrap();
+
+        assert_eq!(stated_address(&held), NULL_DATA_BYTES + 4);
+        assert_eq!(
+            link_image(Linking {
+                entry: Entry::Required,
+                heap_end: None,
+                image: &reaching_image(Reaching { addend: 5 }),
+            })
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidModule
+        );
     }
 
     #[test]

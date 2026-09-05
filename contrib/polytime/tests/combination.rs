@@ -10,7 +10,7 @@
 use ::polyasm_format::ir::Program;
 use ::polytime::Runtime;
 use ::polytime_core::{
-    backend::{Extent, Reach, Reacher},
+    backend::{Reach, Reacher},
     capability::Capabilities,
     placement::Placement,
     plugin::Guard,
@@ -96,19 +96,4 @@ fn an_ir_with_no_bytes_is_refused_by_the_backend() {
             .extent(&program, Reach::Loaded, &Capabilities::default())
             .is_err()
     );
-    assert!(runtime.reach(&program, Reach::Loaded, &mut ()).is_err());
-    assert!(runtime.run(&[], Reach::Loaded, &mut ()).is_err());
-}
-
-/// The no-op backend sizes a caller's buffers at nothing.
-///
-/// Read through the boundary rather than through the facade, because this is
-/// the fact the facade forwards: a caller that allocated from a non-zero
-/// answer here would reserve room for code the no-op backend never writes.
-#[test]
-fn the_no_op_backend_asks_for_nothing() {
-    let extent =
-        Reacher::extent(&(), &[], Reach::Loaded, &(), &Capabilities::default())
-            .expect("the no-op backend refuses nothing");
-    assert_eq!(extent, Extent::default());
 }

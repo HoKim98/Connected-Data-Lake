@@ -781,6 +781,370 @@ pub fn rotate_loops(named: Passing<'_>) {
     }
 }
 
+/// One turn's copy, and the step whose destination can take its place.
+///
+/// Four indices and two registers held together rather than passed side by
+/// side, because the whole of what makes the rewrite safe is the relation
+/// between them: `from` is written at `defined` and read nowhere outside
+/// `defined..=copy`, and `into` is read nowhere after `copy`. A tuple would
+/// let a caller hand the two registers over the other way round and rename
+/// the turn's counter into the register the turn had finished with.
+#[derive(Copy, Clone, Debug)]
+struct Carried {
+    /// The step holding the copy that closes the turn.
+    copy: usize,
+    /// The register the copy writes, which the top of the turn reads.
+    into: Register,
+    /// The register the copy reads, which the middle of the turn writes.
+    from: Register,
+    /// The step that writes `from`.
+    defined: usize,
+}
+
+/// Answers whether one step names `register` in a slot of the integer file.
+///
+/// The file is read off the registry beside each slot, for the reason
+/// [`Filed`] states: the same number names one register in the integer file
+/// and something else entirely in the floating-point or vector one, so a
+/// search that compared numbers alone would find a float operand and rename
+/// it.
+fn names_integer(step: &Step, register: Register) -> bool {
+    let banks = step.opcode.banks();
+    banks
+        .slots()
+        .iter()
+        .zip(step.regs.iter())
+        .any(|(bank, named)| {
+            matches!(bank, Some(Bank::Integer)) && *named == Some(register)
+        })
+}
+
+/// Answers the integer register one step writes, where it writes exactly one.
+///
+/// A float destination answers nothing rather than the number it carries. The
+/// two files are separate, so a step writing `F7` leaves `X7` alone, and a
+/// search for the definitions of an integer register that counted it would
+/// find two definitions where there is one and refuse a rewrite that is safe.
+fn writes_integer(step: &Step) -> Option<Register> {
+    match written(step) {
+        Written::One(filed) if matches!(filed.bank, Bank::Integer) => {
+            Some(filed.register)
+        }
+        Written::One(_) | Written::None | Written::Unknown => None,
+    }
+}
+
+/// Rewrites a turn that carries its value through two registers to use one.
+///
+/// A turn that computes into one register and copies into another at its
+/// bottom reads the copy back at its top. The register file is memory, so
+/// those are a store and a load through the same address, and the load cannot
+/// begin until the store has been forwarded to it. The turn then holds two
+/// such waits in series — one for the value it computed and one for the copy
+/// — where a turn keeping the value in one register holds one.
+///
+/// **The rewrite is a rename and not a deletion.** Dropping the copy alone
+/// would leave the top of the turn reading a register nothing writes. So
+/// every naming of `from` between its definition and the copy becomes `into`,
+/// and the copy — now naming one register twice — goes.
+///
+/// # What is asked before a body is touched
+///
+/// A body carrying a step whose write this pass cannot name is left alone
+/// entirely. That is every call, every frame directive, every counted run and
+/// every atomic: each of them reaches registers that no operand of theirs
+/// names, and a rename that could not see those reaches would move a value
+/// out from under one. The same holds for a jump table, whose arms live in
+/// the table arena and not in [`Step::target`], so a walk that reads targets
+/// alone cannot see where it lands.
+///
+/// Then, for one copy:
+///
+/// * the step after it is an unconditional jump back to at or before the
+///   definition, which is what makes this a turn rather than a straight run;
+/// * exactly one live step of the body writes `from`, it sits inside the
+///   turn, and it names `from` in its destination alone;
+/// * nothing outside `defined..=copy` names `from`, so the rename cannot be
+///   seen from outside the turn;
+/// * nothing after the copy names `into`, so what the turn leaves in `into`
+///   is read by nothing;
+/// * nothing strictly between the definition and the copy names `into`,
+///   because after the rename `into` carries the new value there and the turn
+///   as written carries the old one;
+/// * nothing between the definition and the copy is landed on, so the turn
+///   cannot be entered at a point where the two registers disagree;
+/// * and nothing in the turn transfers to before the definition.
+///
+/// One copy per body per sweep, because a rename invalidates the reads the
+/// remaining candidates of that body were proved against.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "coalesce_carried_copies",
+    level = tracing::Level::INFO,
+    skip(named),
+))]
+pub fn coalesce_carried_copies(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
+    if !options.coalesce_carried_copies {
+        return;
+    }
+    bodies.mark_landings();
+    let mut carried: Vec<Carried> = Vec::new();
+    for body in bodies.bodies() {
+        let range = Bodies::range(body);
+        let opaque = bodies.window(body).iter().any(|step| {
+            step.live
+                && (matches!(written(step), Written::Unknown)
+                    || step.opcode == Opcode::BrTable32)
+        });
+        if opaque {
+            continue;
+        }
+        for copy in range.clone() {
+            let Some(step) = bodies.steps().get(copy) else {
+                continue;
+            };
+            if !step.live || step.opcode != Opcode::Xmov {
+                continue;
+            }
+            let (Some(into), Some(from)) = (step.regs[0], step.regs[1]) else {
+                continue;
+            };
+            if into == from {
+                continue;
+            }
+            let Some(closing) = u32::try_from_usize(copy)
+                .and_then(|at| at.checked_add(1))
+                .and_then(|after| bodies.live_within(Some(after)))
+                .and_then(|at| bodies.steps().get(at.to_usize()))
+            else {
+                continue;
+            };
+            if closing.opcode != Opcode::Jump {
+                continue;
+            }
+            let Some(header) = closing.target.map(ShortPrimitive::to_usize)
+            else {
+                continue;
+            };
+            if header > copy || !range.contains(&header) {
+                continue;
+            }
+            let mut defined = None;
+            let mut again = false;
+            for at in range.clone() {
+                let Some(other) = bodies.steps().get(at) else {
+                    continue;
+                };
+                if at == copy
+                    || !other.live
+                    || writes_integer(other) != Some(from)
+                {
+                    continue;
+                }
+                again = again || defined.is_some();
+                defined = Some(at);
+            }
+            let Some(defined) = defined.filter(|_| !again) else {
+                continue;
+            };
+            if defined < header || defined >= copy {
+                continue;
+            }
+            let Some(seed) = bodies.steps().get(defined) else {
+                continue;
+            };
+            let banks = seed.opcode.banks();
+            let seeds_elsewhere = banks
+                .slots()
+                .iter()
+                .zip(seed.regs.iter())
+                .skip(1)
+                .any(|(bank, named)| {
+                    matches!(bank, Some(Bank::Integer))
+                        && *named == Some(from)
+                });
+            if seeds_elsewhere {
+                continue;
+            }
+            let confined = range.clone().all(|at| {
+                let Some(other) = bodies.steps().get(at) else {
+                    return true;
+                };
+                if !other.live {
+                    return true;
+                }
+                let inside = at >= defined && at <= copy;
+                let between = at > defined && at < copy;
+                let landed = at > defined && at <= copy && other.landed;
+                let backwards = inside
+                    && other
+                        .target
+                        .is_some_and(|at| at.to_usize() < defined);
+                (inside || !names_integer(other, from))
+                    && (at <= copy || !names_integer(other, into))
+                    && (!between || !names_integer(other, into))
+                    && !landed
+                    && !backwards
+            });
+            if !confined {
+                continue;
+            }
+            carried.push(Carried {
+                copy,
+                into,
+                from,
+                defined,
+            });
+            break;
+        }
+    }
+    for found in carried {
+        let Carried {
+            copy,
+            into,
+            from,
+            defined,
+        } = found;
+        for at in defined..=copy {
+            let Some(step) = bodies.steps().get(at) else {
+                continue;
+            };
+            if !step.live {
+                continue;
+            }
+            let opcode = step.opcode;
+            let was = step.regs;
+            let immediate = step.immediate;
+            let aux = step.aux;
+            let target_index = step.target_index;
+            let target_offset = step.target_offset;
+            let banks = opcode.banks();
+            let mut regs = was;
+            for (slot, named) in regs.iter_mut().enumerate() {
+                let integer = matches!(
+                    banks.slots().get(slot),
+                    Some(Some(Bank::Integer))
+                );
+                if integer && *named == Some(from) {
+                    *named = Some(into);
+                }
+            }
+            if regs == was {
+                continue;
+            }
+            bodies.rewrite(&steps::Rewriting {
+                index: at,
+                into: Rewritten {
+                    opcode,
+                    regs,
+                    immediate,
+                    aux,
+                    target_index,
+                    target_offset,
+                },
+            });
+        }
+        let Some(step) = bodies.steps_mut().get_mut(copy) else {
+            continue;
+        };
+        step.live = false;
+        metrics.carried_copies_coalesced += 1;
+    }
+}
+
+/// Rewrites a branch that leaps over a jump into the branch that jump made.
+///
+/// `branch cond -> after; jump -> body; after:` and `branch !cond -> body;`
+/// reach the same two places, and the second is one step where the first is
+/// two. A turn whose test sits above its back edge is written the first way
+/// by every producer that emits a test and a back edge separately, and pays a
+/// taken transfer for the back edge on top of the test it already paid.
+///
+/// It is not [`rotate_loops`] a second time. That one moves a *top* test to
+/// the bottom and needs the body's shape to do it; this one reads three
+/// consecutive steps and needs nothing about what they sit inside, so it
+/// reaches the turns rotation leaves behind — including the ones
+/// [`coalesce_carried_copies`] has just closed the gap in.
+///
+/// The jump may not be landed on. A jump something else reaches is a
+/// destination as well as a transfer, and dropping it would send whatever
+/// reached it to the step behind instead.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "fold_branch_over_jump",
+    level = tracing::Level::INFO,
+    skip(named),
+))]
+pub fn fold_branch_over_jump(named: Passing<'_>) {
+    let Passing {
+        bodies,
+        options,
+        metrics,
+    } = named;
+    if !options.fold_branch_over_jump {
+        return;
+    }
+    bodies.mark_landings();
+    let mut folded = Vec::new();
+    for index in 0..bodies.steps().len() {
+        let Some(step) = bodies.steps().get(index) else {
+            break;
+        };
+        if !step.live || !::polyasm_format::transfer::branches(step.opcode) {
+            continue;
+        }
+        let Some(taken) = bodies.live_within(step.target) else {
+            continue;
+        };
+        let Some(over) = u32::try_from_usize(index)
+            .and_then(|at| at.checked_add(1))
+            .and_then(|after| bodies.live_within(Some(after)))
+        else {
+            continue;
+        };
+        let Some(jump) = bodies.steps().get(over.to_usize()) else {
+            continue;
+        };
+        if jump.opcode != Opcode::Jump || jump.landed {
+            continue;
+        }
+        let Some(around) = over
+            .checked_add(1)
+            .and_then(|after| bodies.live_within(Some(after)))
+        else {
+            continue;
+        };
+        let Some(behind) = jump.target else {
+            continue;
+        };
+        if around != taken || behind == taken {
+            continue;
+        }
+        let Some(rewritten) = inverted(step) else {
+            continue;
+        };
+        folded.push((index, over.to_usize(), rewritten, behind));
+    }
+    for (index, over, rewritten, behind) in folded {
+        bodies.rewrite(&steps::Rewriting {
+            index,
+            into: rewritten,
+        });
+        let Some(step) = bodies.steps_mut().get_mut(index) else {
+            continue;
+        };
+        step.target = Some(behind);
+        let Some(step) = bodies.steps_mut().get_mut(over) else {
+            continue;
+        };
+        step.live = false;
+        metrics.branches_folded += 1;
+    }
+}
+
 /// One cell of the linear memory a straight run knows the value of.
 #[derive(Copy, Clone, Debug)]
 struct Cell {
@@ -1246,6 +1610,16 @@ pub fn run(named: Passing<'_>) {
             metrics,
         });
         rotate_loops(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        coalesce_carried_copies(Passing {
+            bodies,
+            options,
+            metrics,
+        });
+        fold_branch_over_jump(Passing {
             bodies,
             options,
             metrics,

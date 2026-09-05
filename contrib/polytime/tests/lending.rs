@@ -22,7 +22,7 @@
 use ::polytime_core::portable::error::ErrorKind;
 use ::polytime_machine_host::{
     fixed::guest_page_bytes,
-    portable::memory::{Memory, PortableGuestMemory},
+    portable::memory::{Memory, PortableGuestMemory, PrivateStack},
 };
 
 /// How many guest pages the lending below stands over.
@@ -63,7 +63,7 @@ fn lent() -> Memory<Box<[u8]>> {
         PAGES,
         &image,
         ::core::slice::from_ref(&(READ_ONLY_AT..READ_ONLY_END)),
-        false,
+        PrivateStack::Absent,
     )
     .expect("one page of guest memory over a boxed allocation")
 }

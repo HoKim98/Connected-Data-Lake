@@ -40,6 +40,21 @@ plugin-loops = ["dep:polytime-plugin-loops"]
 
 runtime-interpreter = ["dep:polytime-backend-interpret", "runtime-portable"]
 
+# Names the ahead-of-time backend and nothing else, and does not forward to
+# `runtime-interpreter`.
+#
+# It cannot forward to a portable execution arm because the lane answers no
+# such thing: `AotBackend::Artifact` is `Vec<u8>`, the bytes of every record
+# laid down together, and the machine that wrote them wrote into a caller's
+# buffer. A guest reached this way is entered after those bytes are an object
+# and that object is loaded, which happens above this crate.
+#
+# And it must not forward to the stepping one. The two lanes are what a
+# measurement is *of*, so a build that names the compiled lane and steps a
+# body instead reports stepped time under the compiled lane's name. Forwarding
+# would also flip the default of `--polytime-interpreter`, which is
+# `cfg!(feature = "runtime-interpreter")`, and send every `.poly` a measurement
+# runs down the switch loop.
 runtime-jit = ["dep:polytime-backend-aot"]
 
 # Gates no item here. The execution half of the portable lane belongs to the

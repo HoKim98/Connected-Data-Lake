@@ -18,6 +18,13 @@
 //! exist in the binary a measurement runs.
 #![cfg(all(feature = "plugin-fuel", feature = "runtime-interpreter"))]
 
+/// The fixture is the one the crate that owns the stepping backend built, and
+/// it is included rather than copied so that a body asserted here and a body
+/// asserted there are the same body. It serves more than these three
+/// assertions ask of it, and what this file leaves unused is dead only from
+/// here: the allowance is on the inclusion, so it says exactly that and never
+/// covers a name of this file's own.
+#[allow(dead_code, reason = "one shared fixture, read by more than one test")]
 #[path = "../../polytime-backend-interpret/tests/fixture/mod.rs"]
 mod fixture;
 

@@ -118,6 +118,36 @@ pub struct ShapeOptions {
     )]
     pub drop_identity_moves: bool,
 
+    /// Whether a turn that carries its value through a second register is
+    /// rewritten to keep it in one.
+    ///
+    /// The register file is memory, so a copy at the bottom of a turn is a
+    /// store and the read at the top of the next turn is a load that waits on
+    /// it. A turn written that way waits twice — once for the value it
+    /// computed and once for the copy of it — where a turn holding the value
+    /// in one register waits once.
+    #[arg(
+        long = "polytime-shape-coalesce-carried-copies",
+        env = "POLYTIME_SHAPE_COALESCE_CARRIED_COPIES",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub coalesce_carried_copies: bool,
+
+    /// Whether a branch that leaps over an unconditional jump takes it over.
+    ///
+    /// Two transfers stand where one says the same thing: the branch is
+    /// inverted, aimed where the jump aimed, and the jump goes. What was a
+    /// taken transfer and a fetch on every turn becomes one branch that falls
+    /// through when it ends.
+    #[arg(
+        long = "polytime-shape-fold-branch-over-jump",
+        env = "POLYTIME_SHAPE_FOLD_BRANCH_OVER_JUMP",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub fold_branch_over_jump: bool,
+
     /// How many times every pass is run over one body.
     ///
     /// One pass opens work for another (a dropped frame leaves a body a leaf,
@@ -135,10 +165,12 @@ impl ShapeOptions {
     /// The policy that decides nothing, for a caller measuring against one.
     pub const fn inert() -> Self {
         Self {
+            coalesce_carried_copies: false,
             drop_dead_stores: false,
             drop_identity_moves: false,
             drop_unreachable: false,
             elide_frames: false,
+            fold_branch_over_jump: false,
             forward_cells: 0,
             forward_loads: false,
             rotate_loops: false,
@@ -153,10 +185,12 @@ impl Default for ShapeOptions {
     #[inline]
     fn default() -> Self {
         Self {
+            coalesce_carried_copies: true,
             drop_dead_stores: true,
             drop_identity_moves: true,
             drop_unreachable: true,
             elide_frames: true,
+            fold_branch_over_jump: true,
             forward_cells: 16,
             forward_loads: true,
             rotate_loops: true,

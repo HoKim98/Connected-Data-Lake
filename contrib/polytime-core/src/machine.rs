@@ -604,6 +604,27 @@ pub trait Emitter: Environment {
     /// is what the site becomes when it does. Apart from the `Trap` row's own
     /// method, because a guard's refusal is a site the backend decided to
     /// close and never an instruction the program spelled.
+    ///
+    /// **What this emits does not return to the caller of the record it sits
+    /// in.** A refusal stops the guest; it is not an answer a record hands
+    /// back. The distinction is the whole of this method: a machine that
+    /// writes the reason into the place a record's answer is read from, and
+    /// then leaves the record the way a record that answered leaves it, has
+    /// emitted a *value* and not a refusal, and the caller reads it as the
+    /// answer it asked for. [`Refusal`] names why the guest stopped and no
+    /// caller inside the guest is a reader of it.
+    ///
+    /// It cost the regex lane. `polytime-frontend-llvm` stubs a record it
+    /// cannot spell with the `Trap` row, `aho_corasick`'s four
+    /// `SlimPolyasm::<1..4>::new` were four of those stubs, and the host
+    /// machine wrote each stub as the two instructions that load a reason and
+    /// leave. The call site read no reason — it steps straight past the call
+    /// — so the `Option<Searcher>` those records answer was never written,
+    /// the `Arc` inside it was read as a null guest pointer, and the atomic
+    /// that clones it faulted on guest address zero, eight frames away from
+    /// the record that refused. A stub that stops where it stands names
+    /// itself; a stub that returns is a wrong answer wearing the shape of a
+    /// right one.
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()>;
 
@@ -1921,6 +1942,20 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::XSelect64<'_>,
     ) -> Result<()>;
 
+    /// The row whose whole meaning is to stop.
+    ///
+    /// [`::polyasm_format::fault::fault`] answers
+    /// [`::polyasm_format::fault::Fault::Always`] for it and
+    /// [`::polyasm_format::fault::Fault::refusal`] crosses that to
+    /// [`Refusal::Trap`], so the reason the guest is shown is read and never
+    /// chosen. `Refusal::Unsupported` is a different reason and belongs to a
+    /// site a machine could not spell, which this row is not: this row is a
+    /// site the program spelled.
+    ///
+    /// **What this emits does not return to the caller of the record it sits
+    /// in**, for the reason [`Emitter::emit_trap`] states at length. The two
+    /// methods are one sentence said at the two places a refusal is decided:
+    /// there by a guard, here by the program.
     #[inline]
     fn emit_Trap(
         &mut self,

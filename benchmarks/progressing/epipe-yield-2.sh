@@ -6,6 +6,9 @@ set -a
 . "$PROJECTS_ROOT/connected-data-lake/.env"
 set +a
 
+printf 'loadavg_start\t%s\n' "$(cat /proc/loadavg)"
+trap "printf 'loadavg_end\t%s\n' \"\$(cat /proc/loadavg)\"" EXIT
+
 export RUST_BACKTRACE='full'
 export RUST_LOG='error'
 # export RUSTFLAGS="--cfg=tokio_unstable --check-cfg=cfg(target_abi,values(\"polyasm\")) --check-cfg=cfg(target_pointer_width,values(\"128\")) -Zexport-executable-symbols -Zhigher-ranked-assumptions"

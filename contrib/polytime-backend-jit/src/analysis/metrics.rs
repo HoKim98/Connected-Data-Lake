@@ -46,6 +46,23 @@ pub struct Metrics {
     pub moves_removed: u32,
     /// How many steps nothing in their body could reach.
     pub unreachable_removed: u32,
+    /// How many turns stopped carrying their counter through a second
+    /// register.
+    ///
+    /// A turn that computes into one register and copies into another pays
+    /// the copy on every turn, and the register file is memory: the copy is a
+    /// store and the next turn's read of it is a load that has to wait for
+    /// that store. So the count is not one instruction a turn, it is one
+    /// store-to-load wait a turn, and the wait is what the turn's length is
+    /// made of.
+    pub carried_copies_coalesced: u32,
+    /// How many branches took over the jump that stood behind them.
+    ///
+    /// A branch that leaps over an unconditional jump to the very step that
+    /// jump is followed by says the same thing as the opposite branch to the
+    /// jump's destination, in one step instead of two and with one transfer
+    /// taken instead of two.
+    pub branches_folded: u32,
 }
 
 impl Metrics {
@@ -73,6 +90,8 @@ impl Metrics {
             self.loops_rotated_against_an_immediate,
             self.moves_removed,
             self.unreachable_removed,
+            self.carried_copies_coalesced,
+            self.branches_folded,
         ];
         for (slot, field) in out.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
             *slot = field.to_le_bytes();
@@ -101,6 +120,8 @@ impl Metrics {
             loops_rotated_against_an_immediate: fields[12],
             moves_removed: fields[13],
             unreachable_removed: fields[14],
+            carried_copies_coalesced: fields[15],
+            branches_folded: fields[16],
         }
     }
 }

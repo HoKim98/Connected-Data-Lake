@@ -35,12 +35,17 @@ use crate::{
     sys::linux::virtual_memory::VirtualMemory,
 };
 use ::polyasm_format::{
-    bank::IntegerFile,
+    bank::{IntegerFile, VectorFile},
     executable::REGISTER_SET_WIDTH,
     operands::carried,
     register::{Banked, Register as Guest},
 };
-use ::polytime_core::{capability::Capabilities, machine::Labeled};
+use ::polyasm_format::fault::Refusal;
+use ::polytime_core::{
+    capability::Capabilities,
+    machine::{Labeled, Trapped},
+    portable::site::Site,
+};
 use ::wasm_direct_core::buf::{Buf, BufMut};
 
 /// How many bytes one canary lends a record.
@@ -99,6 +104,19 @@ fn guest(register: Guest) -> Banked<IntegerFile> {
     Banked {
         register,
         file: IntegerFile,
+    }
+}
+
+/// The guest vector register one canary names.
+///
+/// Stands apart from [`guest`] for the reason that one is written as a
+/// struct literal: the bank is named at the site, so a canary that meant a
+/// vector and wrote an integer stops the build at this field rather than
+/// reaching the wrong bank of the file and passing.
+fn vectored(register: Guest) -> Banked<VectorFile> {
+    Banked {
+        register,
+        file: VectorFile,
     }
 }
 
@@ -752,10 +770,9 @@ fn a_computed_call_reaches_the_dispatcher_the_host_installed() {
             }
         )),
         Some(vec![
-            0x41, 0x57, 0x41, 0x57, 0x4c, 0x8b, 0x7f, 0x08, 0xff, 0x97, 0x00,
-            0x04, 0x00, 0x00, 0x41, 0x5f, 0x41, 0x5f,
+            0x4c, 0x8b, 0x5f, 0x08, 0xff, 0x97, 0x00, 0x04, 0x00, 0x00,
         ]),
-        "pushq %r15; pushq %r15; movq 8(%rdi), %r15; callq *1024(%rdi); popq %r15; popq %r15",
+        "movq 8(%rdi), %r11; callq *1024(%rdi)",
     );
 }
 
@@ -866,4 +883,255 @@ fn a_function_address_preserves_its_function_relocation() {
             },
         })
     );
+}
+
+/// Each byte shifted towards its high end, widened to a word and narrowed
+/// back.
+///
+/// The two halves are widened against a zero, shifted by the count the
+/// integer slot carries, stripped of everything a byte does not hold, and
+/// packed back together.
+#[test]
+fn a_byte_shift_to_the_high_end_widens_shifts_and_narrows() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_VectorShiftLeft8X128(
+                &carried::VectorShiftLeft8X128 {
+                    into: vectored(Guest::R0),
+                    lhs: vectored(Guest::R1),
+                    rhs: guest(Guest::R2),
+                },
+            )
+        }),
+        Some(vec![
+            0x0f, 0x10, 0x87, 0x10, 0x02, 0x00, 0x00, 0x0f, 0x10, 0x8f, 0x10,
+            0x02, 0x00, 0x00, 0x66, 0x0f, 0xef, 0xd2, 0x66, 0x0f, 0x60, 0xc2,
+            0x66, 0x0f, 0x68, 0xca, 0x66, 0x48, 0x0f, 0x6e, 0x57, 0x10, 0x66,
+            0x0f, 0xf1, 0xc2, 0x66, 0x0f, 0xf1, 0xca, 0x66, 0x0f, 0x71, 0xf0,
+            0x08, 0x66, 0x0f, 0x71, 0xd0, 0x08, 0x66, 0x0f, 0x71, 0xf1, 0x08,
+            0x66, 0x0f, 0x71, 0xd1, 0x08, 0x66, 0x0f, 0x67, 0xc1, 0x0f, 0x11,
+            0x87, 0x00, 0x02, 0x00, 0x00,
+        ]),
+        "movups 528(%rdi), %xmm0; movups 528(%rdi), %xmm1; pxor %xmm2, \
+         %xmm2; punpcklbw %xmm2, %xmm0; punpckhbw %xmm2, %xmm1; movq \
+         16(%rdi), %xmm2; psllw %xmm2, %xmm0; psllw %xmm2, %xmm1; psllw $8, \
+         %xmm0; psrlw $8, %xmm0; psllw $8, %xmm1; psrlw $8, %xmm1; packuswb \
+         %xmm1, %xmm0; movups %xmm0, 512(%rdi)",
+    );
+}
+
+/// Each byte shifted towards its low end, filling with nothing.
+#[test]
+fn a_byte_shift_to_the_low_end_fills_with_nothing() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_VectorShiftRightUnsigned8X128(
+                &carried::VectorShiftRightUnsigned8X128 {
+                    into: vectored(Guest::R0),
+                    lhs: vectored(Guest::R1),
+                    rhs: guest(Guest::R2),
+                },
+            )
+        }),
+        Some(vec![
+            0x0f, 0x10, 0x87, 0x10, 0x02, 0x00, 0x00, 0x0f, 0x10, 0x8f, 0x10,
+            0x02, 0x00, 0x00, 0x66, 0x0f, 0xef, 0xd2, 0x66, 0x0f, 0x60, 0xc2,
+            0x66, 0x0f, 0x68, 0xca, 0x66, 0x48, 0x0f, 0x6e, 0x57, 0x10, 0x66,
+            0x0f, 0xd1, 0xc2, 0x66, 0x0f, 0xd1, 0xca, 0x66, 0x0f, 0x67, 0xc1,
+            0x0f, 0x11, 0x87, 0x00, 0x02, 0x00, 0x00,
+        ]),
+        "movups 528(%rdi), %xmm0; movups 528(%rdi), %xmm1; pxor %xmm2, \
+         %xmm2; punpcklbw %xmm2, %xmm0; punpckhbw %xmm2, %xmm1; movq \
+         16(%rdi), %xmm2; psrlw %xmm2, %xmm0; psrlw %xmm2, %xmm1; packuswb \
+         %xmm1, %xmm0; movups %xmm0, 512(%rdi)",
+    );
+}
+
+/// Each byte shifted towards its low end, filling with the sign.
+///
+/// Widened against itself rather than against a zero, so the byte sits in
+/// the high half of its word and a shift of a byte's width filling with the
+/// sign leaves the word holding that byte read as signed.
+#[test]
+fn a_byte_shift_to_the_low_end_fills_with_the_sign() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_VectorShiftRightSigned8X128(
+                &carried::VectorShiftRightSigned8X128 {
+                    into: vectored(Guest::R0),
+                    lhs: vectored(Guest::R1),
+                    rhs: guest(Guest::R2),
+                },
+            )
+        }),
+        Some(vec![
+            0x0f, 0x10, 0x87, 0x10, 0x02, 0x00, 0x00, 0x0f, 0x10, 0x8f, 0x10,
+            0x02, 0x00, 0x00, 0x66, 0x0f, 0x60, 0xc0, 0x66, 0x0f, 0x68, 0xc9,
+            0x66, 0x0f, 0x71, 0xe0, 0x08, 0x66, 0x0f, 0x71, 0xe1, 0x08, 0x66,
+            0x48, 0x0f, 0x6e, 0x57, 0x10, 0x66, 0x0f, 0xe1, 0xc2, 0x66, 0x0f,
+            0xe1, 0xca, 0x66, 0x0f, 0x63, 0xc1, 0x0f, 0x11, 0x87, 0x00, 0x02,
+            0x00, 0x00,
+        ]),
+        "movups 528(%rdi), %xmm0; movups 528(%rdi), %xmm1; punpcklbw %xmm0, \
+         %xmm0; punpckhbw %xmm1, %xmm1; psraw $8, %xmm0; psraw $8, %xmm1; \
+         movq 16(%rdi), %xmm2; psraw %xmm2, %xmm0; psraw %xmm2, %xmm1; \
+         packsswb %xmm1, %xmm0; movups %xmm0, 512(%rdi)",
+    );
+}
+
+/// A guest's own refusal carries the registry's reason and does not return.
+///
+/// The last byte is what the canary exists for. A return here is the defect
+/// this row had: the caller of a stopped body is guest code with no
+/// instruction reading the result register, so a refusal spelled as a return
+/// is a call that produced nothing while its caller went on as though it had.
+#[test]
+fn a_guest_refusal_answers_the_registrys_reason_and_reaches_nothing_after_it()
+{
+    assert_eq!(
+        spelled(|emission| emission.emit_Trap(&carried::Trap {
+            site: u32::default(),
+        })),
+        Some(vec![0xb8, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x0b]),
+        "movl $0, %eax; ud2",
+    );
+}
+
+/// A site the machine could not spell carries the guard's reason and does not
+/// return.
+///
+/// The number is not this file's and not the machine's. The guard that closed
+/// the site handed a named reason over, and what stands in the bytes is that
+/// name's own code.
+#[test]
+fn a_closed_site_answers_the_reason_the_guard_named() {
+    assert_eq!(
+        spelled(|emission| emission.emit_trap(Trapped {
+            refusal: Refusal::Unsupported,
+            site: Site {
+                function: u32::default(),
+                pc: u32::default(),
+            },
+        })),
+        Some(vec![0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x0b]),
+        "movl $1, %eax; ud2",
+    );
+}
+
+/// A guard naming a different reason writes a different byte.
+///
+/// The discriminating half of the canary above. A body that ignored what it
+/// was handed and wrote one number would pass that one and fail this, which
+/// is the mistake the row carried until now: it wrote a build option and the
+/// guard's decision reached the bytes nowhere.
+#[test]
+fn a_closed_site_writes_the_reason_it_was_handed_and_not_one_of_its_own() {
+    assert_eq!(
+        spelled(|emission| emission.emit_trap(Trapped {
+            refusal: Refusal::Zero,
+            site: Site {
+                function: u32::default(),
+                pc: u32::default(),
+            },
+        })),
+        Some(vec![0xb8, 0x03, 0x00, 0x00, 0x00, 0x0f, 0x0b]),
+        "movl $3, %eax; ud2",
+    );
+}
+
+/// Whether a whole register holds anything, spread over another.
+///
+/// The negation is the test and the subtraction with borrow is the spread,
+/// so no landing and no conditional set appear in the bytes: what a
+/// disassembler reads back is four instructions and none of them a branch.
+#[test]
+fn a_whole_mask_is_a_negation_and_a_subtraction_with_borrow() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xbmask64(&carried::Xbmask64 {
+            into: guest(Guest::R1),
+            from: guest(Guest::R2),
+        })),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x10, 0x48, 0xf7, 0xd8, 0x48, 0x1b, 0xc0, 0x48,
+            0x89, 0x47, 0x08,
+        ]),
+        "movq 16(%rdi), %rax; negq %rax; sbbq %rax, %rax; movq %rax, 8(%rdi)",
+    );
+}
+
+/// The low half tested and spread, and the whole slot written.
+///
+/// The arithmetic is doubleword-wide and the store is quadword-wide, so the
+/// upper half of the slot carries this processor's own zero rather than
+/// whatever the guest register held before.
+#[test]
+fn a_narrow_mask_tests_the_low_half_and_writes_the_whole_slot() {
+    assert_eq!(
+        spelled(|emission| emission.emit_Xbmask32(&carried::Xbmask32 {
+            into: guest(Guest::R1),
+            from: guest(Guest::R2),
+        })),
+        Some(vec![
+            0x8b, 0x47, 0x10, 0xf7, 0xd8, 0x1b, 0xc0, 0x48, 0x89, 0x47, 0x08,
+        ]),
+        "movl 16(%rdi), %eax; negl %eax; sbbl %eax, %eax; movq %rax, 8(%rdi)",
+    );
+}
+
+/// Zero answers no bits and anything else answers every bit.
+///
+/// Both directions in one record, because a mask that answered every bit
+/// unconditionally and a mask that answered none would each pass a canary
+/// holding only the other one.
+#[test]
+fn a_whole_mask_answers_no_bits_for_zero_and_every_bit_for_anything_else() {
+    let bytes = spelled(|emission| {
+        emission.emit_Xbmask64(&carried::Xbmask64 {
+            into: guest(Guest::R1),
+            from: guest(Guest::R2),
+        })?;
+        emission.emit_Xbmask64(&carried::Xbmask64 {
+            into: guest(Guest::R3),
+            from: guest(Guest::R4),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two whole masks and a return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R2.number())] = u64::default();
+    file[usize::from(Guest::R4.number())] = 0x0000_0001_0000_0000;
+    let mut linear = [u8::default(); 8];
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(file[usize::from(Guest::R1.number())], u64::default());
+    assert_eq!(file[usize::from(Guest::R3.number())], u64::MAX);
+}
+
+/// The narrow mask reads no bit above the low half.
+///
+/// The register it reads holds nothing in its low half and something above
+/// it, which is the one input that tells a doubleword test from a quadword
+/// one.
+#[test]
+fn a_narrow_mask_answers_no_bits_for_a_value_that_is_zero_in_its_low_half() {
+    let bytes = spelled(|emission| {
+        emission.emit_Xbmask32(&carried::Xbmask32 {
+            into: guest(Guest::R1),
+            from: guest(Guest::R2),
+        })?;
+        emission.emit_Xbmask32(&carried::Xbmask32 {
+            into: guest(Guest::R3),
+            from: guest(Guest::R4),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("two narrow masks and a return");
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    file[usize::from(Guest::R2.number())] = 0x0000_0001_0000_0000;
+    file[usize::from(Guest::R4.number())] = 0x0000_0000_8000_0000;
+    let mut linear = [u8::default(); 8];
+
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(file[usize::from(Guest::R1.number())], u64::default());
+    assert_eq!(file[usize::from(Guest::R3.number())], u64::from(u32::MAX));
 }

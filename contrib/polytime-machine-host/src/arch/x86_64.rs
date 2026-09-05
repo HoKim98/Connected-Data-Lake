@@ -1378,15 +1378,36 @@ pub(crate) enum Escaped {
     /// register.
     PackedMoveByteMask = 0xd7,
     PackedShiftRightLogicalWord = 0xd1,
-    /// Shifts each word towards the low end by a count the instruction
-    /// carries, filling with zero.
+    /// Shifts each word towards the low end by a count a second vector
+    /// carries, filling with the sign.
     ///
-    /// Stated apart from [`Self::PackedShiftRightLogicalWord`], which reads
-    /// its count out of a second vector: this one is the whole group at one
-    /// byte and [`PackedShiftExtension`] says which member of it, so the two
-    /// spell different instructions and naming one at the other's byte would
+    /// Stated apart from [`Self::PackedShiftRightLogicalWord`] because the
+    /// fill is the opcode here: the two read their count the same way and
+    /// answer differently for every word whose high bit is set, so a row
+    /// that meant the sign and wrote the other byte would answer zero where
+    /// it meant minus one.
+    PackedShiftRightArithmeticWord = 0xe1,
+    /// Shifts each word towards the high end by a count a second vector
+    /// carries.
+    PackedShiftLeftLogicalWord = 0xf1,
+    /// Narrows each word of two vectors to a byte, holding at the ends of
+    /// what a byte reads as signed.
+    ///
+    /// Stated apart from [`Self::PackedPackUnsignedWordToByte`] because what
+    /// a word outside a byte's range answers is the opcode here: this one
+    /// holds at minus one hundred and twenty-eight and at one hundred and
+    /// twenty-seven, and that one holds at zero and at two hundred and
+    /// fifty-five.
+    PackedPackSignedWordToByte = 0x63,
+    /// The group that shifts each word by a count the instruction carries,
+    /// whose member is named by [`PackedShiftExtension`].
+    ///
+    /// Stated apart from the shifts above, which read their count out of a
+    /// second vector: this one byte is the whole group and the operand
+    /// byte's register field says which member of it, so the two spell
+    /// different instructions and naming one at the other's byte would
     /// answer a shift nobody asked for.
-    PackedShiftRightLogicalWordByImmediate = 0x71,
+    PackedShiftWordByImmediate = 0x71,
     /// Interleaves the low bytes of two vectors.
     PackedInterleaveLowByte = 0x60,
     /// Interleaves the low words of two vectors.
@@ -1395,6 +1416,19 @@ pub(crate) enum Escaped {
     PackedInterleaveLowDoubleword = 0x62,
     /// Interleaves the low quadwords of two vectors.
     PackedInterleaveLowQuadword = 0x6c,
+    /// Raises the invalid-opcode exception, and reaches nothing after it.
+    ///
+    /// The one instruction of this processor whose whole meaning is that
+    /// control does not continue. A row that has to stop a guest writes this
+    /// and not a return: a return hands the caller the next instruction after
+    /// the call, and a caller that was never written to read a status carries
+    /// on with whatever the call was supposed to have produced still
+    /// unproduced. What follows this byte is never reached, so there is
+    /// nothing for a caller to carry on with.
+    ///
+    /// It is two bytes and it is the shortest such instruction this processor
+    /// has, which matters where every stopped site in an image writes one.
+    Undefined = 0x0b,
 }
 
 impl Escaped {
@@ -2065,12 +2099,16 @@ pub(crate) const fn scratch() -> Register {
 /// have formed its address and then written over it.
 ///
 /// It stands outside [`HELD`], so a guest register is never what a row finds
-/// here; and this platform obliges a body to leave it as it was found, so a
-/// row that writes it puts it on the stack first and takes it back after.
+/// here; and it is one of the registers this platform lets a body destroy, so
+/// a row that writes it writes it and nothing else. It was a preserved
+/// register once, and every row that formed an address paid a push and a pop
+/// for the promise — one hundred and eighty-eight thousand pairs in one
+/// image, seven and a half of every hundred instructions the guest ran — for
+/// a value no row read across a row boundary.
 #[inline]
 #[must_use]
 pub(crate) const fn address_scratch() -> Register {
-    Register::R15
+    Register::R11
 }
 
 /// The host register the guest's frame pointer sits in.
@@ -2179,9 +2217,10 @@ pub(crate) const fn string_destination() -> Register {
 ///
 /// Unlike [`address_scratch`] it stands *inside* [`HELD`], so a guest register
 /// may be what a row finds here. That is why a row writing it puts it on the
-/// stack first and takes it back after — the same borrowing
-/// [`address_scratch`] is written with, for a different reason: there the
-/// platform obliges it, here the record does. No slot of the file is added
+/// stack first and takes it back after, and it is the only borrowing left in
+/// this emitter: what obliges it is the record, which may have seated a guest
+/// register here, and not the platform, which lets a body destroy this
+/// register as freely as it destroys [`address_scratch`]. No slot of the file is added
 /// beside it, because a value that lived in memory for the length of a fold
 /// would be the memory access this machine spends its rows avoiding.
 #[inline]
@@ -2268,11 +2307,11 @@ pub(crate) const HELD: [Register; 10] = [
     Register::R8,
     Register::R9,
     Register::R10,
-    Register::R11,
     Register::Rbx,
     Register::R12,
     Register::R13,
     Register::R14,
+    Register::R15,
 ];
 
 /// The bytes into which one record's instructions are written.
@@ -3234,6 +3273,32 @@ mod tests {
             GuestRegister::EVERY.len(),
             "the file was not walked whole",
         );
+    }
+
+    /// The register a row forms an address in costs a row nothing to write.
+    ///
+    /// It is written by every row that reaches the guest's memory and read by
+    /// none of them afterwards. While it was a register this platform obliges
+    /// a body to hand back, each of those rows carried a push and a pop for a
+    /// value nothing read — one hundred and eighty-eight thousand pairs in
+    /// the image this was measured on — so the statement that has to stay
+    /// true is that the register is one a call may destroy, and that no guest
+    /// register is ever seated in it.
+    #[test]
+    fn the_register_a_row_forms_an_address_in_costs_nothing_to_write() {
+        assert_eq!(
+            address_scratch().survival(),
+            Survival::Volatile,
+            "{:?} forms addresses and owes a caller its old value back",
+            address_scratch(),
+        );
+        for held in HELD {
+            assert_ne!(
+                held,
+                address_scratch(),
+                "{held:?} both holds a guest register and forms addresses",
+            );
+        }
     }
 
     /// No register a guest register may be held in carries a role.

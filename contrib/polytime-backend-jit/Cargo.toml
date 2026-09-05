@@ -62,3 +62,19 @@ tracing = { workspace = true, optional = true, features = ["attributes"] }
 # here rather than behind a feature because a feature would leave the empty
 # default this crate declares refusing to compile with E0152.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+# The assertions in `tests/` are made against a real compiled guest, which is
+# tens of megabytes, and `wasm-direct-core` supplies the global allocator for
+# a guest that has no `std` to supply one. That allocator cannot serve an
+# image of that size, so without `std` every one of those tests refused with
+# `invalid data` and named no coordinate: the crate looked broken when only
+# its test targets' allocator was too small. Naming `std` here turns the real
+# allocator on for this crate's own test and bench targets alone, so a bare
+# `cargo test -p polytime-backend-jit` asserts what it says it asserts. A
+# build of this crate as somebody else's dependency does not read this
+# section and keeps the guest configuration it is written for.
+[dev-dependencies]
+wasm-direct-core = { workspace = true, features = [
+    "foreign-lang-items",
+    "std",
+] }

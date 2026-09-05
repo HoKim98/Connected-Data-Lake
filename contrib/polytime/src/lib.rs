@@ -57,9 +57,14 @@ extern crate alloc;
 mod consts;
 mod global;
 
-use ::polyasm_format::{Header, syscall::Id, work::Table};
 #[cfg(feature = "runtime-portable")]
 use ::polyasm_format::work::{Role, Work};
+use ::polyasm_format::{Header, syscall::Id, work::Table};
+/// Named only where a body is entered, which is the one place a failure
+/// has a record to name. A build with no portable lane enters none, so
+/// importing it unconditionally would name a type this crate never spells.
+#[cfg(feature = "runtime-portable")]
+use ::polytime_core::portable::error::InFunction;
 use ::polytime_core::{
     Result,
     backend::{Backend, Directing, Extending, Extent, Reach},
@@ -71,7 +76,7 @@ use ::polytime_core::{
     plugin::{Plugin, Transforming},
     portable::{
         container, decode,
-        error::{Error, ErrorKind, InFunction, Result as PortableResult},
+        error::{Error, ErrorKind, Result as PortableResult},
         link::{self, LinkedImage},
     },
 };
@@ -530,9 +535,17 @@ impl RuntimeImage {
 /// entered yet: a container that does not decode fails before any body has a
 /// counter to name, and inventing one would put a location in a report that
 /// no instruction ever occupied.
+///
+/// What it does carry is the coordinate of whoever asked. A kind alone names
+/// the category and never the question: every reader of a refusal raised here
+/// saw one and the same conversion site, and a single call site could not be
+/// told from any of the others. [`::core::panic::Location::caller`] under
+/// `#[track_caller]` answers that with the line that asked and costs the
+/// caller nothing when it does not fail.
 #[inline]
+#[track_caller]
 fn refusal(kind: ErrorKind) -> Error {
-    Error::in_module(kind)
+    Error::in_module(kind).from_origin(::core::panic::Location::caller())
 }
 
 /// A `.poly` that publishes works, bound to the host they will reach.
@@ -630,7 +643,9 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
         bytes: &[u8],
         shape: ::polytime_backend_interpret::analysis::ShapeOptions,
     ) -> PortableResult<Self> {
-        use ::polytime_backend_interpret::{InterpretBackend, InterpretOptions};
+        use ::polytime_backend_interpret::{
+            InterpretBackend, InterpretOptions,
+        };
 
         Ok(Self {
             backend: InterpretBackend::new(InterpretOptions {
@@ -647,7 +662,9 @@ impl RuntimeWorkModule<::polytime_machine_host::UnsupportedPortableHost> {
     /// Shared by both doors so that what makes a container a module is
     /// answered in one place: a second reading would be a second opinion on
     /// whether an artifact publishes works.
-    fn opened(bytes: &[u8]) -> PortableResult<::alloc::sync::Arc<RuntimeImage>> {
+    fn opened(
+        bytes: &[u8],
+    ) -> PortableResult<::alloc::sync::Arc<RuntimeImage>> {
         let runtime = Runtime::<(), (), (), ()>::default();
         let image = runtime.image(
             bytes,
@@ -974,12 +991,19 @@ where
     /// every stack write it serves, so what is zeroed here is exactly what a
     /// previous call left behind and never the whole window. An entry that
     /// skipped it would hand one work's stack bytes to the next.
+    ///
+    /// Every refusal leaves here carrying the line that entered, because a
+    /// record ordinal names which body and never which of this crate's seven
+    /// entries asked for it: an allocation, a deallocation, a start and a poll
+    /// all name the same table and fail as the same ordinal.
     #[cfg(feature = "runtime-interpreter")]
+    #[track_caller]
     fn invoke_record(
         &mut self,
         record: u32,
         args: &[u64],
     ) -> PortableResult<u64> {
+        let entered = ::core::panic::Location::caller();
         let program = self.image.program();
         let Some(function) = program.function_by_record(record) else {
             return Err(refusal(ErrorKind::InvalidModule));
@@ -989,6 +1013,7 @@ where
                 function: record,
                 kind: refused.kind(),
             })
+            .from_origin(entered)
         })?;
         let mut environment =
             ::polytime_machine_host::portable::stepped::Stepped::opened_over(
@@ -1000,7 +1025,8 @@ where
             return Err(Error::in_function(InFunction {
                 function: record,
                 kind: ErrorKind::InvalidArgument,
-            }));
+            })
+            .from_origin(entered));
         };
         if self
             .backend
@@ -1014,13 +1040,15 @@ where
             return Err(Error::in_function(InFunction {
                 function: record,
                 kind: ErrorKind::Trap,
-            }));
+            })
+            .from_origin(entered));
         }
         environment.result(result).map_err(|_refused| {
             Error::in_function(InFunction {
                 function: record,
                 kind: ErrorKind::Trap,
             })
+            .from_origin(entered)
         })
     }
 
@@ -1029,7 +1057,22 @@ where
     /// The refusal is the whole of what the absent feature costs: a module
     /// still decodes, a manifest still reads, and only entering a body says
     /// that the lane it needs is absent.
+    ///
+    /// `runtime-jit` does not fill this in, and the reason is what that lane
+    /// answers rather than a gap in it. An ahead-of-time compilation answers
+    /// `Vec<u8>`, the bytes of every record laid down together, and the
+    /// machine that wrote them wrote into a buffer: neither hands back
+    /// anything this call could enter. A guest reached that way is entered
+    /// after those bytes are an object and that object is loaded, which is a
+    /// door outside this crate and not a second arm behind this one.
+    ///
+    /// Nor does the feature turn the stepping lane on to fill it. The two
+    /// lanes are what a measurement is *of*, so a build that names the
+    /// compiled one and steps a body instead reports stepped time under the
+    /// compiled lane's name. Refusing is the honest answer, and the whole of
+    /// what is owed on top of it is saying who asked.
     #[cfg(not(feature = "runtime-interpreter"))]
+    #[track_caller]
     fn invoke_record(
         &mut self,
         record: u32,
@@ -1039,7 +1082,8 @@ where
         Err(Error::in_function(InFunction {
             function: record,
             kind: ErrorKind::LaneUnavailable,
-        }))
+        })
+        .from_origin(::core::panic::Location::caller()))
     }
 }
 
@@ -1662,5 +1706,50 @@ where
     #[inline]
     fn start(&mut self) -> ::wasm_direct_core::dylib::abi::GuestPoll {
         Self::start(self)
+    }
+}
+
+/// What a refusal raised in this file has to carry, asserted as values.
+///
+/// A kind names the category and never the question. Before this, every
+/// refusal this facade raised reached a reader as the one conversion site
+/// inside `polytime-core`, so thousands of refusals from every entry of this
+/// file read as one and the same coordinate and none of them said which
+/// entry asked. These assert the two halves of the answer: that the
+/// coordinate is a line of this file, and that a reader is shown it.
+#[cfg(test)]
+mod origin {
+    use ::polytime_core::portable::error::ErrorKind;
+
+    /// A refusal names the line that raised it, not the line that built it.
+    #[test]
+    fn a_refusal_names_the_line_that_raised_it() {
+        let asked = ::core::panic::Location::caller();
+        let refused = super::refusal(ErrorKind::InvalidModule);
+        let origin = refused
+            .origin()
+            .expect("a refusal raised here carries the line that asked");
+        assert_eq!(
+            origin.file(),
+            asked.file(),
+            "a coordinate that named another file would name the conversion \
+             site every refusal shares instead of the one that asked",
+        );
+        assert!(
+            origin.line() > asked.line(),
+            "the coordinate is the call below, not this line",
+        );
+    }
+
+    /// A reader is shown the coordinate, and not only handed it.
+    #[test]
+    fn a_refusal_shows_the_coordinate_it_carries() {
+        let shown =
+            ::alloc::format!("{}", super::refusal(ErrorKind::InvalidModule));
+        assert!(
+            shown.contains("refused at"),
+            "a refusal a reader cannot see the coordinate of tells them \
+             nothing: {shown}",
+        );
     }
 }
