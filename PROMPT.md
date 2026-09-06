@@ -26,4 +26,4 @@ opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도�
 
 벤치마킹 결과는 PERF.csv 에 작성하라. 시각 표현 등 레거시 데이터를 남기지 않도록 하라.
 
-니 목적은 polytime 이 wasmtime 보다 모든 시나리오에서 우수한 성능을 내는 것이다. 마지막엔 epipe-yield.sh 로 증명해라. 애초에 리팩터링은 지랄 니놈 새끼는 유능한 클로드가 작성한 리팩토링에서 남은 코드 작성과 버그 수정, 벤치마킹 우위 달성밖에 없다. 벤치마킹 결과 심층 분석은 `tracing` feature, `perf`, `flamegraph`, `gdb`, disassembly 방법 뿐이다, 다른 방법은 그 어떤 경우에도 용납하지 않겠다. llvm malloc x1000 시나리오 우위 달성, llvm x1000 시나리오 우위 달성, llvm regex 시나리오 우위 달성, llvm epipe 시나리오 우위 달성 순서로 작업하라. 다른 작업은 허용하지 않겠다.
+니 목적은 polytime 이 wasmtime 보다 모든 시나리오에서 우수한 성능을 내는 것이다. 마지막엔 epipe-yield.sh 로 증명해라. 애초에 리팩터링은 지랄 니놈 새끼는 유능한 클로드가 작성한 리팩토링에서 남은 코드 작성과 버그 수정, 벤치마킹 우위 달성밖에 없다. 벤치마킹 결과 심층 분석은 `tracing` feature, `perf`, `flamegraph`, `gdb`, disassembly 방법 뿐이다, 다른 방법은 그 어떤 경우에도 용납하지 않겠다. llvm malloc x1000 시나리오 우위 달성, llvm x1000 시나리오 우위 달성, llvm regex 시나리오 우위 달성, llvm epipe 시나리오 우위 달성 순서로 작업하라. 다른 작업은 허용하지 않겠다. emit 등 나머지 리팩토링은 이미 끝났다.
