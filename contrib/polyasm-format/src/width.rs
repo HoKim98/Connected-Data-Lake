@@ -364,6 +364,34 @@ pub struct Extension {
 }
 
 impl Extension {
+    /// Answers the extension one width and sign name, where the pair names
+    /// one.
+    ///
+    /// **The constructor this type did not have.** Every [`Extension`] in
+    /// this crate came out of the registry — [`extension`] reads one off an
+    /// opcode — so a consumer holding a width from anywhere else could not
+    /// ask for the matching cut at all. That is the root of the fault
+    /// [`crate::executable::ScalarType::bits`] documents: the only place a
+    /// consumer could have derived a narrow ABI argument's mask from was
+    /// unreachable, so `polytime-core` wrote `0xff`, `0xffff` and
+    /// `0xffff_ffff` beside its own copy of the match instead. Four machines
+    /// had already done the same, which [`Extension::mask`] records.
+    ///
+    /// Absent at the register's own width and beyond. An extension is what a
+    /// row leaves *above* the bits it read, and a value filling the register
+    /// leaves nothing above itself; a caller holding a whole-width value is
+    /// not asking a question with a wrong answer, it is asking one with no
+    /// answer. Derived from [`Width::Whole`], because how wide a whole
+    /// register is has one statement in this format.
+    #[inline]
+    #[must_use]
+    pub const fn narrower(bits: u32, signed: bool) -> Option<Self> {
+        match bits < Width::Whole.bits() {
+            true => Some(Self { bits, signed }),
+            false => None,
+        }
+    }
+
     /// Answers how many low bits of its operand this extension reads.
     #[inline]
     pub const fn bits(self) -> u32 {
@@ -444,6 +472,8 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::Xadd32UoverflowTrap
         | Opcode::Xadd32U8
         | Opcode::Xadd32U32
+        | Opcode::Xacc32U32
+        | Opcode::Xand32U32
         | Opcode::Xmadd32
         | Opcode::Xsub32
         | Opcode::Xsub32U8
@@ -531,6 +561,8 @@ pub const fn width(opcode: Opcode) -> Option<Width> {
         | Opcode::Xadd64UoverflowTrap
         | Opcode::Xadd64U8
         | Opcode::Xadd64U32
+        | Opcode::Xacc64U32
+        | Opcode::Xand64U32
         | Opcode::Xmadd64
         | Opcode::Xsub64
         | Opcode::Xsub64U8
@@ -736,7 +768,7 @@ pub const fn extension(opcode: Opcode) -> Option<Extension> {
         Opcode::Sext32 => (u32::BITS, true),
         _ => return None,
     };
-    Some(Extension { bits, signed })
+    Extension::narrower(bits, signed)
 }
 
 /// The six rows that state a seating and nothing else.
@@ -868,8 +900,8 @@ pub fn seating_row(opcode: Opcode) -> Option<Opcode> {
 /// vector load of sixty-four say nothing here rather than claiming a fill over
 /// bits they do not have. Derived from [`Width::Whole`], because how wide a
 /// whole register is has one statement in this format.
-fn narrower(bits: u32, signed: bool) -> Option<Extension> {
-    (bits < Width::Whole.bits()).then_some(Extension { bits, signed })
+const fn narrower(bits: u32, signed: bool) -> Option<Extension> {
+    Extension::narrower(bits, signed)
 }
 
 /// Answers how many bits of immediate one integer constant places, and nothing
@@ -1265,6 +1297,53 @@ mod tests {
         executable::Opcode,
     };
 
+    /// The positive canary: the widths narrower than a register build an
+    /// extension, and the one it builds is the one the registry hands back
+    /// for a row that states it.
+    ///
+    /// The denominator is the extension registry itself, walked rather than
+    /// listed, so the constructor is held against every row that states a
+    /// seating and not against a list written beside it.
+    #[test]
+    fn the_constructor_answers_what_the_registry_answers() {
+        let mut held = 0_usize;
+        for opcode in every_opcode() {
+            let Some(carried) = extension(opcode) else {
+                continue;
+            };
+            assert_eq!(
+                Extension::narrower(carried.bits(), carried.is_signed()),
+                Some(carried),
+                "{opcode:?} is not what its own width and sign build",
+            );
+            held += 1;
+        }
+        assert_eq!(held, EXTENSION_ROWS.len(), "the walk missed a row");
+    }
+
+    /// The negative canary: the register's own width and everything above it
+    /// build nothing.
+    ///
+    /// An extension is what a row leaves above the bits it read, and a value
+    /// filling the register leaves nothing above itself. A constructor that
+    /// answered a whole-width extension would let a caller mask sixty-four
+    /// bits to sixty-four and call it a narrowing.
+    #[test]
+    fn no_width_at_or_above_the_register_builds_an_extension() {
+        for bits in [Width::Whole.bits(), 65, 128, u32::MAX] {
+            assert_eq!(
+                Extension::narrower(bits, false),
+                None,
+                "{bits} built an unsigned extension no register has room above",
+            );
+            assert_eq!(
+                Extension::narrower(bits, true),
+                None,
+                "{bits} built a signed extension no register has room above",
+            );
+        }
+    }
+
     /// Answers every row of the registry, by walking its whole tag space.
     ///
     /// A list written here would be a second statement of the registry and
@@ -1293,7 +1372,7 @@ mod tests {
             low, whole,
             "one operation answers at one width and not the other"
         );
-        assert_eq!(low, 86, "the low half holds eighty-six rows");
+        assert_eq!(low, 88, "the low half holds eighty-eight rows");
     }
 
     /// What the zero-fill answer promises is what the format's own value
@@ -1318,14 +1397,14 @@ mod tests {
             .filter(|opcode| extension(**opcode).is_some())
             .count();
         assert_eq!(
-            arithmetic, 86,
+            arithmetic, 88,
             "the low half of the scalar table is a different size here than \
              it is where it is counted",
         );
         assert_eq!(widening, 3, "the unsigned widenings are not three rows");
         assert_eq!(
             promised.len(),
-            120,
+            122,
             "the rows outside the two families are the narrow unsigned reads \
              and there are thirty-one of them",
         );
@@ -1525,7 +1604,7 @@ mod tests {
         assert_ne!(unsigned, 0, "no row of the registry seats with zeroes");
         assert_eq!(
             (seating.len(), signed, unsigned),
-            (152, 32, 120),
+            (154, 32, 122),
             "the seating census moved",
         );
         assert_eq!(

@@ -26,13 +26,6 @@ pub const BUCKETS_PAST_THE_LAST: usize = 2;
 /// flat vector answers the rest by walking forward over adjacent memory.
 pub const BUCKET_SHIFT: u32 = 6;
 
-/// The bits of a register one byte-wide ABI argument occupies.
-///
-/// A caller may leave anything in the bits above an argument's own width, so
-/// the canonical form of a narrow argument is the argument masked to it. The
-/// mask says that where a pair of casts would only truncate and widen again.
-pub const BYTE_MASK: u64 = 0xff;
-
 /// The machine index every caller offers first, and the one a placement
 /// answers when it declines to move a record.
 ///
@@ -91,11 +84,6 @@ pub const fn guest_layout_bytes(width: PointerWidth) -> usize {
     self::GUEST_LAYOUT_FIELDS * self::guest_layout_field_bytes(width)
 }
 
-/// The bits of a register one two-byte ABI argument occupies.
-///
-/// The counterpart of [`BYTE_MASK`] at sixteen bits.
-pub const HALF_WORD_MASK: u64 = 0xffff;
-
 /// The byte a linked image's data region begins every object with.
 ///
 /// Zero, because a `.bss`-like object holds zero before anything writes it
@@ -111,8 +99,3 @@ pub const NULL_BYTE: u8 = 0;
 /// byte is enough because the next object's own alignment moves it further
 /// anyway; reserving more would only waste address space.
 pub const NULL_DATA_BYTES: u32 = 1;
-
-/// The bits of a register one four-byte ABI argument occupies.
-///
-/// The counterpart of [`BYTE_MASK`] at thirty-two bits.
-pub const WORD_MASK: u64 = 0xffff_ffff;

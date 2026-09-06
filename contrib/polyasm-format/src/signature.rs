@@ -243,6 +243,13 @@ macro_rules! operand_signature {
     };
 
     ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident AccumulateU32
+        $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
+            [lhs: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0), rhs: u32 = (unsigned)] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
         $name:ident RegisterU32
         $($rest:tt)*) => {
         $crate::operand_signature! {
@@ -944,7 +951,7 @@ mod tests {
     fn the_banks_handed_over_are_the_banks_the_row_declares() {
         let rows = handed();
 
-        assert_eq!(rows.len(), 574, "the walk did not reach every row");
+        assert_eq!(rows.len(), 578, "the walk did not reach every row");
         for row in rows {
             assert_eq!(
                 row.banks,
@@ -1053,7 +1060,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1830,
+            checked, 1838,
             "the registry hands over a different count of operands, so this \
              walk no longer covers what it claims to"
         );
@@ -1120,7 +1127,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1397,
+            checked, 1401,
             "the registry hands over a different count of register slots"
         );
     }
@@ -1174,13 +1181,13 @@ mod tests {
 
         assert_eq!(
             (checked, registers.len()),
-            (1397, 1397),
+            (1401, 1401),
             "the types name a different count of register operands than the \
              sources hand over",
         );
         assert_eq!(
             others,
-            1830 - 1397,
+            1838 - 1401,
             "the operands that are not registers are a different count, so \
              the rule telling the two apart has moved",
         );

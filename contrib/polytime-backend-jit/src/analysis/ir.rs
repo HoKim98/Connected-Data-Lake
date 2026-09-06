@@ -40,8 +40,7 @@ use ::wasm_direct_core::{
 };
 
 use crate::analysis::steps::{
-    Bodies, Body, Masking, Opening, Rebasing, Step, Window, local_target,
-    program_target,
+    Bodies, Body, Masking, Opening, Step, Window, program_target,
 };
 
 impl Bodies {
@@ -244,6 +243,73 @@ impl Bodies {
     fn body_named(&self, record: u32) -> Option<&Body> {
         self.bodies().iter().find(|body| body.record == record)
     }
+
+    /// Answers how many steps of one body are still standing.
+    ///
+    /// **What this door states a record's length as.** A pass marks a step
+    /// dead and leaves it in the arena, because every index a pass holds and
+    /// every target in the program is an index into one flat array. That is
+    /// this crate's own arrangement and no part of what the trait says: a
+    /// consumer reading a record reads the rows the record has, and a row
+    /// that was removed is not one of them.
+    ///
+    /// Stating the arena count instead is what made one image opened, shaped
+    /// and reopened come back with every removed row alive again — and the
+    /// passes then decided against a form nothing had asked for.
+    fn living(&self, body: &Body) -> Option<u32> {
+        let window = self.steps().get(Bodies::range(body))?;
+        u32::try_from(window.iter().filter(|step| step.live).count()).ok()
+    }
+
+    /// Answers where in the arena one body's `index`th standing step sits.
+    ///
+    /// The one place this door turns a site into an arena index, so the
+    /// numbering [`Bodies::living`] states and the numbering every accessor
+    /// reads cannot part. Three accessors kept the arithmetic themselves and
+    /// a fourth would have made four statements of one numbering.
+    fn standing(&self, body: &Body, index: u32) -> Option<usize> {
+        let range = Bodies::range(body);
+        let offset = self
+            .steps()
+            .get(range.clone())?
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.live)
+            .map(|(offset, _)| offset)
+            .nth(usize::try_from(index).ok()?)?;
+        range.start.checked_add(offset)
+    }
+
+    /// Answers which standing step of one body an arena index names.
+    ///
+    /// The inverse of [`Bodies::standing`], and the reading a landing is
+    /// stated in. A target that names a step a pass removed answers the
+    /// ordinal of the first standing step at or after it, which is where the
+    /// transfer arrives once the removed rows are not written.
+    fn ordinal(&self, body: &Body, at: u32) -> Option<u32> {
+        let range = Bodies::range(body);
+        let at = usize::try_from(at).ok()?;
+        range.contains(&at).then_some(())?;
+        let window = self.steps().get(range.start..at)?;
+        u32::try_from(window.iter().filter(|step| step.live).count()).ok()
+    }
+
+    /// Answers where every standing step of one body sits in the arena.
+    ///
+    /// [`Bodies::standing`] answered one at a time and the one caller that
+    /// needs the whole list holds a mutable borrow of the arena while it
+    /// reads it, which is why the list is taken first and read after.
+    fn stands(&self, body: &Body) -> Option<Vec<u32>> {
+        let window = self.steps().get(Bodies::range(body))?;
+        window
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.live)
+            .map(|(offset, _)| {
+                u32::try_from(offset).ok().and_then(|offset| body.first.checked_add(offset))
+            })
+            .collect()
+    }
 }
 
 /// Answers the record a direct call enters, and nothing for any other row.
@@ -295,7 +361,7 @@ impl Program for Bodies {
         let body = self.body_at(ordinal)?;
         Some(Record {
             ordinal: body.record,
-            steps: body.count,
+            steps: self.living(body)?,
             pc: body.pc,
             code_size: body.code_size,
             answers: body.answers,
@@ -310,7 +376,9 @@ impl Program for Bodies {
     }
 
     fn length(&self, record: u32) -> u32 {
-        self.body_at(record).map_or(0, |body| body.count)
+        self.body_at(record)
+            .and_then(|body| self.living(body))
+            .unwrap_or_default()
     }
 
     /// Answers one row, operands and all, out of the step held at a site.
@@ -362,21 +430,10 @@ impl Program for Bodies {
     /// one.
     fn at(&self, site: Site) -> Option<OpCode<'_>> {
         let body = self.body_at(site.record)?;
-        if site.index >= body.count {
-            return None;
-        }
-        let held = Window {
-            first: body.first,
-            count: body.count,
-        };
-        let at = body.first.checked_add(site.index)?.to_usize();
+        let at = self.standing(body, site.index)?;
         let step = self.steps().get(at)?;
-        let landing = self::called(&Calling { bodies: self, step }).or_else(|| {
-            self::local_target(Rebasing {
-                index: step.target,
-                window: held,
-            })
-        });
+        let landing = self::called(&Calling { bodies: self, step })
+            .or_else(|| self.ordinal(body, step.target?));
         if crate::schema::schema(step.opcode).names_a_landing
             && landing.is_none()
         {
@@ -413,10 +470,7 @@ impl Program for Bodies {
     /// other would be told two things about one step.
     fn callee(&self, site: Site) -> Option<u32> {
         let body = self.body_at(site.record)?;
-        if site.index >= body.count {
-            return None;
-        }
-        let at = body.first.checked_add(site.index)?.to_usize();
+        let at = self.standing(body, site.index)?;
         self::called(&Calling {
             bodies: self,
             step: self.steps().get(at)?,
@@ -438,10 +492,7 @@ impl Program for Bodies {
     /// position in the arena that every pass changes.
     fn counter(&self, site: Site) -> Option<u32> {
         let body = self.body_at(site.record)?;
-        if site.index >= body.count {
-            return None;
-        }
-        let at = body.first.checked_add(site.index)?.to_usize();
+        let at = self.standing(body, site.index)?;
         Some(self.steps().get(at)?.pc)
     }
 
@@ -472,15 +523,12 @@ impl Program for Bodies {
         let Some(body) = self.body_at(site.record) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
-        if site.index >= body.count {
-            return Err(Error::module(ErrorKind::InvalidSection));
-        }
         let window = Window {
             first: body.first,
             count: body.count,
         };
-        let Some(at) =
-            body.first.checked_add(site.index).map(ShortPrimitive::to_usize)
+        let (Some(at), Some(stands)) =
+            (self.standing(body, site.index), self.stands(body))
         else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
@@ -492,7 +540,29 @@ impl Program for Bodies {
             held,
             opcode,
             window,
-        })
+        })?;
+        // The row handed in states its landing in the numbering this door
+        // answers, which counts the standing steps; `written` rebased it
+        // against the arena, which still holds the removed ones. The two part
+        // by exactly the rows a pass took out, so the arena index is taken
+        // from the same list `Program::at` states landings in.
+        let Some(held) = self.steps_mut().get_mut(at) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        let Some(landing) = held.target else {
+            return Ok(());
+        };
+        let Some(ordinal) = landing
+            .checked_sub(window.first)
+            .and_then(|ordinal| usize::try_from(ordinal).ok())
+        else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        let Some(rebased) = stands.get(ordinal).copied() else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        held.target = Some(rebased);
+        Ok(())
     }
 
     /// Refuses to stage an insertion.
@@ -1075,6 +1145,7 @@ mod tests {
             forwarding: true,
             widening: true,
             turning: true,
+            ending: true,
         })
         .expect("both relocation rows issue through the walk");
 

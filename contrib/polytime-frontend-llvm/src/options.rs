@@ -149,6 +149,22 @@ pub struct LlvmFrontendOptions {
     )]
     pub narrowed_frames: bool,
 
+    /// Whether the plan may seat a value below the bank where no call reaches
+    /// it.
+    ///
+    /// The plan's seat count is capped at the bank in every body that calls
+    /// anything, and the cap is what the three hottest bodies of the standing
+    /// guest stand at. A value read across no call and carried around no turn
+    /// is one nothing can destroy, so the cap is not about it. Turning this
+    /// off is how what the cap costs is read.
+    #[arg(
+        long = "llvm-spared-seats",
+        env = "POLYTIME_LLVM_SPARED_SEATS",
+        action = ArgAction::Set,
+        default_value_t = crate::consts::SPARED_SEATS
+    )]
+    pub spared_seats: bool,
+
     /// Registers one body may spend holding constants it uses more than once.
     ///
     /// A constant is immutable, so a register holding one is live everywhere

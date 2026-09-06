@@ -232,6 +232,7 @@ impl Program {
                 | OperandLayout::AddressIndexedStore
                 | OperandLayout::U32
                 | OperandLayout::TwoU16
+                | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
                 | OperandLayout::RegisterU128
                 | OperandLayout::ThreeRegisters
@@ -851,7 +852,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             }
             instruction.aux = u32::from(id);
         }
-        OperandLayout::RegisterU32 => {
+        OperandLayout::AccumulateU32 | OperandLayout::RegisterU32 => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.aux = cursor.u32()?;
         }
@@ -1037,6 +1038,7 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 | OperandLayout::U32
                 | OperandLayout::TwoU16
                 | OperandLayout::SyscallId
+                | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
                 | OperandLayout::RegisterU128
                 | OperandLayout::ThreeRegisters
@@ -1883,6 +1885,7 @@ mod tests {
             | OperandLayout::U32
             | OperandLayout::TwoU16
             | OperandLayout::SyscallId
+            | OperandLayout::AccumulateU32
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterU128
             | OperandLayout::ThreeRegisters
@@ -2176,6 +2179,7 @@ mod tests {
                 | OperandLayout::U32
                 | OperandLayout::TwoU16
                 | OperandLayout::SyscallId
+                | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
                 | OperandLayout::RegisterU128
                 | OperandLayout::ThreeRegisters

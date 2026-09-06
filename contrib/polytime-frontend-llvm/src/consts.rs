@@ -501,6 +501,19 @@ pub(crate) const SCRATCH_REGISTERS: u8 = 6;
 /// apart from an answer that moves.
 pub(crate) const NARROWED_FRAMES: bool = true;
 
+/// Whether the plan may seat a value below the bank where no call reaches it.
+///
+/// A body that calls anything has its plan capped at the fifteen registers a
+/// callee gives back, because a seat is held from entry to exit. What the cap
+/// leaves unused is the volatile half of the file, and a value no call reaches
+/// needs nothing the bank has: seating it there costs the body a promise it
+/// makes for nothing and leaves the value it took the seat from in the frame.
+///
+/// It is named so the two arms can be baked from one emitter on one host,
+/// which is the only way the frame traffic it takes back can be told from the
+/// noise a second build carries.
+pub(crate) const SPARED_SEATS: bool = true;
+
 /// Whether straight-line code can be vectorized.
 ///
 /// Off for the same reason as [`LOOP_VECTORIZATION`].

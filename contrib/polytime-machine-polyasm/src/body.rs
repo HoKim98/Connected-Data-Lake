@@ -2124,6 +2124,74 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(5);
+        operands.push(row.lhs.register.number());
+        operands.extend_from_slice(&row.rhs.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::Xacc32U32,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(5);
+        operands.push(row.lhs.register.number());
+        operands.extend_from_slice(&row.rhs.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::Xacc64U32,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(5);
+        operands.push(row.lhs.register.number());
+        operands.extend_from_slice(&row.rhs.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::Xand32U32,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Xand64U32<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(5);
+        operands.push(row.lhs.register.number());
+        operands.extend_from_slice(&row.rhs.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::Xand64U32,
+            operands: operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Xadd32U8(
         &mut self,
         row: &::polyasm_format::operands::carried::Xadd32U8<'_>,

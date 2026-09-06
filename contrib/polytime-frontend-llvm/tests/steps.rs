@@ -431,7 +431,15 @@ const BODIES: usize = 652;
 /// time are more than two hundred, and it is that ratio the fold is worth.
 /// `every_body_is_spelled_as_many_steps_as_it_was` beside this did not move,
 /// so no body that stood here before got longer or shorter for it.
-const STEPS: usize = 21_411;
+///
+/// It went down by thirty-three when the callee of a resolved call stopped
+/// being counted as a reading of a pointer. The step a call is spelled as
+/// carries its target as a relocation, so nothing reads that address and no
+/// register ever holds it; the address survey counted the operand all the
+/// same, and a body naming one record twice was given a seat, an address
+/// step at entry and a third function relocation for a value neither of its
+/// calls looks at. Thirty-three such steps stood in the set.
+const STEPS: usize = 21_378;
 
 /// How many frame words they write between them.
 ///
@@ -457,7 +465,19 @@ const FRAME_WORDS: usize = 372;
 /// a body computes moved: what moved is that a register handed to a value of
 /// the floating-point or the vector file is no longer promised as a register
 /// of the integer file, which is the only file a frame save speaks for.
-const PROMISED: usize = 2_854;
+///
+/// Nineteen fewer again, over the same bodies and the same frame words: a
+/// seat taken for the address of a record the call step already names is a
+/// register promised and never written.
+///
+/// Four fewer again, over the same 652 bodies spelled as the same 21,378
+/// steps writing the same 372 frame words. A body that calls anything had
+/// every seat the plan handed out taken from the bank, whatever the value
+/// seated needed the bank for; a value no call reaches now takes one below
+/// it. Nothing about what a body computes moves, which is what the three
+/// unmoved numbers beside this say — what moves is that four bank registers
+/// this set used to promise are registers no body of it is handed any more.
+const PROMISED: usize = 2_831;
 
 /// How many of those bodies promise every register the file can hand out.
 ///
@@ -469,7 +489,19 @@ const PROMISED: usize = 2_854;
 /// the promise back where every value of a register filed elsewhere, which is
 /// three whole-file promises here and 868 promised registers over the
 /// standing guest.
-const WHOLE_FILE_PROMISES: usize = 89;
+///
+/// One fewer again, and it is a body that names one record twice. The callee
+/// of a call the image resolves is a relocation the step carries and never a
+/// value, so the register the address survey preloaded it into was a seat
+/// nothing read and a promise nothing wrote.
+///
+/// One fewer again. The plan no longer takes a bank seat for a value no call
+/// reaches, so a body that stood one register short of promising the whole
+/// file now promises one fewer than the whole of it. It is one body and not
+/// the twenty-four still named here, because those hold pairs across their
+/// own loops and a pair carried around a turn is exactly what the sparing
+/// passes over.
+const WHOLE_FILE_PROMISES: usize = 87;
 
 /// Walks every fixture and answers what the whole set costs.
 ///

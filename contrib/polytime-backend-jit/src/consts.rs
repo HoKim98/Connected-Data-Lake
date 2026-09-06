@@ -138,9 +138,24 @@ pub const SAVES_NOTHING: ::polyasm_format::register::RegisterSet =
 ///
 /// One pass opens work for another (a dropped frame leaves a body a leaf, a
 /// threaded jump leaves a step unreachable), so a single sweep leaves some of
-/// what it made findable unfound. Three is where the passes in this crate stop
-/// finding more on the bodies they are measured against.
+/// what it made findable unfound.
+///
+/// **A floor and not a count.** Three was where the passes stopped finding
+/// more, and it stopped being so the moment
+/// [`::crate::analysis::passes::coalesce_carried_copies`] began reaching the
+/// bodies that copy a run: that pass closes one turn per body per sweep, so a
+/// body carrying four turns needs four sweeps. A fixed three then left a form
+/// a fourth sweep still changed, which is a compilation whose answer depends
+/// on how many times somebody happened to ask.
 pub const SWEEPS: usize = 3;
+
+/// The most times the pass list is run over one body.
+///
+/// The sweeps stop at the first one that changes no count, so this is reached
+/// only by a program the passes never settle on. A bound and not a policy: a
+/// caller asking for more sweeps than this gets this, and one asking for
+/// fewer still gets every sweep up to the one that changes nothing.
+pub const SWEEP_CEILING: usize = 64;
 
 /// How many transfers one retargeting may walk through by default.
 ///

@@ -553,7 +553,8 @@ where
         | OperandLayout::AtomicLoad
         | OperandLayout::AtomicStore
         | OperandLayout::Atomic
-        | OperandLayout::SteppedTarget => return Ok(()),
+        | OperandLayout::SteppedTarget
+        | OperandLayout::AccumulateU32 => return Ok(()),
     };
     let mut held = [u64::ZERO; ARGUMENT_WINDOW];
     let Some(sources) = step.regs.get(..usize::from(named)) else {
@@ -687,7 +688,8 @@ const fn atomic(layout: OperandLayout) -> bool {
         | OperandLayout::ThreeRegistersU8
         | OperandLayout::ThreeRegistersU128
         | OperandLayout::SixRegisters
-        | OperandLayout::SteppedTarget => false,
+        | OperandLayout::SteppedTarget
+        | OperandLayout::AccumulateU32 => false,
     }
 }
 
@@ -764,7 +766,8 @@ where
         | OperandLayout::AtomicLoad
         | OperandLayout::AtomicStore
         | OperandLayout::Atomic
-        | OperandLayout::SteppedTarget => None,
+        | OperandLayout::SteppedTarget
+        | OperandLayout::AccumulateU32 => None,
     };
     let taken = match step.opcode {
         Opcode::BrIf => left != 0,
@@ -1002,7 +1005,8 @@ fn immediate(step: &Step) -> i64 {
         | OperandLayout::AtomicLoad
         | OperandLayout::AtomicStore
         | OperandLayout::Atomic
-        | OperandLayout::SteppedTarget => {
+        | OperandLayout::SteppedTarget
+        | OperandLayout::AccumulateU32 => {
             ::polytime_backend_jit::walk::immediate_of(step)
         }
     }
@@ -1112,7 +1116,8 @@ where
         | OperandLayout::SyscallId
         | OperandLayout::RegisterU32
         | OperandLayout::RegisterU128
-        | OperandLayout::SteppedTarget => bail!(
+        | OperandLayout::SteppedTarget
+        | OperandLayout::AccumulateU32 => bail!(
             Unsupported,
             "{opcode:?} reached the two-operand path and its schema names no \
              second operand to read one from"

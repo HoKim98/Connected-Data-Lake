@@ -95,6 +95,15 @@ pub enum OperandLayout {
     U32,
     TwoU16,
     SyscallId,
+    /// One integer register read and written, and an unsigned constant.
+    ///
+    /// The one schema whose register slot is both an operand and the
+    /// destination. Every other two-name schema spells the two apart, and
+    /// this exists because a row that reads and writes one cell is a
+    /// different instruction on a real machine — a read-modify-write of the
+    /// cell in place, against a load, an arithmetic step and a store back.
+    AccumulateU32,
+
     RegisterU32,
     RegisterU128,
     ThreeRegisters,
@@ -2417,6 +2426,14 @@ macro_rules! opcode_registry {
                     => Some(Signed);
                 XaddBrIfXneq64I32 = 5141 => SteppedTarget => [Integer]
                     => Some(Signed);
+                Xacc32U32 = 5142 => AccumulateU32 => [Integer]
+                    => Some(Unsigned);
+                Xacc64U32 = 5143 => AccumulateU32 => [Integer]
+                    => Some(Unsigned);
+                Xand32U32 = 5144 => AccumulateU32 => [Integer]
+                    => Some(Unsigned);
+                Xand64U32 = 5145 => AccumulateU32 => [Integer]
+                    => Some(Unsigned);
         }
     };
 }

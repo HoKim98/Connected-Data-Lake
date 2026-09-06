@@ -17,13 +17,10 @@ use polyasm_format::executable::{
     AbiParam, Purpose as AbiPurpose, ScalarType as AbiType,
 };
 
-use crate::{
-    consts::{BYTE_MASK, HALF_WORD_MASK, WORD_MASK},
-    portable::{
-        decode::Function,
-        error::{AtSite, Error, ErrorKind, Result},
-        site::Site,
-    },
+use crate::portable::{
+    decode::Function,
+    error::{AtSite, Error, ErrorKind, Result},
+    site::Site,
 };
 
 /// One call being entered: the body, and the step it is entered at.
@@ -222,13 +219,7 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
 /// this function to say which.
 #[inline]
 pub fn canonical_argument(argument: Argument) -> Option<u64> {
-    match argument.ty {
-        AbiType::I8 => Some(argument.value & BYTE_MASK),
-        AbiType::I16 | AbiType::F16 => Some(argument.value & HALF_WORD_MASK),
-        AbiType::I32 | AbiType::F32 => Some(argument.value & WORD_MASK),
-        AbiType::I64 | AbiType::F64 => Some(argument.value),
-        AbiType::I128 | AbiType::F128 => None,
-    }
+    argument.ty.narrowed(argument.value)
 }
 
 #[inline]

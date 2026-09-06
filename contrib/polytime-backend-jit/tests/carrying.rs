@@ -20,9 +20,139 @@
 //! to or because something else in the pipeline happens to move it. A pass
 //! whose count does not separate those two policies has been shown nothing.
 
-use ::polytime_backend_jit::analysis::{Metrics, ShapeOptions, shape};
+use ::polyasm_format::{
+    access::{Direction, run},
+    executable::Opcode,
+};
+use ::polytime_backend_jit::analysis::{
+    Metrics, ShapeOptions, shape, steps::Bodies,
+};
 
 mod common;
+
+/// Every run that writes says so, and the one that answers a register does
+/// not.
+///
+/// The statement `coalesce_carried_copies` rests on when it walks past a
+/// counted copy instead of abandoning the body holding it. It is the
+/// registry's and not this crate's, so it is asserted where this crate reads
+/// it: a row that grew a destination run, or one that lost it, moves a body
+/// from one side of that pass to the other and nothing else here would say
+/// so.
+///
+/// Both canaries are run. The four copying rows are the positive one and
+/// `MemoryCompare` is the negative: a reading that answered `Write` for all
+/// five would let the pass rename a register that row writes.
+#[test]
+fn every_run_that_writes_memory_says_so_and_the_one_that_answers_does_not() {
+    for opcode in [
+        Opcode::MemoryCopy,
+        Opcode::MemoryMove,
+        Opcode::MemorySet,
+        Opcode::MemoryCopy8,
+        Opcode::MemoryCopy64,
+    ] {
+        assert_eq!(
+            run(opcode).and_then(|shape| shape.destination),
+            Some(Direction::Write),
+            "{opcode:?} declares a run whose destination is not written, so \
+             a pass reading the destination cannot tell its effect on memory \
+             from its effect on the register file",
+        );
+    }
+
+    assert_eq!(
+        run(Opcode::MemoryCompare).and_then(|shape| shape.destination),
+        None,
+        "the one counted run that answers a register declares a destination \
+         run, so a pass walking past every writing run would walk past the \
+         register it writes",
+    );
+}
+
+/// A turn holding a counted copy is closed, and the inert policy leaves it.
+///
+/// The shape `copy-8-1000-x` spends every iteration in: a turn whose body
+/// holds one fixed eight-byte copy. That copy's write is one this pass cannot
+/// name, and counting it with the calls abandoned the whole body — so the
+/// turn kept carrying its counter through a second cell and every iteration
+/// paid two store-to-load waits instead of one.
+///
+/// Asserted as a pair over one guest and not as a count: the default policy
+/// must close at least one turn standing in a body that holds a run, and the
+/// policy that decides nothing must close none of them. A count alone would
+/// pass on a guest where some other pass happened to remove the copy.
+#[test]
+fn a_turn_holding_a_counted_copy_is_closed_and_the_inert_policy_leaves_it() {
+    let ran = surviving(&ShapeOptions::default());
+    let inert = surviving(&ShapeOptions::inert());
+
+    assert!(
+        inert > ran,
+        "no turn standing in a body that copies a run was closed, so a body \
+         holding one fixed copy is still abandoned whole: surviving under \
+         the default policy {ran}, under the policy that decides nothing \
+         {inert}",
+    );
+}
+
+/// Counts the turns of run-holding bodies that still carry a copy.
+///
+/// One live move standing immediately before a jump backwards inside the same
+/// body is the shape [`ShapeOptions::coalesce_carried_copies`] exists to
+/// remove, and a body holding a run is the family that was abandoned before
+/// any candidate of it was looked at. Counted over the real guest, so the
+/// number is what a compilation of it leaves and not what a body written to
+/// have the shape would.
+fn surviving(options: &ShapeOptions) -> usize {
+    let bytes = common::guest();
+    let mut metrics = Metrics::default();
+    let Ok(bodies) = shape(&bytes, options, &mut metrics) else {
+        panic!("the guest will not open")
+    };
+    let mut left = 0;
+    for body in bodies.bodies() {
+        let range = Bodies::range(body);
+        let copies = bodies.window(body).iter().any(|step| {
+            step.live
+                && run(step.opcode)
+                    .and_then(|shape| shape.destination)
+                    == Some(Direction::Write)
+        });
+        if !copies {
+            continue;
+        }
+        for at in range.clone() {
+            let Some(step) = bodies.steps().get(at) else {
+                continue;
+            };
+            if !step.live || step.opcode != Opcode::Xmov {
+                continue;
+            }
+            let Some(closing) = u32::try_from(at)
+                .ok()
+                .and_then(|at| at.checked_add(1))
+                .and_then(|after| bodies.live_within(Some(after)))
+                .and_then(|at| usize::try_from(at).ok())
+                .and_then(|at| bodies.steps().get(at))
+            else {
+                continue;
+            };
+            if closing.opcode != Opcode::Jump {
+                continue;
+            }
+            let Some(header) =
+                closing.target.and_then(|at| usize::try_from(at).ok())
+            else {
+                continue;
+            };
+            if header <= at && range.contains(&header) {
+                left += 1;
+            }
+        }
+    }
+    left
+}
 
 /// Shapes the guest under one policy and answers what the passes counted.
 fn counted(options: &ShapeOptions) -> Metrics {

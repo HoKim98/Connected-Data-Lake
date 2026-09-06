@@ -2121,6 +2121,74 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         Ok(())
     }
 
+    /// Adds an unsigned constant into the cell it reads it out of.
+    #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xacc32U32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    /// Adds an unsigned constant into the whole cell it reads it out of.
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xacc64U32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    /// Masks the cell it reads it out of with an unsigned constant.
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xand32U32,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    /// Masks the whole cell it reads it out of with an unsigned constant.
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
+    ) -> Result<()> {
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Xand64U32,
+            reached: None,
+        });
+        Ok(())
+    }
+
     #[inline]
     fn emit_XaddBrIfXneq32I32(
         &mut self,

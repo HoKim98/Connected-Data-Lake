@@ -258,15 +258,56 @@ pub enum Standing {
     /// of the window without being told about it — which is the point, since
     /// the walk cannot name a step it has not reached yet.
     UntilCarrierWritten,
+
+    /// The permission rests on the cell alone, because no step wrote it and
+    /// no host register carries it.
+    ///
+    /// **The arm for a value that arrives by being loaded.** Both arms above
+    /// name a window opened by a *write*: some step computed the value, the
+    /// machine chose a host register to write it out of, and the permission
+    /// is to read that register instead of the cell. A run of the guest's
+    /// allocator does not look like that. Nine hundred and forty-five cells
+    /// of `malloc` and two hundred and sixty-five of `free` are read without
+    /// any step of their record having written them — they arrive in the file
+    /// and are loaded — and the machine writes several of them back with
+    /// `subq $imm,disp(%rdi)`, straight into memory, choosing no host
+    /// register at all.
+    ///
+    /// Such a cell has a [`Forwarded`] — it names a bank and a register, and
+    /// neither of those needs a writer — but it has no carrier. So a walk
+    /// holding only the two arms above could name no permission over it, and
+    /// the count of windows closed over those twelve hundred cells was zero.
+    /// Not because the value moved, but because the contract had no sentence
+    /// for a value that was never written.
+    ///
+    /// # What this arm buys, and the one place it differs
+    ///
+    /// [`Overwritten`] names two writes, and this is the only arm that tells
+    /// them apart to any effect. Under [`Standing::UntilCarrierWritten`] a
+    /// write of the carrier and a write of the cell both end the window, so
+    /// the parting between them bought nothing a machine could act on. Here
+    /// they part: **there is no carrier, so a carrier write cannot end a
+    /// window that never rested on one**, and only a write of the cell itself
+    /// — or [`Overwritten::Parted`], which is every flow ending — ends it.
+    ///
+    /// That is also why this arm needs no new word for the register-less
+    /// write. A `subq $imm,disp(%rdi)` writes the cell and names no carrier,
+    /// which is [`Overwritten::Cell`] exactly as it already stands; the arm
+    /// that makes `Cell` and `Carrier` two answers rather than one is this
+    /// one.
+    UntilCellWritten,
 }
 
-/// What a machine wrote at the step it has just emitted, asked of a
+/// What ended the window at the step a machine has just emitted, asked of a
 /// permission it is still holding.
 ///
-/// Absence is [`None`] and never an arm meaning none: a step that writes
-/// neither is the common step, and the two arms here are the uncommon ones.
+/// [`None`] is *nothing ended it*, which is the common step, and every arm
+/// here is an ending. [`Overwritten::Parted`] is the one that is not a write,
+/// and it is here rather than being a second [`Option`] because a machine
+/// holding two absences has to say which of them it means at every site.
 ///
-/// The two are apart because they end the window for two different reasons
+/// The two writes are apart because they end the window for two different
+/// reasons
 /// and a machine that held one name for both would answer the wrong one of
 /// them. Overwriting the carrier destroys the *value*; overwriting the cell
 /// out of some other register leaves the carrier intact and makes it *stale*.
@@ -279,6 +320,30 @@ pub enum Overwritten {
 
     /// The cell of the guest file the forwarded value belongs to.
     Cell,
+
+    /// Neither, and the window ended all the same.
+    ///
+    /// **The arm the machine had nowhere to say.** A machine walking the
+    /// bytes it emitted sees endings this contract's two writes do not
+    /// cover: control arriving from somewhere else, control leaving, a call
+    /// that may write anything a callee may, a return, a stop, a body
+    /// boundary, and a spelling the reader cannot read back. Seven of ten
+    /// endings on the host machine are one of those.
+    ///
+    /// Before this arm the only thing such a machine could hand over was
+    /// [`None`], and `None` says **nothing was written** — which is true and
+    /// is not what those seven say. `stands` answers [`Worth::Taken`] for a
+    /// `None` at the step directed next, so a machine that handed the
+    /// contract what it had was handed back a permission over a value that
+    /// no longer stands. What kept those seven from being forwarded was a
+    /// refusal written at the call site, and a refusal written at the call
+    /// site is a second statement of this contract that can part from it.
+    ///
+    /// Named as the absence of a write rather than by any of the seven,
+    /// because what the contract does with them is one thing and there is no
+    /// reading here that would tell them apart. The machine that has the
+    /// seven keeps them; this is the word it hands over.
+    Parted,
 }
 
 /// How far past the step that wrote a cell the step now asking stands.
@@ -423,6 +488,12 @@ impl Forwarding {
             self.standing,
         ) {
             (Serving::Crossed, _, _, _) => Worth::Declined,
+            (
+                Serving::Reader,
+                Some(Overwritten::Carrier),
+                _,
+                Standing::UntilCellWritten,
+            ) => Worth::Taken,
             (Serving::Reader, Some(_), _, _) => Worth::Declined,
             (Serving::Reader, None, Reaching::Next, _) => Worth::Taken,
             (
@@ -435,7 +506,8 @@ impl Forwarding {
                 Serving::Reader,
                 None,
                 Reaching::Beyond,
-                Standing::UntilCarrierWritten,
+                Standing::UntilCarrierWritten
+                | Standing::UntilCellWritten,
             ) => Worth::Taken,
         }
     }
@@ -500,8 +572,292 @@ impl Forwarding {
     }
 }
 
+/// What stands in the bits of a guest cell above the value written into it.
+///
+/// **The invariant that was nowhere written.** A guest integer cell is a
+/// machine word and a thirty-two-bit value fills half of it. Every emission
+/// in this tree stores such a value with a widening write, so the upper half
+/// stands at zero — and that is a *convention of the emitters*, held in no
+/// contract, checked by nothing, and relied on by every reader of a cell.
+///
+/// A read-modify-write of the low half alone is the same arithmetic in a
+/// third of the bytes, and it is right exactly where the upper half was
+/// already zero. Without a word for that, a machine folding the three
+/// instructions into one is trading a correctness fact it cannot state for a
+/// speed it can measure — which is the shape every silent miscompile in this
+/// tree has had.
+///
+/// Two arms and never a `bool`, for the reason [`Overwritten`] has three: the
+/// interesting half carries what a reader has to act on, and a `bool` named
+/// `zero_extended` answers `false` both for *the bits are the cell's own* and
+/// for *nobody asked*.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Seated {
+    /// Every bit above the value stands at zero.
+    Cleared,
+
+    /// The bits above the value are whatever stood there before.
+    Kept,
+}
+
+/// One cell, and the two writes a fold would put in each other's place.
+///
+/// Three readings and not two, because the question is not whether the two
+/// rows agree — they do not, which is the whole point of folding one into
+/// the other — but whether the cell a reader can observe comes out the same.
+/// That needs what stood there **before** the write, and a caller that had
+/// only the two rows would have to guess it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Seating {
+    /// What stood above the value in this cell before the write.
+    ///
+    /// The invariant itself, handed over as a value. A machine that cannot
+    /// answer it says [`Seated::Kept`], which is the safe answer and costs
+    /// the fold.
+    pub before: Seated,
+
+    /// What the row that would replace it leaves above the value.
+    pub folded: Seated,
+
+    /// What the row standing there today leaves above the value.
+    pub standing: Seated,
+}
+
+/// Whether a fold leaves the cell a reader can observe unchanged.
+///
+/// A closed pair and never a `bool`, so a site that reads it says which of
+/// the two it meant and a third answer can be added without every caller
+/// silently taking one of these.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kept {
+    /// The two writes leave different cells behind.
+    Parted,
+
+    /// The two writes leave one cell behind, so the fold is invisible to
+    /// every reader of it.
+    Whole,
+}
+
+/// Answers whether replacing one write with another leaves the same cell.
+///
+/// **The handle a machine calls before it folds a load, an arithmetic step
+/// and a widening store into one read-modify-write.**
+///
+/// Written as one walk over the closed product of the three, so an arm added
+/// to [`Seated`] is named here by the compiler rather than falling to a
+/// wildcard that would have granted a fold.
+///
+/// The arm that pays: a cell whose upper half already stood at zero, written
+/// today by a row that clears it and tomorrow by a row that keeps it, comes
+/// out holding zeroes either way. Every other disagreement between the two
+/// rows parts the cell, and the same fold over a cell whose upper half held
+/// anything is refused — which is the difference a byte-for-byte comparison
+/// of the two encodings cannot see and this can.
+#[inline]
+#[must_use]
+pub const fn kept(seating: Seating) -> Kept {
+    let Seating {
+        before,
+        folded,
+        standing,
+    } = seating;
+    match (before, standing, folded) {
+        (_, Seated::Cleared, Seated::Cleared) => Kept::Whole,
+        (_, Seated::Kept, Seated::Kept) => Kept::Whole,
+        (Seated::Cleared, Seated::Cleared, Seated::Kept) => Kept::Whole,
+        (Seated::Cleared, Seated::Kept, Seated::Cleared) => Kept::Whole,
+        (Seated::Kept, Seated::Cleared, Seated::Kept) => Kept::Parted,
+        (Seated::Kept, Seated::Kept, Seated::Cleared) => Kept::Parted,
+    }
+}
+
 /// One step's whole question about the forwarding permission standing at it.
 ///
+/// Where the value of one guest file cell actually lives.
+///
+/// **The direction [`Forwarding`] cannot state.** A [`Forwarding`] says the
+/// cell is authoritative and a host register mirrors it: every arm of
+/// [`Standing`] is the lifetime of that mirror, and every ending is a write
+/// that makes the mirror stale. Housing a cell in a register for a whole body
+/// is the *opposite* arrangement — the register is authoritative and the
+/// **cell** is the stale one — and no arm of a lifetime can say that. A
+/// `Standing` arm meaning "for the whole body" would make
+/// [`Forwarding::stands`] answer [`Worth::Taken`] to a reader while the cell
+/// holds a number nobody wrote back, and nothing below would emit the write.
+/// So this is a value beside [`Forwarding`] and not an arm inside it.
+///
+/// [`Promoted`] is not this either: it names a cell of guest *memory*, found
+/// by a base register and a displacement. This names a cell of the guest
+/// *register file* — the thing `0xf0(%rdi)` is — where the four hot bodies
+/// read the stack pointer one thousand nine hundred and ninety-nine times
+/// against eight writes, and no value in this contract could say that
+/// register should simply live in a register.
+///
+/// # The third arm, and why it is not an absence
+///
+/// A row that writes the cell without choosing any host register — every
+/// `Xacc*` and `Xand*`, which read-modify-write the cell in place — leaves no
+/// carrier at all. Today a walk sees that as [`None`] where a permission
+/// would be, and `None` also means *a permission ended here*. The two are
+/// different facts and a machine acting on the collapse pays for it: the
+/// narrow rows were measured at four thousand one hundred and sixty fewer
+/// instructions and **six hundred and sixty-three more file reads**, because
+/// the next reader had no carrier to be offered and nothing said so.
+/// [`Home::CellAlone`] is that statement, and it is a presence.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Home {
+    /// Nothing carries the cell. A reader reads memory, and that is the row's
+    /// own doing rather than a permission having ended.
+    CellAlone,
+
+    /// The cell is authoritative and a host register mirrors it.
+    ///
+    /// The arrangement [`Forwarding`] states the lifetime of. A reader may be
+    /// served from either, and losing the register costs a reload and never
+    /// an answer.
+    CellMirrored,
+
+    /// A host register is authoritative and the cell is stale.
+    ///
+    /// Nothing may read the cell until the register is written back, which is
+    /// what [`Settled::EndedOwing`] exists to say.
+    Register,
+}
+
+/// What reaches a housed cell and forces the question to be asked again.
+///
+/// Three and not [`Overwritten`]'s three, because a residence does not end
+/// the way a window does. A window rests on a carrier and on the cell, so a
+/// write to either ends it. A residence has already taken the cell out of
+/// play; what ends it is anything that could **read the cell behind the
+/// machine's back**.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Leaving {
+    /// Control leaves: a call, a return, a stop, a landing arrived at from
+    /// elsewhere.
+    Flow,
+
+    /// The file is reached at a name this walk cannot resolve, so the machine
+    /// cannot prove the housed cell is not the one being named.
+    Indirect,
+
+    /// The body ends.
+    Body,
+}
+
+/// What one guest cell needs emitted once something reaches it.
+///
+/// Three arms and never a `bool`, for [`Overwritten`]'s reason: *nothing to
+/// do* and *the residence ended and the cell is already right* are the same
+/// instruction count and are not the same fact, and a machine holding one
+/// answer for both cannot be asked which it meant.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Settled {
+    /// The value stands where it stood. Nothing is emitted.
+    Stands,
+
+    /// The arrangement ended and the cell already holds the value.
+    Ended,
+
+    /// The arrangement ended and the cell does **not** hold the value.
+    ///
+    /// **The arm the whole value exists for.** The machine owes a write of
+    /// the register back into the cell before anything can read it, and a
+    /// machine that answered [`Settled::Ended`] here would emit nothing and
+    /// let the next reader read a number nobody wrote.
+    EndedOwing,
+}
+
+/// One housed cell, and what reached it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Housing {
+    /// Where the value lives before the thing that reached it.
+    pub home: Home,
+
+    /// What reached the cell, absent where nothing did.
+    pub leaving: Option<Leaving>,
+}
+
+/// Answers what a machine owes once something reaches a housed cell.
+///
+/// Written as one walk over the closed product of the two, so an arm added to
+/// either is named here by the compiler rather than falling to a wildcard
+/// that would have let a stale cell be read.
+#[inline]
+#[must_use]
+pub const fn housed(housing: Housing) -> Settled {
+    let Housing { home, leaving } = housing;
+    match (home, leaving) {
+        (Home::CellAlone | Home::CellMirrored | Home::Register, None) => {
+            Settled::Stands
+        }
+        (Home::CellAlone | Home::CellMirrored, Some(_)) => Settled::Ended,
+        (Home::Register, Some(_)) => Settled::EndedOwing,
+    }
+}
+
+/// Which kind of step opened one forwarding permission.
+///
+/// **The field that keeps a machine out of a hole it has already fallen
+/// into.** A machine was told once to record a carrier at every load as well
+/// as at every store, and it was measured a loss: `free` gained a hundred and
+/// fourteen file reads, `malloc` four hundred and four, and the object grew
+/// five hundred and forty-eight thousand eight hundred and sixty-four bytes.
+/// The cause was not the idea. It was one slot: a single `Option` held both
+/// permissions, so every load overwrote the store's window that was still
+/// standing and still worth more.
+///
+/// [`Standing::UntilCellWritten`] parted the two *lifetimes*. This parts the
+/// two *permissions*, so the requirement that they occupy different slots is
+/// stated by the contract instead of being remembered by whoever writes the
+/// machine next.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Opened {
+    /// A load of the cell opened it. The cell is authoritative.
+    ByLoad,
+
+    /// A store into the cell opened it. The register the value was written
+    /// out of is the carrier.
+    ByStore,
+}
+
+/// Whether two permissions over one cell may occupy one slot.
+///
+/// A closed pair and never a `bool`, so a machine reads which of the two it
+/// was told and a third answer can be added without every caller silently
+/// taking one of these.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sharing {
+    /// One slot holds both. The later replaces the earlier and nothing worth
+    /// keeping is lost.
+    One,
+
+    /// Two slots, or one of the two is lost.
+    Two,
+}
+
+/// Answers whether two permissions over one cell may share one slot.
+///
+/// **The rule, said once.** Two permissions opened the same way are one
+/// arrangement observed twice and the later is the better of them, so one
+/// slot is right. Two opened differently are two arrangements: the store's
+/// carrier holds a value no load can reproduce without a read, and the load's
+/// window reaches cells no store of this body ever wrote. A machine holding
+/// one slot for those keeps whichever arrived last, which is how the
+/// measurement above came out a loss.
+///
+/// Written as one walk over the closed product of the two.
+#[inline]
+#[must_use]
+pub const fn shares(lhs: Opened, rhs: Opened) -> Sharing {
+    match (lhs, rhs) {
+        (Opened::ByLoad, Opened::ByLoad) => Sharing::One,
+        (Opened::ByStore, Opened::ByStore) => Sharing::One,
+        (Opened::ByLoad, Opened::ByStore) => Sharing::Two,
+        (Opened::ByStore, Opened::ByLoad) => Sharing::Two,
+    }
+}
+
 /// Both halves travel together because the answer needs both and a machine
 /// holding them apart is exactly the defect this closes: the permission says
 /// what may be taken and [`Asked`] says what this step is, and a machine that
@@ -1775,6 +2131,71 @@ pub trait Emitter: Environment {
     fn emit_XaddBrIfXneq64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()>;
+
+    /// Adds an unsigned constant into the low half of one integer cell,
+    /// reading and writing that one cell.
+    ///
+    /// **The sibling row `Xadd32U32` could not be.** That row names two
+    /// cells, and a machine holding the guest file in memory lowers it as a
+    /// load, an arithmetic step and a store — three instructions and sixteen
+    /// bytes on x86-64. Where the two names are one cell, the same work is
+    /// one read-modify-write of seven bytes, and a machine may not decide
+    /// that inside an emission body: one opcode is one method and a body
+    /// carries no `if`. So the same-cell case is its own row, and a lowering
+    /// that meets `Xadd32U32` with one name twice is meeting a row it should
+    /// have been handed as this one.
+    ///
+    /// **What this row does not promise.** It writes the low half and says
+    /// nothing about the high half, which is exactly what separates it from
+    /// `Xadd32U32`: that row's `U32` names a widening write of the whole
+    /// cell. Whether the two are interchangeable at a site is
+    /// [`Forwarding`]'s question and not this row's — see [`Seated`] and
+    /// [`seated`], which is where the invariant that decides it is stated.
+    #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()>;
+
+    /// [`Emitter::emit_Xacc32U32`]'s row at the whole width.
+    ///
+    /// The high half is the cell's own here, so there is no seating question
+    /// to ask of it at all: a whole-width accumulate defines every bit it
+    /// reads.
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()>;
+
+    /// Bitwise *and* of one integer cell with an unsigned constant, in place.
+    ///
+    /// [`Emitter::emit_Xacc32U32`]'s shape at a different operation, and the
+    /// largest of the immediate family by a wide margin: three thousand and
+    /// sixty-one sites of the shipped image spell it as a load, an `and` of
+    /// an immediate and a store back, where the cell can be masked where it
+    /// stands.
+    ///
+    /// **What this row does not promise.** Like every accumulate, it writes
+    /// the half its width names and states nothing about the half above.
+    /// Whether it may stand where a widening `XBand32` stands is [`kept`]'s
+    /// question and never this row's.
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()>;
+
+    /// [`Emitter::emit_Xand32U32`]'s row at the whole width.
+    ///
+    /// The high half is the cell's own here, so there is no seating question
+    /// to ask of it at all: a whole-width accumulate defines every bit it
+    /// reads.
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()>;
 
     #[inline]
@@ -4901,6 +5322,10 @@ pub trait Emitter: Environment {
             OpCode::XaddBrIfXneq64I32(operands) => {
                 self.emit_XaddBrIfXneq64I32(operands)
             }
+            OpCode::Xacc32U32(operands) => self.emit_Xacc32U32(operands),
+            OpCode::Xacc64U32(operands) => self.emit_Xacc64U32(operands),
+            OpCode::Xand32U32(operands) => self.emit_Xand32U32(operands),
+            OpCode::Xand64U32(operands) => self.emit_Xand64U32(operands),
             OpCode::Xneg32(operands) => self.emit_Xneg32(operands),
             OpCode::Xneg64(operands) => self.emit_Xneg64(operands),
             OpCode::Xeq64(operands) => self.emit_Xeq64(operands),
@@ -6692,6 +7117,38 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
     ) -> Result<()> {
         (**self).emit_XaddBrIfXneq64I32(operands)
+    }
+
+    #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xacc32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xacc64U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xand32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xand64U32(operands)
     }
 
     #[inline]
@@ -11533,6 +11990,38 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     }
 
     #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xacc32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xacc64U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xand32U32(operands)
+    }
+
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
+    ) -> Result<()> {
+        (**self).emit_Xand64U32(operands)
+    }
+
+    #[inline]
     fn emit_Xrotl32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
@@ -15742,9 +16231,10 @@ mod tests {
     use ::wasm_direct_core::error::bail;
 
     use super::{
-        Asked, Called, Emitter, Finishing, Forwarded, Forwarding, Labeled,
-        Overwritten, Reaching, Selecting, Serving, Standing, Taking, Trapped,
-        Worth, taken,
+        Asked, Called, Emitter, Finishing, Forwarded, Forwarding, Home,
+        Housing, Kept, Labeled, Leaving, Opened, Overwritten, Reaching,
+        Seated, Seating, Selecting, Serving, Settled, Sharing, Standing,
+        Taking, Trapped, Worth, housed, kept, shares, taken,
     };
     use crate::{
         Result,
@@ -17071,6 +17561,54 @@ mod tests {
             self.reached.push(Reached {
                 operands: format!("{operands:?}"),
                 row: Opcode::XaddBrIfXneq64I32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xacc32U32(
+            &mut self,
+            operands: &carried::Xacc32U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xacc32U32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xacc64U32(
+            &mut self,
+            operands: &carried::Xacc64U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xacc64U32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xand32U32(
+            &mut self,
+            operands: &carried::Xand32U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xand32U32,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xand64U32(
+            &mut self,
+            operands: &carried::Xand64U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Xand64U32,
             });
             Ok(())
         }
@@ -23942,6 +24480,54 @@ mod tests {
         }
 
         #[inline]
+        fn emit_Xacc32U32(
+            &mut self,
+            _operands: &carried::Xacc32U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xacc64U32(
+            &mut self,
+            _operands: &carried::Xacc64U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xand32U32(
+            &mut self,
+            _operands: &carried::Xand32U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Xand64U32(
+            &mut self,
+            _operands: &carried::Xand64U32<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn emit_Xrotl32(
             &mut self,
             _operands: &carried::Xrotl32<'_>,
@@ -30404,6 +30990,38 @@ mod tests {
         }
 
         #[inline]
+        fn emit_Xacc32U32(
+            &mut self,
+            _operands: &carried::Xacc32U32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xacc64U32(
+            &mut self,
+            _operands: &carried::Xacc64U32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xand32U32(
+            &mut self,
+            _operands: &carried::Xand32U32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_Xand64U32(
+            &mut self,
+            _operands: &carried::Xand64U32<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
         fn emit_Xrotl32(
             &mut self,
             _operands: &carried::Xrotl32<'_>,
@@ -34600,10 +35218,17 @@ mod tests {
     /// which is what makes this a judge and not a restatement.
     #[test]
     fn every_way_a_window_ends_ends_it() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
-        let overwrites =
-            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let standings = [
+            Standing::ThroughNextStep,
+            Standing::UntilCarrierWritten,
+            Standing::UntilCellWritten,
+        ];
+        let overwrites = [
+            None,
+            Some(Overwritten::Carrier),
+            Some(Overwritten::Cell),
+            Some(Overwritten::Parted),
+        ];
         let mut judged = 0_usize;
 
         for standing in standings {
@@ -34625,6 +35250,22 @@ mod tests {
                     (
                         Standing::UntilCarrierWritten,
                         Some(Overwritten::Cell),
+                    ) => false,
+                    (
+                        Standing::UntilCarrierWritten,
+                        Some(Overwritten::Parted),
+                    ) => false,
+                    (Standing::UntilCellWritten, None) => true,
+                    (
+                        Standing::UntilCellWritten,
+                        Some(Overwritten::Carrier),
+                    ) => true,
+                    (Standing::UntilCellWritten, Some(Overwritten::Cell)) => {
+                        false
+                    }
+                    (
+                        Standing::UntilCellWritten,
+                        Some(Overwritten::Parted),
                     ) => false,
                 };
                 judged += 1;
@@ -34743,6 +35384,209 @@ mod tests {
         );
     }
 
+    /// The positive canary of housing: a cell whose register is the
+    /// authoritative one owes a write-back at every way out.
+    ///
+    /// **The whole of what the value is for.** The four hot bodies read
+    /// `0xf0(%rdi)` one thousand nine hundred and ninety-nine times against
+    /// eight writes, and housing that cell removes the reads — but only if
+    /// every way out of the body writes it back. There are three ways out and
+    /// this holds all three, because a machine that wrote back at two of them
+    /// is a machine that is right until the third one runs.
+    #[test]
+    fn a_housed_cell_owes_a_write_back_at_every_way_out() {
+        let mut owed = 0_usize;
+        for leaving in [Leaving::Flow, Leaving::Indirect, Leaving::Body] {
+            assert_eq!(
+                housed(Housing {
+                    home: Home::Register,
+                    leaving: Some(leaving),
+                }),
+                Settled::EndedOwing,
+                "a cell housed in a register was let go at {leaving:?} \
+                 without the write back, so the next reader reads a number \
+                 nobody wrote",
+            );
+            owed += 1;
+        }
+        assert_eq!(owed, 3, "the ways out of a body are three");
+    }
+
+    /// The negative canary of housing: a cell nothing houses owes nothing,
+    /// and a cell nothing carries is a presence and not an ending.
+    ///
+    /// Both halves are load-bearing. The first keeps the write-back from
+    /// being emitted where there is nothing to write. The second is the
+    /// statement the narrow rows needed: `Xacc*` and `Xand*` write the cell
+    /// and choose no host register, and a walk reading that as *a permission
+    /// ended* is what turned four thousand one hundred and sixty fewer
+    /// instructions into six hundred and sixty-three more file reads.
+    #[test]
+    fn a_cell_nothing_houses_owes_nothing_and_no_carrier_is_a_presence() {
+        for home in [Home::CellAlone, Home::CellMirrored] {
+            assert_eq!(
+                housed(Housing {
+                    home,
+                    leaving: None,
+                }),
+                Settled::Stands,
+                "{home:?} was made to emit something where nothing changed",
+            );
+            for leaving in [Leaving::Flow, Leaving::Indirect, Leaving::Body] {
+                assert_eq!(
+                    housed(Housing {
+                        home,
+                        leaving: Some(leaving),
+                    }),
+                    Settled::Ended,
+                    "{home:?} owed a write back at {leaving:?} though the \
+                     cell already holds the value",
+                );
+            }
+        }
+        assert_ne!(
+            Home::CellAlone,
+            Home::CellMirrored,
+            "a row that names no carrier and a row that names one are one \
+             answer, which is the collapse this value exists to end",
+        );
+    }
+
+    /// The positive canary of sharing: two permissions opened the same way
+    /// are one slot.
+    #[test]
+    fn two_permissions_opened_the_same_way_share_one_slot() {
+        for opened in [Opened::ByLoad, Opened::ByStore] {
+            assert_eq!(
+                shares(opened, opened),
+                Sharing::One,
+                "two {opened:?} permissions were made to cost two slots",
+            );
+        }
+    }
+
+    /// The negative canary of sharing: a load's permission and a store's may
+    /// never occupy one slot, whichever arrived first.
+    ///
+    /// This is the measured hole, stated. One `Option` held both once and
+    /// every load overwrote a store's window that was still standing: `free`
+    /// gained a hundred and fourteen file reads, `malloc` four hundred and
+    /// four, the object five hundred and forty-eight thousand eight hundred
+    /// and sixty-four bytes. Held in both orders, because a machine that kept
+    /// them apart in one order and not the other has the same hole.
+    #[test]
+    fn a_loads_permission_and_a_stores_never_share_a_slot() {
+        let mut parted = 0_usize;
+        for (lhs, rhs) in [
+            (Opened::ByLoad, Opened::ByStore),
+            (Opened::ByStore, Opened::ByLoad),
+        ] {
+            assert_eq!(
+                shares(lhs, rhs),
+                Sharing::Two,
+                "a {lhs:?} permission and a {rhs:?} one were given one slot, \
+                 so the later overwrites a window that is still standing",
+            );
+            parted += 1;
+        }
+        assert_eq!(
+            parted, 2,
+            "the two orders the hole can be entered from are two",
+        );
+    }
+
+    /// The positive canary of the loaded arm: a value that arrives without a
+    /// writer outlives a write of a carrier it never rested on.
+    ///
+    /// This is the whole of what [`Standing::UntilCellWritten`] buys, and it
+    /// is the one answer neither arm above can give. Twelve hundred cells of
+    /// the guest's allocator — nine hundred and forty-five of `malloc`, two
+    /// hundred and sixty-five of `free` — are read with no step of their
+    /// record having written them, so no carrier stands behind them; under
+    /// either arm above the first carrier write ends a window that never
+    /// rested on one, and the count of windows closed over those cells was
+    /// zero.
+    ///
+    /// Held at both distances, because the gain is not the widening past the
+    /// step directed next — [`Standing::UntilCarrierWritten`] already has
+    /// that — but the carrier write, and that is asked at both.
+    #[test]
+    fn a_value_that_arrives_unwritten_outlives_a_carrier_it_never_had() {
+        let permission = Forwarding {
+            cell: Forwarded {
+                bank: Bank::Integer,
+                register: Register::named(7).unwrap(),
+            },
+            standing: Standing::UntilCellWritten,
+        };
+
+        for reaching in [Reaching::Next, Reaching::Beyond] {
+            assert_eq!(
+                permission.stands(Asked {
+                    reaching,
+                    serving: Serving::Reader,
+                    overwritten: Some(Overwritten::Carrier),
+                }),
+                Worth::Taken,
+                "a value nothing wrote ended at a carrier write, so the \
+                 twelve hundred cells that arrive loaded close no window",
+            );
+        }
+    }
+
+    /// The negative canary of the loaded arm: the write that does end it is
+    /// the write of the cell, and the register-less spelling is that write.
+    ///
+    /// **Why this pair is not the pair that was already refused.** A machine
+    /// was told once to record a carrier at every load and it was measured a
+    /// loss — `free` gained a hundred and fourteen file reads and `malloc`
+    /// four hundred and four — because one `Option<Held>` was made to hold
+    /// both a store's window and a load's, and the load overwrote the store.
+    /// This is the other statement: the loaded value gets an arm of its own,
+    /// so nothing a store holds is displaced, and the arm ends on the two
+    /// endings a cell without a carrier actually has.
+    ///
+    /// The register-less write is one of them and needs no word of its own.
+    /// A `subq $imm,disp(%rdi)` writes the cell and chooses no host register,
+    /// which is [`Overwritten::Cell`] exactly as it already stands — and this
+    /// arm is what makes `Cell` and `Carrier` two answers instead of one.
+    #[test]
+    fn the_loaded_arm_ends_on_the_cell_and_on_every_flow_ending() {
+        let permission = Forwarding {
+            cell: Forwarded {
+                bank: Bank::Integer,
+                register: Register::named(7).unwrap(),
+            },
+            standing: Standing::UntilCellWritten,
+        };
+
+        for ending in [Overwritten::Cell, Overwritten::Parted] {
+            for reaching in [Reaching::Next, Reaching::Beyond] {
+                assert_eq!(
+                    permission.stands(Asked {
+                        reaching,
+                        serving: Serving::Reader,
+                        overwritten: Some(ending),
+                    }),
+                    Worth::Declined,
+                    "a value nothing wrote outlived {ending:?}, so the \
+                     machine reads a cell the walk stopped promising",
+                );
+            }
+        }
+
+        assert_eq!(
+            permission.stands(Asked {
+                reaching: Reaching::Beyond,
+                serving: Serving::Crossed,
+                overwritten: None,
+            }),
+            Worth::Declined,
+            "a step the run merely crosses took a permission that is not \
+             its to take, which is the cost the loaded arm must not reopen",
+        );
+    }
+
     /// Every situation a step can ask from, walked, with the answer written
     /// out arm by arm.
     ///
@@ -34755,14 +35599,22 @@ mod tests {
     /// reads twenty-two refusals that the lifetime had nothing to do with.
     #[test]
     fn every_situation_a_step_can_ask_from_answers_once() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
+        let standings = [
+            Standing::ThroughNextStep,
+            Standing::UntilCarrierWritten,
+            Standing::UntilCellWritten,
+        ];
         let reaches = [Reaching::Next, Reaching::Beyond];
         let directions = [Serving::Reader, Serving::Crossed];
-        let overwrites =
-            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let overwrites = [
+            None,
+            Some(Overwritten::Carrier),
+            Some(Overwritten::Cell),
+            Some(Overwritten::Parted),
+        ];
         let mut judged = 0_usize;
         let mut parted = 0_usize;
+        let mut carried = 0_usize;
 
         for reaching in reaches {
             for serving in directions {
@@ -34783,25 +35635,37 @@ mod tests {
                         cell: narrow.cell,
                         standing: Standing::UntilCarrierWritten,
                     };
+                    let loaded = Forwarding {
+                        cell: narrow.cell,
+                        standing: Standing::UntilCellWritten,
+                    };
                     let expected = match (serving, overwritten, reaching) {
                         (Serving::Crossed, _, _) => {
-                            [Worth::Declined, Worth::Declined]
+                            [Worth::Declined, Worth::Declined, Worth::Declined]
+                        }
+                        (Serving::Reader, Some(Overwritten::Carrier), _) => {
+                            [Worth::Declined, Worth::Declined, Worth::Taken]
                         }
                         (Serving::Reader, Some(_), _) => {
-                            [Worth::Declined, Worth::Declined]
+                            [Worth::Declined, Worth::Declined, Worth::Declined]
                         }
                         (Serving::Reader, None, Reaching::Next) => {
-                            [Worth::Taken, Worth::Taken]
+                            [Worth::Taken, Worth::Taken, Worth::Taken]
                         }
                         (Serving::Reader, None, Reaching::Beyond) => {
-                            [Worth::Declined, Worth::Taken]
+                            [Worth::Declined, Worth::Taken, Worth::Taken]
                         }
                     };
                     judged += 1;
                     parted += usize::from(expected[0] != expected[1]);
+                    carried += usize::from(expected[1] != expected[2]);
 
                     assert_eq!(
-                        [narrow.stands(asked), widened.stands(asked)],
+                        [
+                            narrow.stands(asked),
+                            widened.stands(asked),
+                            loaded.stands(asked),
+                        ],
                         expected,
                         "{asked:?} is answered the other way, so a machine \
                          reads a host register the walk stopped promising or \
@@ -34818,6 +35682,7 @@ mod tests {
                             match standing {
                                 Standing::ThroughNextStep => expected[0],
                                 Standing::UntilCarrierWritten => expected[1],
+                                Standing::UntilCellWritten => expected[2],
                             },
                             "a {standing:?} permission asked {asked:?} \
                              answers away from the table",
@@ -34837,6 +35702,13 @@ mod tests {
             parted, 1,
             "the two arms of the lifetime part in a different number of \
              situations than the one the widening is measured at",
+        );
+        assert_eq!(
+            carried, 2,
+            "the loaded arm parts from the carried one in a different number \
+             of situations than the two carrier writes it is defined by, so \
+             either it ends on a carrier it never rested on or it no longer \
+             reaches the cells that arrive without a writer",
         );
     }
 
@@ -34896,8 +35768,12 @@ mod tests {
         let standings =
             [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
         let reaches = [Reaching::Next, Reaching::Beyond];
-        let overwrites =
-            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let overwrites = [
+            None,
+            Some(Overwritten::Carrier),
+            Some(Overwritten::Cell),
+            Some(Overwritten::Parted),
+        ];
         let mut judged = 0_usize;
         let mut standing_yet_declined = 0_usize;
 
@@ -34975,8 +35851,12 @@ mod tests {
             [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
         let directions = [Serving::Reader, Serving::Crossed];
         let reaches = [Reaching::Next, Reaching::Beyond];
-        let overwrites =
-            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let overwrites = [
+            None,
+            Some(Overwritten::Carrier),
+            Some(Overwritten::Cell),
+            Some(Overwritten::Parted),
+        ];
         let mut asks = 0_usize;
         let mut taken = 0_usize;
         let mut lifetime = 0_usize;
@@ -35017,8 +35897,8 @@ mod tests {
             "the walk is not the closed product of the four",
         );
         assert_eq!(
-            asks, 24,
-            "the closed product of the four is not twenty-four asks",
+            asks, 32,
+            "the closed product of the four is not thirty-two asks",
         );
         assert_eq!(
             taken, 3,
@@ -35028,6 +35908,126 @@ mod tests {
             lifetime, 4,
             "the lifetime alone does not stand in four of the asks, so the \
              arms a bool would add are not the ones the machine holds",
+        );
+    }
+
+    /// A cell already holding zeroes above its value folds, and one holding
+    /// anything does not.
+    ///
+    /// **The positive and the negative of the invariant.** Both asks are the
+    /// same fold — a widening write replaced by one that keeps the upper
+    /// half — and the only thing that moves is what stood in that half
+    /// before. Without [`Seating::before`] the two asks are one ask, and its
+    /// answer is whichever the writer of the fold happened to believe.
+    #[test]
+    fn a_cleared_cell_folds_and_a_kept_one_does_not() {
+        assert_eq!(
+            kept(Seating {
+                before: Seated::Cleared,
+                folded: Seated::Kept,
+                standing: Seated::Cleared,
+            }),
+            Kept::Whole,
+            "a cell already holding zeroes parts when the fold keeps them, \
+             so the fold every same-cell accumulate rests on is refused",
+        );
+        assert_eq!(
+            kept(Seating {
+                before: Seated::Kept,
+                folded: Seated::Kept,
+                standing: Seated::Cleared,
+            }),
+            Kept::Parted,
+            "a cell holding anything above its value folds, so a machine \
+             that cannot answer the invariant is granted it anyway",
+        );
+    }
+
+    /// The closed product of the three, counted.
+    ///
+    /// The denominator the pair above is a share of. Eight asks, and the
+    /// fold holds in six of them: the two rows agreeing carries four
+    /// whatever stood before, and a cleared cell carries the two where they
+    /// disagree. The two refusals are the whole of what the invariant buys,
+    /// and a reading that granted them would be granting exactly the fold
+    /// that miscompiles.
+    #[test]
+    fn the_seatings_closed_product_is_counted() {
+        let seatings = [Seated::Cleared, Seated::Kept];
+        let mut asks = 0_usize;
+        let mut whole = 0_usize;
+        let mut parted = 0_usize;
+
+        for before in seatings {
+            for standing in seatings {
+                for folded in seatings {
+                    asks += 1;
+                    match kept(Seating {
+                        before,
+                        folded,
+                        standing,
+                    }) {
+                        Kept::Whole => whole += 1,
+                        Kept::Parted => parted += 1,
+                    }
+                }
+            }
+        }
+
+        assert_eq!(asks, 8, "the closed product of the three is not eight");
+        assert_eq!(whole, 6, "the fold does not hold in six of the asks");
+        assert_eq!(parted, 2, "the fold is not refused in two of the asks");
+    }
+
+    /// An ending that wrote nothing declines, and the absence of an ending
+    /// does not.
+    ///
+    /// **The positive and the negative of the arm that was missing.** Both
+    /// asks are the step directed next with a standing permission, and the
+    /// only thing that moves between them is whether the machine had a word
+    /// for *the window ended and no write ended it*. Without the arm the two
+    /// asks are one ask, and its answer is [`Worth::Taken`] — which is the
+    /// permission a machine hands itself over a value that no longer stands.
+    #[test]
+    fn an_ending_that_wrote_nothing_declines_and_no_ending_does_not() {
+        let permission = Forwarding {
+            cell: Forwarded {
+                bank: Bank::Integer,
+                register: Register::named(5).unwrap(),
+            },
+            standing: Standing::UntilCarrierWritten,
+        };
+        let asking = |overwritten| Asked {
+            reaching: Reaching::Next,
+            serving: Serving::Reader,
+            overwritten,
+        };
+
+        assert_eq!(
+            taken(Taking {
+                asked: asking(None),
+                permission: Some(&permission),
+            }),
+            Worth::Taken,
+            "no ending declines, so the arm names something other than an \
+             ending",
+        );
+        assert_eq!(
+            taken(Taking {
+                asked: asking(Some(Overwritten::Parted)),
+                permission: Some(&permission),
+            }),
+            Worth::Declined,
+            "an ending that wrote nothing is taken, so the seven endings a \
+             machine cannot spell as a write are forwarded over",
+        );
+        assert!(
+            !permission.stands_after(Some(Overwritten::Parted)),
+            "the lifetime outlives an ending that wrote nothing",
+        );
+        assert!(
+            permission.stands_after(None),
+            "the lifetime ends where nothing ended it",
         );
     }
 
@@ -35119,8 +36119,12 @@ mod tests {
             [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
         let directions = [Serving::Reader, Serving::Crossed];
         let reaches = [Reaching::Next, Reaching::Beyond];
-        let overwrites =
-            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let overwrites = [
+            None,
+            Some(Overwritten::Carrier),
+            Some(Overwritten::Cell),
+            Some(Overwritten::Parted),
+        ];
         let mut asks = 0_usize;
         let mut taken_at = 0_usize;
         let mut absent_taken = 0_usize;
@@ -35161,8 +36165,8 @@ mod tests {
         }
 
         assert_eq!(
-            asks, 48,
-            "the handle's closed product is not forty-eight asks",
+            asks, 64,
+            "the handle's closed product is not sixty-four asks",
         );
         assert_eq!(
             taken_at, 3,
@@ -35187,8 +36191,12 @@ mod tests {
         let standings =
             [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
         let directions = [Serving::Reader, Serving::Crossed];
-        let overwrites =
-            [None, Some(Overwritten::Carrier), Some(Overwritten::Cell)];
+        let overwrites = [
+            None,
+            Some(Overwritten::Carrier),
+            Some(Overwritten::Cell),
+            Some(Overwritten::Parted),
+        ];
         let mut judged = 0_usize;
 
         for standing in standings {

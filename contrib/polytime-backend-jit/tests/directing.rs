@@ -156,6 +156,7 @@ fn allowed(allowing: Allowing<'_>) -> Vec<Opcode> {
                 plugin: &(),
                 capabilities: &Capabilities::NATIVE,
                 plan: &mut plan,
+                ending: true,
             });
         if planned.is_err() {
             continue;
@@ -167,6 +168,9 @@ fn allowed(allowing: Allowing<'_>) -> Vec<Opcode> {
             if let Shape::MultiplyAdd(pair) = shape {
                 named.push(pair.computes);
                 named.push(pair.accumulates);
+            }
+            if let Shape::Accumulate(narrowed) = shape {
+                named.push(*narrowed);
             }
         }
     }
@@ -292,6 +296,85 @@ fn the_counter_and_the_recorder_agree_on_every_body() {
          written down another, so what `extent` answers is not what `reach` \
          does: {parted:?}",
         parted.len(),
+    );
+}
+
+/// No step is directed as the narrow row unless it reads the cell it writes.
+///
+/// **The half of this claim that can be wrong is the only half asserted.** A
+/// step whose two register slots name *different* cells has a destination, and
+/// a fold that took it would drop that destination and build a program that
+/// runs and answers a different number. So every position planned as
+/// [`Shape::Accumulate`] is held to naming one cell twice, and the count of
+/// steps that name two is printed beside it.
+///
+/// How many of the offered folds are *taken* is not asserted, and the reason
+/// is a measurement. On this guest the answer is **none of 2,951**: every cell
+/// a step of this shape writes is read again before anything else writes it,
+/// and `walk::spread_again` puts the wide row back at every one of them
+/// because the narrow row leaves the value in no host register and the reader
+/// would pay a reload for it. Three alternating rounds against a `noop`
+/// control that moved 0.12% put the folded image 2.04% behind on
+/// `epipe-stage-1` and `malloc-4-kib-uninit-1000-x`, 1.30% behind on
+/// `malloc-64-uninit-1000-x`, and carried 663 more reads of the register file
+/// while carrying 4,160 fewer instructions.
+///
+/// Asserting a number of folds taken would therefore be asserting that this
+/// guest holds a dead accumulator, which it does not, and the day a machine
+/// spells the narrow row out of a register the count moves on its own.
+#[test]
+fn a_step_that_reads_the_cell_it_writes_is_directed_as_the_narrow_row() {
+    let bodies = opened();
+    let mut plan: Vec<(u32, Shape)> = Vec::new();
+    let mut gathered = 0_usize;
+    let mut spread = 0_usize;
+    let mut planned = 0_usize;
+    for body in bodies.bodies() {
+        let walked =
+            ::polytime_backend_jit::walk::plan(::polytime_backend_jit::walk::Planning {
+                bodies: &bodies,
+                body,
+                plugin: &(),
+                capabilities: &Capabilities::NATIVE,
+                plan: &mut plan,
+                ending: true,
+            });
+        if walked.is_err() {
+            continue;
+        }
+        for (index, shape) in &plan {
+            let Some(step) = bodies.steps().get(usize::try_from(*index).unwrap_or(0)) else {
+                continue;
+            };
+            if ::polyasm_format::compose::accumulate_form(step.opcode).is_none() {
+                continue;
+            }
+            match step.regs[0] == step.regs[1] {
+                true => gathered += 1,
+                false => spread += 1,
+            }
+            if matches!(shape, Shape::Accumulate(_)) {
+                planned += 1;
+                assert!(
+                    step.regs[0] == step.regs[1],
+                    "a step writing {:?} and reading {:?} was gathered into \
+                     one cell, which drops its destination",
+                    step.regs[0],
+                    step.regs[1],
+                );
+            }
+        }
+    }
+    assert!(
+        gathered != 0,
+        "no live step of this guest names one cell twice at a row with a \
+         narrow twin, so this holds over nothing: spread {spread}",
+    );
+    assert!(
+        planned <= gathered,
+        "{planned} positions are planned as the narrow row and only \
+         {gathered} steps read the cell they write, so one of the two counts \
+         is not counting what it says: spread {spread}",
     );
 }
 

@@ -3,7 +3,7 @@
 #![feature(const_trait_impl)]
 #![no_std]
 
-pub use crate::consts::{CLIF_SHARED_SETTINGS, POLY_MAGIC};
+pub use crate::consts::{CLIF_SHARED_SETTINGS, POLY_MAGIC, SCHEMA_SLOTS};
 
 #[cfg(feature = "clap")]
 extern crate std;
@@ -351,8 +351,9 @@ pub mod result {
 
 pub use self::{
     container::{
-        CONTAINER_HEADER_SIZE, Container, Header, SECTION_HEADER_SIZE, View,
-        decode_container, decode_sections, encode_container, encode_sections,
+        CONTAINER_HEADER_SIZE, Container, Header, SECTION_HEADER_SIZE,
+        Spanned, View, decode_container, decode_sections, encode_container,
+        encode_sections,
     },
     error::{Error, ErrorKind},
     section::{Section, SectionKind},

@@ -425,6 +425,29 @@ pub struct ShapeOptions {
     )]
     pub turn_forwarded_comparisons: bool,
 
+    /// Whether the row that ends a body is read as a reader of a folded cell.
+    ///
+    /// A step that reads the cell it writes is directed as one instruction
+    /// against memory where nothing reads that cell again, and as the walked
+    /// three where something does — because the narrow spelling chooses no
+    /// host register and leaves the next reader nothing to be handed. The
+    /// scan that asks *whether anything reads it again* used to count a
+    /// return, a trap and a refusal as readers, along with every call.
+    ///
+    /// A call is one: the callee's instructions are not this emitter's and it
+    /// keeps running afterwards. The bottom of the body is not: nothing after
+    /// it belongs to the body, and the caller reads the file, which is where
+    /// the narrow row wrote. On, both are counted, which is the arm every
+    /// earlier measurement of the folded row was taken against and the one a
+    /// change to this is measured against.
+    #[arg(
+        long = "polytime-shape-spread-at-an-ending",
+        env = "POLYTIME_SHAPE_SPREAD_AT_AN_ENDING",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub spread_at_an_ending: bool,
+
     /// How many times every pass is run over one body.
     ///
     /// One pass opens work for another (a dropped frame leaves a body a leaf,
@@ -455,6 +478,7 @@ impl ShapeOptions {
             forward_cells: 0,
             forward_loads: false,
             rotate_loops: false,
+            spread_at_an_ending: true,
             sweeps: 1,
             thread_jumps: false,
             thread_limit: 0,
@@ -481,6 +505,7 @@ impl Default for ShapeOptions {
             forward_cells: 16,
             forward_loads: true,
             rotate_loops: true,
+            spread_at_an_ending: true,
             sweeps: 3,
             thread_jumps: true,
             thread_limit: 32,

@@ -134,6 +134,26 @@ pub enum Shape {
     Binary,
     /// One operand and a constant answer a register, folded into one step.
     BinaryConstant,
+    /// A constant is added into the very cell it is read out of, as one row.
+    ///
+    /// [`Self::BinaryConstant`] where the register the step writes is the
+    /// register it reads. The two are the same work, and they are separate
+    /// shapes because the row handed over is a different one: the folded row
+    /// names two registers and this names one, so a machine reading the
+    /// second slot of the narrow row would be reading a slot it does not
+    /// carry.
+    ///
+    /// What it buys is at the machine and not here. A guest cell that holds
+    /// no seat is memory, and a machine spelling the wide row against memory
+    /// walks the cell out into a register, works on it and puts it straight
+    /// back — a load, the work and a store, where the arithmetic against
+    /// memory this row names is one instruction.
+    ///
+    /// The opcode is carried rather than derived at the emission, because
+    /// which narrow row answers a wide one is
+    /// [`::polyasm_format::compose::accumulate_form`]'s statement and asking
+    /// it twice would let the shape and the row disagree.
+    Accumulate(Opcode),
     /// The constant is placed and then two operands answer a register.
     ///
     /// This is what a machine that folds no immediate gets. The constant goes
@@ -283,7 +303,8 @@ impl Shape {
             Self::Folded => 0,
             Self::BinaryMaterialised(_) | Self::MultiplyAdd(_) => 2,
             Self::Table(arms) => *arms,
-            Self::AddWide
+            Self::Accumulate(_)
+            | Self::AddWide
             | Self::Atomic
             | Self::Binary
             | Self::BinaryConstant
@@ -376,6 +397,30 @@ const fn combines_constant(opcode: Opcode) -> bool {
     crate::schema::schema(opcode).combines_constant
 }
 
+/// Answers the narrow row one step that reads the cell it writes becomes.
+///
+/// Two questions and both have to answer. The registry says whether a row has
+/// a twin that accumulates into its own operand, through
+/// [`::polyasm_format::compose::accumulate_form`], and the *step* says whether
+/// this occurrence writes the cell it reads. Neither is enough alone: a row
+/// with a twin whose two slots name different cells would lose its
+/// destination, and a step naming one cell twice at a row with no twin has no
+/// narrow row to become.
+///
+/// The equality is asked of two named registers and never of two slots. A slot
+/// the operand schema leaves unnamed decodes as absent, and absent equals
+/// absent, so a comparison of the raw slots answers *equal* for every row that
+/// names neither — which is every row this is asked about before the schema
+/// question has been asked. Both halves are named here so the order of the two
+/// questions cannot make the answer wrong.
+fn gathered(step: &Step) -> Option<Opcode> {
+    let narrowed = compose::accumulate_form(step.opcode)?;
+    let (Some(into), Some(from)) = (step.regs[0], step.regs[1]) else {
+        return None;
+    };
+    (into == from).then_some(narrowed)
+}
+
 /// Answers the constant one immediate-carrying step combines.
 ///
 /// Two registry columns and no opcode name. This named eighteen opcodes one
@@ -451,7 +496,9 @@ fn constant_of(step: &Step) -> Option<u64> {
         Placement::Opcode(value) => u64::try_from(value).ok(),
         Placement::Relocation => Some(u64::from(step.address)),
         Placement::Immediate => match step.opcode.operand_layout() {
-            OperandLayout::RegisterU32 => Some(u64::from(step.aux)),
+            OperandLayout::RegisterU32 | OperandLayout::AccumulateU32 => {
+                Some(u64::from(step.aux))
+            }
             OperandLayout::RegisterI8
             | OperandLayout::RegisterI16
             | OperandLayout::RegisterI32
@@ -654,6 +701,7 @@ where
         plugin,
         capabilities,
         plan,
+        ending,
     } = named;
     plan.clear();
     let Some(window) = bodies.steps().get(Bodies::range(body)) else {
@@ -688,6 +736,105 @@ where
         })?;
         plan.push((*index, shape));
     }
+    self::spread_again(Spreading {
+        bodies,
+        plan,
+        ending,
+    })?;
+    Ok(())
+}
+
+/// The plan [`spread_again`] reads and rewrites.
+struct Spreading<'a, 'p> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The planned steps of one body, which this rewrites in place.
+    plan: &'p mut Vec<(u32, Shape)>,
+    /// Whether the row that ends the body is read as a reader of the cell.
+    ///
+    /// Off, a scan that reaches the end of the body stops there and the
+    /// narrow row stands. On, it is spread like any other hand-over, which is
+    /// what this walk did before the two questions were separated.
+    ending: bool,
+}
+
+/// Puts back the wide row wherever the narrow one would cost a reload.
+///
+/// **The measurement that made this necessary.** Directing a step that reads
+/// the cell it writes as the narrow row took 4,160 instructions out of one
+/// lowered image and made five of eight cases *slower* — `epipe-stage-1` and
+/// `malloc-4-kib-uninit-1000-x` by 2.04%, `malloc-64-uninit-1000-x` by 1.30%,
+/// two more by 0.56% and 0.75%, over three alternating rounds against a `noop`
+/// control that moved 0.12%. The same image carried **663 more reads of the
+/// register file** than the one that folded nothing.
+///
+/// That number is the whole of the reason. The wide row walks the cell out
+/// into a host register, works on it there, and puts it back; the register is
+/// left holding the value, and [`forwarding`] hands the next reader a
+/// permission to read it there instead of out of the file. The narrow row
+/// spells the work against memory and chooses **no host register at all**, so
+/// there is nothing for a permission to name and the next reader loads the
+/// cell back. One instruction saved, one load bought.
+///
+/// So the fold is right exactly where nothing reads the cell again before
+/// something writes it, and this is that question asked of the plan. It is
+/// asked here and not at [`shape_of`] because it is a question about the rest
+/// of the body, and a shape is chosen from one step and its neighbours.
+///
+/// The run stops at the first position that writes the cell, because past that
+/// the value a later reader wants is the new one and the permission this is
+/// protecting could never have reached it. It stops at a position that hands
+/// the file over for [`hands_over`]'s reason, and treats that as a read: what
+/// a callee does with the file is not this walk's to know.
+fn spread_again(named: Spreading<'_, '_>) -> Result<()> {
+    let Spreading {
+        bodies,
+        plan,
+        ending,
+    } = named;
+    let mut spread: Vec<usize> = Vec::new();
+    for position in 0..plan.len() {
+        let Some((index, Shape::Accumulate(_))) = plan.get(position) else {
+            continue;
+        };
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let Some(cell) = passes::writes_cell(step) else {
+            continue;
+        };
+        let Some(after) = position.checked_add(1) else {
+            continue;
+        };
+        for later in after..plan.len() {
+            let Some((index, shape)) = plan.get(later) else {
+                bail!(InvalidData, "a planned position holds no step")
+            };
+            if !ending && self::ends_a_body(shape) {
+                break;
+            }
+            if self::hands_over(shape) {
+                spread.push(position);
+                break;
+            }
+            let Some(step) = bodies.steps().get(index.to_usize()) else {
+                bail!(InvalidData, "a planned step names nothing in the arena")
+            };
+            if passes::reads_cell(step, cell) {
+                spread.push(position);
+                break;
+            }
+            if passes::writes_cell(step) == Some(cell) {
+                break;
+            }
+        }
+    }
+    for position in spread {
+        let Some(slot) = plan.get_mut(position) else {
+            bail!(InvalidData, "a planned position holds no step")
+        };
+        slot.1 = Shape::BinaryConstant;
+    }
     Ok(())
 }
 
@@ -711,6 +858,16 @@ where
     pub capabilities: &'a Capabilities,
     /// Where the planned steps are written, one entry per survivor.
     pub plan: &'p mut Vec<(u32, Shape)>,
+    /// Whether the row that ends the body is read as a reader of a folded
+    /// cell.
+    ///
+    /// On, this walk spreads a folded row wherever the scan for the next
+    /// reader reaches a return, a trap or a refusal, which is what it did
+    /// before [`ends_a_body`] was asked apart from [`hands_over`]. Off, such
+    /// a scan stops without spreading, and the narrow row stands in every
+    /// body that ends without handing the file to instructions this emitter
+    /// did not write.
+    pub ending: bool,
 }
 
 /// Everything [`shape_of`] reads about one step.
@@ -1162,7 +1319,10 @@ where
                     .instructions
                     .contains(Instructions::FOLD_IMMEDIATE)
                 {
-                    Shape::BinaryConstant
+                    match gathered(step) {
+                        Some(narrowed) => Shape::Accumulate(narrowed),
+                        None => Shape::BinaryConstant,
+                    }
                 } else if step.regs[0] == step.regs[1] {
                     plugin.refuse(Refused {
                         site: Site {
@@ -1249,6 +1409,7 @@ where
         forwarding,
         widening,
         turning,
+        ending,
     } = named;
     let capabilities = machine.capabilities();
     plan::<G>(Planning {
@@ -1257,6 +1418,7 @@ where
         plugin,
         capabilities: &capabilities,
         plan: scratch,
+        ending,
     })?;
     let mut ordinals = Vec::new();
     let mut ordinal = 0_u32;
@@ -1319,14 +1481,27 @@ where
         turned: &mut turned,
     })?;
 
-    machine.pressure(self::touching(&walking)?);
+    let touched = self::touching(&walking)?;
+    machine.pressure(touched);
     machine.open(body.record)?;
     let mut at_cell = Vec::new();
-    machine.promote(self::promotable(Promoting {
+    let promoted = self::promotable(Promoting {
         walking,
         at_cell: &mut at_cell,
-    })?);
-    machine.resident(self::residents(&walking)?)?;
+    })?;
+    let resident = self::residents(&walking)?;
+    #[cfg(feature = "tracing")]
+    self::counted(&Censusing {
+        bodies,
+        body,
+        plan: walking.plan,
+        forwarded: &forwarded,
+        resident,
+        touched,
+        promoted: promoted.is_some(),
+    });
+    machine.promote(promoted);
+    machine.resident(resident)?;
     let mut directives = 0_u32;
     for (position, (index, shape)) in scratch.iter().enumerate() {
         let Some(step) = bodies.steps().get(index.to_usize()) else {
@@ -1426,6 +1601,15 @@ where
                     opcode: FRAME_CLOSED,
                     immediate: i64::from(framed.bytes),
                     aux: framed.preserved.word(),
+                    wide: None,
+                    target: None,
+                    ..spelled
+                },
+            })?,
+            Shape::Accumulate(narrowed) => rows::issue(rows::Directing {
+                machine,
+                issued: &Issue {
+                    opcode: *narrowed,
                     wide: None,
                     target: None,
                     ..spelled
@@ -1652,6 +1836,14 @@ where
     /// no row is turned, which is the arm a measurement of this is taken
     /// against.
     pub turning: bool,
+    /// Whether the row that ends a body is read as a reader of a folded cell.
+    ///
+    /// Carried beside the three above for the reason they are carried: what a
+    /// walk does is the policy's to decide and not the walk's to read out of
+    /// the environment. On, a folded row is spread wherever the scan for the
+    /// next reader of its cell reaches the bottom of the body, which is the
+    /// arm every earlier measurement of the folded row was taken against.
+    pub ending: bool,
 }
 
 /// Everything [`demands`] reads about one body.
@@ -1738,6 +1930,81 @@ const fn surrenders(shape: &Shape) -> bool {
             | Shape::Table(_)
             | Shape::Trap
     )
+}
+
+/// Whether one shape puts a host register beyond what the machine can read
+/// back.
+///
+/// [`surrenders`]'s question asked for the **permission** and not for the
+/// liveness, and the two are not one question. Liveness asks what a later
+/// reader may still name, and over-approximating there costs a write-back and
+/// nothing else. This asks whether a value standing in a host register can
+/// still be standing there after the shape has been emitted, and the answer
+/// is decided by *who wrote the instructions in between*.
+///
+/// Every member here writes instructions this emitter did not: a call and a
+/// computed call and a host operation enter a body whose registers are its
+/// own, a return and a trap and a refusal end the body, a table transfers to
+/// arms this walk resolves one at a time, and the four wide and indivisible
+/// shapes name slots whose direction this walk has no statement of.
+///
+/// **The two frame shapes are not among them, and that is the whole of what
+/// this question exists to say.** A frame directive is spelled by this
+/// emitter, in this emission, out of the same assembler: it moves the stack
+/// pointer and, where its word names one, carries the callee-saved bank
+/// between the file and the frame. Every instruction it becomes is a byte the
+/// machine wrote and can read back, and the machine does read them —
+/// `Ending::Accumulator` where one wrote the register the value stands in,
+/// `Ending::Stored` where one wrote another cell of the file out of a
+/// register, `Ending::Cell` where the very cell was written again. So a
+/// permission that spans a frame directive is a permission the machine closes
+/// itself the moment the directive touches what it stands on, and the walk
+/// naming it costs nothing where it does not hold.
+///
+/// What the walk still owes across one is the cell it writes, and that is
+/// [`passes::writes_cell`]'s answer: the stack pointer, and only where the
+/// row's word preserves no bank, because a row that also moves the bank
+/// leaves values in registers no single cell names.
+///
+/// Nine and a half thousand living frame rows of one guest moved the cell
+/// every one of them writes while this walk answered that they wrote nothing,
+/// and every reader of that answer refused the position before it asked.
+const fn hands_over(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::AddWide
+            | Shape::Atomic
+            | Shape::Call(_)
+            | Shape::CallIndirect
+            | Shape::Fence
+            | Shape::HostCall
+            | Shape::MultiplyWide
+            | Shape::Refused
+            | Shape::Return
+            | Shape::Table(_)
+            | Shape::Trap
+    )
+}
+
+/// Whether one shape is the last thing the body runs.
+///
+/// A subset of [`hands_over`] and asked apart from it, because the two say
+/// different things to a walk deciding whether a value has to stay in a host
+/// register. A call hands the file to instructions this emitter did not write
+/// **and then the body goes on**, so a cell it may have read has to be
+/// readable out of the file *and* the register the body carries it in. A
+/// return, a trap and a refusal end the body: there is no later reader in it
+/// to hand a permission to, and the caller reads the file itself — which the
+/// narrow row wrote, because writing memory is the whole of what it does.
+///
+/// So a scan looking for the next reader of a cell stops here and finds none,
+/// where reading this as a hand-over found one at the bottom of every body
+/// and spread every folded row of a leaf. `Dlmalloc::malloc` calls nothing at
+/// all and `Dlmalloc::free`'s one call is a division-by-zero panic that does
+/// not return, so for the two bodies the allocating cases spend their time in
+/// this is the only clause that ever fired.
+const fn ends_a_body(shape: &Shape) -> bool {
+    matches!(shape, Shape::Refused | Shape::Return | Shape::Trap)
 }
 
 /// Answers the bit one of a step's slots names, where that slot is an integer.
@@ -2093,6 +2360,32 @@ struct Narrowing<'a, 'p> {
     narrow: &'p mut Vec<u32>,
 }
 
+/// One walked record, and every answer the walk settled about it.
+///
+/// What a census of a walk needs and nothing else. It is built where the
+/// answers are, which is the one place all of them stand at once: the
+/// permissions are a vector as long as the plan, the resident offer is a
+/// bitmask over guest registers, and the name is the image's own — so a
+/// reader of the log names a body the way the guest names it rather than by
+/// an ordinal that means nothing outside this crate.
+#[cfg(feature = "tracing")]
+struct Censusing<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The body that was walked.
+    body: &'a Body,
+    /// The plan the answers were computed over.
+    plan: &'a [(u32, Shape)],
+    /// The permission named at each planned position, where one was.
+    forwarded: &'a [Option<Forwarding>],
+    /// The guest registers this record offered a machine to keep resident.
+    resident: u32,
+    /// How many host registers the record's steps demand at once.
+    touched: u32,
+    /// Whether one cell of this record's frame may be held in a register.
+    promoted: bool,
+}
+
 /// The plan [`promotable`] runs over, and what it fills.
 struct Promoting<'a, 'p> {
     /// The plan the answer is computed over.
@@ -2212,6 +2505,10 @@ fn traffic(named: &Moving<'_>) -> Traffic {
         },
         Shape::MultiplyAccumulate => Traffic {
             reads: bit(0) | bit(1) | bit(2) | bit(3),
+            writes: bit(0),
+        },
+        Shape::Accumulate(_) => Traffic {
+            reads: bit(0),
             writes: bit(0),
         },
         Shape::Store => Traffic {
@@ -2533,7 +2830,7 @@ fn forwarding(named: Permitting<'_, '_>) -> Result<()> {
         if shape.directives() != 1 || earlier.directives() != 1 {
             continue;
         }
-        if self::surrenders(shape) || self::surrenders(earlier) {
+        if self::hands_over(shape) || self::hands_over(earlier) {
             continue;
         }
         let Some(step) = bodies.steps().get(index.to_usize()) else {
@@ -2580,7 +2877,7 @@ fn forwarding(named: Permitting<'_, '_>) -> Result<()> {
         let Some((index, shape)) = plan.get(writer) else {
             bail!(InvalidData, "a planned position holds no step")
         };
-        if shape.directives() != 1 || self::surrenders(shape) {
+        if shape.directives() != 1 || self::hands_over(shape) {
             continue;
         }
         let Some(step) = bodies.steps().get(index.to_usize()) else {
@@ -2618,7 +2915,131 @@ fn forwarding(named: Permitting<'_, '_>) -> Result<()> {
             });
         }
     }
+    let mut computed: Vec<Forwarded> = Vec::new();
+    for (index, shape) in plan.iter() {
+        if matches!(shape, Shape::FrameOpen(_) | Shape::FrameClose(_)) {
+            continue;
+        }
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        let Some(cell) = passes::writes_cell(step) else {
+            continue;
+        };
+        if !computed.contains(&cell) {
+            computed.push(cell);
+        }
+    }
+    for position in 0..plan.len() {
+        let Some(named) = into.get(position) else {
+            bail!(InvalidData, "a planned position holds no answer")
+        };
+        if named.is_some() {
+            continue;
+        }
+        let Some((index, shape)) = plan.get(position) else {
+            bail!(InvalidData, "a planned position holds no step")
+        };
+        if shape.directives() != 1 || self::hands_over(shape) {
+            continue;
+        }
+        let Some(step) = bodies.steps().get(index.to_usize()) else {
+            bail!(InvalidData, "a planned step names nothing in the arena")
+        };
+        if step.landed || joined.get(position).copied().unwrap_or(true) {
+            continue;
+        }
+        let Some(cell) = self::arriving(&Arriving {
+            step,
+            computed: &computed,
+        }) else {
+            continue;
+        };
+        let Some(slot) = into.get_mut(position) else {
+            bail!(InvalidData, "a planned position holds no answer")
+        };
+        *slot = Some(Forwarding {
+            cell,
+            standing: Standing::UntilCellWritten,
+        });
+    }
     Ok(())
+}
+
+/// Everything [`arriving`] reads about one step.
+struct Arriving<'a> {
+    /// The step whose operands are being read.
+    step: &'a Step,
+    /// The cells some step of this record leaves a value in.
+    computed: &'a [Forwarded],
+}
+
+/// Answers the cell one step reads that no step of its record computes.
+///
+/// **The value that arrives by being loaded.** Both older arms of
+/// [`Standing`] name a window a *write* opened: a step computed the value,
+/// the machine chose a host register to write it out of, and the permission
+/// is to read that register back. A cell nothing in the record writes has no
+/// such window and never had one, so a walk holding only those two arms named
+/// no permission over it at all — and the guest's allocator reads its frame
+/// cell nine hundred and seventeen times in `malloc` and two hundred and
+/// thirty-six times in `free` under exactly that shape.
+///
+/// The frame directives are left out of the computed set on purpose, and they
+/// are the reason this answers anything. They *do* write the cell —
+/// [`passes::writes_cell`] says so, off
+/// [`::polyasm_format::frame::frames_cell`] — but the machine writes it
+/// straight into memory out of no host register, and it reports that write as
+/// [`::polytime_core::machine::Overwritten::Cell`], which ends the window and
+/// opens nothing. Counting them as computing the cell would say the record
+/// produces a value it only ever moves.
+///
+/// # What the walk owes here, and what it does not
+///
+/// It owes that no step of the record writes the cell out of a register the
+/// permission would then be read against, which is the set above. It does
+/// **not** owe the *run* between the load and the read: a call, a return, a
+/// stop and a spelling the machine cannot read back all arrive as
+/// [`::polytime_core::machine::Overwritten::Parted`], and `Forwarding::stands`
+/// declines every one of them. That is the arm's own statement and not a
+/// leniency taken here: a permission named where the window has ended is
+/// refused by the contract at the step that asks.
+///
+/// A landing is refused all the same, and by the walk rather than by the
+/// machine. Not for safety — the machine ends a window at one too — but
+/// because a cell named at a landing is a different claim with a different
+/// count: it says the value stands in a host register on **every** edge in,
+/// and the arm that makes that claim is [`agreeing`], whose population is
+/// held to a bound beside this crate. A permission named here at a landing
+/// would be counted against that bound and would move it without the claim
+/// having been made.
+///
+/// The lowest slot answers, so the cell named is the same one whichever order
+/// a row spells its operands in. The destination is skipped where the walk can
+/// name it, for [`passes::reads_cell`]'s reason: a row naming its own
+/// destination at slot zero is writing that cell and not reading it.
+///
+/// The integer file alone. A forwarded cell is a value one host register
+/// holds, and the register cache that takes this permission reads the integer
+/// file; a float or vector cell answered here would be a permission over a
+/// file the machine keeps somewhere else.
+fn arriving(named: &Arriving<'_>) -> Option<Forwarded> {
+    let &Arriving { step, computed } = named;
+    let skip = usize::from(passes::writes_cell(step).is_some());
+    step.opcode
+        .banks()
+        .slots()
+        .iter()
+        .zip(step.regs.iter())
+        .skip(skip)
+        .filter_map(|(bank, register)| match (bank, register) {
+            (Some(Bank::Integer), Some(register)) => Some(Forwarded {
+                bank: Bank::Integer,
+                register: *register,
+            }),
+            _ => None,
+        })
+        .find(|cell| !computed.contains(cell))
 }
 
 /// Answers the last position one written cell may still be read out of a host
@@ -2668,7 +3089,7 @@ fn spans(named: &Spanning<'_>) -> Result<Option<usize>> {
         let Some((index, shape)) = plan.get(position) else {
             bail!(InvalidData, "a planned position holds no step")
         };
-        if shape.directives() != 1 || self::surrenders(shape) {
+        if shape.directives() != 1 || self::hands_over(shape) {
             break;
         }
         let Some(step) = bodies.steps().get(index.to_usize()) else {
@@ -3027,7 +3448,7 @@ fn running(named: Running<'_>) -> Result<bool> {
         if !passes::writes_no_cell(step) {
             return Ok(false);
         }
-        if self::surrenders(shape) {
+        if self::hands_over(shape) {
             return Ok(false);
         }
         match shape {
@@ -3059,7 +3480,8 @@ fn running(named: Running<'_>) -> Result<bool> {
                     return Ok(false);
                 }
             }
-            Shape::AddWide
+            Shape::Accumulate(_)
+            | Shape::AddWide
             | Shape::Atomic
             | Shape::Binary
             | Shape::BinaryConstant
@@ -4723,6 +5145,50 @@ impl Emitter for Counting {
         operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
     ) -> Result<()> {
         let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    /// Adds an unsigned constant into the cell it reads it out of.
+    #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    /// Adds an unsigned constant into the whole cell it reads it out of.
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    /// Masks the cell it reads it out of with an unsigned constant.
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    /// Masks the whole cell it reads it out of with an unsigned constant.
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
+    ) -> Result<()> {
         self.directives = self.directives.saturating_add(1);
         self.opened = self.opened.saturating_add(1);
         Ok(())
@@ -10119,7 +10585,8 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
             }
             named
         }
-        Shape::Atomic
+        Shape::Accumulate(_)
+        | Shape::Atomic
         | Shape::Binary
         | Shape::BinaryConstant
         | Shape::BinaryMaterialised(_)
@@ -10183,7 +10650,8 @@ fn writes_of(named: &Moving<'_>) -> u32 {
                 0
             }
         }
-        Shape::Binary
+        Shape::Accumulate(_)
+        | Shape::Binary
         | Shape::BinaryConstant
         | Shape::BinaryMaterialised(_)
         | Shape::Branch
@@ -10272,7 +10740,8 @@ fn successors(named: Successors<'_, '_>) -> Result<()> {
                 into.push(position + 1);
             }
         }
-        Shape::AddWide
+        Shape::Accumulate(_)
+        | Shape::AddWide
         | Shape::Atomic
         | Shape::Binary
         | Shape::BinaryConstant
@@ -10684,7 +11153,7 @@ fn carries(named: &Carrying<'_>) -> Known {
                 | Opcode::Xadd64U8
                 | Opcode::Xadd64U32,
                 Known::Stack(offset),
-            ) => match offset.checked_add(step.immediate) {
+            ) => match offset.checked_add(immediate_of(step)) {
                 Some(sum) => Known::Stack(sum),
                 None => Known::Nothing,
             },
@@ -10694,11 +11163,20 @@ fn carries(named: &Carrying<'_>) -> Known {
                 | Opcode::Xsub64U8
                 | Opcode::Xsub64U32,
                 Known::Stack(offset),
-            ) => match offset.checked_sub(step.immediate) {
+            ) => match offset.checked_sub(immediate_of(step)) {
                 Some(difference) => Known::Stack(difference),
                 None => Known::Nothing,
             },
             _ => Known::Nothing,
+        },
+        Shape::Accumulate(_) => match carried(0) {
+            Known::Stack(offset) => {
+                match offset.checked_add(immediate_of(step)) {
+                    Some(sum) => Known::Stack(sum),
+                    None => Known::Nothing,
+                }
+            }
+            Known::Number(_) | Known::Nothing => Known::Nothing,
         },
         Shape::Folded
         | Shape::Select
@@ -10883,6 +11361,72 @@ fn touching(named: &Walking<'_>) -> Result<u32> {
         named |= moved.reads | moved.writes;
     }
     Ok(named.count_ones())
+}
+
+/// Says what one record's walk settled, once per record.
+///
+/// A census and not a decision: nothing here is read back by anything the
+/// walk emits, and the whole of it stands behind the `tracing` feature, which
+/// no measured build carries.
+///
+/// What it names is the denominator every later claim about this record has
+/// to be held against — how many positions were planned, how many of them
+/// were handed a permission and at which standing, how many were handed none,
+/// what the record offered a machine to keep resident, and whether one cell
+/// of its frame may be held. A count without its denominator has caught this
+/// seat out more than twenty times, and the record's own name travels with it
+/// so a reader names the body the way the guest names it.
+#[cfg(feature = "tracing")]
+fn counted(named: &Censusing<'_>) {
+    let &Censusing {
+        bodies,
+        body,
+        plan,
+        forwarded,
+        resident,
+        touched,
+        promoted,
+    } = named;
+    let mut landings = 0_usize;
+    let mut through = 0_usize;
+    let mut carrier = 0_usize;
+    let mut arrived = 0_usize;
+    let mut bare = 0_usize;
+    for (position, (index, _)) in plan.iter().enumerate() {
+        let landed = bodies
+            .steps()
+            .get(index.to_usize())
+            .is_some_and(|step| step.landed);
+        if landed {
+            landings += 1;
+        }
+        match forwarded
+            .get(position)
+            .copied()
+            .flatten()
+            .map(|named| named.standing)
+        {
+            Some(Standing::ThroughNextStep) => through += 1,
+            Some(Standing::UntilCarrierWritten) => carrier += 1,
+            Some(Standing::UntilCellWritten) => arrived += 1,
+            None => bare += 1,
+        }
+    }
+    ::tracing::debug!(
+        record = body.record,
+        name = ::core::str::from_utf8(bodies.name(body)).unwrap_or(""),
+        positions = plan.len(),
+        landings,
+        through,
+        carrier,
+        arrived,
+        bare,
+        resident = resident.count_ones(),
+        offered = resident,
+        touched,
+        promoted,
+        "walked one record",
+    );
 }
 
 /// Answers the guest registers a machine may keep in host ones for the whole

@@ -68,7 +68,8 @@ use crate::{
         guest_frame,
         linear_memory, one_step,
         operand_word, product_high, quotient, register_file, repeat, scratch,
-        Seated, second_scratch, shift_count, slot, string_count,
+        Clearings, Reaches, Seats, Withdrawing,
+        second_scratch, shift_count, slot, string_count,
         string_destination,
         string_source, vector_bytes, vector_mask, vector_operand,
         vector_scratch, vector_slot, word_bytes,
@@ -232,9 +233,16 @@ impl<'lent> Emission<'lent> {
                     true => Vouching::Walked,
                     false => Vouching::Adjacent,
                 },
-                seated: match options.seat_beyond_first_read {
-                    true => Seated::Every,
-                    false => Seated::First,
+                reaches: match options.seat_beyond_first_read {
+                    true => Reaches::Every,
+                    false => Reaches::First,
+                },
+                preceding: None,
+                seats: Seats::joined(),
+                clearings: Clearings::joined(),
+                withdrawing: match options.withdraw_settled_round_trips {
+                    true => Withdrawing::Settled,
+                    false => Withdrawing::Nothing,
                 },
                 ended: None,
             },
@@ -6587,6 +6595,210 @@ impl Emitter for Emission<'_> {
             register: scratch().field(),
             memory: slot(Slot {
                 guest: into.register,
+            })?,
+        })
+    }
+
+    /// Adds an unsigned word into a guest register's own cell, in place.
+    ///
+    /// The row [`Emitter::emit_Xadd32U32`] spells when what it adds into is
+    /// what it reads from. That one walks the cell out into a host register,
+    /// adds there, and puts it straight back — three instructions and sixteen
+    /// bytes, two of which are a read and a write of the register file. This
+    /// processor adds an immediate to memory in one instruction, so this is
+    /// one instruction and ten bytes, with the read and the write of the file
+    /// still there but standing in the same instruction as the work.
+    ///
+    /// The census that named this counted **51,770** round trips of a cell in
+    /// the lowered image, **23,000** of them with exactly one instruction
+    /// standing between the load and the store, which is this shape.
+    ///
+    /// # What the narrow write rests on
+    ///
+    /// This writes four bytes of an eight byte cell and leaves the four above
+    /// them as they stood. That is right exactly while a cell holding a
+    /// thirty-two bit value has zero in its upper half, which is what every
+    /// producer of one leaves there: [`Emitter::emit_Xadd32U32`] loads at
+    /// [`OperandSize::Doubleword`], which clears the upper half of its host
+    /// register, and stores at [`OperandSize::Quadword`], which writes that
+    /// cleared half back. So the upper half of such a cell is zero before
+    /// this row and zero after it, and this row is what keeps it so rather
+    /// than what depends on somebody else having done it.
+    #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        operands: &carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        let carried::Xacc32U32 { lhs, rhs } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: ArithmeticExtension::Add.field(),
+            memory: slot(Slot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_ne_bytes(rhs.to_ne_bytes()),
+        })
+    }
+
+    /// Adds an unsigned word into a guest register's own cell at the whole
+    /// width.
+    ///
+    /// [`Self::emit_Xacc32U32`]'s row where the cell is a whole machine word,
+    /// and it is two instructions rather than one for a reason that is in the
+    /// operand and not in the work: what this processor adds to memory in one
+    /// instruction is a *signed* doubleword widened to the whole width, and
+    /// the word this row carries is unsigned. Every value from two to the
+    /// thirty-first upward would be added as its negative.
+    ///
+    /// So the word is put into a host register first, by the move that writes
+    /// a doubleword and clears the half above it — which is the widening this
+    /// row wants, spelled by the processor itself — and that register is what
+    /// is added to the cell. Two instructions and twelve bytes against the
+    /// three and sixteen of walking the cell out and back, and the choice
+    /// between the two spellings is not made here: this row is always the
+    /// wider one, so there is no value of the word it answers wrongly.
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        operands: &carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        let carried::Xacc64U32 { lhs, rhs } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::StoreImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: MoveExtension::Immediate.field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_ne_bytes(rhs.to_ne_bytes()),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoMemory.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: lhs.register,
+            })?,
+        })
+    }
+
+    /// Masks a guest register's own cell with an unsigned word, in place.
+    ///
+    /// [`Self::emit_Xacc32U32`]'s shape at a different operation, and the
+    /// largest row of the immediate family in the shipped image: three
+    /// thousand and sixty-one sites spell it as a load, an `and` of an
+    /// immediate and a store back, and this is the one instruction that
+    /// stands in their place.
+    ///
+    /// The reasoning about the half above is that row's, unchanged: this
+    /// writes four bytes of an eight byte cell and leaves the four above them
+    /// as they stood, which is right exactly while a cell holding a
+    /// thirty-two bit value has zero in its upper half. Masking cannot put a
+    /// bit there that was not there, so a cell that arrived clear leaves
+    /// clear.
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        operands: &carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        let carried::Xand32U32 { lhs, rhs } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: ArithmeticExtension::And.field(),
+            memory: slot(Slot {
+                guest: lhs.register,
+            })?,
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_ne_bytes(rhs.to_ne_bytes()),
+        })
+    }
+
+    /// Masks a guest register's own cell with an unsigned word at the whole
+    /// width.
+    ///
+    /// Two instructions rather than one, and for a stronger reason than
+    /// [`Self::emit_Xacc64U32`]'s. What this processor ands into memory in
+    /// one instruction is a *signed* doubleword widened to the whole width,
+    /// so the half above bit thirty-one arrives as copies of the word's top
+    /// bit. An unsigned mask says that half is zero. Sign extension therefore
+    /// answers wrongly for **every** word this row can carry and not only for
+    /// the ones from two to the thirty-first upward: a small mask would leave
+    /// the upper half standing where the row says to clear it.
+    ///
+    /// So the word is put into a host register first, by the move that writes
+    /// a doubleword and clears the half above it — the widening this row
+    /// wants, spelled by the processor itself — and that register is what is
+    /// anded into the cell.
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        operands: &carried::Xand64U32<'_>,
+    ) -> Result<()> {
+        let carried::Xand64U32 { lhs, rhs } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::StoreImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: MoveExtension::Immediate.field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_ne_bytes(rhs.to_ne_bytes()),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AndIntoMemory.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: lhs.register,
             })?,
         })
     }

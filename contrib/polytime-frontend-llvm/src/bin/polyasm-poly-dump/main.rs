@@ -12,6 +12,22 @@
 //! whether a body is right. It answers what the image holds, which is the
 //! denominator every claim about a dropped step is measured against.
 //!
+//! # Why a step row carries its immediate and its auxiliary word
+//!
+//! A row used to be its ordinal, its opcode and the registers it names, and
+//! two frame stores to two different slots of the same frame were the same
+//! four characters. Every question about the frame that asks *which* slot was
+//! therefore unanswerable off this: how many evictions are read exactly once,
+//! how many slots one body writes, and whether a load and a store are the two
+//! halves of one accumulate or two unrelated rows sharing a base register.
+//! Counting them by register instead made the register a stand-in for the
+//! slot, which is a ceiling on the count and never its floor.
+//!
+//! So the two words the schema fills are written beside the registers rather
+//! than dropped. They are appended and not inserted, because the readers of
+//! this file split it on tabs and read the opcode and the register list by
+//! position.
+//!
 //! # Why it writes a file rather than a stream
 //!
 //! A record of a large guest is thousands of steps, and the caller is a script
@@ -235,9 +251,12 @@ fn dumped(arguments: &Arguments) -> Result<(usize, usize, String)> {
                 let filed = slot_registers(step);
                 promise.named = promise.named.union(filed.integer);
                 promise.elsewhere = promise.elsewhere.union(filed.elsewhere);
-                let row =
-                    writeln!(held, "{index}\t{:?}\t{slots}", step.opcode)
-                        .map_err(|_| ());
+                let row = writeln!(
+                    held,
+                    "{index}\t{:?}\t{slots}\t{}\t{}",
+                    step.opcode, step.immediate, step.aux
+                )
+                .map_err(|_| ());
                 written = written.and(row);
             }
             let unused = promise.unused();

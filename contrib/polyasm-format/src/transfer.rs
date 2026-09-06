@@ -257,6 +257,56 @@ pub const fn calls_direct(opcode: Opcode) -> bool {
     )
 }
 
+/// Whether the row standing after this one can be reached from it.
+///
+/// A closed pair and never a `bool`, because a reader that held a `bool`
+/// named `terminator` would be asked *terminator of what* — a call ends a
+/// step and control comes back, a branch ends a step and control may or may
+/// not, and only these four end a step and never continue.
+///
+/// **What this is for.** A walk that wants to know whether two steps of one
+/// body stand on one road asks two things: whether anything between them
+/// leaves, and whether anything between them is landed on from somewhere
+/// else. This answers the first. A walk that asked only the second calls a
+/// landing reached from one place a fork, and a landing reached from one
+/// place is a join of one road with nothing — which is not a fork at all.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Onward {
+    /// Control continues at the row standing after this one, whether or not
+    /// this row also reaches somewhere else.
+    Continues,
+
+    /// Control never continues at the row standing after this one.
+    Leaves,
+}
+
+/// Answers whether control can continue at the row standing after this one.
+///
+/// Three of the four are read off [`Opcode::operand_layout`] and not off a
+/// name, for the reason [`branches`] is: `Target`, `Site` and `JumpTable` are
+/// schemas the registry gives to exactly one row each, and a second row given
+/// one of them is answered here by the fact of its schema. `Ret` carries the
+/// `None` schema, which `Nop` carries too, so it is the one name spelled —
+/// and the judge beside this holds the whole set over the tag space, so a
+/// row added beside it fails the count rather than being answered as
+/// continuing.
+#[inline]
+#[must_use]
+pub const fn onward(opcode: Opcode) -> Onward {
+    if matches!(opcode, Opcode::Ret) {
+        return Onward::Leaves;
+    }
+    if matches!(
+        opcode.operand_layout(),
+        OperandLayout::Target
+            | OperandLayout::Site
+            | OperandLayout::JumpTable
+    ) {
+        return Onward::Leaves;
+    }
+    Onward::Continues
+}
+
 /// States the branch family's inverse relation, once, as pairs.
 ///
 /// Each pair is written once and both directions come out of it, so a
@@ -803,5 +853,45 @@ mod tests {
             "the branch family does not spell ten tests at each of the two \
              widths",
         );
+    }
+
+    /// The rows control never continues past are the four, and every other
+    /// row continues.
+    ///
+    /// The positive and the negative of one claim, held over the whole tag
+    /// space. A branch continues — it is the arm a reading spelled from the
+    /// word *terminator* gets wrong, and getting it wrong turns every
+    /// conditional into a wall a forwarding walk refuses to cross.
+    #[test]
+    fn the_rows_control_never_continues_past_are_four() {
+        let mut leaves = 0_usize;
+        let mut continues = 0_usize;
+        for opcode in (u16::MIN..=u16::MAX).filter_map(Opcode::from_tag) {
+            match onward(opcode) {
+                Onward::Leaves => leaves += 1,
+                Onward::Continues => continues += 1,
+            }
+        }
+        assert_eq!(leaves, 4, "the rows that always leave are not four");
+        assert!(
+            continues > 500,
+            "the walk covered only {continues} continuing rows",
+        );
+        assert_eq!(onward(Opcode::Ret), Onward::Leaves);
+        assert_eq!(onward(Opcode::Jump), Onward::Leaves);
+        assert_eq!(onward(Opcode::Trap), Onward::Leaves);
+        assert_eq!(onward(Opcode::BrTable32), Onward::Leaves);
+        assert_eq!(
+            onward(Opcode::BrIf),
+            Onward::Continues,
+            "a conditional branch is read as leaving, so every fork becomes \
+             a wall",
+        );
+        assert_eq!(
+            onward(Opcode::Call),
+            Onward::Continues,
+            "a call is read as leaving, so control never comes back",
+        );
+        assert_eq!(onward(Opcode::Nop), Onward::Continues);
     }
 }

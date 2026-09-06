@@ -139,6 +139,75 @@ folds! {
     Xshr64UU6 => Xshr64U;
 }
 
+/// States which two-register rows have a one-register row that accumulates
+/// into the cell they read, once, so the relation is declared and not guessed.
+macro_rules! accumulates {
+    ($($spread:ident => $gathered:ident;)+) => {
+        /// Answers the row that does this row's work where what it writes is
+        /// what it reads, and nothing for a row with no such twin.
+        ///
+        /// # What the two ends differ in
+        ///
+        /// [`register_form`] answers a row at another *operand* shape and
+        /// both ends compute the same value into the same place, so a
+        /// consumer may take either whenever it holds the operands. This one
+        /// is narrower: the answer names **one** register where the row named
+        /// two, so it is only the same work while those two are the same
+        /// cell. A consumer that takes it for a row writing somewhere other
+        /// than where it reads has dropped the destination and built a
+        /// program that runs and answers a different number.
+        ///
+        /// So the caller owes the equality. This knows no program and no
+        /// step, exactly as [`reversed_form`] knows none: what the format
+        /// states is that the narrow row exists and which one it is.
+        ///
+        /// # The chain this exists to remove
+        ///
+        /// A cell that is not seated is read out of the register file, worked
+        /// on, and written straight back — a load, the work, and a store,
+        /// where a processor with an arithmetic instruction against memory
+        /// spells one. The census that named this counted **51,770** round
+        /// trips of a cell in one lowered image, **23,000** of them with
+        /// exactly one instruction standing between the load and the store,
+        /// which is this shape.
+        ///
+        /// # Where the two ends may read their constant differently
+        ///
+        /// At a row reading the low word and nowhere else. A thirty-two bit
+        /// constant *is* the value such a row combines, so nothing is filled
+        /// above it and the signedness column has nothing to decide;
+        /// `Xband32S32` and `Xand32U32` are the same instruction over the same
+        /// thirty-two bits under either reading.
+        ///
+        /// At the whole width they are two different instructions.
+        /// `Xband64S32` fills the half above its constant from the constant's
+        /// top bit and `Xand64U32` fills it from a zero, so a mask of
+        /// `0xffff_ffff` clears the upper half under one and leaves it under
+        /// the other. That pair is **not** declared here, and the judge beside
+        /// this is what refuses it: the signedness may part only where the row
+        /// reads at [`crate::width::Width::Low`].
+        ///
+        /// Three rows answer. The byte-wide twins are absent because no row
+        /// answers them, not because the shape does not arise: a row added
+        /// here with no registry twin is a name that does not compile.
+        #[inline]
+        #[must_use]
+        pub const fn accumulate_form(opcode: Opcode) -> Option<Opcode> {
+            match opcode {
+                $(Opcode::$spread => Some(Opcode::$gathered),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+accumulates! {
+    Xadd32U32 => Xacc32U32;
+    Xadd64U32 => Xacc64U32;
+
+    Xband32S32 => Xand32U32;
+}
+
 /// States the two-register comparison family, once, and both relations over
 /// it come out of the one statement.
 ///
@@ -714,6 +783,64 @@ mod tests {
             destinations.len(),
             18,
             "the rows folded to are not the eighteen the hand table held",
+        );
+    }
+
+    /// A row and the row that accumulates into its own operand read one
+    /// width, carry one constant, and part on exactly one register slot.
+    ///
+    /// The width check is [`register_form`]'s, for the same reason: a
+    /// thirty-two-bit add gathered into a sixty-four-bit accumulate answers
+    /// differently above bit thirty-one and every count still accepts it.
+    ///
+    /// The slot check is this relation's own. What makes the answer the same
+    /// work is that the wide row names a destination and a source where the
+    /// narrow one names one cell that is both, so the narrow row must name
+    /// exactly one register fewer. A pair that named the same number of
+    /// registers would be a rename and not a gathering, and a consumer taking
+    /// it would write into a slot the answer does not carry.
+    #[test]
+    fn every_accumulating_row_gathers_one_slot_of_its_twin() {
+        let mut walked = 0;
+        for opcode in every_opcode() {
+            let Some(gathered) = accumulate_form(opcode) else {
+                continue;
+            };
+            walked += 1;
+
+            assert_eq!(
+                width(opcode),
+                width(gathered),
+                "{opcode:?} gathers into a row reading another width",
+            );
+            assert!(
+                opcode.immediate() == gathered.immediate()
+                    || width(opcode) == Some(crate::width::Width::Low),
+                "{opcode:?} and {gathered:?} read their constants at \
+                 different signedness at a width where the reading shows",
+            );
+            assert_eq!(
+                crate::bank::banks(gathered).slots().iter().flatten().count(),
+                crate::bank::banks(opcode)
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .count()
+                    .saturating_sub(1),
+                "{opcode:?} gathers into {gathered:?}, which names a slot \
+                 count that is not one fewer",
+            );
+            assert_eq!(
+                accumulate_form(gathered),
+                None,
+                "{gathered:?} is a gathered row and gathers again",
+            );
+        }
+
+        assert_eq!(
+            walked, 3,
+            "the rows that gather into their own operand are not the three \
+             the registry declares an accumulating twin for",
         );
     }
 

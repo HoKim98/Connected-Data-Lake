@@ -747,6 +747,28 @@ impl Registers {
         Some(self.free.remove(position))
     }
 
+    /// Answers a free register a call writes over, held for a seat.
+    ///
+    /// [`Self::seat`] takes from the end of the list, and a body that calls
+    /// holds the bank at that end, so every seat the plan hands out lands in
+    /// the half a callee gives back. That is the right end for a value a call
+    /// reaches and the wrong one for a value no call reaches: the second kind
+    /// takes a register it does not need the property of, and the body then
+    /// promises a reading of it that costs a store at entry and a load at
+    /// exit.
+    ///
+    /// So a seat asked for here is served out of the volatile half instead,
+    /// from its end for the same reason [`Self::take`] takes from the end. It
+    /// answers nothing where the volatile half is spent, and the caller falls
+    /// back the way every other door does.
+    #[inline]
+    fn seat_volatile(&mut self, beside: &[Register]) -> Option<Register> {
+        let position = self.free.iter().rposition(|register| {
+            saved::naming(*register).is_none() && !beside.contains(register)
+        })?;
+        Some(self.free.remove(position))
+    }
+
     /// Records that one register has been given to a value of this body.
     ///
     /// A body destroys every register it is ever handed, and it owes its
@@ -1533,6 +1555,22 @@ pub struct Lowering<'a, 'ctx> {
     shapes: HashMap<usize, Vec<(u32, bool)>>,
     strewn: HashMap<usize, Vec<(u32, u32, Bank)>>,
     edged: HashSet<usize>,
+    /// Values the plan seats below the bank, where no call reaches them.
+    ///
+    /// [`Lowering::plan`] caps what it seats at the bank whenever the body
+    /// calls anything, because a seat is held from entry to exit and a callee
+    /// writes over every register outside the bank. That cap is the whole
+    /// reason the three hottest bodies of the standing guest name twenty-five
+    /// registers each and are promised fifteen.
+    ///
+    /// A value no call reaches needs nothing the bank gives back, so the cap
+    /// is not about it. This is that set, and it is the one thing
+    /// [`Lowering::blocks`] needs to know to hand such a value a register out
+    /// of the volatile half rather than out of the bank.
+    ///
+    /// [`Lowering::unreached_by_a_call`] is what decides membership, and its
+    /// own paragraph says why the positional crossing set alone would not.
+    spared: HashSet<usize>,
     spilled: HashMap<usize, (u32, u32, Bank)>,
     /// Which block of the layout each block is dominated by, one step up.
     ///
@@ -1634,6 +1672,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             shapes: HashMap::new(),
             strewn: HashMap::new(),
             edged: HashSet::new(),
+            spared: HashSet::new(),
             spilled: HashMap::new(),
             idom: Vec::new(),
             deferring: HashSet::new(),
@@ -2548,8 +2587,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         Some(next) => frame = next,
                     }
                 }
+                let entered_by_number = self.enters_a_named_record(instruction);
                 for operand in 0..instruction.get_num_operands() {
                     if copy8_store && operand == 0 {
+                        continue;
+                    }
+                    if entered_by_number
+                        && operand.saturating_add(1)
+                            == instruction.get_num_operands()
+                    {
                         continue;
                     }
                     let Some(held) = instruction.basic_operand(operand) else {
@@ -3037,7 +3083,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 if self.aliases.contains_key(&key_value(instruction)) {
                     continue;
                 }
+                let entered_by_number = self.enters_a_named_record(instruction);
                 for index in 0..instruction.get_num_operands() {
+                    if entered_by_number
+                        && index.saturating_add(1)
+                            == instruction.get_num_operands()
+                    {
+                        continue;
+                    }
                     let Some(value) = instruction
                         .basic_operand(index)
                         .and_then(|operand| operand.value())
@@ -3199,7 +3252,46 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .saturating_sub(seated_parameters);
         }
         budget = budget.saturating_sub(self.narrowing);
-        let capacity = budget;
+        let mut spare = room
+            .saturating_sub(match self.shape.calls && options.spared_seats {
+                true => self.registers.banked(),
+                false => room,
+            })
+            .saturating_sub(self.narrowing);
+        let capacity = budget.saturating_add(spare);
+        #[cfg(feature = "tracing")]
+        ::tracing::trace!(
+            "planseat\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.function.get_name().to_string_lossy(),
+            phis.len().saturating_add(others.len()),
+            phis.iter()
+                .chain(others.iter())
+                .filter(|candidate| self.crosses(candidate.key))
+                .count(),
+            phis.iter()
+                .chain(others.iter())
+                .map(|candidate| candidate.spread)
+                .sum::<usize>(),
+            phis.iter()
+                .chain(others.iter())
+                .filter(|candidate| self.crosses(candidate.key))
+                .map(|candidate| candidate.spread)
+                .sum::<usize>(),
+            self.last_use.len(),
+            self.crossing.len(),
+            self.shape.calls,
+            room,
+            self.registers.banked(),
+            seatable,
+            capacity,
+            budget,
+            spare,
+            phis.iter()
+                .chain(others.iter())
+                .filter(|candidate| candidate.spread == 1
+                    && self.unreached_by_a_call(candidate.key))
+                .count()
+        );
         let mut left = budget;
         let mut crowded = false;
         let mut replayed = framed_parameters;
@@ -3208,6 +3300,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 crowded = true;
                 replayed += 1;
                 self.frame_planned(&candidate, align);
+                continue;
+            }
+            if candidate.spread == 1
+                && spare != 0
+                && self.unreached_by_a_call(candidate.key)
+            {
+                spare -= 1;
+                self.spared.insert(candidate.key);
+                self.edged.insert(candidate.key);
+                self.held.push((candidate.key, candidate.spread));
                 continue;
             }
             if candidate.spread <= left {
@@ -3275,6 +3377,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 crowded = true;
                 replayed += 1;
                 self.frame_planned(&candidate, align);
+                continue;
+            }
+            if candidate.spread == 1
+                && spare != 0
+                && self.unreached_by_a_call(candidate.key)
+            {
+                spare -= 1;
+                self.spared.insert(candidate.key);
+                self.held.push((candidate.key, candidate.spread));
                 continue;
             }
             if candidate.spread <= left {
@@ -3647,6 +3758,54 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             Some(register) => Ok(register),
             None => self.evict(),
         }
+    }
+
+    /// Answers a seat out of the half a call writes over.
+    ///
+    /// The same door as [`Lowering::seat`] for a value
+    /// [`Lowering::unreached_by_a_call`] has answered for, and the fallback is
+    /// the same one: a volatile half with nothing left in it sends the value
+    /// to the eviction ladder rather than to a bank register, because a bank
+    /// register handed out here would be a promise made for a value that
+    /// needs no promise.
+    #[inline]
+    fn seat_volatile(&mut self) -> Result<Register> {
+        match self.registers.seat_volatile(&self.guarded) {
+            Some(register) => Ok(register),
+            None => self.evict(),
+        }
+    }
+
+    /// Answers whether no call of this body can reach one value.
+    ///
+    /// [`Lowering::crosses`] is not this question. It reads a position in the
+    /// layout against the positions of the calls, and its own paragraph says
+    /// what a position cannot see: a value defined above a loop and read at
+    /// its head is read again after every call the turn makes, and every one
+    /// of those calls stands at a position past the value's last reading. So
+    /// the crossing set is a preference and answers `false` for values a call
+    /// does reach.
+    ///
+    /// What closes that gap is the other set the survey already fills.
+    /// [`Lowering::held_through`] is the values a turn carries through
+    /// without defining, read off spans rather than off live ranges, and it
+    /// is deliberately the wide reading. A value a call reaches at a position
+    /// outside its own span reaches it around a turn, and a value carried
+    /// around a turn it does not define is in that set. So the two together
+    /// leave nothing: a value in neither is a value whose whole liveness is
+    /// the span between its definition and its last reading, with no call in
+    /// it.
+    ///
+    /// A body with no turning block at all fills the second set with nothing,
+    /// which is the same statement read the other way: with no loop, a
+    /// position is a live range and the crossing set alone is exact.
+    ///
+    /// Only a value of one register is answered for. A wider value is held in
+    /// [`Lowering::aggregates`] and its fields are taken one at a time, so a
+    /// spared seat for it would be a spread of registers this never counted.
+    #[inline]
+    fn unreached_by_a_call(&self, key: usize) -> bool {
+        !self.crossing.contains(&key) && !self.held_through.contains(&key)
     }
 
     /// Answers a register for one value, asking for the bank where a call
@@ -5098,12 +5257,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if spread == 1 {
                 if let Some(phi) = sharing.get(&key).copied()
                     && let Some(register) = self.pinned.get(&phi).copied()
+                    && (!self.spared.contains(&phi)
+                        || self.unreached_by_a_call(key))
                 {
                     self.pinned.insert(key, register);
                     self.edged.insert(key);
                     continue;
                 }
-                let register = self.seat()?;
+                let register = match self.spared.contains(&key) {
+                    true => self.seat_volatile()?,
+                    false => self.seat()?,
+                };
                 self.pinned.insert(key, register);
                 continue;
             }
@@ -5595,6 +5759,46 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// vector it writes as an operand, so a gate reading only the answer
     /// would hand every vector store to a scalar path that goes on to ask a
     /// vector for a scalar width.
+    /// Whether one call enters a record this image names by number.
+    ///
+    /// A resolved call carries its target inside the step, as a relocation
+    /// the linker fills. Nothing reads the callee as a value and no register
+    /// ever holds it: [`Lowering::call`] asks for a register only where the
+    /// name resolves nowhere and the record has to be entered through one.
+    ///
+    /// Counting the callee operand as a reading all the same is what gave a
+    /// body naming one record twice a seat, an address step and a third
+    /// function relocation for a value neither of its two calls looks at. A
+    /// body naming it once escaped that only because one reading is not
+    /// enough to be given a seat, which is the shape of a miscount rather
+    /// than the shape of an answer.
+    ///
+    /// A callee resolving nowhere is entered through a register and is read
+    /// exactly where the survey reads it, so only the resolved shape answers
+    /// here.
+    fn enters_a_named_record(
+        &self,
+        instruction: InstructionValue<'ctx>,
+    ) -> bool {
+        if instruction.get_opcode() != InstructionOpcode::Call {
+            return false;
+        }
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        let Some(BasicValueEnum::PointerValue(pointer)) =
+            instruction.basic_operand(arity).and_then(|held| held.value())
+        else {
+            return false;
+        };
+        let name = pointer.get_name().to_string_lossy().into_owned();
+        if self.environment.callees.contains_key(&name) {
+            return true;
+        }
+        name.starts_with(crate::consts::INTRINSIC_PREFIX)
+            && intrinsic_record(name.as_str()).is_some_and(|under| {
+                self.environment.callees.contains_key(under)
+            })
+    }
+
     fn touches_vector(&self, instruction: InstructionValue<'ctx>) -> bool {
         if BasicTypeEnum::try_from(instruction.get_type())
             .ok()

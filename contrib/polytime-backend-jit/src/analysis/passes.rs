@@ -23,7 +23,8 @@ use crate::analysis::{
     steps::{self, Bodies, Body, Rewritten, Step},
 };
 use crate::consts::{
-    LIVENESS_ROUNDS, MINIMUM_SWEEPS, UNGUARDED_ADDRESS_BYTES,
+    LIVENESS_ROUNDS, MINIMUM_SWEEPS, SAVES_NOTHING, SWEEP_CEILING,
+    UNGUARDED_ADDRESS_BYTES,
 };
 
 pub use ::polyasm_format::access::{
@@ -240,6 +241,7 @@ fn written(step: &Step) -> Written {
         | OperandLayout::TwoRegistersU32
         | OperandLayout::SelectRegisters
         | OperandLayout::AccumulateRegisters
+        | OperandLayout::AccumulateU32
         | OperandLayout::SteppedTarget
         | OperandLayout::ThreeRegisters => {
             names_first(step).map_or(Written::Unknown, Written::One)
@@ -847,6 +849,31 @@ const fn frames(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore)
 }
 
+/// Answers whether one opcode's run leaves the register file as it found it.
+///
+/// **The registry states it, and this asks rather than lists.** Every row
+/// declaring a run declares what its `destination` run does, and
+/// [`::polyasm_format::access::copies`] and
+/// [`::polyasm_format::access::fills`] both write there while
+/// [`::polyasm_format::access::compares`] — in the format's own words, *the
+/// only counted run that answers a register* — names no destination run at
+/// all. So a run that writes is a run whose whole effect is on guest memory,
+/// and every register it names is an address, a count or a fill it reads.
+///
+/// [`written`] answers [`Written::Unknown`] for all of them together, and it
+/// is right to: that arm is read by [`forward_memory`] as *memory changed
+/// somewhere this pass cannot key*, which a copy of a run does. The two
+/// questions are not one, and this is the register-file half asked alone.
+///
+/// It is why the eight-byte copy of a turn no longer takes the whole body
+/// with it. `MemoryCopy8` is the row a fixed eight-byte copy lowers to, it
+/// stands inside the turn of `copy-8-1000-x`, and a body holding one was
+/// abandoned before any candidate of it was looked at.
+fn runs_over_memory(opcode: Opcode) -> bool {
+    ::polyasm_format::access::run(opcode)
+        .is_some_and(|shape| shape.destination == Some(Direction::Write))
+}
+
 /// Answers whether one step names `register` in a slot of the integer file.
 ///
 /// The file is read off the registry beside each slot, for the reason
@@ -890,11 +917,49 @@ fn writes_integer(step: &Step) -> Option<Register> {
 /// register where the guest asked for a float.
 ///
 /// [`Written::Unknown`] answers nothing rather than guessing. That arm is
-/// every call, every frame directive, every counted run and every atomic —
-/// each of them writes cells no operand of theirs names — and a permission
-/// built on a guess about one of those is a load out of a register somebody
-/// else's code has since written.
+/// every call, every counted run and every atomic — each of them writes cells
+/// no operand of theirs names — and a permission built on a guess about one
+/// of those is a load out of a register somebody else's code has since
+/// written.
+///
+/// # The frame rows, which are the one arm that stopped being a guess
+///
+/// A frame row names no register operand — three carry nothing, two a halved
+/// word and one a whole extent — so a walk seeding itself from what a step
+/// *names* put no seed down for any of them, and every living frame row of a
+/// real guest moved the one cell all six write while this answered nothing.
+/// [`::polyasm_format::frame::frames_cell`] is that cell, stated by the
+/// format and derived from its own [`::polyasm_format::frame::frame`], so a
+/// seventh frame row is answered here the day it lands and no register number
+/// is spelled in this crate.
+///
+/// **It is asked here and not at [`written`]**, and the difference is not a
+/// matter of taste. [`written`] is what [`overwrites_integer`] and [`spare`]
+/// read: the first would take `One` as *the old value is gone* at a row that
+/// reads the cell to adjust it, and the second would take it as *this step
+/// exists only to write that register* and drop a frame close whose cell
+/// nothing reads afterwards — a body left running on its caller's frame. Both
+/// of those read [`written`] and neither reads this, so the statement lands
+/// where the seed is taken and nowhere else.
+///
+/// A row that also moves the callee-saved bank answers nothing, because such
+/// a row leaves values in every register of that bank and this says *exactly
+/// one*. Which registers those are is the format's own crossing through
+/// [`crate::walk::framed`], and a save or a restore that preserves nothing is
+/// answered like the other four.
 pub fn writes_cell(step: &Step) -> Option<Forwarded> {
+    if let Some(register) = ::polyasm_format::frame::frames_cell(step.opcode) {
+        let Ok(Some(moves)) = crate::walk::framed(step) else {
+            return None;
+        };
+        if moves.framed.preserved != SAVES_NOTHING {
+            return None;
+        }
+        return Some(Forwarded {
+            bank: Bank::Integer,
+            register,
+        });
+    }
     match written(step) {
         // The vector file is refused here and not left to the machine. A
         // forwarded cell is a value a host register already holds, and a
@@ -916,16 +981,31 @@ pub fn writes_cell(step: &Step) -> Option<Forwarded> {
 
 /// Answers whether one step leaves the whole register file as it found it.
 ///
-/// [`Written::None`] and nothing else. The other two arms both answer `false`,
-/// and the second of them is the reason this is a question of its own rather
-/// than `writes_cell(step).is_none()`: [`Written::Unknown`] answers no cell
-/// *and* leaves the file changed in a way this pass cannot name, so a reader
-/// asking whether the file stood still would read `None` as a promise where
-/// the pass meant a shrug.
+/// This is a question of its own and not `writes_cell(step).is_none()`, for
+/// the reason that reading would answer wrongly at [`Written::Unknown`]: that
+/// arm answers no cell *and* leaves the file changed in a way [`written`]
+/// cannot name, so a reader asking whether the file stood still would take a
+/// shrug for a promise.
+///
+/// **A counted run that writes memory is the one shrug that is not one, and
+/// it is settled here rather than at [`written`].** The two are different
+/// questions asked of the same row. [`written`] answers what a *memory*
+/// forwarding pass may keep across the row, and a run that copies changes
+/// guest memory at addresses no operand of it names, so `Unknown` is the only
+/// honest answer there. This asks about the *register file*, and the registry
+/// already states that a copy and a fill declare a `destination` run while a
+/// compare declares none — which is to say every register a copy or a fill
+/// names is an address, a count or a fill value it **reads**, and the file is
+/// exactly as it was. [`runs_over_memory`] is that column, and asking it is
+/// what keeps `MemoryCopy8` from cutting every run of a body it stands in.
+///
+/// A compare answers `false` through the same column, because it names no
+/// destination run and does write the register its answer lands in.
 pub fn writes_no_cell(step: &Step) -> bool {
     match written(step) {
         Written::None => true,
-        Written::One(_) | Written::Unknown => false,
+        Written::One(_) => false,
+        Written::Unknown => runs_over_memory(step.opcode),
     }
 }
 
@@ -976,13 +1056,31 @@ pub fn reads_cell(step: &Step, cell: Forwarded) -> bool {
 ///
 /// # What is asked before a body is touched
 ///
-/// A body carrying a step whose write this pass cannot name is left alone
-/// entirely. That is every call, every frame directive, every counted run and
-/// every atomic: each of them reaches registers that no operand of theirs
-/// names, and a rename that could not see those reaches would move a value
-/// out from under one. The same holds for a jump table, whose arms live in
-/// the table arena and not in [`Step::target`], so a walk that reads targets
-/// alone cannot see where it lands.
+/// A body that lands through a jump table is left alone entirely, because the
+/// arms live in the table arena and not in [`Step::target`] and a walk that
+/// reads targets alone cannot see where such a body lands.
+///
+/// A step whose write this pass cannot name — every call and every atomic —
+/// refuses **the turns it stands in or behind**, and not the body. It reaches
+/// registers that no operand of it names, so a rename it could see would move
+/// a value out from under it; but the rename only ever touches
+/// `defined..=copy`, and every position of that range is at or after the
+/// turn's header. A step standing strictly before the header runs before the
+/// turn ever does and reads the two registers exactly as it read them before
+/// — unless something at or after the header reaches back over it, which is
+/// asked separately and is the one way the prefix can run again.
+///
+/// That distinction is what a whole cold panic arm costs when it is not
+/// drawn: `copy-8-1000-x` calls `panic_const_async_fn_resumed` on an arm its
+/// guest never takes, that call stands before the loop, and counting it
+/// against the body left the loop carrying its counter through two cells for
+/// all thousand iterations.
+///
+/// A frame directive and a run that writes memory are named apart again.
+/// [`frames`] answers the first and [`runs_over_memory`] the second, both off
+/// the registry: a run that writes declares its destination run and changes
+/// guest memory there, and a rename of one register cell into another says
+/// nothing about memory.
 ///
 /// Then, for one copy:
 ///
@@ -1021,21 +1119,32 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
     let mut carried: Vec<Carried> = Vec::new();
     for body in bodies.bodies() {
         let range = Bodies::range(body);
-        let opaque = bodies.window(body).iter().any(|step| {
-            step.live
-                && !frames(step.opcode)
-                && (matches!(written(step), Written::Unknown)
-                    || step.opcode == Opcode::BrTable32)
-        });
-        if opaque {
+        let tabled = bodies
+            .window(body)
+            .iter()
+            .any(|step| step.live && step.opcode == Opcode::BrTable32);
+        if tabled {
             #[cfg(feature = "tracing")]
             ::tracing::debug!(
                 record = body.record,
-                "carried copy refused: the body holds a step whose write \
-                 this pass cannot name",
+                "carried copy refused: the body lands through a table this \
+                 pass cannot read",
             );
             continue;
         }
+        let unnameable = bodies
+            .window(body)
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| {
+                step.live
+                    && !frames(step.opcode)
+                    && !runs_over_memory(step.opcode)
+                    && matches!(written(step), Written::Unknown)
+            })
+            .map(|(at, _)| at)
+            .next_back()
+            .and_then(|at| range.start.checked_add(at));
         for copy in range.clone() {
             let Some(step) = bodies.steps().get(copy) else {
                 continue;
@@ -1065,6 +1174,37 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
             };
             if header > copy || !range.contains(&header) {
                 continue;
+            }
+            if let Some(at) = unnameable {
+                if at >= header {
+                    #[cfg(feature = "tracing")]
+                    ::tracing::debug!(
+                        record = body.record,
+                        at,
+                        header,
+                        "carried copy refused: a step whose write this pass \
+                         cannot name stands inside the turn",
+                    );
+                    continue;
+                }
+                let re_entered = range.clone().any(|at| {
+                    let Some(other) = bodies.steps().get(at) else {
+                        return false;
+                    };
+                    other.live
+                        && at >= header
+                        && other.target.is_some_and(|to| to.to_usize() < header)
+                });
+                if re_entered {
+                    #[cfg(feature = "tracing")]
+                    ::tracing::debug!(
+                        record = body.record,
+                        header,
+                        "carried copy refused: the turn reaches back over \
+                         the step whose write this pass cannot name",
+                    );
+                    continue;
+                }
             }
             let mut defined = None;
             let mut again = false;
@@ -2700,7 +2840,11 @@ pub fn run(named: Passing<'_>) {
         metrics.records = u32::from_usize_unchecked(bodies.bodies().len());
         metrics.steps_in = u32::from_usize_unchecked(bodies.steps().len());
     }
-    for _ in 0..Ord::max(options.sweeps, MINIMUM_SWEEPS) {
+    let floor = Ord::max(options.sweeps, MINIMUM_SWEEPS);
+    let ceiling = Ord::max(floor, SWEEP_CEILING);
+    let mut swept = 0_usize;
+    while swept < ceiling {
+        let before = *metrics;
         elide_frames(Passing {
             bodies,
             options,
@@ -2756,6 +2900,10 @@ pub fn run(named: Passing<'_>) {
             options,
             metrics,
         });
+        swept = swept.saturating_add(1);
+        if swept >= floor && *metrics == before {
+            break;
+        }
     }
     let live = bodies.steps().iter().filter(|step| step.live).count();
     // SAFETY: the live steps are a subset of the arena, which

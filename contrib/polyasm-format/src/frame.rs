@@ -40,7 +40,10 @@
 //! schema says, and `U32` is the schema of those four and of no other row in
 //! the registry.
 
-use crate::executable::{Opcode, OperandLayout};
+use crate::{
+    executable::{Opcode, OperandLayout},
+    register::Register,
+};
 
 /// Which way one row moves the frame a record holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -72,6 +75,35 @@ pub const fn frame(opcode: Opcode) -> Option<Frame> {
             Some(Frame::Release)
         }
         _ => None,
+    }
+}
+
+/// Answers the cell one frame row writes, and nothing for a row that writes
+/// no frame cell.
+///
+/// **The statement the six frame rows never made.** Not one of them names a
+/// register operand — three carry no operand at all, two carry a halved word
+/// and one a whole extent — so a walk that seeds itself from what a step
+/// names put no seed down for any of them. Nine and a half thousand living
+/// frame rows moved the cell every one of them writes and the walk saw a
+/// step that wrote nothing.
+///
+/// The cell is the stack pointer, and this crate has always known which
+/// register that is. It kept it private, exactly as it kept the same fact
+/// from [`crate::cell::Cell::reaching`]: a consumer that wanted it had to
+/// spell `R30` itself, which is a frontend convention written into a walk
+/// that has no business holding one.
+///
+/// Answered as a [`Register`] and not as a `bool`, because a walk seeding
+/// itself needs the name and a `bool` would send it back to spelling the
+/// number. Derived from [`frame`] rather than listing the six again, so a row
+/// added to that set is answered here by the fact of being a frame row.
+#[inline]
+#[must_use]
+pub const fn frames_cell(opcode: Opcode) -> Option<Register> {
+    match self::frame(opcode) {
+        Some(_) => Some(crate::consts::STACK_POINTER),
+        None => None,
     }
 }
 
@@ -150,6 +182,49 @@ mod tests {
     extern crate alloc;
 
     use alloc::vec::Vec;
+
+    /// A frame row names the cell it writes, and no other row names one.
+    ///
+    /// The positive and the negative over the whole tag space. A reading that
+    /// answered a cell for everything passes the first and fails the second,
+    /// which is the state a walk is in when it seeds itself from a hardcoded
+    /// register number: every step looks like a frame step.
+    ///
+    /// The count is held to [`frame`]'s own, so the two readings cannot part
+    /// — a seventh frame row added without a cell, or a cell answered for a
+    /// row that moves no frame, is named here.
+    #[test]
+    fn a_frame_row_names_the_cell_it_writes_and_no_other_row_does() {
+        let mut celled = 0_usize;
+        let mut framed = 0_usize;
+        let mut walked = 0_usize;
+        for opcode in (u16::MIN..=u16::MAX)
+            .filter_map(super::Opcode::from_tag)
+        {
+            walked += 1;
+            let moves = super::frame(opcode).is_some();
+            framed += usize::from(moves);
+            let named = super::frames_cell(opcode);
+            celled += usize::from(named.is_some());
+            assert_eq!(
+                named.is_some(),
+                moves,
+                "{opcode:?} answers a frame cell away from its own \
+                 direction, so a walk seeds itself off a row that moves no \
+                 frame",
+            );
+            if let Some(cell) = named {
+                assert_eq!(
+                    cell,
+                    crate::consts::STACK_POINTER,
+                    "{opcode:?} writes a cell that is not the stack pointer",
+                );
+            }
+        }
+        assert!(walked > 500, "the walk covered only {walked} rows");
+        assert_eq!(framed, 6, "the rows that move a frame are not six");
+        assert_eq!(celled, 6, "the rows that name a frame cell are not six");
+    }
 
     use super::*;
 

@@ -519,6 +519,7 @@ mod tests {
             | OperandLayout::RegisterImmediate8Target
             | OperandLayout::RegisterImmediate32Target
             | OperandLayout::SteppedTarget
+            | OperandLayout::AccumulateU32
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterU128
             | OperandLayout::AddressGuardedLoad
@@ -599,7 +600,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 483);
+        assert_eq!(covered, 487);
         assert_eq!(guarded, 39);
     }
 
@@ -923,12 +924,12 @@ mod tests {
             .count();
         assert_eq!(
             (rows, addressing, atomics),
-            (574, 228, 98),
+            (578, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
             atomics - 7,
-            rows - 483,
+            rows - 487,
             "the rows outside what the schema walk covers are not the \
              atomic stores and the read-modify-writes",
         );

@@ -94,6 +94,46 @@ pub enum Touching {
     },
 }
 
+/// What one cell's base register reaches.
+///
+/// **The distinction nothing in this crate handed out.** A load and a store
+/// of the guest's own data and a load and a store that spill a value to the
+/// frame are one row here — `XLoad32LeO32` names both — and the only thing
+/// that tells them apart is the base register. `Register::R30` is the stack
+/// pointer, this crate has always known it, and it kept it to itself: the
+/// constant is private and no reading was offered, so every consumer walking
+/// accesses counted an eviction as a read of guest data.
+///
+/// It matters because the two are different work. A read of guest data is
+/// the program; a read off the frame is a value the machine put there and
+/// could have kept in a register, and a walk that could name it can decide
+/// to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Reaching {
+    /// The base is the guest's own data pointer, so the bytes are the
+    /// program's.
+    Data,
+
+    /// The base is the stack pointer, so the bytes are this run's frame.
+    Frame,
+}
+
+impl Cell {
+    /// Answers what this cell's base reaches.
+    ///
+    /// Read against [`crate::consts::STACK_POINTER`] and never against a
+    /// number written here, so a specification that moves the stack pointer
+    /// moves this with it.
+    #[inline]
+    #[must_use]
+    pub const fn reaching(&self) -> Reaching {
+        match self.base as u8 == crate::consts::STACK_POINTER as u8 {
+            true => Reaching::Frame,
+            false => Reaching::Data,
+        }
+    }
+}
+
 impl Touching {
     /// Answers the cell either variant names.
     ///
@@ -334,6 +374,36 @@ mod tests {
         assert_eq!(
             carried(&step(Opcode::Xmov, [Some(into), Some(from)], 0, 24)),
             None,
+        );
+    }
+
+    /// A cell reaches the frame where and only where its base is the stack
+    /// pointer.
+    ///
+    /// The positive and the negative of the one distinction this crate kept
+    /// to itself. Both sides are the same row and the same displacement, so
+    /// a reading that answered off anything but the base fails one of them.
+    #[test]
+    fn a_cell_reaches_the_frame_only_through_the_stack_pointer() {
+        let framed = Cell {
+            base: crate::consts::STACK_POINTER,
+            displacement: 240,
+        };
+        let data = Cell {
+            base: Register::R7,
+            displacement: 240,
+        };
+        assert_eq!(framed.reaching(), Reaching::Frame);
+        assert_eq!(
+            data.reaching(),
+            Reaching::Data,
+            "a base that is not the stack pointer reaches the frame, so \
+             every read of guest data is counted as an eviction",
+        );
+        assert_ne!(
+            crate::consts::STACK_POINTER,
+            Register::R7,
+            "the two registers this holds apart are one register",
         );
     }
 

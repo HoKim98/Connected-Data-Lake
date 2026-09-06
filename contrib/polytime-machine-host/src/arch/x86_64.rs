@@ -63,8 +63,14 @@ pub(crate) type Machine<'lent> = emitter::Emission<'lent>;
 use ::core::{cmp::Ordering, mem};
 
 use ::num_enum::{IntoPrimitive, TryFromPrimitive};
-use ::polyasm_format::{bank::Bank, register::Register as GuestRegister};
-use ::polytime_core::machine::{Forwarding, Overwritten};
+use ::polyasm_format::{
+    bank::Bank, executable::REGISTER_SET_WIDTH,
+    register::Register as GuestRegister,
+};
+use ::polytime_core::machine::{
+    Asked, Forwarding, Kept, Overwritten, Reaching, Seated, Seating, Serving,
+    Taking, Worth, kept, taken,
+};
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::SignedPrimitive,
@@ -96,6 +102,17 @@ pub(crate) const fn field_bits() -> u32 {
 #[must_use]
 pub(crate) const fn field_mask() -> u8 {
     (1 << field_bits()) - 1
+}
+
+/// How many registers of this processor's integer file a whole name reaches.
+///
+/// Derived from [`field_bits`] and the one bit the prefix carries above it,
+/// and never written beside them, because a count written as its own number
+/// is the numbering stated twice.
+#[inline]
+#[must_use]
+pub(crate) const fn host_registers() -> usize {
+    1usize << (field_bits() + 1)
 }
 
 /// How many bytes one machine word of this processor occupies.
@@ -2790,30 +2807,41 @@ pub(crate) enum Ending {
 impl Ending {
     /// What this ending is, said in the words the permission is stated in.
     ///
-    /// [`Overwritten`] has two arms because a permission has two things to
-    /// rest on, and this machine sees more endings than that: control leaving
-    /// and arriving, a body boundary, and a spelling it cannot read back are
-    /// none of them an overwrite. Those answer nothing here, and the site that
-    /// asks refuses rather than handing [`None`] to
-    /// [`Forwarding::stands_after`] — because [`None`] there says *nothing was
-    /// written*, which is the one thing they do not say.
+    /// [`Overwritten`] names two writes because a permission rests on two
+    /// things, and this machine sees seven endings that are neither: control
+    /// arriving and leaving, a call, a return, a stop, a body boundary, and a
+    /// spelling it cannot read back. Those answer [`Overwritten::Parted`],
+    /// which is the arm that says *the window ended and no write ended it*.
+    ///
+    /// [`None`] is never answered here, and that is the whole of this
+    /// function's job. `None` says **nothing was written**, and
+    /// [`Forwarding::stands`] grants a permission on it at the step directed
+    /// next — so the seven answering `None` left every one of them to be
+    /// refused by a second rule written where this is asked, and a second
+    /// rule parts from the first. There is now one rule and this hands it the
+    /// word it needs.
+    ///
+    /// The answer is an [`Overwritten`] and never an [`Option`] of one: every
+    /// ending is an ending, so there is no absence here to spell. The absence
+    /// the contract does carry is *no ending at all*, and that one belongs to
+    /// [`Vouched::Intact`], where it is spelled.
     ///
     /// Written as a walk over the closed set, so an ending added beside these
     /// is named here by the compiler rather than falling to a wildcard that
     /// would have granted the permission.
     #[inline]
     #[must_use]
-    pub(crate) const fn overwriting(self) -> Option<Overwritten> {
+    pub(crate) const fn overwriting(self) -> Overwritten {
         match self {
-            Self::Accumulator => Some(Overwritten::Carrier),
-            Self::Stored | Self::Cell => Some(Overwritten::Cell),
+            Self::Accumulator => Overwritten::Carrier,
+            Self::Stored | Self::Cell => Overwritten::Cell,
             Self::Landing
             | Self::Called
             | Self::Hosted
             | Self::Returned
             | Self::Trapped
             | Self::Record
-            | Self::Unread => None,
+            | Self::Unread => Overwritten::Parted,
         }
     }
 }
@@ -2867,33 +2895,19 @@ pub(crate) enum Vouching {
 /// the two it meant. What the machine can vouch for decides it: adjacency
 /// alone could only ever cover a row's first address, and a walk over the
 /// bytes between covers every one of them.
+///
+/// Named for the reach and not for the seating, because
+/// [`::polytime_core::machine::Seated`] is the contract's own word for what
+/// stands above a value in a cell and the two are not one thing: this is a
+/// count of addresses and that is a statement about bits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Seated {
+pub(crate) enum Reaches {
     /// The first, and the permission is spent there whether or not it
     /// matched.
     First,
     /// Every one, each vouched for by the bytes standing between the store
     /// and it.
     Every,
-}
-
-/// How far past the step that wrote a cell the step reading it back stands.
-///
-/// The directive's own contract reaches the step directed next whatever arm
-/// of [`Standing`] it carries, so that step is not the widening and does not
-/// have to ask for it. Everything further along is the widening, and asks.
-///
-/// A closed pair and never a count, because the only distinction the contract
-/// draws is this one: a machine holding the number would be holding a second
-/// rule beside [`Forwarding::stands_after`].
-///
-/// [`Standing`]: ::polytime_core::machine::Standing
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Reached {
-    /// The step directed immediately after the one that wrote the cell.
-    Next,
-    /// A step further along than that one.
-    Beyond,
 }
 
 /// What one of this processor's opcodes carries after its opcode byte.
@@ -3223,6 +3237,255 @@ pub(crate) enum Located {
     Withdrawn(Withdrawn),
 }
 
+/// Whether a round trip of one cell is spelled at all.
+///
+/// A closed pair and never a `bool`, so the site that reads it says which of
+/// the two it meant, and so a third arm — a fold that keeps the load and
+/// drops only the store — could be added without every caller silently
+/// taking one of these.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Withdrawing {
+    /// A round trip whose cell comes out holding what it held is wound back,
+    /// and neither of its two rows is spelled.
+    Settled,
+    /// Every row a body spells is spelled.
+    Nothing,
+}
+
+/// Where a store and the row standing immediately before it leave the cell
+/// they both name.
+///
+/// The closed pair [`Assembler::address`] branches on before it spells a
+/// store, and a different question from [`Located`]: that one asks where a
+/// value is *read* from and is answered out of a permission the walk granted,
+/// and this one asks whether two rows already written say anything at all and
+/// is answered out of the emitted bytes alone. Nothing here needs a
+/// permission, because the load it withdraws is one this machine planted
+/// itself.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reseated {
+    /// The two rows part the cell, so both stand and the address is spelled.
+    Standing,
+    /// The two rows leave one cell behind, so the emission is wound back to
+    /// where the first of them began and neither is spelled.
+    Withdrawn(Withdrawn),
+}
+
+/// The instruction this emitter spelled last, in the three things a fold has
+/// to know about it.
+///
+/// One record and not two, because the two questions asked of it are asked at
+/// the same site about the same instruction and need the same facts: a store
+/// putting a cell straight back needs the cell the row before it read and the
+/// register it read it into, and a store whose cell comes out cleared needs
+/// the width that row wrote its register at. A machine holding those apart
+/// would answer one of them about an instruction the other never saw.
+///
+/// Every field is read against [`Prefixed::began`] of the store, so a record
+/// left standing by some instruction further back cannot be mistaken for the
+/// row immediately before: a stale record's `ended` is not the byte the store
+/// begins at, and nothing else is asked of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Preceding {
+    /// The cell of the register file it read into that register, where it
+    /// read one.
+    ///
+    /// An [`Option`] and not a cell standing for nowhere, because an
+    /// instruction that read no cell of the file read *no* cell and the file
+    /// has a real cell at every address a number could name.
+    pub(crate) read: Option<Memory>,
+    /// The host register it wrote.
+    pub(crate) register: Register,
+    /// How wide its operands were.
+    pub(crate) size: OperandSize,
+    /// The byte it began at.
+    pub(crate) began: usize,
+    /// The byte after its last.
+    pub(crate) ended: usize,
+}
+
+/// What stands above the value in every cell of the guest's integer bank.
+///
+/// **The invariant [`::polytime_core::machine::Seated`] names, held as a
+/// value for as many cells as the specification says the bank has.** One cell
+/// was not enough and the count says by how much: over the image this seat
+/// inherited, a machine holding only the cell it wrote last could answer the
+/// question at 4,819 of the 28,146 round trips that ask it, and one holding a
+/// seat per cell answers 20,473 of them.
+///
+/// # Why every seat is dropped at a join
+///
+/// Two roads into one row are two seatings, and a machine that carried the
+/// road it happened to spell would be answering about the road the guest did
+/// not come by. So a landing, a record boundary and a call each drop the
+/// whole bank back to [`Seated::Kept`], which is the answer that costs a fold
+/// and never a value.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Seats {
+    /// One answer per cell of the bank, by the number of the register that
+    /// names it.
+    pub(crate) above: [Seated; REGISTER_SET_WIDTH],
+}
+
+impl Seats {
+    /// Every cell of the bank holding whatever it holds.
+    ///
+    /// The state at a join and the state a record opens in, which are the
+    /// same state: nothing has been written and nothing is known.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn joined() -> Self {
+        Self {
+            above: [Seated::Kept; REGISTER_SET_WIDTH],
+        }
+    }
+
+    /// Which cell of the bank one address names, where it names one.
+    ///
+    /// The bank begins where the file does and lays one machine word out per
+    /// register, which is [`slot`] read the other way around. An address
+    /// against any other base, or one reaching past the bank into the one
+    /// beside it, names no cell here and is answered as absent rather than
+    /// folded onto a cell it is not.
+    #[inline]
+    #[must_use]
+    pub(crate) fn cell(memory: Memory) -> Option<usize> {
+        let stride = i32::try_from(word_bytes()).ok()?;
+        let number = usize::try_from(memory.displacement.checked_div(stride)?)
+            .ok()?;
+        (memory.base == register_file()
+            && memory.displacement.checked_rem(stride) == Some(i32::default())
+            && number < REGISTER_SET_WIDTH)
+            .then_some(number)
+    }
+
+    /// What stands above the value in the cell one address names.
+    #[inline]
+    #[must_use]
+    pub(crate) fn at(&self, memory: Memory) -> Seated {
+        Self::cell(memory)
+            .and_then(|number| self.above.get(number).copied())
+            .unwrap_or(Seated::Kept)
+    }
+
+    /// Writes down what a row left standing above the value in the cell it
+    /// wrote.
+    #[inline]
+    pub(crate) fn seat(&mut self, seating: Seat) {
+        let Some(cell) = Self::cell(seating.memory) else {
+            return;
+        };
+        let Some(above) = self.above.get_mut(cell) else {
+            return;
+        };
+        *above = seating.above;
+    }
+}
+
+/// Where each register of this processor's integer file was last left holding
+/// a value whose upper half stands at zero.
+///
+/// **One slot per register and not one slot in all, which is the whole
+/// difference between this and the record that was tried and rejected.** A
+/// single slot is evicted by the next narrow write of any *other* register,
+/// and the rows this is read for put two and three registers to work between
+/// the write and the store — so a single slot answers *nothing is known* at
+/// almost every store that is not the row after its own load.
+///
+/// # Why nothing here is ever invalidated
+///
+/// It is not a note about the present. Each slot says *this register stood
+/// narrow at this byte*, which was true when it was written and stays true;
+/// whether it is still true where a store reads it is decided by walking the
+/// bytes between, which is the same walk [`Assembler::vouched`] does for a
+/// forwarded cell and stops at the first spelling that writes the register.
+///
+/// That is what makes a missed write safe. A row this reader never saw — an
+/// immediate folded into its opcode, a widening spelled behind the escape —
+/// leaves its slot holding an older byte, and the walk from that byte crosses
+/// the row it missed and refuses. A record that had to be invalidated at
+/// every write would have to see every write; this one has to see none of
+/// them.
+///
+/// Every slot is dropped at a join, for the reason [`Seats`] are: a walk
+/// cannot cross a byte two roads reach.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Clearings {
+    /// The byte after the row that left each register narrow, absent where no
+    /// such row has been read since the last join.
+    pub(crate) since: [Option<usize>; host_registers()],
+}
+
+impl Clearings {
+    /// Nothing known of any register.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn joined() -> Self {
+        Self {
+            since: [None; host_registers()],
+        }
+    }
+
+    /// Which slot of this record one register's name reaches.
+    ///
+    /// Both halves of the name, because the three bits of an operand byte are
+    /// eight registers and this processor has twice that: a record keyed on
+    /// the field alone would hold the ninth register's answer against the
+    /// first.
+    #[inline]
+    #[must_use]
+    fn slot(register: Register) -> usize {
+        usize::from(register.field().bits)
+            + match register.extended() {
+                Extended::Low => usize::default(),
+                Extended::High => usize::from(field_mask()) + 1,
+            }
+    }
+
+    /// Writes down that one register was left narrow.
+    #[inline]
+    pub(crate) fn clear(&mut self, clearing: Clearing) {
+        let Some(slot) = self.since.get_mut(Self::slot(clearing.register))
+        else {
+            return;
+        };
+        *slot = Some(clearing.since);
+    }
+
+    /// The byte one register was last left narrow at, where one is known.
+    #[inline]
+    #[must_use]
+    pub(crate) fn narrow(&self, register: Register) -> Option<usize> {
+        self.since.get(Self::slot(register)).copied().flatten()
+    }
+}
+
+/// One register, and the byte the row that left it narrow ended at.
+///
+/// Named slots and not a pair, because one of the two is a register and the
+/// other is a position and a caller that handed them positionally would
+/// record a byte against the register that never stood there.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Clearing {
+    /// The register that was left holding a value whose upper half is zero.
+    pub(crate) register: Register,
+    /// The byte after the row that left it so.
+    pub(crate) since: usize,
+}
+
+/// One cell of the bank, and what a row left standing above its value.
+///
+/// Named slots and not a pair, because both halves of it are answers about
+/// the same write and a caller that handed them positionally would seat one
+/// cell with another's answer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Seat {
+    /// The cell that was written.
+    pub(crate) memory: Memory,
+    /// What the write left above the value in it.
+    pub(crate) above: Seated,
+}
+
 /// One address, and everything already written about the instruction that
 /// carries it.
 ///
@@ -3280,7 +3543,27 @@ pub(crate) struct Assembler<'bytes> {
     /// that turns an address into bytes and that site holds no options.
     pub(crate) vouching: Vouching,
     /// How many of one row's addresses a permission reaches.
-    pub(crate) seated: Seated,
+    pub(crate) reaches: Reaches,
+    /// The instruction this emitter spelled last, where it wrote a host
+    /// register.
+    ///
+    /// Two questions are answered out of it and both need the same three
+    /// facts, which is why it is one record and not two: whether the store
+    /// now being spelled is putting straight back the cell the row before it
+    /// took, and whether the register that store writes out of holds a value
+    /// whose upper half stands at zero.
+    ///
+    /// A row that wrote no register at all leaves this empty, so a store
+    /// following one is answered as though nothing were known — which is what
+    /// every store of this emitter was answered as before.
+    pub(crate) preceding: Option<Preceding>,
+    /// What stands above the value in each cell of the guest's integer bank.
+    pub(crate) seats: Seats,
+    /// Where each host register was last left holding a value whose upper
+    /// half stands at zero.
+    pub(crate) clearings: Clearings,
+    /// Whether a round trip that leaves its cell as it found it is spelled.
+    pub(crate) withdrawing: Withdrawing,
     /// What ended the window most recently, where one has ended.
     ///
     /// Absent until one has, because an emitter that has opened no window has
@@ -3358,11 +3641,120 @@ impl Assembler<'_> {
     }
 
     /// Writes the operand byte.
+    ///
+    /// The operand byte of a row spelling its operands against registers
+    /// alone passes through here and nowhere else, which is why the record of
+    /// what the last instruction wrote is taken here as well as at an
+    /// address. Those rows are most of the arithmetic this emitter spells,
+    /// and a machine that only ever saw the addressed ones would be answering
+    /// *nothing is known* about the register a store is about to write out
+    /// of, in every body that did its work between two registers.
+    ///
+    /// A row whose prefix has already been taken is a row [`Self::address`]
+    /// is spelling, and that one records itself; the prefix still standing
+    /// here is the whole of the difference and it is read rather than
+    /// announced.
     #[inline]
     pub(crate) fn modrm(&mut self, operand: ModRm) -> Result<()> {
+        self.directed(operand);
         self.byte(Byte {
             value: operand.byte(),
         })
+    }
+
+    /// Writes down a row that spells its operands against registers alone.
+    ///
+    /// Called with the operand byte still unwritten, so the byte before this
+    /// emitter's position is the opcode and the row can be read back out of
+    /// what is already there — the same reading [`Self::address`] does, from
+    /// the same two bytes.
+    ///
+    /// # What a spelling this reader cannot take apart does here
+    ///
+    /// It drops the record of the last row and leaves every seat of the bank
+    /// standing, which is the opposite of what the same spelling does at an
+    /// address, and the reason is the mode: a row spelling its operands
+    /// against registers writes no cell of the guest file at all, whatever
+    /// else it does. The endings that mean *another body runs* are named
+    /// apart and drop the bank, because the body that runs is not this one.
+    #[inline]
+    fn directed(&mut self, operand: ModRm) {
+        let (Some(prefixed), Mode::Direct) = (self.prefixed, operand.mode)
+        else {
+            return;
+        };
+        let Some(opcode) = self.opcode(prefixed) else {
+            self.preceding = None;
+            return;
+        };
+        let form = match spelling(Spelled {
+            opcode,
+            extension: operand.register,
+        }) {
+            Spelling::Read(form) => form,
+            Spelling::Ends(
+                Ending::Landing
+                | Ending::Called
+                | Ending::Hosted
+                | Ending::Returned
+                | Ending::Trapped
+                | Ending::Record,
+            ) => {
+                self.seats = Seats::joined();
+                self.clearings = Clearings::joined();
+                self.preceding = None;
+                return;
+            }
+            Spelling::Ends(
+                Ending::Accumulator
+                | Ending::Stored
+                | Ending::Cell
+                | Ending::Unread,
+            ) => {
+                self.preceding = None;
+                return;
+            }
+        };
+        let wrote = match form.wrote {
+            Wrote::RegisterField => Register::named(Named {
+                field: operand.register,
+                extended: prefixed.prefix.register,
+            }),
+            Wrote::MemoryField => Register::named(Named {
+                field: operand.memory,
+                extended: prefixed.prefix.base,
+            }),
+            Wrote::Nothing | Wrote::FoldedRegister => None,
+        };
+        let ended = self
+            .written
+            .checked_add(mem::size_of::<u8>())
+            .and_then(|after| {
+                after.checked_add(trailing(Trailing {
+                    shape: form.shape,
+                    size: prefixed.prefix.size,
+                }))
+            });
+        let (Some(register), Some(ended)) = (wrote, ended) else {
+            self.preceding = None;
+            return;
+        };
+        match prefixed.prefix.size {
+            OperandSize::Doubleword => {
+                self.clearings.clear(Clearing {
+                    register,
+                    since: ended,
+                })
+            }
+            OperandSize::Quadword => (),
+        }
+        self.preceding = Some(Preceding {
+            read: None,
+            register,
+            size: prefixed.prefix.size,
+            began: prefixed.began,
+            ended,
+        });
     }
 
     /// Writes the scaled index byte.
@@ -3464,14 +3856,111 @@ impl Assembler<'_> {
                 register: address.register,
                 memory: register.field(),
             }),
-            Located::Filed(memory) => {
-                self.filed(Address {
-                    register: address.register,
-                    memory,
-                })?;
-                self.remember(asking);
-                Ok(())
+            Located::Filed(memory) => match self.reseated(asking) {
+                Reseated::Withdrawn(withdrawn) => {
+                    self.written = withdrawn.began;
+                    self.preceding = None;
+                    Ok(())
+                }
+                Reseated::Standing => {
+                    self.filed(Address {
+                        register: address.register,
+                        memory,
+                    })?;
+                    self.reseat(asking);
+                    self.remember(asking);
+                    self.precede(asking);
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    /// Whether the store now being spelled and the row immediately before it
+    /// leave the cell they both name exactly as they found it.
+    ///
+    /// **The normalisation this machine plants and then does not need.** A
+    /// guest cell is a machine word and a thirty-two bit value fills half of
+    /// it, so a row that widens such a value reads the low half — which
+    /// clears the half above it in the host register — and writes the whole
+    /// word back. Where the cell's upper half already stood at zero the two
+    /// rows leave it at zero, which is what it already held, and the pair
+    /// says nothing at all.
+    ///
+    /// Whether it says nothing is not decided here: the three statements go
+    /// to [`kept`], which walks the closed product of them, and the fold
+    /// stands only where that answers [`Kept::Whole`]. The one this machine
+    /// has to produce is `before` — what stood above the value when the pair
+    /// began — and it is read out of [`Assembler::seats`], which answers
+    /// [`Seated::Kept`] for every cell it cannot vouch for. That answer is
+    /// safe and costs the fold.
+    ///
+    /// # Why no permission is asked for
+    ///
+    /// [`Assembler::located`] answers only where the walk handed this machine
+    /// a permission naming a cell, because what it is doing is *reading a
+    /// value out of a register the walk vouched for*. Nothing of the sort is
+    /// happening here. The load being wound back is one this machine planted
+    /// itself one instruction ago, the store being wound back is the one it
+    /// is spelling now, and both facts are in the bytes already written. A
+    /// fold laid on the forwarding path would be asking the walk's permission
+    /// for a question the walk was never asked — which is how the guest stack
+    /// pointer's window came out byte for byte identical on both arms.
+    ///
+    /// # What the widths say
+    ///
+    /// A narrow read put back at the whole width is the only pairing that
+    /// changes anything above the value: it clears the half above it. Every
+    /// other pairing of the two widths puts back exactly the bytes it took,
+    /// so `standing` is [`Seated::Kept`] and the fold stands whatever the
+    /// cell held — which is the whole of why a whole-width self copy needs no
+    /// `before` at all.
+    #[inline]
+    #[must_use]
+    fn reseated(&self, asking: Asking) -> Reseated {
+        let Asking {
+            address,
+            prefixed,
+            opcode,
+        } = asking;
+        let standing = Reseated::Standing;
+        let (Some(prefixed), Some(opcode), Some(preceding)) =
+            (prefixed, opcode, self.preceding)
+        else {
+            return standing;
+        };
+        let Some(register) = Register::named(Named {
+            field: address.register,
+            extended: prefixed.prefix.register,
+        }) else {
+            return standing;
+        };
+        let paired = self.withdrawing == Withdrawing::Settled
+            && opcode == Primary::Store
+            && address.memory.base == register_file()
+            && preceding.read == Some(address.memory)
+            && preceding.register == register
+            && preceding.ended == prefixed.began;
+        let above = match (preceding.size, prefixed.prefix.size) {
+            (OperandSize::Doubleword, OperandSize::Quadword) => {
+                Seated::Cleared
             }
+            (OperandSize::Doubleword, OperandSize::Doubleword)
+            | (OperandSize::Quadword, OperandSize::Doubleword)
+            | (OperandSize::Quadword, OperandSize::Quadword) => Seated::Kept,
+        };
+        let whole = kept(Seating {
+            before: self.seats.at(address.memory),
+            folded: Seated::Kept,
+            standing: above,
+        });
+        match (paired, whole) {
+            (false, Kept::Parted | Kept::Whole) | (true, Kept::Parted) => {
+                standing
+            }
+            (true, Kept::Whole) => Reseated::Withdrawn(Withdrawn {
+                began: preceding.began,
+            }),
         }
     }
 
@@ -3568,6 +4057,32 @@ impl Assembler<'_> {
     /// spelled at all. At half that width it clears the upper half of its
     /// register, which is a value the read was asked for and not silence, so
     /// it is spelled like any other.
+    /// # What this cannot reach, and the cell that proves it
+    ///
+    /// Nothing here is asked at all unless the walk handed this machine a
+    /// permission naming the cell. The pair this machine writes down is the
+    /// *second* half of the answer and never the first: a cell standing in a
+    /// register buys nothing where no permission names it.
+    ///
+    /// The guest stack pointer is where that shows. It is slot thirty of the
+    /// file, `Dlmalloc::free` reads it 267 times and `malloc` 947, and each
+    /// body writes it exactly twice — the frame taken at the top and given
+    /// back at the bottom, both spelled as an immediate added to memory
+    /// rather than a register stored into it. So 265 and 945 of those reads
+    /// read one value that never changes while they run, and not one of them
+    /// is closed.
+    ///
+    /// It is not the width and not the displacement, and both were read out
+    /// rather than argued: the cell at `0xe8` needs the same four-byte
+    /// displacement and the seating handle closed eleven of its reads, and
+    /// this cell is read at both widths. It was also given a standing pair of
+    /// its own — a second slot recording what a load leaves, kept beside the
+    /// store's so neither evicts the other — and the two images came out
+    /// **byte for byte identical**, `free` still reading the file 743 times
+    /// and the cell still read 269 times on both arms. A window that is never
+    /// named is never taken.
+    ///
+    /// So this cell cannot be closed here. What has to name it is the walk.
     #[inline]
     #[must_use]
     fn located(&mut self, asking: Asking) -> Located {
@@ -3577,9 +4092,9 @@ impl Assembler<'_> {
             opcode,
         } = asking;
         let filed = Located::Filed(address.memory);
-        let permission = match self.seated {
-            Seated::First => self.forwarded.take(),
-            Seated::Every => self.forwarded,
+        let permission = match self.reaches {
+            Reaches::First => self.forwarded.take(),
+            Reaches::Every => self.forwarded,
         };
         let (Some(forwarding), Some(prefixed), Some(held), Some(opcode)) =
             (permission, prefixed, self.held, opcode)
@@ -3607,24 +4122,24 @@ impl Assembler<'_> {
             Vouched::Intact => self.ended,
             Vouched::Ended(ending) => Some(ending),
         };
-        let reached = match self.stepped.checked_sub(held.stepped)
+        let reaching = match self.stepped.checked_sub(held.stepped)
             == Some(one_step())
         {
-            true => Reached::Next,
-            false => Reached::Beyond,
+            true => Reaching::Next,
+            false => Reaching::Beyond,
         };
-        let permitted = match (vouched, reached) {
-            (Vouched::Intact, Reached::Next) => true,
-            (Vouched::Intact, Reached::Beyond) => {
-                forwarding.stands_after(None)
-            }
-            (Vouched::Ended(ending), _) => match ending.overwriting() {
-                Some(overwritten) => {
-                    forwarding.stands_after(Some(overwritten))
-                }
-                None => false,
+        let overwritten = match vouched {
+            Vouched::Intact => None,
+            Vouched::Ended(ending) => Some(ending.overwriting()),
+        };
+        let permitted = taken(Taking {
+            asked: Asked {
+                reaching,
+                serving: Serving::Reader,
+                overwritten,
             },
-        };
+            permission: Some(&forwarding),
+        }) == Worth::Taken;
         let answered = forwarding.cell.bank == Bank::Integer
             && reads_its_memory_field(Spelled {
                 opcode,
@@ -3664,6 +4179,9 @@ impl Assembler<'_> {
     pub(crate) fn end(&mut self, ended: Ended) {
         self.held = None;
         self.ended = Some(ended.ending);
+        self.seats = Seats::joined();
+        self.clearings = Clearings::joined();
+        self.preceding = None;
     }
 
     /// Records a landing without taking the pair this machine holds.
@@ -3685,6 +4203,9 @@ impl Assembler<'_> {
     #[inline]
     pub(crate) fn land(&mut self, ended: Ended) {
         self.ended = Some(ended.ending);
+        self.seats = Seats::joined();
+        self.clearings = Clearings::joined();
+        self.preceding = None;
     }
 
     /// Whether the value this emitter wrote into a host register is still
@@ -4003,6 +4524,11 @@ impl Assembler<'_> {
                     }),
                     None => self.ended,
                 };
+            }
+            false => (),
+        }
+        match stored {
+            true => {
                 self.held = Some(Held {
                     memory: address.memory,
                     register,
@@ -4013,6 +4539,164 @@ impl Assembler<'_> {
             }
             false => (),
         }
+    }
+
+    /// Writes down what the instruction just spelled leaves standing above
+    /// the value in the cell it addressed.
+    ///
+    /// Read off the encoding and nothing else. A write of the low half alone
+    /// leaves the half above it holding what it held, so the seat is left
+    /// where it stood; a whole-width store leaves what the register it stored
+    /// held, which is zero exactly where the row before it wrote that
+    /// register at the narrow width; and every other whole-width write of a
+    /// cell — the arithmetic that carries into the upper half among them —
+    /// leaves an answer this machine cannot state and drops the seat.
+    ///
+    /// A spelling this reader does not take apart drops every seat of the
+    /// bank rather than the one cell, because what it cannot take apart it
+    /// cannot bound either.
+    ///
+    /// This is called before [`Self::precede`] and reads what that wrote at
+    /// the row before, which is the whole of the order between them.
+    #[inline]
+    fn reseat(&mut self, asking: Asking) {
+        let Asking {
+            address,
+            prefixed,
+            opcode,
+        } = asking;
+        let dropped = Seat {
+            memory: address.memory,
+            above: Seated::Kept,
+        };
+        let (Some(prefixed), Some(opcode)) = (prefixed, opcode) else {
+            self.seats.seat(dropped);
+            return;
+        };
+        let form = match spelling(Spelled {
+            opcode,
+            extension: address.register,
+        }) {
+            Spelling::Read(form) => form,
+            Spelling::Ends(_) => {
+                self.seats = Seats::joined();
+                self.clearings = Clearings::joined();
+                return;
+            }
+        };
+        let surviving = Register::named(Named {
+            field: address.register,
+            extended: prefixed.prefix.register,
+        })
+        .and_then(|register| {
+            Some(Surviving {
+                register,
+                memory: address.memory,
+                from: self.clearings.narrow(register)?,
+                until: prefixed.began,
+            })
+        });
+        let narrowed = match surviving {
+            Some(surviving) => match self.vouched(surviving) {
+                Vouched::Intact => Seated::Cleared,
+                Vouched::Ended(_) => Seated::Kept,
+            },
+            None => Seated::Kept,
+        };
+        match (form.wrote, prefixed.prefix.size, opcode) {
+            (
+                Wrote::Nothing | Wrote::RegisterField | Wrote::FoldedRegister,
+                _,
+                _,
+            )
+            | (Wrote::MemoryField, OperandSize::Doubleword, _) => (),
+            (Wrote::MemoryField, OperandSize::Quadword, Primary::Store) => {
+                self.seats.seat(Seat {
+                    memory: address.memory,
+                    above: narrowed,
+                })
+            }
+            (Wrote::MemoryField, OperandSize::Quadword, _) => {
+                self.seats.seat(dropped)
+            }
+        }
+    }
+
+    /// Writes down the instruction just spelled, where it wrote a host
+    /// register.
+    ///
+    /// What the next instruction asks of it is whether it stands immediately
+    /// before, which is a byte and not a note: the record carries the byte
+    /// the instruction began at and the byte after its last, and a store
+    /// beginning anywhere else is answered as though nothing were known.
+    ///
+    /// The byte after the last is this emitter's own position plus whatever
+    /// the opcode carries after its address, which [`trailing`] reads off the
+    /// shape the opcode was classified as. It is spelled out rather than
+    /// taken to be the position, because a row carrying an immediate has not
+    /// finished writing itself when this runs and a record that named the
+    /// position would say the row ended four bytes before it did — losing the
+    /// fold for every row that widens a constant into a register and stores
+    /// it, which is the commonest producer of a cleared cell there is.
+    #[inline]
+    fn precede(&mut self, asking: Asking) {
+        let Asking {
+            address,
+            prefixed,
+            opcode,
+        } = asking;
+        let (Some(prefixed), Some(opcode)) = (prefixed, opcode) else {
+            self.preceding = None;
+            return;
+        };
+        let form = match spelling(Spelled {
+            opcode,
+            extension: address.register,
+        }) {
+            Spelling::Read(form) => form,
+            Spelling::Ends(_) => {
+                self.preceding = None;
+                return;
+            }
+        };
+        let wrote = match form.wrote {
+            Wrote::RegisterField => Register::named(Named {
+                field: address.register,
+                extended: prefixed.prefix.register,
+            }),
+            Wrote::Nothing | Wrote::MemoryField | Wrote::FoldedRegister => {
+                None
+            }
+        };
+        let ended = self.written.checked_add(trailing(Trailing {
+            shape: form.shape,
+            size: prefixed.prefix.size,
+        }));
+        let (Some(register), Some(ended)) = (wrote, ended) else {
+            self.preceding = None;
+            return;
+        };
+        match prefixed.prefix.size {
+            OperandSize::Doubleword => {
+                self.clearings.clear(Clearing {
+                    register,
+                    since: ended,
+                })
+            }
+            OperandSize::Quadword => (),
+        }
+        self.preceding = Some(Preceding {
+            read: match opcode == Primary::Load
+                && address.memory.base == register_file()
+            {
+                true => Some(address.memory),
+                false => None,
+            },
+            register,
+            size: prefixed.prefix.size,
+            began: prefixed.began,
+            ended,
+        });
     }
 
     /// Writes the operand byte, the scaled index and the displacement one
@@ -4118,9 +4802,33 @@ impl Assembler<'_> {
     /// travels beside the answer, so the same hole serves a jump waiting on a
     /// step, a call waiting on a placement, and a jump that lands inside the
     /// row now spelling it.
+    ///
+    /// # Why the seats of the bank are dropped at a call
+    ///
+    /// A called body writes the guest's registers, and this emitter is not
+    /// spelling that body. So every statement [`Assembler::seats`] holds
+    /// about what stands above a value is a statement about bytes on the
+    /// other side of a call, and none of them survives it. Which of the
+    /// transfers this hole belongs to is read back out of the byte before it
+    /// rather than announced, for the reason every other reading in this
+    /// machine is: the byte is already there and cannot disagree with what
+    /// was written.
     #[inline]
     pub(crate) fn pending(&mut self) -> Result<Transfer> {
         let patch = self.written;
+        let called = patch
+            .checked_sub(mem::size_of::<u8>())
+            .and_then(|at| self.into.get(at).copied())
+            == Some(Primary::CallRelative.byte());
+        self.seats = match called {
+            true => Seats::joined(),
+            false => self.seats,
+        };
+        self.clearings = match called {
+            true => Clearings::joined(),
+            false => self.clearings,
+        };
+        self.preceding = None;
         self.displacement_doubleword(DisplacementDoubleword {
             value: i32::default(),
         })?;
@@ -4447,7 +5155,11 @@ mod tests {
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
-            seated: Seated::First,
+            reaches: Reaches::First,
+            preceding: None,
+            seats: Seats::joined(),
+            clearings: Clearings::joined(),
+            withdrawing: Withdrawing::Nothing,
             ended: None,
         };
         let opened = assembler.byte(Byte {
@@ -4489,7 +5201,11 @@ mod tests {
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
-            seated: Seated::First,
+            reaches: Reaches::First,
+            preceding: None,
+            seats: Seats::joined(),
+            clearings: Clearings::joined(),
+            withdrawing: Withdrawing::Nothing,
             ended: None,
         };
         assert!(
@@ -4573,7 +5289,11 @@ mod tests {
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
-            seated: Seated::First,
+            reaches: Reaches::First,
+            preceding: None,
+            seats: Seats::joined(),
+            clearings: Clearings::joined(),
+            withdrawing: Withdrawing::Nothing,
             ended: None,
         };
         assembler.rex(spelling.prefix).ok()?;
@@ -4756,7 +5476,11 @@ mod tests {
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
-            seated: Seated::First,
+            reaches: Reaches::First,
+            preceding: None,
+            seats: Seats::joined(),
+            clearings: Clearings::joined(),
+            withdrawing: Withdrawing::Nothing,
             ended: None,
         };
         let prefixed = assembler.rex(Rex {

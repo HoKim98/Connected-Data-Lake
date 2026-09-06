@@ -280,6 +280,12 @@ pub const fn schema(opcode: Opcode) -> Schema {
         | OperandLayout::U32
         | OperandLayout::SyscallId
         | OperandLayout::RegisterU32
+        // The one schema whose register slot is both an operand and the
+        // destination, and this crate has no shape that says so. Named here
+        // rather than beside `TwoRegistersU32`, whose flag would send the
+        // walk to `Shape::BinaryConstant` and have it read a second register
+        // slot the row does not carry.
+        | OperandLayout::AccumulateU32
         | OperandLayout::ThreeRegistersU8
         | OperandLayout::SixRegisters
         | OperandLayout::AtomicLoad

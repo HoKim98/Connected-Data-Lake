@@ -137,6 +137,60 @@ const NO_ALIGNMENT: u32 = 0;
 
 /// One typed value in the public PolyASM executable ABI.
 ///
+impl ScalarType {
+    /// Answers how many bits one value of this scalar occupies.
+    ///
+    /// The registry names nine scalars and stated the width of none of them,
+    /// which is the same absence [`crate::width::Extension`] documents one
+    /// level down: a tag a consumer can only read the width of by reading the
+    /// *number in its name*. So `polytime-core` wrote `0xff`, `0xffff` and
+    /// `0xffff_ffff` beside its own copy of this match, and those three masks
+    /// and this tag were two statements free to drift.
+    ///
+    /// Every arm answers, including the two 128-bit spellings: how wide a
+    /// value is and whether it fits one register are different questions, and
+    /// [`ScalarType::narrowed`] is where the second one is asked.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        match self {
+            Self::I8 => 8,
+            Self::I16 | Self::F16 => 16,
+            Self::I32 | Self::F32 => 32,
+            Self::I64 | Self::F64 => 64,
+            Self::I128 | Self::F128 => 128,
+        }
+    }
+
+    /// Answers one value cut to this scalar's width, where it names one
+    /// register.
+    ///
+    /// Absent for the two 128-bit spellings, which name no single register
+    /// and so have no canonical form in a `u64` at all. That absence is an
+    /// [`Option`] rather than a value nobody chose, because every caller
+    /// refuses those widths for a reason of its own and each is better placed
+    /// than this to say which.
+    ///
+    /// The cut is [`crate::width::Extension`]'s and not a mask written here.
+    /// A scalar narrower than the register names an unsigned extension at its
+    /// own width — a caller may leave anything above an ABI argument, so the
+    /// canonical form is the argument masked to it and never sign-filled —
+    /// and a scalar at the register's width is already canonical. The two
+    /// 128-bit spellings name neither and that is the absence.
+    #[inline]
+    #[must_use]
+    pub const fn narrowed(self, value: u64) -> Option<u64> {
+        let bits = self.bits();
+        if let Some(carried) = crate::width::Extension::narrower(bits, false) {
+            return Some(carried.narrowed(value));
+        }
+        match bits == crate::width::Width::Whole.bits() {
+            true => Some(value),
+            false => None,
+        }
+    }
+}
+
 /// The fields are public and the caller writes the literal. A constructor
 /// took the four of them in an order the caller had to remember, and two of
 /// them — the extension and the purpose — are the kind of value a caller
@@ -1515,6 +1569,59 @@ mod tests {
         assert_eq!(decoded[0].operands(), [3, 7]);
         assert_eq!(decoded[1].opcode(), Opcode::MemoryCopy64);
         assert_eq!(decoded[1].operands(), [7, 3]);
+    }
+
+    /// The positive canary: every scalar the registry spells that names one
+    /// register cuts a value to its own width, and the cut is the width's own
+    /// mask rather than a number written here.
+    ///
+    /// The denominator is the registry's own count of scalars, so a tenth
+    /// spelling added to [`ScalarType`] arrives here unanswered rather than
+    /// falling into a wildcard that would grant it a width.
+    #[test]
+    fn every_register_wide_scalar_cuts_a_value_to_its_own_width() {
+        let named = [
+            (ScalarType::I8, 8_u32),
+            (ScalarType::I16, 16),
+            (ScalarType::F16, 16),
+            (ScalarType::I32, 32),
+            (ScalarType::F32, 32),
+            (ScalarType::I64, 64),
+            (ScalarType::F64, 64),
+        ];
+        assert_eq!(named.len(), 7, "the register-wide scalars are seven");
+        for (ty, bits) in named {
+            assert_eq!(ty.bits(), bits, "{ty:?} states the wrong width");
+            assert_eq!(
+                ty.narrowed(u64::MAX),
+                Some(u64::MAX >> (u64::BITS - bits)),
+                "{ty:?} does not cut to its own width",
+            );
+            assert_eq!(
+                ty.narrowed(0),
+                Some(0),
+                "{ty:?} does not leave zero alone",
+            );
+        }
+    }
+
+    /// The negative canary: the two spellings that name no single register
+    /// answer the absence and never a value.
+    ///
+    /// Their width still answers, because how wide a value is and whether it
+    /// fits one register are two questions and only the second is refused.
+    #[test]
+    fn the_two_scalars_wider_than_a_register_cut_nothing() {
+        let named = [ScalarType::I128, ScalarType::F128];
+        assert_eq!(named.len(), 2, "the wider-than-register scalars are two");
+        for ty in named {
+            assert_eq!(ty.bits(), 128, "{ty:?} states the wrong width");
+            assert_eq!(
+                ty.narrowed(u64::MAX),
+                None,
+                "{ty:?} cut a value it names no register for",
+            );
+        }
     }
 
     #[test]

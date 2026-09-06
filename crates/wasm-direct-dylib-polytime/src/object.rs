@@ -163,6 +163,8 @@ pub(crate) fn write(
             "the native text alignment is wider than an object alignment"
         )
     };
+    let lead = self::leading_text_pad();
+    object.append_section_data(text, &lead, text_alignment);
     let start = object.append_section_data(text, image.code, text_alignment);
 
     // The table spells an absent allocator with a sentinel rather than with
@@ -699,6 +701,30 @@ struct TextPlacement<'object, 'data, 'source> {
     object: &'object mut Object<'data>,
     scope: SymbolScope,
     section: SectionId,
+}
+
+/// Answers how many bytes stand in front of the emitted guest text.
+///
+/// **A probe and not a policy.** Removing steps shortens the emitted text, so
+/// every body behind the first shortened one lands at a different address, and
+/// a name that slowed down when its own work shrank is asking whether the time
+/// went to the address rather than to the work. Nothing else in this tree can
+/// separate those two: the bodies share one section and their order is the
+/// record order.
+///
+/// Bytes in front of the blob move every body by one distance and leave the
+/// distances between them alone, so a name that comes back at the address it
+/// held is answering placement, and a name that does not is answering
+/// something else. Absent is the ordinary answer and it appends nothing at
+/// all, so an emission that does not ask for this is the emission that stood
+/// before it existed.
+fn leading_text_pad() -> Vec<u8> {
+    let asked = ::std::env::var("WASM_DIRECT_GUEST_TEXT_PAD").ok();
+    let bytes = asked.and_then(|asked| asked.parse::<usize>().ok());
+    match bytes {
+        Some(bytes) => ::alloc::vec![0_u8; bytes],
+        None => Vec::new(),
+    }
 }
 
 fn place(placing: TextPlacement<'_, '_, '_>) -> (SymbolId, u64) {

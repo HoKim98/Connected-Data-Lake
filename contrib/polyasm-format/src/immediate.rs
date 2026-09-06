@@ -187,6 +187,7 @@ mod tests {
             | OperandLayout::U32
             | OperandLayout::TwoU16
             | OperandLayout::SyscallId
+            | OperandLayout::AccumulateU32
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterF64
             | OperandLayout::RegisterU128
@@ -221,7 +222,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 522);
+        assert_eq!(covered, 526);
         assert_eq!(
             every_opcode().len() - covered,
             52,
@@ -376,9 +377,9 @@ mod tests {
         }
 
         assert_eq!(signed, 235);
-        assert_eq!(unsigned, 96);
+        assert_eq!(unsigned, 100);
         assert_eq!(absent, 243);
-        assert_eq!(signed + unsigned + absent, 574);
+        assert_eq!(signed + unsigned + absent, 578);
     }
 
     /// The registry holds no four-byte integer constant read as unsigned.

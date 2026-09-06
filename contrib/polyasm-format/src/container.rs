@@ -74,6 +74,80 @@ impl<'a> View<'a> {
     pub const fn payload(self) -> &'a [u8] {
         self.payload
     }
+
+    /// Answers which of the two layouts this container's payload has.
+    ///
+    /// **The reading that was missing, and the defect it closes.**
+    /// [`encode_container`] writes the domain records and then the section
+    /// table into one payload, and [`View::payload`] hands both back as one
+    /// slice. Nothing said where the first ended, so every consumer in this
+    /// tree called `decode_sections(view.payload())` — which is right for a
+    /// producer that writes no domain and, for one that does, reads two
+    /// domain bytes as a section count and two more as a section kind and
+    /// refuses six bytes in. One lane's images read; the other lane's did
+    /// not, and the refusal looked like a stale image rather than like this.
+    ///
+    /// The header has always carried the answer. `source_count` is zero
+    /// exactly where the payload is the table alone, and one reader in this
+    /// tree already knew it privately. Said here, it is the container's own
+    /// statement and every consumer gets it by asking.
+    ///
+    /// A domain's **byte length** is still not in the header, and this does
+    /// not pretend otherwise: [`Spanned::Domained`] hands back the whole
+    /// payload and says the table's offset is not this crate's to answer,
+    /// because the domain is a record format the layer above defines. What
+    /// changes is that a consumer is now told so instead of being handed a
+    /// slice that mis-parses.
+    #[inline]
+    #[must_use]
+    pub const fn spanned(self) -> Spanned<'a> {
+        match self.header.source_count {
+            0 => Spanned::Table {
+                sections: self.payload,
+            },
+            sources => Spanned::Domained {
+                payload: self.payload,
+                sources,
+            },
+        }
+    }
+}
+
+/// How one container's payload is laid out.
+///
+/// A closed pair and never an [`Option`] of a slice, because the two arms
+/// carry different things: one is a section table a caller decodes, and the
+/// other is a payload whose table stands at an offset this crate cannot
+/// measure. An `Option` would have made the second arm an absence, and it is
+/// not an absence — the bytes are all there and it is the boundary that is
+/// missing.
+///
+/// The empty domain is not spelled here at all. A container with no domain
+/// answers [`Spanned::Table`], which is the honest reading of a span of no
+/// bytes: the table starts at zero and there is nothing in front of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Spanned<'a> {
+    /// The payload opens with domain records and the table stands after
+    /// them.
+    ///
+    /// The offset is not answered because the header does not carry it. What
+    /// is answered is that there are records in front, and how many sources
+    /// the header counted, so a caller holding the layer that defines those
+    /// records can decode them and a caller that does not can refuse rather
+    /// than mis-parse.
+    Domained {
+        /// Every payload byte, domain records first.
+        payload: &'a [u8],
+
+        /// How many source records the header counted.
+        sources: u32,
+    },
+
+    /// The payload is the canonical section table and nothing else.
+    Table {
+        /// The whole table, ready for [`decode_sections`].
+        sections: &'a [u8],
+    },
 }
 
 /// What one container is written out of.
@@ -292,6 +366,121 @@ mod tests {
         assert_eq!(&view.payload()[..2], [7, 8]);
         assert_eq!(decode_sections(&view.payload()[2..]).unwrap(), sections());
         assert_eq!(&bytes[..4], b"POLY");
+    }
+
+    /// A payload opening with a domain cannot be read as a section table,
+    /// and one opening with none can.
+    ///
+    /// **The defect this pins is in this module and not in any image.**
+    /// [`encode_container`] writes the domain records and then the section
+    /// table into one payload, and [`View::payload`] hands both back as one
+    /// slice. **Nothing anywhere says where the first ends.** The header
+    /// carries a payload length and never a domain length, so the split is
+    /// not in the bytes at all: it survives only in the memory of whoever
+    /// wrote the container, which is why the round-trip test above can spell
+    /// `[2..]` and no reader of a real file can.
+    ///
+    /// So `decode_sections(view.payload())` — what every consumer in this
+    /// tree calls — is right exactly for a producer that writes no domain.
+    /// One lane writes none and reads fine; a lane that writes one produces a
+    /// container this crate refuses at the section kind, six bytes in, having
+    /// read two domain bytes as a count and two more as a kind.
+    ///
+    /// The positive and the negative are held together so the refusal can
+    /// never be read as an image being of some older revision. Both are this
+    /// build, both are this encoder, and the only thing that moves between
+    /// them is whether the domain is empty.
+    #[test]
+    fn a_payload_that_opens_with_a_domain_cannot_be_read_as_a_table() {
+        let header = Header {
+            entry: Some(0),
+            function_count: 0,
+            memory_bytes: 1,
+            source_count: 0,
+        };
+        let without = encode_container(Container {
+            domain: &[],
+            header,
+            sections: &sections(),
+        })
+        .unwrap();
+        let with = encode_container(Container {
+            domain: &[7, 8],
+            header,
+            sections: &sections(),
+        })
+        .unwrap();
+
+        assert_eq!(
+            decode_sections(decode_container(&without).unwrap().payload())
+                .unwrap(),
+            sections(),
+            "a payload of nothing but a table does not read as one",
+        );
+        assert!(
+            decode_sections(decode_container(&with).unwrap().payload())
+                .is_err(),
+            "a payload opening with a domain reads as a table, so the split \
+             is answerable and this whole reading is unnecessary",
+        );
+        assert_eq!(
+            decode_sections(&decode_container(&with).unwrap().payload()[2..])
+                .unwrap(),
+            sections(),
+            "the table is not there at the offset the writer chose, so the \
+             refusal is something other than the missing split",
+        );
+    }
+
+    /// The container says which layout it has, and the two answers are the
+    /// two layouts.
+    ///
+    /// The positive and the negative of [`View::spanned`]. A reading that
+    /// answered [`Spanned::Table`] for everything passes the first and fails
+    /// the second, which is exactly the state every consumer of
+    /// [`View::payload`] was in.
+    #[test]
+    fn a_container_answers_which_layout_its_payload_has() {
+        let bare = Header {
+            entry: Some(0),
+            function_count: 0,
+            memory_bytes: 1,
+            source_count: 0,
+        };
+        let sourced = Header {
+            source_count: 3,
+            ..bare
+        };
+        let without = encode_container(Container {
+            domain: &[],
+            header: bare,
+            sections: &sections(),
+        })
+        .unwrap();
+        let with = encode_container(Container {
+            domain: &[7, 8],
+            header: sourced,
+            sections: &sections(),
+        })
+        .unwrap();
+
+        let Spanned::Table { sections: table } =
+            decode_container(&without).unwrap().spanned()
+        else {
+            panic!("a payload of nothing but a table is read as domained");
+        };
+        assert_eq!(decode_sections(table).unwrap(), sections());
+
+        let Spanned::Domained { payload, sources } =
+            decode_container(&with).unwrap().spanned()
+        else {
+            panic!(
+                "a payload opening with domain records is read as a table, \
+                 so a consumer decodes the records as a section count",
+            );
+        };
+        assert_eq!(sources, 3);
+        assert_eq!(&payload[..2], [7, 8]);
     }
 
     #[test]

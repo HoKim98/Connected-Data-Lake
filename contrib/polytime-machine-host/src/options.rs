@@ -535,51 +535,93 @@ pub struct NativeMachineOptions {
     /// back, an address that comes second in a row reaches the cell exactly
     /// when the reads before it left the carrier alone. On, the permission is
     /// read at every address and vouched for there; off, it is spent at the
-    /// first, which is what every recorded number of this machine was taken
-    /// with. Off is also what this is with the reading-back handle off, since
-    /// no address past a row's first is ever adjacent to the store.
+    /// first, which is what every number this machine recorded before the
+    /// reading below was taken with. Off is also what this is with the
+    /// reading-back handle off, since no address past a row's first is ever
+    /// adjacent to the store.
     ///
     /// # What the pair is worth
     ///
     /// One image, one binary, the walk's two handles off throughout, three
     /// arms: every handle off, the reading-back alone, and both. The whole
-    /// disassembly falls from 4,009,918 instructions to 3,882,237, the reads
-    /// of the register file from 1,140,665 to 1,016,786, and the seats a
-    /// wider window reaches from **156,422 to 55,204 — 101,218 of them
-    /// closed, 64.7% of the whole**. With the walk's own widening on as well
-    /// they fall again to 35,724, which is **120,698 closed, 77.2%**.
+    /// disassembly falls from 4,009,920 instructions to 3,882,239, the reads
+    /// of the register file from 1,140,663 to 1,016,784, the seats a wider
+    /// window reaches from **156,422 to 55,204 — 101,218 of them closed,
+    /// 64.7% of the whole** — and the image itself from 19,308,624 bytes to
+    /// 18,759,760. With the walk's own widening on as well the seats fall
+    /// again to 35,724, which is **120,698 closed, 77.2%**.
     ///
-    /// `malloc-64-uninit-1000-x` reads 154.37 µs with both on against 167.14
-    /// with them off and 169.26 for the standing image timed in the same
-    /// settling — **8.8% off the second case**, and 148.28 with the walk's
-    /// widening on as well, which is 12.4%. `copy-4-kib-1000-x` reads 47.704
-    /// against 47.670 µs, the same number. The control reads 13.21 against
-    /// 13.26.
+    /// `malloc-64-uninit-1000-x` reads 154.67 µs with both on against 168.51
+    /// with them off — **8.2% off the second case** — and the two bands do
+    /// not touch: 154.64 to 154.70 against 168.49 to 168.54. `noop` beside
+    /// each arm reads 13.313 nanoseconds against 13.293, so what moved was
+    /// the case and not the machine under it.
     ///
-    /// # Why it is off all the same
+    /// # Why it is on
     ///
-    /// `malloc-0-uninit-1000-x` reads 253.13, 246.89 and 246.94 nanoseconds
-    /// with both on against 246.71, 246.78 and 246.73 with them off. Two of
-    /// the three rounds are inside a tenth of a percent and the third is two
-    /// and a half percent above, holding a band that does not touch its own
-    /// two neighbours — so that round is a spike and the three together
-    /// settle nothing about the first case either way.
+    /// `malloc-0-uninit-1000-x` reads 101.59, 99.128 and 100.99 nanoseconds
+    /// with both on against 100.24, 101.71 and 99.234 with them off, three
+    /// alternating rounds on one pinned core with both settled loads under
+    /// six. The bands cross in both directions, which is the first case
+    /// saying it pays nothing for this. `copy-4-kib-1000-x` reads 47.714 µs
+    /// against 47.753, the same number.
     ///
-    /// And the first case cannot be read in this tree at all: it reads 246.7
-    /// with every handle off against 98.85 for the standing image, so the
-    /// case is two and a half times off its own recorded figure for a reason
-    /// none of the four handles carries. A case that far from itself is not
-    /// running the loop the figure was taken on, and a handle turned on
-    /// against a reading of it would be turned on against nothing. One run of
-    /// `benchmarks/progressing/agent-host-window-bare-bench.sh` decides both
-    /// handles the day that reading comes back.
+    /// So the second case gains a twelfth, the first case and the third pay
+    /// nothing, and the image is 548,864 bytes smaller. There is nothing left
+    /// for an off arm to be for.
+    ///
+    /// `benchmarks/progressing/agent-host-window-bare-bench.sh` is the run
+    /// that decided both handles, and
+    /// `benchmarks/progressing/agent-host-window-on-verify.sh` is what holds
+    /// the default to it: the image this tree lowers with nothing handed in
+    /// at all has to be the arm that was timed, byte for byte, or the default
+    /// and the reading have parted.
     #[arg(
         long = "machine-native-seat-beyond-first-read",
         env = "POLYTIME_MACHINE_NATIVE_SEAT_BEYOND_FIRST_READ",
-        default_value_t = false,
+        default_value_t = true,
         action = ::clap::ArgAction::Set
     )]
     pub seat_beyond_first_read: bool,
+
+    /// Whether a cell read into a host register and written straight back out
+    /// of it is spelled, where the cell comes out holding what it held.
+    ///
+    /// A guest cell is a machine word and a thirty-two bit value fills half
+    /// of it, so every row that widens such a value reads the low half — the
+    /// read that clears the half above it in the host register — and writes
+    /// the whole word back. Where the cell's upper half already stood at
+    /// zero, the pair leaves it at zero, which is what it already held: two
+    /// instructions, thirteen bytes, one read of the register file and one
+    /// write of it, and nothing a reader of the cell can see.
+    ///
+    /// The image this handle was written against carries **28,265** such
+    /// pairs with nothing at all standing between the two rows, out of
+    /// 3,871,068 instructions — **28,146** of them a narrow read put back at
+    /// the whole width and **119** a whole-width read put straight back,
+    /// which is a copy of a register onto itself through memory.
+    ///
+    /// # What decides each one
+    ///
+    /// [`::polytime_core::machine::kept`], over the three statements a fold
+    /// has to weigh, and never a comparison of the two encodings: the whole
+    /// difference between a pair that says nothing and a pair that clears
+    /// half a cell is what stood in that half *before*, which no reading of
+    /// the two rows can see. This machine answers it out of a seat kept for
+    /// every cell of the bank, dropped at every landing, record boundary and
+    /// call, and answering *kept* — which refuses the fold — for every cell
+    /// it cannot vouch for.
+    ///
+    /// The 119 whole-width pairs need no such answer and are wound back
+    /// wherever they stand, because a whole word put back where it was taken
+    /// from leaves every bit of the cell as it found it.
+    #[arg(
+        long = "machine-native-withdraw-settled-round-trips",
+        env = "POLYTIME_MACHINE_NATIVE_WITHDRAW_SETTLED_ROUND_TRIPS",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub withdraw_settled_round_trips: bool,
 
     /// The window of instruction bytes a landing is seated at the head of.
     ///

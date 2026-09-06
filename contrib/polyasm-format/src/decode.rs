@@ -407,7 +407,7 @@ mod tests {
             );
         }
 
-        assert_eq!(walked, 574, "the walk did not reach every row");
+        assert_eq!(walked, 578, "the walk did not reach every row");
     }
 
     #[test]
@@ -493,7 +493,7 @@ mod tests {
         );
         assert_eq!(
             refused.len() + built.len(),
-            574,
+            578,
             "the walk did not reach every row of the registry",
         );
     }
@@ -655,7 +655,7 @@ mod tests {
         );
         assert_eq!(
             (refused.len(), built.len(), refused.len() + built.len()),
-            (70, 504, 574),
+            (70, 508, 578),
             "the walk did not reach every row of the registry",
         );
     }

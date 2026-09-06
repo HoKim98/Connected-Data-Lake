@@ -213,6 +213,7 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::RegisterTarget => 5,
         OperandLayout::RegisterDisplacement => 5,
         OperandLayout::RegisterRelocation => 9,
+        OperandLayout::AccumulateU32 => 5,
         OperandLayout::RegisterU32 => 5,
         OperandLayout::AddressGuardedLoad => 5,
         OperandLayout::AddressGuardedStore => 5,

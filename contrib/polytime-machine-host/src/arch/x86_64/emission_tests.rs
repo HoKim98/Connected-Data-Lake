@@ -45,7 +45,10 @@ use ::polyasm_format::bank::Bank;
 use ::polyasm_format::fault::Refusal;
 use ::polytime_core::{
     capability::Capabilities,
-    machine::{Forwarded, Forwarding, Labeled, Overwritten, Standing, Trapped},
+    machine::{
+        Asked, Forwarded, Forwarding, Labeled, Overwritten, Reaching, Serving,
+        Standing, Taking, Trapped, Worth, taken,
+    },
     portable::site::Site,
 };
 use ::wasm_direct_core::buf::{Buf, BufMut};
@@ -68,6 +71,11 @@ const PAGE: usize = 4_096;
 /// The record is opened before the row and closed after it, because the two
 /// are what make a jump's displacement a number: a jump is written before the
 /// step it reaches, and the close is the first moment every step is a byte.
+///
+/// This is the machine as it stands with nothing said to it, so it moves when
+/// the defaults move — which is what it is for. A canary about one *arm* of
+/// the forwarding handles names that arm at [`seated`], [`walked`] or
+/// [`adjacent`] and never here.
 fn spelled<Row>(row: Row) -> Option<Vec<u8>>
 where
     Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
@@ -81,11 +89,11 @@ where
 /// Stands one emitter up with the permission reaching every address of a row
 /// and answers what that row wrote.
 ///
-/// The handle it turns on is off by default and the numbers for that stand
-/// where the handle is declared. What is held here is the *spelling* it
-/// changes, which is a fact about the machine either way: a canary that could
-/// only run the default arm would leave the other arm's bytes unheld the day
-/// the numbers turn it on.
+/// The widest of the three arms, and the one the default now stands at. It is
+/// still spelled out here rather than left to [`NativeMachineOptions`],
+/// because a canary that named an arm by *not saying anything* would follow
+/// the default the day the default moved and would go on passing while it
+/// held a different arm.
 fn seated<Row>(row: Row) -> Option<Vec<u8>>
 where
     Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
@@ -114,6 +122,68 @@ where
     emitted(Emitting {
         options: NativeMachineOptions {
             vouch_by_reading_back: true,
+            seat_beyond_first_read: false,
+            ..NativeMachineOptions::default()
+        },
+        row,
+    })
+}
+
+/// Stands one emitter up whose only proof is position, and answers what a row
+/// wrote.
+///
+/// The narrowest of the three arms: nothing is read back, so the window a
+/// permission stands in is the byte after the store and nothing further, and
+/// the permission is spent at the first address of the row it was given for.
+/// Every number this machine recorded before the pair was turned on was taken
+/// on this arm, and it is what the two wider arms are read against.
+fn adjacent<Row>(row: Row) -> Option<Vec<u8>>
+where
+    Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
+{
+    emitted(Emitting {
+        options: NativeMachineOptions {
+            vouch_by_reading_back: false,
+            seat_beyond_first_read: false,
+            ..NativeMachineOptions::default()
+        },
+        row,
+    })
+}
+
+/// Stands one emitter up that winds back a round trip of a cell whose cell
+/// comes out holding what it held.
+///
+/// Named here rather than left to [`NativeMachineOptions`] for the reason
+/// [`seated`] is: a canary that named this arm by saying nothing would follow
+/// the default the day the default moved and would go on passing while it
+/// held the other arm.
+fn settled<Row>(row: Row) -> Option<Vec<u8>>
+where
+    Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
+{
+    emitted(Emitting {
+        options: NativeMachineOptions {
+            withdraw_settled_round_trips: true,
+            ..NativeMachineOptions::default()
+        },
+        row,
+    })
+}
+
+/// Stands one emitter up that spells every row a body spells.
+///
+/// The other half of [`settled`], and what makes the pair of canaries below a
+/// reading rather than an assertion: the same two rows are spelled here and
+/// wound back there, so the bytes that differ are the handle's and nothing
+/// else's.
+fn unfolded<Row>(row: Row) -> Option<Vec<u8>>
+where
+    Row: FnOnce(&mut NativeEmitter<'_>) -> Result<()>,
+{
+    emitted(Emitting {
+        options: NativeMachineOptions {
+            withdraw_settled_round_trips: false,
             ..NativeMachineOptions::default()
         },
         row,
@@ -354,6 +424,152 @@ fn a_two_argument_call_places_a_crossed_pair_in_parallel() {
         ]),
         "movq 8(%rdi), %rax; movq (%rdi), %rcx; movq %rax, (%rdi); movq \
          %rcx, 8(%rdi); call 0",
+    );
+}
+
+/// Accumulating into a cell is one instruction against memory and never a
+/// walk of the cell out and back.
+///
+/// **The whole of why this row exists.** The row it replaces spells the same
+/// arithmetic in three instructions and sixteen bytes — a load of the cell, an
+/// add in a host register, and a store of the register back into the cell —
+/// and the census that named it counted 23,000 places in one lowered image
+/// where the load and the store name the same displacement with exactly one
+/// instruction between them. Here the read, the work and the write stand in
+/// one instruction of ten bytes, so the byte count is what the canary holds:
+/// a spelling that quietly went back to the three would still be correct and
+/// would be worth nothing.
+#[test]
+fn accumulating_into_a_cell_is_one_instruction_against_memory() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xacc32U32(&carried::Xacc32U32 {
+                lhs: guest(Guest::R25),
+                rhs: 2,
+            })
+        }),
+        Some(vec![
+            0x81, 0x87, 0xc8, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+        ]),
+        "addl $2, 200(%rdi)",
+    );
+}
+
+/// Accumulating at the whole width widens the word before it adds it, so no
+/// value of the word is added as its negative.
+///
+/// **The negative half, and the reason this row is two instructions.** What
+/// this processor adds to memory in one instruction is a signed doubleword
+/// widened to the whole width, and the word this row carries is unsigned: the
+/// one-instruction spelling of two to the thirty-first is
+/// `addq $-2147483648, 200(%rdi)`, which is the row answered as its own
+/// negative. So the word is widened by the move that clears the half above a
+/// doubleword, and the register is what is added.
+///
+/// The two-to-the-thirty-first case is held here beside the small one,
+/// because it is the whole of the difference and a canary carrying only the
+/// small one would pass on the spelling that is wrong.
+#[test]
+fn accumulating_at_the_whole_width_widens_the_word_before_adding_it() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xacc64U32(&carried::Xacc64U32 {
+                lhs: guest(Guest::R25),
+                rhs: 2,
+            })
+        }),
+        Some(vec![
+            0xc7, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x48, 0x01, 0x87, 0xc8, 0x00,
+            0x00, 0x00,
+        ]),
+        "movl $2, %eax; addq %rax, 200(%rdi)",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xacc64U32(&carried::Xacc64U32 {
+                lhs: guest(Guest::R25),
+                rhs: 1 << 31,
+            })
+        }),
+        Some(vec![
+            0xc7, 0xc0, 0x00, 0x00, 0x00, 0x80, 0x48, 0x01, 0x87, 0xc8, 0x00,
+            0x00, 0x00,
+        ]),
+        "movl $2147483648, %eax; addq %rax, 200(%rdi) — and never addq \
+         $-2147483648, 200(%rdi)",
+    );
+}
+
+/// The positive canary for the largest row of the immediate family: masking a
+/// cell is one instruction against memory.
+///
+/// Three thousand and sixty-one sites of the shipped image spell this as a
+/// load, an `and` of an immediate and a store back — the largest single
+/// spelling of the gap-one round trip after the two register-operand
+/// families. The byte count is what this holds: a spelling that quietly went
+/// back to the three would still be correct and would be worth nothing.
+///
+/// The bytes are `Xacc32U32`'s with one field changed, which is the point —
+/// the two rows are one shape at two operations, and the operation lives in
+/// the ModRM register field and nowhere else.
+#[test]
+fn masking_a_cell_is_one_instruction_against_memory() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xand32U32(&carried::Xand32U32 {
+                lhs: guest(Guest::R25),
+                rhs: 2,
+            })
+        }),
+        Some(vec![
+            0x81, 0xa7, 0xc8, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+        ]),
+        "andl $2, 200(%rdi)",
+    );
+}
+
+/// The negative canary: masking at the whole width widens the word before it
+/// masks with it, so no value of the word clears the wrong half.
+///
+/// **This row's negative half is stronger than [`Xacc64U32`]'s.** What this
+/// processor ands into memory in one instruction is a signed doubleword
+/// widened to the whole width, so the half above bit thirty-one arrives as
+/// copies of the word's top bit. An unsigned mask says that half is zero.
+/// Sign extension therefore answers wrongly for **every** word this row can
+/// carry and not only for the ones from two to the thirty-first upward: the
+/// one-instruction spelling of `2` is `andq $2, 200(%rdi)`, which leaves the
+/// upper half standing where the row says to clear it.
+///
+/// So the small word is held here as the failing case and not as the safe
+/// one, which is the difference between this canary and the accumulate's.
+#[test]
+fn masking_at_the_whole_width_widens_the_word_before_masking_with_it() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xand64U32(&carried::Xand64U32 {
+                lhs: guest(Guest::R25),
+                rhs: 2,
+            })
+        }),
+        Some(vec![
+            0xc7, 0xc0, 0x02, 0x00, 0x00, 0x00, 0x48, 0x21, 0x87, 0xc8, 0x00,
+            0x00, 0x00,
+        ]),
+        "movl $2, %eax; andq %rax, 200(%rdi) — and never andq $2, 200(%rdi), \
+         which would leave the upper half standing",
+    );
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xand64U32(&carried::Xand64U32 {
+                lhs: guest(Guest::R25),
+                rhs: 1 << 31,
+            })
+        }),
+        Some(vec![
+            0xc7, 0xc0, 0x00, 0x00, 0x00, 0x80, 0x48, 0x21, 0x87, 0xc8, 0x00,
+            0x00, 0x00,
+        ]),
+        "movl $2147483648, %eax; andq %rax, 200(%rdi)",
     );
 }
 
@@ -807,6 +1023,102 @@ fn a_register_move_moves_the_whole_register() {
         })),
         Some(vec![0x48, 0x8b, 0x47, 0x08, 0x48, 0x89, 0x07]),
         "movq 8(%rdi), %rax; movq %rax, (%rdi)",
+    );
+}
+
+/// A whole register copied onto itself is spelled as nothing at all.
+///
+/// **The unconditional half of the fold.** A whole machine word read out of a
+/// cell and written straight back into that same cell puts back every bit it
+/// took, so the cell a reader can observe is the cell that stood there and
+/// what stood above the value never enters it. Thirteen bytes, one read of
+/// the register file and one write of it, for a program that is already what
+/// it would be.
+///
+/// The image this was written against carries 119 of these out of 3,871,068
+/// instructions.
+///
+/// The other arm is held beside it, because a row that spelled nothing for
+/// the wrong reason — a refusal, a slice too short — would answer the empty
+/// spelling too, and the two arms together say the emptiness came from the
+/// handle.
+#[test]
+fn a_whole_register_copied_onto_itself_is_spelled_as_nothing() {
+    assert_eq!(
+        settled(|emission| emission.emit_Xmov(&carried::Xmov {
+            into: guest(Guest::R1),
+            from: guest(Guest::R1),
+        })),
+        Some(Vec::default()),
+        "nothing at all, where movq 8(%rdi), %rax; movq %rax, 8(%rdi) stood",
+    );
+    assert_eq!(
+        unfolded(|emission| emission.emit_Xmov(&carried::Xmov {
+            into: guest(Guest::R1),
+            from: guest(Guest::R1),
+        })),
+        Some(vec![0x48, 0x8b, 0x47, 0x08, 0x48, 0x89, 0x47, 0x08]),
+        "movq 8(%rdi), %rax; movq %rax, 8(%rdi)",
+    );
+}
+
+/// A cell widened onto itself is spelled as nothing where the half above its
+/// value already stood at zero.
+///
+/// **The conditional half of the fold, and the whole of what the seating
+/// handle is for.** The row reads the low half of a cell — which clears the
+/// half above it in the host register — and writes the whole word back, so
+/// the cell comes out with zeroes above its value. That is invisible exactly
+/// where the cell already held zeroes there, and nothing about the two rows
+/// says whether it did.
+///
+/// So the canary says it: the row before puts a widened value into the cell,
+/// which is what leaves its upper half at zero, and the row after is wound
+/// back. What survives is the first row alone.
+#[test]
+fn a_cell_widened_onto_itself_is_spelled_as_nothing_where_it_stood_cleared() {
+    assert_eq!(
+        settled(|emission| {
+            emission.emit_Zext32(&carried::Zext32 {
+                into: guest(Guest::R1),
+                from: guest(Guest::R0),
+            })?;
+            emission.emit_Zext32(&carried::Zext32 {
+                into: guest(Guest::R1),
+                from: guest(Guest::R1),
+            })
+        }),
+        Some(vec![0x8b, 0x07, 0x48, 0x89, 0x47, 0x08]),
+        "movl (%rdi), %eax; movq %rax, 8(%rdi) — and the widening of that \
+         cell onto itself after it spelled as nothing",
+    );
+}
+
+/// A cell widened onto itself is spelled in full where nothing says what
+/// stood above its value.
+///
+/// **The negative canary, and the one that decides the whole fold.** The two
+/// rows here are the same two rows the canary above winds back, and the only
+/// difference is that nothing has been said about the cell: no row before it
+/// wrote it, so the half above its value holds whatever the caller left and
+/// the widening is a value the guest can read.
+///
+/// A machine that folded here would be trading a correctness fact it cannot
+/// state for a speed it can measure, which is the shape every silent
+/// miscompile has. [`::polytime_core::machine::kept`] answers `Parted` for it
+/// and both rows stand.
+#[test]
+fn a_cell_widened_onto_itself_is_spelled_in_full_where_nothing_stood() {
+    assert_eq!(
+        settled(|emission| {
+            emission.emit_Zext32(&carried::Zext32 {
+                into: guest(Guest::R1),
+                from: guest(Guest::R1),
+            })
+        }),
+        Some(vec![0x8b, 0x47, 0x08, 0x48, 0x89, 0x47, 0x08]),
+        "movl 8(%rdi), %eax; movq %rax, 8(%rdi) — both rows, because nothing \
+         says the half above that cell's value stood at zero",
     );
 }
 
@@ -2525,7 +2837,7 @@ fn a_forwarded_cell_a_row_reads_second_is_reached_where_the_first_read_spares_it
         "the step directed next reaches the cell under either arm",
     );
     assert_eq!(
-        spelled(row(until_carrier_written(cell))),
+        adjacent(row(until_carrier_written(cell))),
         reloaded,
         "a permission spent at the row's first address never reaches its \
          second, whatever the lifetime says",
@@ -2615,7 +2927,7 @@ fn a_permission_that_outlives_one_step_closes_a_reload_the_narrow_one_keeps() {
         "nothing said reloads the cell out of the file",
     );
     assert_eq!(
-        spelled(three(until_carrier_written(cell))),
+        adjacent(three(until_carrier_written(cell))),
         filed,
         "a machine that reads nothing back can vouch for nothing, so the \
          widest permission there is reaches no further than the byte after \
@@ -2738,16 +3050,16 @@ fn a_widened_permission_ends_where_the_machine_writes_over_what_it_rests_on() {
 /// [`Forwarding::stands_after`]: ::polytime_core::machine::Forwarding::stands_after
 #[test]
 fn each_ending_names_the_half_of_the_permission_it_overwrote() {
-    assert_eq!(Ending::Accumulator.overwriting(), Some(Overwritten::Carrier));
-    assert_eq!(Ending::Stored.overwriting(), Some(Overwritten::Cell));
-    assert_eq!(Ending::Cell.overwriting(), Some(Overwritten::Cell));
-    assert_eq!(Ending::Landing.overwriting(), None);
-    assert_eq!(Ending::Called.overwriting(), None);
-    assert_eq!(Ending::Hosted.overwriting(), None);
-    assert_eq!(Ending::Returned.overwriting(), None);
-    assert_eq!(Ending::Trapped.overwriting(), None);
-    assert_eq!(Ending::Record.overwriting(), None);
-    assert_eq!(Ending::Unread.overwriting(), None);
+    assert_eq!(Ending::Accumulator.overwriting(), Overwritten::Carrier);
+    assert_eq!(Ending::Stored.overwriting(), Overwritten::Cell);
+    assert_eq!(Ending::Cell.overwriting(), Overwritten::Cell);
+    assert_eq!(Ending::Landing.overwriting(), Overwritten::Parted);
+    assert_eq!(Ending::Called.overwriting(), Overwritten::Parted);
+    assert_eq!(Ending::Hosted.overwriting(), Overwritten::Parted);
+    assert_eq!(Ending::Returned.overwriting(), Overwritten::Parted);
+    assert_eq!(Ending::Trapped.overwriting(), Overwritten::Parted);
+    assert_eq!(Ending::Record.overwriting(), Overwritten::Parted);
+    assert_eq!(Ending::Unread.overwriting(), Overwritten::Parted);
 
     let widened = Forwarding {
         cell: Forwarded {
@@ -2761,10 +3073,22 @@ fn each_ending_names_the_half_of_the_permission_it_overwrote() {
         "nothing written is the one thing that keeps the widened permission",
     );
     assert!(
-        widened.stands_after(Ending::Landing.overwriting()),
-        "a landing answers no overwrite, so a site that asked the contract \
-         about one would be told the permission still stands — which is why \
-         the seven endings that answer nothing are refused where they are \
-         found and never handed over",
+        !widened.stands_after(Some(Ending::Landing.overwriting())),
+        "a landing ends the window without writing either half, and the \
+         contract now has the word for that — so the refusal is the \
+         contract's and no longer a second rule written where this is asked",
+    );
+    assert_eq!(
+        taken(Taking {
+            asked: Asked {
+                reaching: Reaching::Next,
+                serving: Serving::Reader,
+                overwritten: Some(Ending::Landing.overwriting()),
+            },
+            permission: Some(&widened),
+        }),
+        Worth::Declined,
+        "the step directed next is where handing over None granted a dead \
+         permission, so it is the step the seven have to be refused at",
     );
 }
