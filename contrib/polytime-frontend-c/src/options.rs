@@ -8,6 +8,7 @@
 
 use ::alloc::{string::String, vec::Vec};
 use ::clap::Parser;
+use ::polyasm_format::register::Register;
 
 use crate::consts::{
     ADDRESS_REGISTER, CONSTANTS_BASE, CXX_STANDARD, ENTRY_NAME, ENTRY_RECORD,
@@ -15,6 +16,14 @@ use crate::consts::{
     LIBCLANG_SEARCH, REGISTER_LOCALS, REGISTER_OBJECT_BYTES, RESULT_REGISTER,
     STANDARD, TEMPORARY_REGISTERS, TRIPLE, UNIT_NAME,
 };
+
+fn parse_register(value: &str) -> Result<Register, String> {
+    value
+        .parse::<u8>()
+        .ok()
+        .and_then(Register::named)
+        .ok_or_else(|| String::from("the register is outside the PolyASM file"))
+}
 
 /// The choices one translation is made under.
 #[derive(Clone, Debug, Parser)]
@@ -99,17 +108,19 @@ pub struct Options {
     #[arg(
         long = "c-result-register",
         env = "POLYTIME_C_RESULT_REGISTER",
-        default_value_t = RESULT_REGISTER
+        value_parser = parse_register,
+        default_value = RESULT_REGISTER
     )]
-    pub result_register: u8,
+    pub result_register: Register,
 
     /// The lowest register a temporary can be taken from.
     #[arg(
         long = "c-first-temporary",
         env = "POLYTIME_C_FIRST_TEMPORARY",
-        default_value_t = FIRST_TEMPORARY
+        value_parser = parse_register,
+        default_value = FIRST_TEMPORARY
     )]
-    pub first_temporary: u8,
+    pub first_temporary: Register,
 
     /// How many registers above [`Options::first_temporary`] temporaries may
     /// use.
@@ -124,9 +135,10 @@ pub struct Options {
     #[arg(
         long = "c-address-register",
         env = "POLYTIME_C_ADDRESS_REGISTER",
-        default_value_t = ADDRESS_REGISTER
+        value_parser = parse_register,
+        default_value = ADDRESS_REGISTER
     )]
-    pub address_register: u8,
+    pub address_register: Register,
 
     /// How many locals a record may keep in registers.
     #[arg(

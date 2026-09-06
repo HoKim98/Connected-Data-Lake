@@ -406,7 +406,10 @@ fn the_census_of_this_machine_is_this() {
             floats.len(),
             written(&user, &floats),
             written(&kernel, &floats),
-            floats.iter().filter(|opcode| absent(&user, **opcode)).count(),
+            floats
+                .iter()
+                .filter(|opcode| absent(&user, **opcode))
+                .count(),
             vectors.len(),
             written(&user, &vectors),
             written(&kernel, &vectors),
@@ -637,8 +640,12 @@ const DIRECTIVES: [Directive; 16] = [
 /// nothing else, which is exactly what the walk below asks of each, and the
 /// blanket implementation makes it the trait's own method every time.
 trait Directed {
-    fn const_of(&mut self, operation: u32, register: u8, value: u128)
-    -> Result<()>;
+    fn const_of(
+        &mut self,
+        operation: u32,
+        register: u8,
+        value: u128,
+    ) -> Result<()>;
     fn move_of(&mut self, operation: u32, into: u8, from: u8) -> Result<()>;
     fn select_of(
         &mut self,
@@ -755,9 +762,11 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_const(self, operation, register, value)
     }
+
     fn move_of(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         Emitter::emit_move(self, operation, into, from)
     }
+
     fn select_of(
         &mut self,
         operation: u32,
@@ -770,6 +779,7 @@ impl<T: Emitter> Directed for T {
             self, operation, into, condition, when_true, when_false,
         )
     }
+
     fn binary_of(
         &mut self,
         operation: u32,
@@ -779,6 +789,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_binary(self, operation, into, left, right)
     }
+
     fn binary_constant_of(
         &mut self,
         operation: u32,
@@ -788,9 +799,11 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_binary_constant(self, operation, into, left, immediate)
     }
+
     fn unary_of(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
         Emitter::emit_unary(self, operation, into, from)
     }
+
     fn multiply_add_of(
         &mut self,
         operation: u32,
@@ -801,6 +814,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_multiply_add(self, operation, into, left, right, addend)
     }
+
     fn multiply_wide_of(
         &mut self,
         operation: u32,
@@ -811,6 +825,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_multiply_wide(self, operation, low, high, left, right)
     }
+
     fn add_wide_of(
         &mut self,
         operation: u32,
@@ -826,6 +841,7 @@ impl<T: Emitter> Directed for T {
             right_high,
         )
     }
+
     fn load_of(
         &mut self,
         operation: u32,
@@ -835,6 +851,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_load(self, operation, into, base, offset)
     }
+
     fn store_of(
         &mut self,
         operation: u32,
@@ -844,6 +861,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_store(self, operation, from, base, offset)
     }
+
     fn branch_of(
         &mut self,
         operation: u32,
@@ -854,6 +872,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_branch(self, operation, left, right, immediate, target)
     }
+
     fn atomic_of(
         &mut self,
         operation: u32,
@@ -864,6 +883,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_atomic(self, operation, into, base, offset, operand)
     }
+
     fn vector_of(
         &mut self,
         operation: u32,
@@ -873,6 +893,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_vector(self, operation, into, left, right)
     }
+
     fn shuffle_of(
         &mut self,
         operation: u32,
@@ -883,6 +904,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_shuffle(self, operation, into, left, right, mask)
     }
+
     fn lane_of(
         &mut self,
         operation: u32,
@@ -893,6 +915,7 @@ impl<T: Emitter> Directed for T {
     ) -> Result<()> {
         Emitter::emit_lane(self, operation, into, vector, value, lane)
     }
+
     fn opened(&mut self, record: u32) -> Result<()> {
         Emitter::open(self, record)
     }
@@ -924,15 +947,14 @@ fn the_two_machines_answer_every_directive_alike_and_neither_writes_another_file
         let mut answered = false;
         for (name, act) in DIRECTIVES {
             let mut linear = vec![0_u8; LINEAR];
-            let mut user = Box::new(
-                UbpfMachine::<REGISTERS, ARENA, DEPTH>::new(
-                    &mut linear, options,
-                ),
-            );
-            let mut kernel =
-                Box::new(BpfMachine::<REGISTERS, ARENA>::new(
-                    options.emission(),
+            let mut user =
+                Box::new(UbpfMachine::<REGISTERS, ARENA, DEPTH>::new(
+                    &mut linear,
+                    options,
                 ));
+            let mut kernel = Box::new(BpfMachine::<REGISTERS, ARENA>::new(
+                options.emission(),
+            ));
             let here = user
                 .opened(0)
                 .and_then(|()| act(&mut *user, operation))
@@ -1005,11 +1027,10 @@ fn no_directive_writes_what_this_machines_selection_road_has_not_got() {
         let operation = u32::from(opcode.tag());
         for (name, act) in DIRECTIVES {
             let mut arena = vec![0_u8; LINEAR];
-            let mut machine = Box::new(UbpfMachine::<
-                REGISTERS,
-                ARENA,
-                DEPTH,
-            >::new(&mut arena, options));
+            let mut machine =
+                Box::new(UbpfMachine::<REGISTERS, ARENA, DEPTH>::new(
+                    &mut arena, options,
+                ));
             let wrote = machine
                 .opened(0)
                 .and_then(|()| act(&mut *machine, operation))

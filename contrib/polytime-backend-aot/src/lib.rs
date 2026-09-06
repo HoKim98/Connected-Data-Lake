@@ -136,8 +136,11 @@ impl<J> AotBackend<J> {
     /// Answers every call site in the image and what it binds to.
     ///
     /// A call naming a record this image defines binds straight to it, which
-    /// is the whole difference from compiling one record at a time. A call
-    /// naming a host operation cannot be bound at all and stays a trampoline.
+    /// is the whole difference from compiling one record at a time. A generic
+    /// syscall relocation cannot be bound at all and stays a trampoline.
+    /// Dedicated ePipe and runtime instructions carry their named registers in
+    /// the body itself, so they create no syscall edge here and are handed
+    /// unchanged to the machine that emits that one operation.
     pub fn edges(&self, image: &Image) -> Result<Vec<Edge>> {
         let mut edges = Vec::new();
         for (record, function) in image.functions().iter().enumerate() {
@@ -355,13 +358,12 @@ where
                      machine index"
                 )
             };
-            let written =
-                machines.region(Directed {
-                    index,
-                    into: &mut scratch,
-                    program,
-                    record,
-                })?;
+            let written = machines.region(Directed {
+                index,
+                into: &mut scratch,
+                program,
+                record,
+            })?;
             let Some(body) = scratch.get(..written) else {
                 bail!(
                     InvalidData,
@@ -437,10 +439,7 @@ where
         fields(reach = ?directing.reach),
         err(Display),
     ))]
-    fn reach_ir<G, D>(
-        &self,
-        directing: Directing<'_, P, G, D>,
-    ) -> Result<usize>
+    fn reach_ir<G, D>(&self, directing: Directing<'_, P, G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,

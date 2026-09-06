@@ -19,7 +19,7 @@
 //! [`Body::place`] answers the location and [`Body::value`] answers the
 //! value, and every operator that needs both asks for the location once.
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{executable::Opcode, register::Register};
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::{
@@ -40,7 +40,7 @@ use crate::{
 #[derive(Copy, Clone, Debug)]
 pub struct Value {
     /// The register carrying it.
-    pub register: u8,
+    pub register: Register,
 
     /// What the register holds.
     pub scalar: Scalar,
@@ -72,7 +72,7 @@ pub enum Place {
     /// A local kept in a register for the whole of its record.
     Register {
         /// The register carrying it.
-        register: u8,
+        register: Register,
 
         /// What it holds.
         scalar: Scalar,
@@ -81,7 +81,7 @@ pub enum Place {
     /// An object in memory, at a register plus a displacement.
     Memory {
         /// The register holding the base address.
-        base: u8,
+        base: Register,
 
         /// The displacement from that address.
         offset: i32,
@@ -615,7 +615,7 @@ impl Body<'_, '_> {
     /// Answers `Err` where no temporary is free.
     pub fn scale(
         &mut self,
-        base: u8,
+        base: Register,
         offset: Value,
         stride: u32,
         adding: bool,
@@ -631,9 +631,9 @@ impl Body<'_, '_> {
                 };
                 self.emit(
                     Opcode::Xshl64U6,
-                    Self::pack(&[scaled.register, scaled.register, shift]),
+                    Self::pack(&[scaled.register, scaled.register]),
                     0,
-                    0,
+                    u32::from(shift),
                     None,
                 )?;
             } else {

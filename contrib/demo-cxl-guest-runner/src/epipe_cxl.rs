@@ -1013,7 +1013,10 @@ fn map_registered_capability(
         }
     };
     let Ok(file_offset) = i64::try_from(offset) else {
-        bail!(InvalidInput, "region capability mmap offset is out of range")
+        bail!(
+            InvalidInput,
+            "region capability mmap offset is out of range"
+        )
     };
     let overlay = Mmap::with_capacity(size)
         .addr(base.with_addr(target).cast::<c_void>())
@@ -1253,7 +1256,11 @@ fn validate_header(
             &h.ring_capacity,
             layout.ring_capacity.to_u64(),
         ),
-        ("epoch-offset", &h.epoch_offset, layout.epoch_offset.to_u64()),
+        (
+            "epoch-offset",
+            &h.epoch_offset,
+            layout.epoch_offset.to_u64(),
+        ),
         ("epoch-slots", &h.epoch_slots, layout.epoch_slots.to_u64()),
         ("pool-offset", &h.pool_offset, layout.pool_offset.to_u64()),
         ("pool-len", &h.pool_len, layout.pool_len.to_u64()),
@@ -1585,7 +1592,8 @@ impl StaticElement for Cxlfilesrc {
                             "cxlfilesrc: allocator returned out-of-layout index {index}"
                         )
                     }
-                    et[index.to_usize()].store(publish_epoch, Ordering::Release);
+                    et[index.to_usize()]
+                        .store(publish_epoch, Ordering::Release);
                     finish_epoch_prepare(h, prepare);
                     break (chunk, index);
                 }
@@ -2336,7 +2344,9 @@ mod early_contain_tests {
             let cap = a.capacity();
             let pat: Vec<u8> = (0..cap)
                 .map(|i| {
-                    low8(seed).wrapping_add(low8(k)).wrapping_add(low8(i.to_u64()))
+                    low8(seed)
+                        .wrapping_add(low8(k))
+                        .wrapping_add(low8(i.to_u64()))
                 })
                 .collect();
             a.extend_from_slice(&pat).unwrap();
@@ -2847,7 +2857,13 @@ mod early_contain_tests {
                     Some(alloc::boxed::Box::new(move |index, len, epoch| {
                         assert_eq!((index, len, epoch), (0, 1, OLD_EPOCH));
                         *calls_for_hook.borrow_mut() += 1;
-                        let h = unsafe { header(::core::ptr::with_exposed_provenance_mut::<u8>(base_addr)) };
+                        let h = unsafe {
+                            header(
+                                ::core::ptr::with_exposed_provenance_mut::<u8>(
+                                    base_addr,
+                                ),
+                            )
+                        };
                         let prepare = begin_epoch_prepare(h).unwrap();
                         let chunk = producer_for_hook
                             .borrow_mut()
@@ -2855,7 +2871,12 @@ mod early_contain_tests {
                             .expect("reverse schedule must allocate slot zero");
                         assert_eq!(chunk.index(), index);
                         let epochs = unsafe {
-                            epoch_table(::core::ptr::with_exposed_provenance_mut::<u8>(base_addr), &layout)
+                            epoch_table(
+                                ::core::ptr::with_exposed_provenance_mut::<u8>(
+                                    base_addr,
+                                ),
+                                &layout,
+                            )
                         };
                         epochs[index.to_usize()]
                             .store(NEW_EPOCH, Ordering::Release);

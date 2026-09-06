@@ -295,7 +295,10 @@ unsafe fn ring_commit(base: *mut u8, off: usize) {
 /// 0xff`.
 #[inline]
 fn pattern_byte(seq: u64, i: usize) -> u8 {
-    seq.wrapping_add(i.to_u64()).low_half().low_half().low_half()
+    seq.wrapping_add(i.to_u64())
+        .low_half()
+        .low_half()
+        .low_half()
 }
 
 /// Produces one message by GENERATING `len` pattern bytes straight into the
@@ -532,7 +535,10 @@ fn ping(base: *mut u8, size: usize, count: u64, payload: usize) -> Result<u32> {
         )?;
     }
     let Some(served) = count.try_to_u32() else {
-        bail!(InvalidInput, "round-trip count {count} is past a 32-bit tally");
+        bail!(
+            InvalidInput,
+            "round-trip count {count} is past a 32-bit tally"
+        );
     };
     Ok(served)
 }
@@ -612,7 +618,7 @@ pub async fn consume_epipe(
     let command = format!(
         "regionsrc capability={capability} offset={offset} size={size} chunk-size={chunk_size} ring-capacity={ring_capacity} pool-min-chunks={pool_min_chunks} timeout-ms={timeout_ms} fold={fold} ! noop"
     );
-    EPipeCommand::new()?.eval(&command).await
+    EPipeCommand::new().eval(&command).await
 }
 
 /// Runs an ePipe graph owned by an actual WebAssembly guest.
@@ -637,7 +643,7 @@ pub async fn run_epipe(
     // keeps the instance and allocation alive for the duration of the call.
     let bytes = unsafe { slice::from_raw_parts(command_ptr, command_len) };
     let command = str::from_utf8(bytes)?;
-    EPipeCommand::new()?.eval(command).await
+    EPipeCommand::new().eval(command).await
 }
 
 /// Host upcall the guest invokes to request sharing. The host remaps
@@ -681,18 +687,12 @@ pub async fn cxl_share(
     count: u64,
     payload: u64,
 ) -> Result<u32> {
-    let (
-        Some(arena_len),
-        Some(shared_len),
-        Some(payload),
-        Some(share_addr),
-    ) = (
+    let (Some(arena_len), Some(shared_len), Some(payload), Some(share_addr)) = (
         arena_len.try_to_usize(),
         shared_len.try_to_usize(),
         payload.try_to_usize(),
         share_fn.try_to_usize(),
-    )
-    else {
+    ) else {
         bail!(
             InvalidInput,
             "host geometry is past this guest's address space"

@@ -446,6 +446,11 @@ impl PulleyBackend {
                     )
                 }
             }
+            Opcode::EpipeRunHost => {}
+            Opcode::RuntimeWorkRead => {}
+            Opcode::RuntimeWorkAbort => {}
+            Opcode::RuntimeWorkWake => {}
+            Opcode::RuntimeWorkWakeCurrent => {}
             _ => {}
         }
         if divides(step) && !plugin.admits_division() {
@@ -619,6 +624,9 @@ mod tests {
             regs: [None; 6],
             immediate: 0,
             aux: 0,
+            target_index: 0,
+            target_offset: 0,
+            step: 0,
             target: None,
             address: 0,
             table: 0,
@@ -686,6 +694,65 @@ mod tests {
         backend
             .admit_step::<Heard>(0, &step(Opcode::Xadd64), &heard)
             .expect("the check admitted the step");
+        assert_eq!(heard.access.get(), 0);
+        assert_eq!(heard.write.get(), 0);
+    }
+
+    #[test]
+    fn epipe_run_host_touches_no_memory_in_permission_analysis() {
+        let backend = PulleyBackend::default();
+        let heard = Heard::default();
+        backend
+            .admit_step::<Heard>(0, &step(Opcode::EpipeRunHost), &heard)
+            .expect("the check admitted the ePipe host run");
+        assert_eq!(heard.access.get(), 0);
+        assert_eq!(heard.write.get(), 0);
+    }
+
+    #[test]
+    fn runtime_work_read_touches_no_memory_in_permission_analysis() {
+        let backend = PulleyBackend::default();
+        let heard = Heard::default();
+        backend
+            .admit_step::<Heard>(0, &step(Opcode::RuntimeWorkRead), &heard)
+            .expect("the check admitted the runtime-work read");
+        assert_eq!(heard.access.get(), 0);
+        assert_eq!(heard.write.get(), 0);
+    }
+
+    #[test]
+    fn runtime_work_abort_touches_no_memory_in_permission_analysis() {
+        let backend = PulleyBackend::default();
+        let heard = Heard::default();
+        backend
+            .admit_step::<Heard>(0, &step(Opcode::RuntimeWorkAbort), &heard)
+            .expect("the check admitted the runtime-work abort");
+        assert_eq!(heard.access.get(), 0);
+        assert_eq!(heard.write.get(), 0);
+    }
+
+    #[test]
+    fn runtime_work_wake_touches_no_memory_in_permission_analysis() {
+        let backend = PulleyBackend::default();
+        let heard = Heard::default();
+        backend
+            .admit_step::<Heard>(0, &step(Opcode::RuntimeWorkWake), &heard)
+            .expect("the check admitted the runtime-work wake");
+        assert_eq!(heard.access.get(), 0);
+        assert_eq!(heard.write.get(), 0);
+    }
+
+    #[test]
+    fn runtime_work_wake_current_touches_no_memory_in_permission_analysis() {
+        let backend = PulleyBackend::default();
+        let heard = Heard::default();
+        backend
+            .admit_step::<Heard>(
+                0,
+                &step(Opcode::RuntimeWorkWakeCurrent),
+                &heard,
+            )
+            .expect("the check admitted the current runtime-work wake");
         assert_eq!(heard.access.get(), 0);
         assert_eq!(heard.write.get(), 0);
     }

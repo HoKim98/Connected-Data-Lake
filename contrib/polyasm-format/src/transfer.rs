@@ -298,9 +298,7 @@ pub const fn onward(opcode: Opcode) -> Onward {
     }
     if matches!(
         opcode.operand_layout(),
-        OperandLayout::Target
-            | OperandLayout::Site
-            | OperandLayout::JumpTable
+        OperandLayout::Target | OperandLayout::Site | OperandLayout::JumpTable
     ) {
         return Onward::Leaves;
     }

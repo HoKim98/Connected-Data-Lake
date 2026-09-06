@@ -24,13 +24,12 @@
 //! a selection writes into the caller's bytes.
 
 use ::polyasm_format::{
+    SCHEMA_SLOTS,
     access::{AddressFamily, Direction, Value, access},
     bank::Bank,
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
     frame::frames_by_schema,
-    ir::STEP_REGISTERS,
     place::{Placement, moves, placement, places_constant},
-    saved,
     transfer::{branches, calls, calls_direct},
     width::{Extension, extension},
 };
@@ -79,10 +78,10 @@ pub struct Selected {
 
     /// The guest registers the step's schema named, in schema order.
     ///
-    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
+    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
     /// whole. A schema naming fewer leaves the rest zero, and the opcode's
     /// own layout says how many are live.
-    pub registers: [u8; STEP_REGISTERS],
+    pub registers: [u8; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -397,7 +396,12 @@ pub fn reserved(
     bytes: u32,
     ceiling: u32,
 ) -> Result<(u32, u32)> {
-    let Some(reserved) = ::polyasm_format::frame::reserved(held, bytes) else {
+    let Some(reserved) =
+        ::polyasm_format::frame::reserved(::polyasm_format::frame::Move {
+            bytes,
+            held,
+        })
+    else {
         bail!(InvalidInput, "a frame reservation outran its own counter")
     };
     if reserved > ceiling {
@@ -417,7 +421,12 @@ pub fn reserved(
 /// is a question about the rows and not about eBPF, and the format answers
 /// it once for every machine that lowers them.
 pub fn released(held: u32, bytes: u32) -> Result<u32> {
-    let Some(reserved) = ::polyasm_format::frame::released(held, bytes) else {
+    let Some(reserved) =
+        ::polyasm_format::frame::released(::polyasm_format::frame::Move {
+            bytes,
+            held,
+        })
+    else {
         bail!(
             InvalidInput,
             "a frame closed by {bytes} bytes, more than it had open"
@@ -616,7 +625,7 @@ pub fn sized(opcode: Opcode) -> Result<(u8, bool)> {
              is the little-endian one and a byte swap beside it"
         )
     }
-    let size = match access.width {
+    let size = match access.width.bytes() {
         1 => SIZE_B,
         2 => SIZE_H,
         4 => SIZE_W,
@@ -758,9 +767,6 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 fn framed(selected: &Selected, opcode: Opcode) -> u32 {
     if !frames_by_schema(opcode) {
         return NO_FRAME_BYTES;
-    }
-    if saved::halves(opcode) {
-        return saved::extent(selected.auxiliary);
     }
     selected.auxiliary
 }
@@ -1994,7 +2000,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
                  it touches no memory"
             )
         };
-        let size = match (shape.width, shape.order) {
+        let size = match (shape.width.bytes(), shape.order) {
             (4, Some(ByteOrder::Little)) => SIZE_W,
             (8, Some(ByteOrder::Little)) => SIZE_DW,
             (_, Some(ByteOrder::Big)) => bail!(
@@ -2027,12 +2033,10 @@ impl<'a, S: Sink> Assembler<'a, S> {
         };
         let base = self.holds(base)?;
         let operand = self.holds(operand)?;
-        if atomic.names_destination()
-            && !matches!(
-                atomic,
-                AtomicOperation::Exchange | AtomicOperation::CompareAndSwap
-            )
-        {
+        if !matches!(
+            atomic,
+            AtomicOperation::Exchange | AtomicOperation::CompareAndSwap
+        ) {
             let into = self.holds(into)?;
             if into != operand {
                 bail!(
@@ -2262,7 +2266,9 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     *second,
                     folded(selected, opcode)?,
                 ),
-                OperandLayout::FourRegisters => match opcode {
+                OperandLayout::SelectRegisters
+                | OperandLayout::AccumulateRegisters
+                | OperandLayout::WideMultiply => match opcode {
                     Opcode::XSelect32 | Opcode::XSelect64 => self
                         .selected(operation, *first, *second, *third, *fourth),
                     Opcode::Xmadd32 | Opcode::Xmadd64 => self.multiply_add(
@@ -2280,6 +2286,25 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 },
                 OperandLayout::SixRegisters => self.add_wide(
                     operation, *first, *second, *third, *fourth, *fifth, *sixth,
+                ),
+                OperandLayout::EpipeRunHost => {
+                    bail!(Unsupported, "eBPF has no ePipe host-run instruction")
+                }
+                OperandLayout::RuntimeWorkRead => bail!(
+                    Unsupported,
+                    "eBPF has no runtime work-read instruction"
+                ),
+                OperandLayout::RuntimeWorkAbort => bail!(
+                    Unsupported,
+                    "eBPF has no runtime work-abort instruction"
+                ),
+                OperandLayout::RuntimeWorkWake => bail!(
+                    Unsupported,
+                    "eBPF has no targeted runtime work-wake instruction"
+                ),
+                OperandLayout::RuntimeWorkWakeCurrent => bail!(
+                    Unsupported,
+                    "eBPF has no current runtime work-wake instruction"
                 ),
                 layout => bail!(
                     Unsupported,

@@ -35,14 +35,15 @@ use crate::{
     native::{Entered, NativeMachineInput, Pending},
     sys::linux::virtual_memory::VirtualMemory,
 };
+use ::polyasm_format::bank::Bank;
+use ::polyasm_format::fault::Refusal;
 use ::polyasm_format::{
     bank::{IntegerFile, VectorFile},
     executable::REGISTER_SET_WIDTH,
     operands::carried,
     register::{Banked, Register as Guest},
+    syscall::Id,
 };
-use ::polyasm_format::bank::Bank;
-use ::polyasm_format::fault::Refusal;
 use ::polytime_core::{
     capability::Capabilities,
     machine::{
@@ -231,7 +232,6 @@ where
     bytes.get(..written).map(<[u8]>::to_vec)
 }
 
-
 /// The permission that reaches the step directed next and no step after it.
 ///
 /// What every canary written before the lifetime was a value meant by naming
@@ -313,11 +313,13 @@ fn ran(bytes: &[u8], file: &mut [u64], linear: &mut [u8]) -> u32 {
 #[test]
 fn keeping_the_low_bits_of_a_narrow_register_is_one_conjunction() {
     assert_eq!(
-        spelled(|emission| emission.emit_Xlowbits32U6(&carried::Xlowbits32U6 {
-            into: guest(Guest::R0),
-            from: guest(Guest::R1),
-            by: 20,
-        })),
+        spelled(|emission| emission.emit_Xlowbits32U6(
+            &carried::Xlowbits32U6 {
+                into: guest(Guest::R0),
+                from: guest(Guest::R1),
+                by: 20,
+            }
+        )),
         Some(vec![
             0x8b, 0x47, 0x08, 0x81, 0xe0, 0xff, 0xff, 0x0f, 0x00, 0x48, 0x89,
             0x07,
@@ -335,11 +337,13 @@ fn keeping_the_low_bits_of_a_narrow_register_is_one_conjunction() {
 #[test]
 fn keeping_the_low_bits_of_a_whole_register_places_its_mask() {
     assert_eq!(
-        spelled(|emission| emission.emit_Xlowbits64U6(&carried::Xlowbits64U6 {
-            into: guest(Guest::R0),
-            from: guest(Guest::R1),
-            by: 40,
-        })),
+        spelled(|emission| emission.emit_Xlowbits64U6(
+            &carried::Xlowbits64U6 {
+                into: guest(Guest::R0),
+                from: guest(Guest::R1),
+                by: 40,
+            }
+        )),
         Some(vec![
             0x48, 0x8b, 0x47, 0x08, 0x49, 0xbb, 0xff, 0xff, 0xff, 0xff, 0xff,
             0x00, 0x00, 0x00, 0x49, 0x23, 0xc3, 0x48, 0x89, 0x07,
@@ -1451,6 +1455,175 @@ fn a_function_address_preserves_its_function_relocation() {
     );
 }
 
+/// Each host-owned ePipe/runtime role has its own native call site and its
+/// own relocation target.
+///
+/// The operands deliberately live outside the ABI's first cells. The bytes
+/// therefore also hold that every row reads the named cells, forms only its
+/// own C arguments and writes only its named answer.
+#[test]
+fn epipe_and_runtime_rows_emit_distinct_native_entries() {
+    let mut bytes = [u8::default(); LENT];
+    let mut linear = [u8::default(); LENT];
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    let mut landings: [Option<usize>; ROOM] = [None; ROOM];
+    let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
+    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let written = {
+        let mut emission = NativeEmitter::create(NativeMachineInput {
+            code: &mut bytes,
+            capabilities: Capabilities::default(),
+            landings: &mut landings,
+            linear_memory: &mut linear,
+            options: NativeMachineOptions::default(),
+            pending_relocations: &mut pendings,
+            register_file: &mut file,
+            waiting_transfers: &mut transfers,
+        })
+        .expect("the native emitter");
+        emission.open(0).expect("the open record");
+        emission
+            .emit_EpipeRunHost(&carried::EpipeRunHost {
+                answer: guest(Guest::R7),
+                return_slot: guest(Guest::R4),
+                command_pointer: guest(Guest::R5),
+                command_length: guest(Guest::R6),
+            })
+            .expect("the ePipe host command");
+        emission
+            .emit_RuntimeWorkRead(&carried::RuntimeWorkRead {
+                answer: guest(Guest::R8),
+            })
+            .expect("the current runtime work read");
+        emission
+            .emit_RuntimeWorkAbort(&carried::RuntimeWorkAbort {
+                target: guest(Guest::R9),
+            })
+            .expect("the targeted runtime abort");
+        emission
+            .emit_RuntimeWorkWake(&carried::RuntimeWorkWake {
+                target: guest(Guest::R10),
+            })
+            .expect("the targeted runtime wake");
+        emission
+            .emit_RuntimeWorkWakeCurrent(&carried::RuntimeWorkWakeCurrent {})
+            .expect("the current runtime wake");
+        emission.close().expect("the closed record")
+    };
+    assert_eq!(
+        &bytes[..written],
+        &[
+            0x48, 0x8b, 0x47, 0x20, 0x48, 0x8b, 0x4f, 0x28, 0x48, 0x8b, 0x57,
+            0x30, 0x57, 0x56, 0x48, 0x03, 0xc6, 0x48, 0x03, 0xce, 0x48, 0x8b,
+            0xf8, 0x48, 0x8b, 0xf1, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x8b, 0xc0,
+            0x48, 0x89, 0x47, 0x38, 0x57, 0x56, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f,
+            0x8b, 0xc0, 0x48, 0x89, 0x47, 0x40, 0x8b, 0x47, 0x48, 0x57, 0x56,
+            0x8b, 0xf8, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x8b, 0x47, 0x50, 0x57,
+            0x56, 0x8b, 0xf8, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x57, 0x56, 0xe8,
+            0, 0, 0, 0, 0x5e, 0x5f,
+        ],
+        "mov the ePipe/runtime operands; enter five distinct native calls; \
+         store only the two answered identities",
+    );
+    assert_eq!(
+        &pendings[..5],
+        &[
+            Some(Pending {
+                transfer: Transfer {
+                    patch: 27,
+                    after: 31,
+                },
+                entered: Entered::EpipeRunHost,
+            }),
+            Some(Pending {
+                transfer: Transfer {
+                    patch: 42,
+                    after: 46,
+                },
+                entered: Entered::RuntimeWorkRead,
+            }),
+            Some(Pending {
+                transfer: Transfer {
+                    patch: 62,
+                    after: 66,
+                },
+                entered: Entered::RuntimeWorkAbort,
+            }),
+            Some(Pending {
+                transfer: Transfer {
+                    patch: 76,
+                    after: 80,
+                },
+                entered: Entered::RuntimeWorkWake,
+            }),
+            Some(Pending {
+                transfer: Transfer {
+                    patch: 85,
+                    after: 89,
+                },
+                entered: Entered::RuntimeWorkWakeCurrent,
+            }),
+        ],
+    );
+    assert!(pendings[5..].iter().all(Option::is_none));
+}
+
+/// The generic host row retains only identities admitted by the closed
+/// numeric table.
+#[test]
+fn a_generic_host_call_preserves_its_typed_operation() {
+    let mut bytes = [u8::default(); LENT];
+    let mut linear = [u8::default(); LENT];
+    let mut file = [u64::default(); REGISTER_SET_WIDTH];
+    let mut landings: [Option<usize>; ROOM] = [None; ROOM];
+    let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
+    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let written = {
+        let mut emission = NativeEmitter::create(NativeMachineInput {
+            code: &mut bytes,
+            capabilities: Capabilities::default(),
+            landings: &mut landings,
+            linear_memory: &mut linear,
+            options: NativeMachineOptions::default(),
+            pending_relocations: &mut pendings,
+            register_file: &mut file,
+            waiting_transfers: &mut transfers,
+        })
+        .expect("the native emitter");
+        emission.open(0).expect("the open record");
+        emission
+            .emit_CallIndirectHost(&carried::CallIndirectHost {
+                syscall: Id::PipeGetMaxPipeSize.to_byte(),
+            })
+            .expect("the registered generic host call");
+        emission.close().expect("the closed record")
+    };
+    assert_eq!(
+        &bytes[..written],
+        &[0x57, 0x56, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f],
+    );
+    assert_eq!(
+        pendings[0],
+        Some(Pending {
+            transfer: Transfer { patch: 3, after: 7 },
+            entered: Entered::Host(Id::PipeGetMaxPipeSize),
+        }),
+    );
+}
+
+/// An unregistered byte can never become a generic host relocation.
+#[test]
+fn an_unregistered_generic_host_call_is_refused() {
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_CallIndirectHost(&carried::CallIndirectHost {
+                syscall: u8::MAX,
+            })
+        }),
+        None,
+    );
+}
+
 /// Each byte shifted towards its high end, widened to a word and narrowed
 /// back.
 ///
@@ -1461,13 +1634,11 @@ fn a_function_address_preserves_its_function_relocation() {
 fn a_byte_shift_to_the_high_end_widens_shifts_and_narrows() {
     assert_eq!(
         spelled(|emission| {
-            emission.emit_VectorShiftLeft8X128(
-                &carried::VectorShiftLeft8X128 {
-                    into: vectored(Guest::R0),
-                    lhs: vectored(Guest::R1),
-                    rhs: guest(Guest::R2),
-                },
-            )
+            emission.emit_VectorShiftLeft8X128(&carried::VectorShiftLeft8X128 {
+                into: vectored(Guest::R0),
+                lhs: vectored(Guest::R1),
+                rhs: guest(Guest::R2),
+            })
         }),
         Some(vec![
             0x0f, 0x10, 0x87, 0x10, 0x02, 0x00, 0x00, 0x0f, 0x10, 0x8f, 0x10,
@@ -1552,8 +1723,7 @@ fn a_byte_shift_to_the_low_end_fills_with_the_sign() {
 /// instruction reading the result register, so a refusal spelled as a return
 /// is a call that produced nothing while its caller went on as though it had.
 #[test]
-fn a_guest_refusal_answers_the_registrys_reason_and_reaches_nothing_after_it()
-{
+fn a_guest_refusal_answers_the_registrys_reason_and_reaches_nothing_after_it() {
     assert_eq!(
         spelled(|emission| emission.emit_Trap(&carried::Trap {
             site: u32::default(),
@@ -2074,9 +2244,9 @@ fn a_narrow_guest_write_reaches_exactly_the_bytes_its_address_names() {
 /// wrong, and each of them has to spell the reload —
 ///
 /// - nothing was said, which is what every walk in this tree says today;
-/// - the cell named is of the floating bank, whose register of that number
-///   is a different cell of the file that the same number would compare
-///   equal against;
+/// - the cell named is of the floating bank, whose register of that number is a
+///   different cell of the file that the same number would compare equal
+///   against;
 /// - the cell named is an integer cell the step before did not write.
 ///
 /// A machine that read only the register number would close the reload in
@@ -2095,8 +2265,8 @@ fn a_forwarded_cell_closes_the_reload_and_no_other_answer_does() {
         rhs: guest(Guest::R2),
     };
     let filed = Some(vec![
-        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x8b,
-        0x47, 0x20, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x28,
+        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x8b, 0x47,
+        0x20, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x28,
     ]);
 
     assert_eq!(
@@ -2177,8 +2347,8 @@ fn a_forwarded_cell_compared_against_is_compared_in_the_register() {
         target: u32::default(),
     };
     let filed = Some(vec![
-        0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47,
-        0x20, 0x83, 0x7f, 0x20, 0x07, 0x0f, 0x84, 0xea, 0xff, 0xff, 0xff,
+        0x48, 0x8b, 0x47, 0x08, 0x48, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20,
+        0x83, 0x7f, 0x20, 0x07, 0x0f, 0x84, 0xea, 0xff, 0xff, 0xff,
     ]);
 
     assert_eq!(
@@ -2456,14 +2626,8 @@ fn a_withdrawn_reload_leaves_the_file_where_the_reload_would_have() {
     assert_eq!(ran(&withdrawn, &mut left, &mut linear), 0);
     assert_eq!(ran(&spelt, &mut right, &mut linear), 0);
     assert_eq!(left, right);
-    assert_eq!(
-        left[usize::from(Guest::R4.number())],
-        0x3333_3333_3333_3333
-    );
-    assert_eq!(
-        left[usize::from(Guest::R5.number())],
-        0x5555_5555_5555_5555
-    );
+    assert_eq!(left[usize::from(Guest::R4.number())], 0x3333_3333_3333_3333);
+    assert_eq!(left[usize::from(Guest::R5.number())], 0x5555_5555_5555_5555);
 }
 
 /// A closed reload leaves the register file where spelling it would have.
@@ -2723,11 +2887,7 @@ fn reversing_a_branch_is_not_negating_it() {
     }));
     let negated = condition(spelled(|emission| {
         emission.emit_label(Labeled { step: target })?;
-        emission.emit_BrIfXsgteq32(&carried::BrIfXsgteq32 {
-            lhs,
-            rhs,
-            target,
-        })
+        emission.emit_BrIfXsgteq32(&carried::BrIfXsgteq32 { lhs, rhs, target })
     }));
     assert_eq!(ordered, Some(0x8c), "jl");
     assert_eq!(reversed, Some(0x8f), "jg");
@@ -2880,7 +3040,7 @@ fn a_reversed_comparison_closes_the_load_its_twin_could_not() {
 /// thing standing in its way, and that this was it.
 #[test]
 fn a_forwarded_cell_a_row_reads_second_is_reached_where_the_first_read_spares_it()
-{
+ {
     let first = carried::Xadd32 {
         into: guest(Guest::R4),
         lhs: guest(Guest::R1),
@@ -2904,9 +3064,8 @@ fn a_forwarded_cell_a_row_reads_second_is_reached_where_the_first_read_spares_it
         }
     };
     let reloaded = Some(vec![
-        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x44,
-        0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x20, 0x42, 0x89, 0x44, 0x1e,
-        0x30,
+        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x44, 0x8b,
+        0x5f, 0x10, 0x48, 0x8b, 0x47, 0x20, 0x42, 0x89, 0x44, 0x1e, 0x30,
     ]);
 
     assert_eq!(
@@ -2980,9 +3139,9 @@ fn a_permission_that_outlives_one_step_closes_a_reload_the_narrow_one_keeps() {
         register: Guest::R4,
     };
     let filed = Some(vec![
-        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x48,
-        0xc7, 0x47, 0x30, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x47, 0x20, 0x03,
-        0x47, 0x10, 0x48, 0x89, 0x47, 0x28,
+        0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x48, 0xc7,
+        0x47, 0x30, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x47, 0x20, 0x03, 0x47, 0x10,
+        0x48, 0x89, 0x47, 0x28,
     ]);
 
     let three = move |permission| {

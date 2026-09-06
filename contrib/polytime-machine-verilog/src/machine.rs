@@ -9,11 +9,13 @@
 //! Nothing here allocates. Every buffer is a fixed array or a slice the
 //! caller lends, which is the same discipline the hardware works under.
 
+use ::core::num::NonZeroU32;
+
 use ::polyasm_format::{
     executable::{Instruction, Opcode, OperandLayout},
-    ir::{Program, Step},
-    syscall::{self, Id},
-    transfer::calls,
+    ir::Program,
+    operands::carried,
+    syscall::{self, Id, PointerWidth},
 };
 use ::polytime_core::{
     Result,
@@ -21,8 +23,11 @@ use ::polytime_core::{
         Capabilities, Context, Design as VerilogDesign,
         Instructions as Available, Timing,
     },
-    environment::Environment,
-    machine::{Emitter, Machine},
+    environment::{Calling, Environment},
+    machine::{
+        Bounding, Called, Emitter, Finishing, Labeled, Machine, Selecting,
+        Trapped,
+    },
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -367,7 +372,14 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         else {
             bail!(InvalidInput, "a host call names more values than it holds")
         };
-        let answered = Environment::call(self, u32::from(id), carried, room)?;
+        let answered = Environment::call(
+            self,
+            Calling {
+                ordinal: u32::from(id),
+                arguments: carried,
+                answers: room,
+            },
+        )?;
         for (index, answer) in answers.iter().take(answered).enumerate() {
             self.set_register(register_number(index)?, *answer)?;
         }
@@ -483,6 +495,24 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 self.handshake(fields)?;
                 Ok((Edge::Pc(next), Port::Host))
             }
+            Opcode::EpipeRunHost => {
+                bail!(
+                    Unsupported,
+                    "this design has no host-owned ePipe execution unit"
+                )
+            }
+            Opcode::RuntimeWorkRead => {
+                bail!(Unsupported, "this design has no runtime-work reader")
+            }
+            Opcode::RuntimeWorkAbort => {
+                bail!(Unsupported, "this design has no runtime-work abort unit")
+            }
+            Opcode::RuntimeWorkWake => {
+                bail!(Unsupported, "this design has no runtime-work wake unit")
+            }
+            Opcode::RuntimeWorkWakeCurrent => {
+                bail!(Unsupported, "this design has no current-work wake unit")
+            }
             opcode => {
                 if let Some(shape) = access(opcode) {
                     let width = usize::try_from(shape.width).map_err(|_| {
@@ -521,7 +551,8 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                     _ => Some(self.register(third)?),
                 };
                 let accumulated = match opcode.operand_layout() {
-                    OperandLayout::FourRegisters => {
+                    OperandLayout::AccumulateRegisters
+                    | OperandLayout::SelectRegisters => {
                         Some(self.register(fourth)?)
                     }
                     _ => None,
@@ -615,15 +646,15 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                 reset_low: !self.options.reset_active_high,
                 ..Capabilities::VERILOG.design.unwrap_or_default()
             }),
-            held_registers: register_width::<REGISTERS>(),
+            held_registers: NonZeroU32::new(register_width::<REGISTERS>()),
             instructions: Capabilities::VERILOG
                 .instructions
                 .difference(Available::FUSED_BRANCH)
                 .union(Available::INTEGER_DIVIDE),
             pointer_width: if self.options.address_bits > 32 {
-                64
+                PointerWidth::Bits64
             } else {
-                32
+                PointerWidth::Bits32
             },
             timing: Some(Timing {
                 call: 0,
@@ -688,12 +719,12 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
         }
     }
 
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
+        let Calling {
+            ordinal,
+            arguments,
+            answers,
+        } = calling;
         let id = u8::try_from(ordinal)
             .map_err(|_| error!(Unsupported, "no host call {ordinal}"))?;
         let descriptor = syscall::by_id(id)
@@ -715,17 +746,9 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
             )
         }
         match descriptor.id() {
-            Id::RuntimeCurrentId => {
-                answers[0] = u64::from(self.options.identity);
-                Ok(1)
-            }
-            Id::RuntimeCurrentWake | Id::RuntimeWake => Ok(0),
             Id::TimeSleepRaw => {
                 answers[0] = 0;
                 Ok(1)
-            }
-            Id::RuntimeAbort => {
-                bail!(Interrupted, "the guest asked this design to stop")
             }
             id => bail!(Unsupported, "this design serves no {id:?}"),
         }
@@ -733,78 +756,33 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
 }
 
 impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
-    /// One PolyASM step, named rather than spelled.
-    ///
-    /// A selection carries what a step carries: an operation tag, the guest
-    /// registers, the two immediates, the step a transfer names and the
-    /// guest's own program counter. Nothing positional is in it, because an
-    /// arm number here is a step index and the selection holds that as the
-    /// emit's own place in it.
     type Emit = Selected;
 
-    /// The width of the register file this machine holds.
-    ///
-    /// The machine's own parameter, so the file it hands out through
-    /// [`Environment::registers`] and the width stated here are one value
-    /// and cannot drift apart.
     const REGISTERS: usize = REGISTERS;
 
-    /// Selects the arm one step becomes, weighing only its opcode.
-    ///
-    /// Two questions are asked and both are answered by the opcode alone.
-    /// [`select::banked`] refuses a step naming a register file this design
-    /// synthesises none of, which is the difference between a design that
-    /// cannot spell `FConst32` and one that spells it as an integer
-    /// assignment and says nothing; [`select::reached`] refuses the transfers
-    /// this design reaches through something it does not have. Whether the
-    /// operands fit is [`Emitter::finish`]'s question, because that is where
-    /// the arms are written.
-    ///
-    /// A call is the one step whose transfer is dropped. `target` here is an
-    /// arm number of this record's own `case`, and what a call reaches is a
-    /// whole other module.
-    fn select(&self, step: Step, into: &mut [Self::Emit]) -> Result<usize> {
-        select::banked(step.opcode)?;
-        select::reached(step.opcode)?;
+    #[inline]
+    fn select(
+        &self,
+        selecting: Selecting<'_, '_, Self::Emit>,
+    ) -> Result<usize> {
+        let Selecting { into, opcode } = selecting;
+        select::banked(opcode.opcode())?;
+        select::reached(opcode.opcode())?;
         let Some(slot) = into.first_mut() else {
             bail!(
                 OutOfMemory,
-                "a selection is lent no room for the arm the step at {} \
-                 becomes",
-                step.pc
+                "a selection is lent no room for the arm this instruction becomes"
             )
         };
-        *slot = Selected {
-            operation: u32::from(step.opcode.tag()),
-            registers: ::polyasm_format::register::numbers(step.registers),
-            immediate: step.immediate,
-            auxiliary: step.auxiliary,
-            target: if calls(step.opcode) {
-                None
-            } else {
-                step.target
-            },
-            pc: step.pc,
-        };
+        *slot = select::flattened(opcode);
         Ok(1)
     }
 
-    /// Writes the arms one selection becomes.
-    ///
-    /// One pass and no second walk, and here that is not a convenience but
-    /// the shape of the target: an arm number is a step index, so the emit's
-    /// own place in the selection is the state it is written as and a
-    /// transfer naming step `n` is written as `pc <= n`. Every other machine
-    /// in this tree has to measure what lies between a transfer and its
-    /// landing; this one never asks.
-    ///
-    /// What comes out is a record's arms and not a whole module: the port
-    /// list, the register array and the reset block belong to the record, and
-    /// a selection is handed no record ordinal to name a module with. That is
-    /// what [`Emitter::open`] and [`Emitter::close`] write on the other road.
-    fn finish(&self, emits: &[Self::Emit], into: &mut [u8]) -> Result<usize> {
+    #[inline]
+    fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
+        let Finishing { emits, into } = finishing;
         let mut sink = Sink::new(into);
-        for (index, emit) in emits.iter().enumerate() {
+        for (index, selected) in emits.iter().enumerate() {
             let Some(position) = u32::try_from_usize(index) else {
                 bail!(
                     InvalidData,
@@ -816,17 +794,13 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 &self.options,
                 position,
                 register_width::<REGISTERS>(),
-                emit,
+                selected,
             )?;
         }
         Ok(sink.written())
     }
 
-    /// Opens one record for emission.
-    ///
-    /// A record becomes a module of its own, and the position of a directive
-    /// within it becomes a state of that module's `case (pc)`. A transfer
-    /// therefore names a position, which is what the backend counts for it.
+    #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.opened.is_some() {
             bail!(InvalidInput, "a record stands open for emission")
@@ -858,6 +832,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         Ok(())
     }
 
+    #[inline]
     fn close(&mut self) -> Result<usize> {
         if self.opened.take().is_none() {
             bail!(InvalidInput, "no record is open for emission")
@@ -875,267 +850,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         Ok(self.emitted - self.opened_at)
     }
 
-    /// Directs a constant into a register, refusing one wider than the word.
-    ///
-    /// The directive carries a hundred and twenty-eight bits because the
-    /// registry has a constant that wide; the word this design synthesises is
-    /// at most sixty-four, so a value past it is refused here rather than
-    /// written with its top silently gone.
-    /// Writes the assignment one constant is, and refuses one this design
-    /// synthesises no file for.
-    ///
-    /// [`select::banked`] is asked here and not only on the selection road.
-    /// The two roads reach the same `case` arm, and a directive stream naming
-    /// `FConst32` carries the same register file a selected step does, so a
-    /// road that did not ask would spell a float constant as an integer
-    /// assignment and say nothing, which is exactly what asking on the other
-    /// road exists to prevent.
-    fn emit_const(
-        &mut self,
-        operation: u32,
-        register: u8,
-        value: u128,
-    ) -> Result<()> {
-        select::banked(emit::named(operation)?)?;
-        let Ok(held) = u64::try_from(value) else {
-            bail!(
-                Unsupported,
-                "a word of this design holds at most sixty-four bits and \
-                 {value} does not fit one"
-            )
-        };
-        self.arm(|sink, options, position| {
-            emit::constant(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                register,
-                held,
-            )
-        })
-    }
-
-    /// Writes the assignment one move is, and refuses one this design
-    /// synthesises no file for.
-    ///
-    /// Asked the same way [`Emitter::emit_const`] asks it and for the same
-    /// reason: `Fmov` and `Vmov` are moves the registry names, and a road
-    /// that read only the two register numbers would carry either through the
-    /// integer file.
     #[inline]
-    fn emit_move(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        select::banked(emit::named(operation)?)?;
-        self.arm(|sink, options, position| {
-            emit::moved(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                into,
-                from,
-            )
-        })
-    }
-
-    fn emit_binary(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::binary(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                operation,
-                into,
-                left,
-                right,
-            )
-        })
-    }
-
-    /// Writes the conditional move one choice is.
-    ///
-    /// A design has no flags register and no branch to spell a choice with:
-    /// one arm assigns a ternary and the condition is an operand of it, so
-    /// the case that made the default of this directive refuse — a machine
-    /// holding guest registers in host ones with one linear cache — does not
-    /// arise here.
-    ///
-    /// The banks are asked first, so a choice naming the floating or the
-    /// vector file is refused for the file it names and not for the width the
-    /// registry states about it.
-    #[inline]
-    fn emit_select(
-        &mut self,
-        operation: u32,
-        into: u8,
-        condition: u8,
-        when_true: u8,
-        when_false: u8,
-    ) -> Result<()> {
-        select::banked(emit::named(operation)?)?;
-        self.arm(|sink, options, position| {
-            emit::conditional_move(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                operation,
-                into,
-                condition,
-                when_true,
-                when_false,
-            )
-        })
-    }
-
-    /// Writes the fused multiply-add one accumulating step is.
-    ///
-    /// The default refuses because a machine with no register of its own
-    /// cannot hold the product while the addend is still needed. A design has
-    /// no such trouble: the arm assigns once, out of the three registers it
-    /// reads, and the register written is read in the same expression before
-    /// anything is assigned to it.
-    #[inline]
-    fn emit_multiply_add(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        right: u8,
-        addend: u8,
-    ) -> Result<()> {
-        select::banked(emit::named(operation)?)?;
-        self.arm(|sink, options, position| {
-            emit::multiply_add(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                operation,
-                into,
-                left,
-                right,
-                addend,
-            )
-        })
-    }
-
-    /// Folds a constant into the expression the arm assigns.
-    ///
-    /// A literal costs a design nothing (there is no immediate field to
-    /// overflow and no register to stage it in), which is why
-    /// [`Machine::capabilities`] answers that this design folds and why this is
-    /// never declined.
-    fn emit_binary_constant(
-        &mut self,
-        operation: u32,
-        into: u8,
-        left: u8,
-        immediate: i64,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::binary_constant(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                operation,
-                into,
-                left,
-                immediate,
-            )
-        })
-    }
-
-    fn emit_load(
-        &mut self,
-        operation: u32,
-        into: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::load(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                operation,
-                into,
-                base,
-                offset,
-            )
-        })
-    }
-
-    fn emit_store(
-        &mut self,
-        operation: u32,
-        from: u8,
-        base: u8,
-        offset: i64,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::store(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                operation,
-                from,
-                base,
-                offset,
-            )
-        })
-    }
-
-    #[inline]
-    fn emit_jump(&mut self, target: u32) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::jump(sink, options, position, target)
-        })
-    }
-
-    fn emit_branch(
-        &mut self,
-        operation: u32,
-        left: u8,
-        right: u8,
-        immediate: i64,
-        target: u32,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                operation,
-                left,
-                right,
-                immediate,
-                target,
-            )
-        })
-    }
-
-    /// Answers a landing without writing an arm for it.
-    ///
-    /// A transfer here names the `case` arm it lands on, and an arm is
-    /// written for every directed step and for nothing else, so the position
-    /// a landing occupies is the ordinal the backend counts for it. What
-    /// is left is to say so: a label that names anything but the step about
-    /// to be written means the two counts drift apart, and that is
-    /// refused here and never emitted as a design that transfers to the
-    /// wrong arm.
-    fn emit_label(&mut self, step: u32) -> Result<()> {
+    fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
+        let Labeled { step } = labeled;
         if self.opened.is_none() {
             bail!(InvalidInput, "a landing arrived with no record open")
         }
@@ -1149,127 +866,7965 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         Ok(())
     }
 
-    /// Reads the stack pointer the module holds into a guest register.
-    fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
+    #[inline]
+    fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design cannot place record {} on {:?}",
+            called.record,
+            called.machine
+        )
+    }
+
+    #[inline]
+    fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
+        let Trapped { refusal, .. } = trapped;
         self.arm(|sink, options, position| {
-            emit::frame_pointer(
+            emit::trap(sink, options, position, refusal.code())
+        })
+    }
+
+    #[inline]
+    fn emit_Nop(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Nop<'_>,
+    ) -> Result<()> {
+        let carried::Nop { .. } = operands;
+        self.arm(|sink, options, position| emit::nop(sink, options, position))
+    }
+
+    #[inline]
+    fn emit_Ret(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ret<'_>,
+    ) -> Result<()> {
+        let carried::Ret { .. } = operands;
+        self.arm(|sink, options, position| emit::ret(sink, options, position))
+    }
+
+    #[inline]
+    fn emit_Call(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Call call stack")
+    }
+
+    #[inline]
+    fn emit_Call1(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call1<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Call1 call stack")
+    }
+
+    #[inline]
+    fn emit_Call2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call2<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Call2 call stack")
+    }
+
+    #[inline]
+    fn emit_Call3(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call3<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Call3 call stack")
+    }
+
+    #[inline]
+    fn emit_Call4(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Call4<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Call4 call stack")
+    }
+
+    #[inline]
+    fn emit_CallIndirect(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::CallIndirect<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no CallIndirect call stack"
+        )
+    }
+
+    #[inline]
+    fn emit_Jump(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Jump<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::jump(sink, options, position, operands.target)
+        })
+    }
+
+    #[inline]
+    fn emit_BrIf(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIf<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
                 sink,
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                into,
+                u32::from(Opcode::BrIf.tag()),
+                operands.condition.register.number(),
+                operands.condition.register.number(),
+                0,
+                operands.target,
             )
         })
     }
 
-    /// Refuses a call of another record.
-    ///
-    /// Every record is a module of its own here, and a module has no return
-    /// stack to come back through, so a design that answered this would be
-    /// answering something it cannot run.
     #[inline]
-    fn emit_call(&mut self, _record: u32, _arguments: &[u8]) -> Result<()> {
-        bail!(Unsupported, "this design has no call stack")
-    }
-
-    #[inline]
-    fn emit_call_indirect(&mut self, _register: u8) -> Result<()> {
-        bail!(Unsupported, "this design has no call stack")
-    }
-
-    fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
-        let id = u8::try_from(ordinal)
-            .ok()
-            .and_then(syscall::by_id)
-            .ok_or_else(|| error!(Unsupported, "no host call {ordinal}"))?;
-        let ordinal = u32::from(id.id().to_byte());
+    fn emit_BrIfNot(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfNot<'_>,
+    ) -> Result<()> {
         self.arm(|sink, options, position| {
-            emit::host_call(sink, options, position, ordinal)
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfNot.tag()),
+                operands.condition.register.number(),
+                operands.condition.register.number(),
+                0,
+                operands.target,
+            )
         })
     }
 
     #[inline]
-    fn emit_frame_open(&mut self, bytes: u32, _saved: u32) -> Result<()> {
+    fn emit_BrIfXeq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
+    ) -> Result<()> {
         self.arm(|sink, options, position| {
-            emit::frame(sink, options, position, bytes, true)
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXeq32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
         })
     }
 
     #[inline]
-    fn emit_frame_close(&mut self, bytes: u32, _saved: u32) -> Result<()> {
+    fn emit_BrIfXneq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
+    ) -> Result<()> {
         self.arm(|sink, options, position| {
-            emit::frame(sink, options, position, bytes, false)
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXneq32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
         })
     }
 
-    fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
+    #[inline]
+    fn emit_BrIfXslt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslt32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslteq32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXult32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXult32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXulteq32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXeq64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXneq64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslt64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslteq64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXult64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXult64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXulteq64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXeq32I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs.cast_signed()),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXeq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXeq32I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXneq32I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXneq32I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslt32I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslt32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslt32I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgt32I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgt32I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslteq32I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslteq32I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgteq32I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgteq32I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXult32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXult32U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXult32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXult32U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXulteq32U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXulteq32U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugt32U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugt32U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugteq32U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugteq32U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXeq64I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXeq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXeq64I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs.cast_signed()),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXneq64I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXneq64I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslt64I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslt64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslt64I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgt64I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgt64I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslteq64I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXslteq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXslteq64I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64I8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgteq64I8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgteq64I32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXult64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXult64U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXult64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXult64U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXulteq64U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXulteq64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXulteq64U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugt64U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugt64U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugteq64U8.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugteq64U32.tag()),
+                operands.lhs.register.number(),
+                operands.lhs.register.number(),
+                i64::from(operands.rhs),
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrTable32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrTable32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no jump-table selector"
+        )
+    }
+
+    #[inline]
+    fn emit_Xmov(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmov<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::moved(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xzero(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xzero<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+                0,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xone(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xone<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+                1,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xconst8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+                i64::from(operands.immediate).cast_unsigned(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xconst16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst16<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+                i64::from(operands.immediate).cast_unsigned(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xconst32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+                i64::from(operands.immediate).cast_unsigned(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xconst64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xconst64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+                i64::from(operands.immediate).cast_unsigned(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xadd32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xadd32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd32U8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xadd32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd32U32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xadd64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xadd64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd64U8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xadd64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd64U32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmadd32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmadd32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::multiply_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmadd32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                operands.addend.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmadd64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmadd64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::multiply_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmadd64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                operands.addend.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsub32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsub32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsub32U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub32U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsub32U8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsub32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub32U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsub32U32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsub64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsub64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsub64U8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub64U8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsub64U8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsub64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub64U32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsub64U32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XMul32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMul32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XMul32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmul32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul32S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmul32S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmul32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul32S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmul32S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XMul64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMul64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XMul64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmul64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul64S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmul64S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmul64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmul64S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmul64S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xctz32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xctz32<'_>,
+    ) -> Result<()> {
         self.arm(|sink, options, position| {
             emit::unary(
                 sink,
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operation,
-                into,
-                from,
+                u32::from(Opcode::Xctz32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
             )
         })
     }
 
-    /// Refuses one bulk row of the instruction set, in this design's words.
-    ///
-    /// The trait's default refuses too, and this stands beside it because the
-    /// two say different things. The default says a machine did not answer
-    /// for the row; this says why, and the why is a fact about the design: one
-    /// memory port, nothing behind it that walks a range, so a counted run is
-    /// as many port transactions as it has words and every one of them is a
-    /// load or a store the backend already directs.
-    ///
-    /// A design that grew a transfer engine spells the row here instead of
-    /// refusing, and its refusal or its spelling is the whole answer: no flag
-    /// stands beside it claiming the family on its behalf.
     #[inline]
-    fn emit_memory(&mut self, operation: u32, _registers: &[u8]) -> Result<()> {
-        bail!(
-            Unsupported,
-            "this design has no transfer engine, so opcode {operation} is the \
-             loads and stores a backend directs itself"
-        )
-    }
-
-    #[inline]
-    fn emit_vector(
+    fn emit_Xctz64(
         &mut self,
-        _operation: u32,
-        _into: u8,
-        _left: u8,
-        _right: u8,
+        operands: &::polyasm_format::operands::carried::Xctz64<'_>,
     ) -> Result<()> {
-        bail!(Unsupported, "this design has no vector lane")
-    }
-
-    #[inline]
-    fn emit_atomic(
-        &mut self,
-        _operation: u32,
-        _into: u8,
-        _base: u8,
-        _offset: i64,
-        _operand: u8,
-    ) -> Result<()> {
-        bail!(Unsupported, "this design has no atomic lane")
-    }
-
-    #[inline]
-    fn emit_trap(&mut self, kind: u32, _pc: u32) -> Result<()> {
         self.arm(|sink, options, position| {
-            emit::trap(sink, options, position, kind)
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xctz64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
         })
     }
 
     #[inline]
-    fn emit_return(&mut self) -> Result<()> {
-        self.arm(|sink, options, position| emit::ret(sink, options, position))
+    fn emit_Xclz32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xclz32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xclz32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xclz64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xclz64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xclz64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xpopcnt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xpopcnt32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xpopcnt32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xpopcnt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xpopcnt64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xrotl32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xrotl32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xrotl64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotl64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xrotl64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xrotr32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotr32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xrotr32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xrotr64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xrotr64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xrotr64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshl32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshl32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr32S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr32U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshl64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshl64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr64S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr64U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshl32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl32U6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshl32U6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr32SU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr32SU6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr32UU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr32UU6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshl64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshl64U6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshl64U6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr64SU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr64SU6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xshr64UU6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xshr64UU6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xneg32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneg32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xneg32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xneg64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneg64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xneg64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xeq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xeq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xeq64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xneq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xneq64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xslt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslt64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xslt64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xslteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xslteq64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xult64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xult64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xult64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xulteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xulteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xulteq64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xeq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xeq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xeq32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xneq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xneq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xneq32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xslt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslt32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xslt32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xslteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xslteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xslteq32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xult32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xult32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xult32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xulteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xulteq32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad8U32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad8U32O32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad8S32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad8S32O32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad16LeU32O32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad16LeS32O32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad32LeO32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad64LeO32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore8O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8O32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore8O32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore16LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore16LeO32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore32LeO32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore64LeO32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad8U32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32Z<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad8U32Z.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad8S32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32Z<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad8S32Z.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32Z<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad16LeU32Z.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32Z<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad16LeS32Z.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeZ<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad32LeZ.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeZ<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad64LeZ.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore8Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8Z<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore8Z.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore16LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeZ<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore16LeZ.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeZ<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore32LeZ.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XStore64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeZ<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XStore64LeZ.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad8U32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8U32G32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8S32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8S32G32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeU32G32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeS32G32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad32LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad64LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore8G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8G32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore8G32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore16LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore16LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore32LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore64LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8U32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad8U32G32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad8S32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad8S32G32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeU32G32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeS32G32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32LeG32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad64LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad64LeG32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XStore8G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore8G32Bne unit")
+    }
+
+    #[inline]
+    fn emit_XStore16LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XStore16LeG32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XStore32LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XStore32LeG32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XStore64LeG32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XStore64LeG32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PushFrame(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PushFrame<'_>,
+    ) -> Result<()> {
+        let carried::PushFrame { .. } = operands;
+        self.arm(|sink, options, position| {
+            emit::frame(sink, options, position, 0, true)
+        })
+    }
+
+    #[inline]
+    fn emit_PopFrame(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PopFrame<'_>,
+    ) -> Result<()> {
+        let carried::PopFrame { .. } = operands;
+        self.arm(|sink, options, position| {
+            emit::frame(sink, options, position, 0, false)
+        })
+    }
+
+    #[inline]
+    fn emit_PushFrameSave(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame(
+                sink,
+                options,
+                position,
+                operands.extent.map(NonZeroU32::get).unwrap_or(0),
+                true,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_PopFrameRestore(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame(
+                sink,
+                options,
+                position,
+                operands.extent.map(NonZeroU32::get).unwrap_or(0),
+                false,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_StackAlloc32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame(sink, options, position, operands.word, true)
+        })
+    }
+
+    #[inline]
+    fn emit_StackFree32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::StackFree32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame(sink, options, position, operands.word, false)
+        })
+    }
+
+    #[inline]
+    fn emit_Zext8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Zext8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Zext8 unit")
+    }
+
+    #[inline]
+    fn emit_Zext16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Zext16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Zext16 unit")
+    }
+
+    #[inline]
+    fn emit_Zext32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Zext32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Zext32 unit")
+    }
+
+    #[inline]
+    fn emit_Sext8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Sext8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Sext8 unit")
+    }
+
+    #[inline]
+    fn emit_Sext16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Sext16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Sext16 unit")
+    }
+
+    #[inline]
+    fn emit_Sext32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Sext32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Sext32 unit")
+    }
+
+    #[inline]
+    fn emit_XAbs32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XAbs32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XAbs32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XAbs64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XAbs64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XAbs64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XDiv32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv32S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XDiv32S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XDiv64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv64S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XDiv64S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XDiv32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv32U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XDiv32U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XDiv64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XDiv64U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XDiv64U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XRem32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem32S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XRem32S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XRem64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem64S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XRem64S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XRem32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem32U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XRem32U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XRem64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRem64U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XRem64U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBand32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBand32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBand32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xband32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband32S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xband32S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xband32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband32S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xband32S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBand64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBand64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBand64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xband64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband64S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xband64S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xband64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xband64S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xband64S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBor32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBor32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBor32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbor32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor32S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbor32S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbor32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor32S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbor32S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBor64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBor64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBor64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbor64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor64S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbor64S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbor64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbor64S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbor64S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBxor32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBxor32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBxor32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbxor32S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor32S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbxor32S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbxor32S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor32S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbxor32S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBxor64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBxor64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBxor64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbxor64S8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor64S8<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbxor64S8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbxor64S32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbxor64S32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbxor64S32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.immediate),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBnot32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBnot32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBnot32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XBnot64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XBnot64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XBnot64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmin32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin32U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmin32U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmin32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin32S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmin32S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmax32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax32U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmax32U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmax32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax32S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmax32S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmin64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin64U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmin64U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmin64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmin64S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmin64S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmax64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax64U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmax64U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xmax64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xmax64S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xmax64S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XSelect32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSelect32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::conditional_move(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XSelect32.tag()),
+                operands.into.register.number(),
+                operands.condition.register.number(),
+                operands.if_true.register.number(),
+                operands.if_false.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XSelect64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSelect64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::conditional_move(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XSelect64.tag()),
+                operands.into.register.number(),
+                operands.condition.register.number(),
+                operands.if_true.register.number(),
+                operands.if_false.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Trap(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Trap<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.arm(|sink, options, position| {
+            emit::trap(
+                sink,
+                options,
+                position,
+                ::polyasm_format::fault::Refusal::Trap.code(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_CallIndirectHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::CallIndirectHost<'_>,
+    ) -> Result<()> {
+        let descriptor = syscall::by_id(operands.syscall).ok_or_else(|| {
+            error!(Unsupported, "no host call {}", operands.syscall)
+        })?;
+        let ordinal = u32::from(descriptor.id().to_byte());
+        self.arm(|sink, options, position| {
+            emit::host_call(sink, options, position, ordinal)
+        })
+    }
+
+    #[inline]
+    fn emit_Xpcadd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xpcadd unit")
+    }
+
+    #[inline]
+    fn emit_XmovFp(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XmovFp<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame_pointer(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                operands.into.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XmovLr(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XmovLr<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XmovLr unit")
+    }
+
+    #[inline]
+    fn emit_Bswap32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Bswap32 unit")
+    }
+
+    #[inline]
+    fn emit_Bswap64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Bswap64 unit")
+    }
+
+    #[inline]
+    fn emit_Xadd32UoverflowTrap(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no Xadd32UoverflowTrap unit"
+        )
+    }
+
+    #[inline]
+    fn emit_Xadd64UoverflowTrap(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no Xadd64UoverflowTrap unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XMulHi64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XMulHi64S.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XMulHi64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XMulHi64U.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbmask32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbmask32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbmask32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xbmask64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xbmask64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xbmask64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad16BeU32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16BeU32O32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16BeU32O32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16BeS32O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16BeS32O32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16BeS32O32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad32BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad64BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore16BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore16BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore32BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore64BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fload32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload32BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fload64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload64BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore32BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore32BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore64BeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64BeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore64BeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fload32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload32LeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fload64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload64LeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore32LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore32LeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore64LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore64LeO32 unit")
+    }
+
+    #[inline]
+    fn emit_Fload32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload32LeZ unit")
+    }
+
+    #[inline]
+    fn emit_Fload64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload64LeZ unit")
+    }
+
+    #[inline]
+    fn emit_Fstore32LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore32LeZ unit")
+    }
+
+    #[inline]
+    fn emit_Fstore64LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore64LeZ unit")
+    }
+
+    #[inline]
+    fn emit_Fload32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload32LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_Fload64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fload64LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore32LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore32LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_Fstore64LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fstore64LeG32 unit")
+    }
+
+    #[inline]
+    fn emit_VLoad128O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad128O32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad128O32 unit")
+    }
+
+    #[inline]
+    fn emit_Vstore128LeO32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vstore128LeO32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no Vstore128LeO32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VLoad128Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad128Z<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad128Z unit")
+    }
+
+    #[inline]
+    fn emit_Vstore128LeZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vstore128LeZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Vstore128LeZ unit")
+    }
+
+    #[inline]
+    fn emit_VLoad128G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad128G32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad128G32 unit")
+    }
+
+    #[inline]
+    fn emit_Vstore128LeG32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no Vstore128LeG32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_Fmov(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmov<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fmov unit")
+    }
+
+    #[inline]
+    fn emit_Vmov(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vmov<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Vmov unit")
+    }
+
+    #[inline]
+    fn emit_BitcastIntFromFloat32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastIntFromFloat32<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no BitcastIntFromFloat32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_BitcastIntFromFloat64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastIntFromFloat64<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no BitcastIntFromFloat64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_BitcastFloatFromInt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastFloatFromInt32<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no BitcastFloatFromInt32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_BitcastFloatFromInt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BitcastFloatFromInt64<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no BitcastFloatFromInt64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_FConst32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FConst32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FConst32 unit")
+    }
+
+    #[inline]
+    fn emit_FConst64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FConst64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FConst64 unit")
+    }
+
+    #[inline]
+    fn emit_Feq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Feq32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Feq32 unit")
+    }
+
+    #[inline]
+    fn emit_Fneq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneq32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fneq32 unit")
+    }
+
+    #[inline]
+    fn emit_Flt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flt32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Flt32 unit")
+    }
+
+    #[inline]
+    fn emit_Flteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flteq32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Flteq32 unit")
+    }
+
+    #[inline]
+    fn emit_Feq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Feq64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Feq64 unit")
+    }
+
+    #[inline]
+    fn emit_Fneq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneq64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fneq64 unit")
+    }
+
+    #[inline]
+    fn emit_Flt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flt64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Flt64 unit")
+    }
+
+    #[inline]
+    fn emit_Flteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Flteq64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Flteq64 unit")
+    }
+
+    #[inline]
+    fn emit_FSelect32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FSelect32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FSelect32 unit")
+    }
+
+    #[inline]
+    fn emit_FSelect64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FSelect64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FSelect64 unit")
+    }
+
+    #[inline]
+    fn emit_F32FromF64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromF64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F32FromF64 unit")
+    }
+
+    #[inline]
+    fn emit_F64FromF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromF32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F64FromF32 unit")
+    }
+
+    #[inline]
+    fn emit_F32FromX32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX32S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F32FromX32S unit")
+    }
+
+    #[inline]
+    fn emit_F32FromX32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX32U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F32FromX32U unit")
+    }
+
+    #[inline]
+    fn emit_F32FromX64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX64S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F32FromX64S unit")
+    }
+
+    #[inline]
+    fn emit_F32FromX64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F32FromX64U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F32FromX64U unit")
+    }
+
+    #[inline]
+    fn emit_F64FromX32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX32S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F64FromX32S unit")
+    }
+
+    #[inline]
+    fn emit_F64FromX32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX32U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F64FromX32U unit")
+    }
+
+    #[inline]
+    fn emit_F64FromX64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX64S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F64FromX64S unit")
+    }
+
+    #[inline]
+    fn emit_F64FromX64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::F64FromX64U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no F64FromX64U unit")
+    }
+
+    #[inline]
+    fn emit_X32FromF32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X32FromF32S unit")
+    }
+
+    #[inline]
+    fn emit_X32FromF32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X32FromF32U unit")
+    }
+
+    #[inline]
+    fn emit_X32FromF64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X32FromF64S unit")
+    }
+
+    #[inline]
+    fn emit_X32FromF64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X32FromF64U unit")
+    }
+
+    #[inline]
+    fn emit_X64FromF32S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X64FromF32S unit")
+    }
+
+    #[inline]
+    fn emit_X64FromF32U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X64FromF32U unit")
+    }
+
+    #[inline]
+    fn emit_X64FromF64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X64FromF64S unit")
+    }
+
+    #[inline]
+    fn emit_X64FromF64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no X64FromF64U unit")
+    }
+
+    #[inline]
+    fn emit_X32FromF32SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32SSat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X32FromF32SSat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_X32FromF32USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF32USat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X32FromF32USat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_X32FromF64SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64SSat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X32FromF64SSat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_X32FromF64USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X32FromF64USat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X32FromF64USat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_X64FromF32SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32SSat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X64FromF32SSat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_X64FromF32USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF32USat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X64FromF32USat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_X64FromF64SSat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64SSat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X64FromF64SSat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_X64FromF64USat(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::X64FromF64USat<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no X64FromF64USat unit"
+        )
+    }
+
+    #[inline]
+    fn emit_FCopySign32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FCopySign32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FCopySign32 unit")
+    }
+
+    #[inline]
+    fn emit_FCopySign64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FCopySign64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FCopySign64 unit")
+    }
+
+    #[inline]
+    fn emit_Fadd32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fadd32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fadd32 unit")
+    }
+
+    #[inline]
+    fn emit_Fsub32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsub32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fsub32 unit")
+    }
+
+    #[inline]
+    fn emit_Fmul32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmul32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fmul32 unit")
+    }
+
+    #[inline]
+    fn emit_Fdiv32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fdiv32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fdiv32 unit")
+    }
+
+    #[inline]
+    fn emit_Fmaximum32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmaximum32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fmaximum32 unit")
+    }
+
+    #[inline]
+    fn emit_Fminimum32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fminimum32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fminimum32 unit")
+    }
+
+    #[inline]
+    fn emit_Ftrunc32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Ftrunc32 unit")
+    }
+
+    #[inline]
+    fn emit_Ffloor32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Ffloor32 unit")
+    }
+
+    #[inline]
+    fn emit_Fceil32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fceil32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fceil32 unit")
+    }
+
+    #[inline]
+    fn emit_Fnearest32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fnearest32 unit")
+    }
+
+    #[inline]
+    fn emit_Fsqrt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fsqrt32 unit")
+    }
+
+    #[inline]
+    fn emit_Fneg32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneg32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fneg32 unit")
+    }
+
+    #[inline]
+    fn emit_Fabs32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fabs32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fabs32 unit")
+    }
+
+    #[inline]
+    fn emit_Fadd64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fadd64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fadd64 unit")
+    }
+
+    #[inline]
+    fn emit_Fsub64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsub64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fsub64 unit")
+    }
+
+    #[inline]
+    fn emit_Fmul64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmul64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fmul64 unit")
+    }
+
+    #[inline]
+    fn emit_Fdiv64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fdiv64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fdiv64 unit")
+    }
+
+    #[inline]
+    fn emit_Fmaximum64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fmaximum64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fmaximum64 unit")
+    }
+
+    #[inline]
+    fn emit_Fminimum64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fminimum64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fminimum64 unit")
+    }
+
+    #[inline]
+    fn emit_Ftrunc64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Ftrunc64 unit")
+    }
+
+    #[inline]
+    fn emit_Ffloor64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Ffloor64 unit")
+    }
+
+    #[inline]
+    fn emit_Fceil64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fceil64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fceil64 unit")
+    }
+
+    #[inline]
+    fn emit_Fnearest64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fnearest64 unit")
+    }
+
+    #[inline]
+    fn emit_Fsqrt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fsqrt64 unit")
+    }
+
+    #[inline]
+    fn emit_Fneg64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fneg64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fneg64 unit")
+    }
+
+    #[inline]
+    fn emit_Fabs64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Fabs64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Fabs64 unit")
+    }
+
+    #[inline]
+    fn emit_Vconst128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Vconst128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Vconst128 unit")
+    }
+
+    #[inline]
+    fn emit_VLoad8x8SZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad8x8SZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad8x8SZ unit")
+    }
+
+    #[inline]
+    fn emit_VLoad8x8UZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad8x8UZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad8x8UZ unit")
+    }
+
+    #[inline]
+    fn emit_VLoad16x4LeSZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad16x4LeSZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad16x4LeSZ unit")
+    }
+
+    #[inline]
+    fn emit_VLoad16x4LeUZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad16x4LeUZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad16x4LeUZ unit")
+    }
+
+    #[inline]
+    fn emit_VLoad32x2LeSZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad32x2LeSZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad32x2LeSZ unit")
+    }
+
+    #[inline]
+    fn emit_VLoad32x2LeUZ(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VLoad32x2LeUZ<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VLoad32x2LeUZ unit")
+    }
+
+    #[inline]
+    fn emit_XExtractV8x16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV8x16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XExtractV8x16 unit")
+    }
+
+    #[inline]
+    fn emit_XExtractV16x8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV16x8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XExtractV16x8 unit")
+    }
+
+    #[inline]
+    fn emit_XExtractV32x4(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV32x4<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XExtractV32x4 unit")
+    }
+
+    #[inline]
+    fn emit_XExtractV64x2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XExtractV64x2<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XExtractV64x2 unit")
+    }
+
+    #[inline]
+    fn emit_FExtractV32x4(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FExtractV32x4<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FExtractV32x4 unit")
+    }
+
+    #[inline]
+    fn emit_FExtractV64x2(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FExtractV64x2<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no FExtractV64x2 unit")
+    }
+
+    #[inline]
+    fn emit_VInsertX8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VInsertX8 unit")
+    }
+
+    #[inline]
+    fn emit_VInsertX16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VInsertX16 unit")
+    }
+
+    #[inline]
+    fn emit_VInsertX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VInsertX32 unit")
+    }
+
+    #[inline]
+    fn emit_VInsertX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertX64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VInsertX64 unit")
+    }
+
+    #[inline]
+    fn emit_VInsertF32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertF32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VInsertF32 unit")
+    }
+
+    #[inline]
+    fn emit_VInsertF64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VInsertF64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VInsertF64 unit")
+    }
+
+    #[inline]
+    fn emit_VShuffle(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VShuffle<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VShuffle unit")
+    }
+
+    #[inline]
+    fn emit_Xadd128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xadd128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xadd128 unit")
+    }
+
+    #[inline]
+    fn emit_Xsub128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsub128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xsub128 unit")
+    }
+
+    #[inline]
+    fn emit_Xwidemul64S(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xwidemul64S unit")
+    }
+
+    #[inline]
+    fn emit_Xwidemul64U(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xwidemul64U unit")
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicLoadI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicLoadI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicLoadI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicLoadI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicLoadI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicLoadI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicLoadI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicLoadI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicStoreI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI16Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicStoreI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicStoreI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI32Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicStoreI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicStoreI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI64Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicStoreI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicStoreI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicStoreI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI8<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicCompareAndSwapI8 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicCompareAndSwapI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicCompareAndSwapI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicCompareAndSwapI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicCompareAndSwapI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicCompareAndSwapI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicCompareAndSwapI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicCompareAndSwapI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAddI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicAddI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicAddI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAddI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAddI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAddI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAddI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAddI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAddI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAddI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAddI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAddI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAddI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAddI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSubI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicSubI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicSubI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSubI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSubI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSubI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSubI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSubI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSubI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSubI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSubI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSubI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSubI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSubI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAndI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicAndI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicAndI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAndI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAndI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAndI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAndI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAndI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAndI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAndI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAndI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAndI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicAndI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicAndI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicNandI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicNandI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicNandI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicNandI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicNandI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicNandI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicNandI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicNandI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicNandI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicNandI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicNandI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicNandI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicNandI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicNandI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicOrI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicOrI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicOrI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicOrI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicOrI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicOrI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicOrI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicOrI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicOrI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicOrI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicOrI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicOrI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicOrI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicOrI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicXorI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicXorI8 unit")
+    }
+
+    #[inline]
+    fn emit_AtomicXorI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicXorI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicXorI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicXorI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicXorI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicXorI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicXorI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicXorI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicXorI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicXorI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicXorI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicXorI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicExchangeI8 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicExchangeI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicExchangeI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicExchangeI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicExchangeI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Little<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicExchangeI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicExchangeI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicExchangeI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMinI8 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMinI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMinI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMinI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMinI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMinI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMinI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMinI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMaxI8 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMaxI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMaxI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMaxI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMaxI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMaxI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicSignedMaxI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicSignedMaxI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMinI8 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMinI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMinI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMinI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMinI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMinI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMinI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMinI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMaxI8 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI16Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMaxI16Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI16Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMaxI16Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI32Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMaxI32Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI32Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMaxI32Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI64Little(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMaxI64Little unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicUnsignedMaxI64Big(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Big<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no AtomicUnsignedMaxI64Big unit"
+        )
+    }
+
+    #[inline]
+    fn emit_AtomicFence(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no AtomicFence unit")
+    }
+
+    #[inline]
+    fn emit_VectorSplat8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSplat8X128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorSplat8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorLoadX128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorStoreX128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareEq8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareEq8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorCompareEq8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorAndX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorAndX128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VectorAndX128 unit")
+    }
+
+    #[inline]
+    fn emit_VectorOrX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorOrX128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VectorOrX128 unit")
+    }
+
+    #[inline]
+    fn emit_VectorBitmask8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorBitmask8X128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorBitmask8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorSwizzle8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSwizzle8X128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorSwizzle8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftLeft8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftLeft8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftRightUnsigned8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightSigned8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftRightSigned8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShuffle8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShuffle8X128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShuffle8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareSlt8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareSlt8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorCompareSlt8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareSlteq8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareSlteq8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorCompareSlteq8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareUlt8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareUlt8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorCompareUlt8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareUlteq8X128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareUlteq8X128<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorCompareUlteq8X128 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorSplat8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSplat8X256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorSplat8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorLoadX256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorStoreX256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareEq8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareEq8X256<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorCompareEq8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorAndX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorAndX256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VectorAndX256 unit")
+    }
+
+    #[inline]
+    fn emit_VectorOrX256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorOrX256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VectorOrX256 unit")
+    }
+
+    #[inline]
+    fn emit_VectorBitmask8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorBitmask8X256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorBitmask8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorSwizzle8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSwizzle8X256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorSwizzle8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftLeft8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X256<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftLeft8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftRightUnsigned8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightSigned8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftRightSigned8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShuffle8X256(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShuffle8X256<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShuffle8X256 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorSplat8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSplat8X512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorSplat8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorLoadX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorLoadX512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorLoadX512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorStoreX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorStoreX512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorStoreX512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorCompareEq8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorCompareEq8X512<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorCompareEq8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorAndX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorAndX512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VectorAndX512 unit")
+    }
+
+    #[inline]
+    fn emit_VectorOrX512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorOrX512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VectorOrX512 unit")
+    }
+
+    #[inline]
+    fn emit_VectorBitmask8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorBitmask8X512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorBitmask8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorSwizzle8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorSwizzle8X512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorSwizzle8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftLeft8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X512<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftLeft8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightUnsigned8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftRightUnsigned8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShiftRightSigned8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShiftRightSigned8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorShuffle8X512(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no VectorShuffle8X512 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad8U32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8U32O64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8S32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8S32O64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeU32O64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeS32O64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad32LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad64LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore8O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore8O64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore16LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore16LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore32LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore32LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore64LeO64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore64LeO64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8U32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8U32G64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8S32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8S32G64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeU32G64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeS32G64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad32LeG64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad64LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad64LeG64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore8G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8G64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore8G64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore16LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore16LeG64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore32LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore32LeG64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore64LeG64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore64LeG64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64O32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad32LeS64O32.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64Z(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64Z<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XLoad32LeS64Z.tag()),
+                operands.value.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64G32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32LeS64G32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64G32Bne(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32LeS64G32Bne unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64O64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64O64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32LeS64O64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64G64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32LeS64G64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32BeS64O32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32BeS64O32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32BeS64O32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_VectorXorX128(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::VectorXorX128<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no VectorXorX128 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8U32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32X32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8U32X32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8S32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32X32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8S32X32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32X32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeU32X32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32X32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeS32X32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeX32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad32LeX32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad64LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeX32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad64LeX32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64X32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32LeS64X32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XStore8X32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8X32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore8X32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore16LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeX32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore16LeX32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore32LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeX32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore32LeX32 unit")
+    }
+
+    #[inline]
+    fn emit_XStore64LeX32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeX32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore64LeX32 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8U32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8U32X64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8U32X64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad8S32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad8S32X64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad8S32X64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad16LeU32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeU32X64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeU32X64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad16LeS32X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad16LeS32X64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad16LeS32X64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XLoad32LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeX64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad32LeX64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad64LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad64LeX64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XLoad64LeX64 unit")
+    }
+
+    #[inline]
+    fn emit_XLoad32LeS64X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XLoad32LeS64X64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XLoad32LeS64X64 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XStore8X64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore8X64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore8X64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore16LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore16LeX64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore16LeX64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore32LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore32LeX64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore32LeX64 unit")
+    }
+
+    #[inline]
+    fn emit_XStore64LeX64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XStore64LeX64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no XStore64LeX64 unit")
+    }
+
+    #[inline]
+    fn emit_Xsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsgt32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsgteq32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xugt32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xugteq32.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsgt64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xsgteq64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugt64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xugt64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xugteq64.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgt32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgteq32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugt32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugt32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugteq32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgt64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXsgteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXsgteq64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugt64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugt64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_BrIfXugteq64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::BrIfXugteq64.tag()),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+                0,
+                operands.target,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_MemoryCopy(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no MemoryCopy unit")
+    }
+
+    #[inline]
+    fn emit_MemoryMove(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no MemoryMove unit")
+    }
+
+    #[inline]
+    fn emit_MemorySet(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemorySet<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no MemorySet unit")
+    }
+
+    #[inline]
+    fn emit_MemoryCompare(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no MemoryCompare unit")
+    }
+
+    #[inline]
+    fn emit_MemoryCopy8(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCopy8<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no MemoryCopy8 unit")
+    }
+
+    #[inline]
+    fn emit_MemoryCopy64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::MemoryCopy64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no MemoryCopy64 unit")
+    }
+
+    #[inline]
+    fn emit_DataAddress(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::DataAddress<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no DataAddress unit")
+    }
+
+    #[inline]
+    fn emit_FunctionAddress(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no FunctionAddress unit"
+        )
+    }
+
+    #[inline]
+    fn emit_Xlowbits32U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xlowbits32U6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_Xlowbits64U6(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xlowbits64U6.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+                i64::from(operands.by),
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq32I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XaddBrIfXneq32I32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_XaddBrIfXneq64I32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no XaddBrIfXneq64I32 unit"
+        )
+    }
+
+    #[inline]
+    fn emit_Xacc32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xacc32U32 unit")
+    }
+
+    #[inline]
+    fn emit_Xacc64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xacc64U32 unit")
+    }
+
+    #[inline]
+    fn emit_Xand32U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xand32U32 unit")
+    }
+
+    #[inline]
+    fn emit_Xand64U32(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(Unsupported, "this Verilog design has no Xand64U32 unit")
+    }
+
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no host-owned ePipe execution unit"
+        )
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no runtime-work reader"
+        )
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no runtime-work abort unit"
+        )
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no runtime-work wake unit"
+        )
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        bail!(
+            Unsupported,
+            "this Verilog design has no current-work wake unit"
+        )
     }
 }
 
@@ -1285,8 +8840,9 @@ impl<P: Program + ?Sized, const REGISTERS: usize> Machine<P>
     /// count, the arm count and the step count are one number. That identity
     /// is what lets a transfer name an arm without anything measuring.
     #[inline]
-    fn upper_bound(&self, program: &P, record: u32) -> usize {
-        program.steps(record).to_usize()
+    fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize {
+        let Bounding { program, record } = bounding;
+        program.length(record).to_usize()
     }
 }
 

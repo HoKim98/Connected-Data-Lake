@@ -115,8 +115,7 @@ fn surviving(options: &ShapeOptions) -> usize {
         let range = Bodies::range(body);
         let copies = bodies.window(body).iter().any(|step| {
             step.live
-                && run(step.opcode)
-                    .and_then(|shape| shape.destination)
+                && run(step.opcode).and_then(|shape| shape.destination)
                     == Some(Direction::Write)
         });
         if !copies {

@@ -25,7 +25,7 @@ const COMMAND: &str = concat!(
 pub async fn read_file() -> Result<()> {
     #[cfg(epipe_fs_pair)]
     {
-        EPipeCommand::new()?.eval(COMMAND).await
+        EPipeCommand::new().eval(COMMAND).await
     }
     #[cfg(not(epipe_fs_pair))]
     {

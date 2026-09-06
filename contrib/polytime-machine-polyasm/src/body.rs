@@ -257,7 +257,10 @@ impl Body {
     #[must_use]
     pub fn writes_unnamed_registers(&self, since: usize) -> bool {
         self.pending.iter().skip(since).any(|pending| {
-            matches!(written(pending.opcode), Written::Unnamed | Written::Called)
+            matches!(
+                written(pending.opcode),
+                Written::Unnamed | Written::Called
+            )
         })
     }
 
@@ -12288,6 +12291,83 @@ impl Emitter for Body {
             target: RelocationTarget::Function,
             target_index: row.target_index,
             target_offset: row.target_offset,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        row: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::EpipeRunHost,
+            operands: [
+                row.answer.register.number(),
+                row.return_slot.register.number(),
+                row.command_pointer.register.number(),
+                row.command_length.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        row: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::RuntimeWorkRead,
+            operands: [row.answer.register.number()].into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        row: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::RuntimeWorkAbort,
+            operands: [row.target.register.number()].into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        row: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::RuntimeWorkWake,
+            operands: [row.target.register.number()].into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        row: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::RuntimeWorkWakeCurrent { .. } = row;
+        self.pending.push(Pending {
+            opcode: Opcode::RuntimeWorkWakeCurrent,
+            operands: Vec::new(),
+            patches: Vec::new(),
+            retracted: false,
         });
         Ok(())
     }

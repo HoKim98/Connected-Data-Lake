@@ -644,4 +644,3 @@ fn every_fixture_together_costs_what_it_did() {
         refused.join("\n")
     );
 }
-

@@ -506,6 +506,18 @@ pub const fn fields(layout: OperandLayout) -> &'static [WireField] {
         OperandLayout::SyscallId => wire_fields! {
             WireOperand::SyscallId => Once(One),
         },
+        OperandLayout::EpipeRunHost => wire_fields! {
+            WireOperand::Register(SchemaSlot::First) => Once(One),
+            WireOperand::Register(SchemaSlot::Second) => Once(One),
+            WireOperand::Register(SchemaSlot::Third) => Once(One),
+            WireOperand::Register(SchemaSlot::Fourth) => Once(One),
+        },
+        OperandLayout::RuntimeWorkRead
+        | OperandLayout::RuntimeWorkAbort
+        | OperandLayout::RuntimeWorkWake => wire_fields! {
+            WireOperand::Register(SchemaSlot::First) => Once(One),
+        },
+        OperandLayout::RuntimeWorkWakeCurrent => &[],
         OperandLayout::AccumulateU32 => wire_fields! {
             WireOperand::Register(SchemaSlot::First) => Once(One),
             WireOperand::Unsigned => Once(Four),
@@ -741,7 +753,7 @@ mod tests {
 
         assert_eq!(
             (mapped, agreeing + packed, agreeing, packed),
-            (every_opcode().len(), mapped, 455, 123),
+            (every_opcode().len(), mapped, 460, 123),
             "the map does not cover every row the registry names",
         );
     }
@@ -760,6 +772,44 @@ mod tests {
             assert_eq!(actual, expected);
             assert_eq!(extent(opcode.operand_layout(), &[3, 7]), Ok(2));
         }
+    }
+
+    /// Dedicated ePipe and runtime rows carry registers only, in the field
+    /// order their operand structs name.
+    #[test]
+    fn epipe_and_runtime_rows_have_dedicated_wire_contracts() {
+        let epipe = Opcode::EpipeRunHost.operand_layout();
+        let actual: Vec<WireOperand> =
+            fields(epipe).iter().map(|field| field.operand).collect();
+        assert_eq!(Opcode::EpipeRunHost.tag(), 5146);
+        assert_eq!(
+            actual,
+            [
+                WireOperand::Register(SchemaSlot::First),
+                WireOperand::Register(SchemaSlot::Second),
+                WireOperand::Register(SchemaSlot::Third),
+                WireOperand::Register(SchemaSlot::Fourth),
+            ]
+        );
+        assert_eq!(extent(epipe, &[0; 4]), Ok(4));
+
+        for (opcode, tag) in [
+            (Opcode::RuntimeWorkRead, 5147),
+            (Opcode::RuntimeWorkAbort, 5148),
+            (Opcode::RuntimeWorkWake, 5149),
+        ] {
+            let layout = opcode.operand_layout();
+            assert_eq!(opcode.tag(), tag);
+            let actual: Vec<WireOperand> =
+                fields(layout).iter().map(|field| field.operand).collect();
+            assert_eq!(actual, [WireOperand::Register(SchemaSlot::First)]);
+            assert_eq!(extent(layout, &[0]), Ok(1));
+        }
+
+        let current = Opcode::RuntimeWorkWakeCurrent.operand_layout();
+        assert_eq!(Opcode::RuntimeWorkWakeCurrent.tag(), 5150);
+        assert!(fields(current).is_empty());
+        assert_eq!(extent(current, &[]), Ok(0));
     }
 
     #[test]
@@ -844,7 +894,7 @@ mod tests {
 
         assert_eq!(
             (schemas.len(), placed + counted, counted, carries_wide),
-            (54, 142, 1, 2),
+            (59, 149, 1, 2),
             "the maps do not place their fields where they are written",
         );
         assert_eq!(
@@ -917,7 +967,7 @@ mod tests {
                 neither,
                 branching + calling + unconditional + stray + neither,
             ),
-            (62, 5, 3, 0, 508, every_opcode().len()),
+            (62, 5, 3, 0, 513, every_opcode().len()),
             "the transfer readings do not agree with the maps' tails",
         );
     }

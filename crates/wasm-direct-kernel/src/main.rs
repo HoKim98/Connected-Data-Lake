@@ -29,9 +29,12 @@ extern crate std;
 mod bootloader;
 mod no_std;
 
-#[expect(unused_imports, reason = "the boot image's entry point is named by \
+#[expect(
+    unused_imports,
+    reason = "the boot image's entry point is named by \
     the firmware, not by a caller inside this crate; the re-export is what \
-    makes it reachable under the name the bootloader spells")]
+    makes it reachable under the name the bootloader spells"
+)]
 pub(crate) use self::no_std::init;
 
 /// What running the boot image on a hosted target means.

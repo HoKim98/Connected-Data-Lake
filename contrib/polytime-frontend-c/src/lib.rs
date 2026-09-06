@@ -54,7 +54,8 @@ pub mod lower;
 pub mod options;
 pub mod shape;
 
-pub use ::polyasm_format::ir::{Program, Record, Step};
+pub use ::polyasm_format::ir::{Program, Record, Site as ProgramSite};
+pub use ::polyasm_format::operands::OpCode;
 pub use ::wasm_direct_core::result::Result;
 
 pub use self::{

@@ -19,7 +19,11 @@ use ::wasm_direct_core::primitive::{
     BigPrimitive, Primitive, ShortPrimitive, UnsignedPrimitive,
 };
 
-use ::polyasm_format::{executable::Opcode, ir::Program, register::Register};
+use ::polyasm_format::{
+    executable::{Opcode, OperandLayout},
+    ir::Program,
+    register::Register,
+};
 use ::polytime_backend_jit::analysis::recording::RecordingMachine;
 use ::polytime_backend_pulley::{
     Host, Interpreter, InterpreterConfiguration, PulleyBackend, PulleyOptions,
@@ -33,8 +37,8 @@ use ::polytime_core::{
 
 use crate::fixture::{
     ANSWER, ANSWER_REGISTER, COUNTER_REGISTER, DESTINATION, FRAME_BYTES,
-    FRAME_SLOT, LINEAR_BYTES, SCANNED, SET_BYTE_STRIDE, SOURCE, TOTAL_REGISTER,
-    TURNS, WOKEN, WORD,
+    FRAME_SLOT, GENERIC_HOST_CALL, LINEAR_BYTES, SCANNED, SET_BYTE_STRIDE,
+    SOURCE, TOTAL_REGISTER, TURNS, WORD,
 };
 
 /// How wide a register file every run below holds.
@@ -219,7 +223,7 @@ fn refuses_a_body_the_check_refuses() {
 
 #[test]
 fn refuses_an_opcode_the_check_refuses() {
-    let (bytes, _record) = program("wakes-the-host");
+    let (bytes, _record) = program("generic-host-call");
     assert!(
         admitted(&bytes, &Refuses::default()),
         "a check that refuses nothing refused the image, so what follows \
@@ -289,13 +293,158 @@ fn reaches_the_host_call_a_body_names() {
     let mut linear = memory();
     let mut heard = Heard::default();
     let (status, _taken, _registers) = run(
-        "wakes-the-host",
+        "generic-host-call",
         PulleyOptions::unshaped(),
         &mut linear,
         &mut heard,
     );
     assert_eq!(status, Status::Returned);
-    assert_eq!(heard.ordinals, [u32::from(WOKEN.to_byte())]);
+    assert_eq!(heard.ordinals, [u32::from(GENERIC_HOST_CALL.to_byte())]);
+}
+
+#[test]
+fn epipe_run_host_is_refused_without_a_named_pulley_contract() {
+    assert_eq!(
+        Opcode::EpipeRunHost.operand_layout(),
+        OperandLayout::EpipeRunHost
+    );
+    let (bytes, record) = program("epipe-run-host");
+    let backend = PulleyBackend::new(PulleyOptions::unshaped());
+    let (bodies, _metrics) = backend
+        .open(&bytes)
+        .expect("the ePipe fixture refused to open");
+    let mut linear = memory();
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
+    let mut heard = Heard::default();
+    let error = stepper
+        .enter(record, &mut heard)
+        .expect_err("EpipeRunHost borrowed an unnamed host operation");
+    assert_eq!(
+        error.kind(),
+        &::wasm_direct_core::error::ErrorKind::Unsupported
+    );
+    assert_eq!(stepper.taken(), 1);
+    assert!(heard.ordinals.is_empty());
+}
+
+#[test]
+fn runtime_work_read_is_refused_without_a_named_pulley_contract() {
+    assert_eq!(
+        Opcode::RuntimeWorkRead.operand_layout(),
+        OperandLayout::RuntimeWorkRead
+    );
+    let (bytes, record) = program("runtime-work-read");
+    let backend = PulleyBackend::new(PulleyOptions::unshaped());
+    let (bodies, _metrics) = backend
+        .open(&bytes)
+        .expect("the runtime-work read fixture refused to open");
+    let mut linear = memory();
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
+    let mut heard = Heard::default();
+    let error = stepper
+        .enter(record, &mut heard)
+        .expect_err("RuntimeWorkRead borrowed an unnamed host operation");
+    assert_eq!(
+        error.kind(),
+        &::wasm_direct_core::error::ErrorKind::Unsupported
+    );
+    assert_eq!(stepper.taken(), 1);
+    assert!(heard.ordinals.is_empty());
+}
+
+#[test]
+fn runtime_work_abort_is_refused_without_a_named_pulley_contract() {
+    assert_eq!(
+        Opcode::RuntimeWorkAbort.operand_layout(),
+        OperandLayout::RuntimeWorkAbort
+    );
+    let (bytes, record) = program("runtime-work-abort");
+    let backend = PulleyBackend::new(PulleyOptions::unshaped());
+    let (bodies, _metrics) = backend
+        .open(&bytes)
+        .expect("the runtime-work abort fixture refused to open");
+    let mut linear = memory();
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
+    let mut heard = Heard::default();
+    let error = stepper
+        .enter(record, &mut heard)
+        .expect_err("RuntimeWorkAbort borrowed an unnamed host operation");
+    assert_eq!(
+        error.kind(),
+        &::wasm_direct_core::error::ErrorKind::Unsupported
+    );
+    assert_eq!(stepper.taken(), 1);
+    assert!(heard.ordinals.is_empty());
+}
+
+#[test]
+fn runtime_work_wake_is_refused_without_a_named_pulley_contract() {
+    assert_eq!(
+        Opcode::RuntimeWorkWake.operand_layout(),
+        OperandLayout::RuntimeWorkWake
+    );
+    let (bytes, record) = program("runtime-work-wake");
+    let backend = PulleyBackend::new(PulleyOptions::unshaped());
+    let (bodies, _metrics) = backend
+        .open(&bytes)
+        .expect("the runtime-work wake fixture refused to open");
+    let mut linear = memory();
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
+    let mut heard = Heard::default();
+    let error = stepper
+        .enter(record, &mut heard)
+        .expect_err("RuntimeWorkWake borrowed an unnamed host operation");
+    assert_eq!(
+        error.kind(),
+        &::wasm_direct_core::error::ErrorKind::Unsupported
+    );
+    assert_eq!(stepper.taken(), 1);
+    assert!(heard.ordinals.is_empty());
+}
+
+#[test]
+fn runtime_work_wake_current_is_refused_without_a_named_pulley_contract() {
+    assert_eq!(
+        Opcode::RuntimeWorkWakeCurrent.operand_layout(),
+        OperandLayout::RuntimeWorkWakeCurrent
+    );
+    let (bytes, record) = program("runtime-work-wake-current");
+    let backend = PulleyBackend::new(PulleyOptions::unshaped());
+    let (bodies, _metrics) = backend
+        .open(&bytes)
+        .expect("the current-work wake fixture refused to open");
+    let mut linear = memory();
+    let mut stepper = Stepper::new(InterpreterConfiguration {
+        bodies: &bodies,
+        linear: &mut linear,
+        options: backend.options(),
+    });
+    let mut heard = Heard::default();
+    let error = stepper.enter(record, &mut heard).expect_err(
+        "RuntimeWorkWakeCurrent borrowed an unnamed host operation",
+    );
+    assert_eq!(
+        error.kind(),
+        &::wasm_direct_core::error::ErrorKind::Unsupported
+    );
+    assert_eq!(stepper.taken(), 1);
+    assert!(heard.ordinals.is_empty());
 }
 
 #[test]

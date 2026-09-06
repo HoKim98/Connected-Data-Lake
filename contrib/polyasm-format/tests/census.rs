@@ -207,7 +207,9 @@ fn one_constant_widened_differs_on_the_magnitude_alone() {
     assert_eq!(difference.fills().count(), 0);
     assert_eq!(difference.transitions().count(), 0);
     assert_eq!(
-        difference.magnitudes().collect::<Vec<(Magnitude, Counts)>>(),
+        difference
+            .magnitudes()
+            .collect::<Vec<(Magnitude, Counts)>>(),
         vec![
             (Magnitude::Eight, Counts { lhs: 1, rhs: 0 }),
             (Magnitude::ThirtyTwo, Counts { lhs: 0, rhs: 1 }),

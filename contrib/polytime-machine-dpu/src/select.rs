@@ -26,16 +26,15 @@
 //! those steps and one that spells them as integer steps and says nothing.
 
 use ::polyasm_format::{
+    SCHEMA_SLOTS,
     access::{Direction, access},
     bank::Bank,
     executable::{Opcode, OperandLayout},
     frame::frames_by_schema,
     immediate::Immediate,
-    ir::STEP_REGISTERS,
+    operands::OpCode,
     place::{Placement, placement},
-    register::Register,
-    saved,
-    transfer::{branches, calls, calls_direct},
+    transfer::{branches, calls_direct},
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
@@ -70,18 +69,10 @@ pub struct Selected {
 
     /// The guest registers the step's schema named, in schema order.
     ///
-    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
-    /// whole. A schema naming fewer leaves the rest at [`Register::ZERO`],
-    /// and the opcode's own banks say which of them are live.
-    ///
-    /// [`Register`] and not a byte, so what arrives from
-    /// [`::polyasm_format::ir::Step`] arrives as what it is. The number is
-    /// taken out exactly where this convention's own naming begins, which is
-    /// [`lower`]: a guest register lands on the AArch64 register of the same
-    /// number, and that identity is a decision of this convention rather than
-    /// a fact about either numbering, so it is made in one place and never
-    /// spread over the writers.
-    pub registers: [Register; STEP_REGISTERS],
+    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried whole.
+    /// A schema naming fewer leaves the rest zero, and the opcode's own banks
+    /// say which of them are live.
+    pub registers: [u8; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -97,12 +88,105 @@ pub struct Selected {
     /// names, which is what keeps the label set and the transfers in step.
     pub target: Option<u32>,
 
+    /// The record a direct call enters, absent for every other row.
+    pub callee: Option<u32>,
+
     /// The program counter the guest's own image gave the step.
     ///
     /// Carried so a refusal can name where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
 }
+
+/// Places one named operand into this unit's flat selection.
+macro_rules! carried {
+    ($selected:ident, $value:expr, (register $slot:literal)) => {
+        $selected.registers[$slot] = $value.register.number();
+    };
+    ($selected:ident, $value:expr, (signed)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (unsigned)) => {
+        $selected.auxiliary = u32::from($value);
+    };
+    ($selected:ident, $value:expr, (wide)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (step)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (extent)) => {
+        $selected.auxiliary =
+            $value.map(::core::num::NonZeroU32::get).unwrap_or(0);
+    };
+    ($selected:ident, $value:expr, (target)) => {
+        $selected.target = Some($value);
+    };
+    ($selected:ident, $value:expr, (record)) => {
+        $selected.callee = Some($value);
+    };
+    ($selected:ident, $value:expr, (address)) => {
+        $selected.auxiliary = $value;
+    };
+    ($selected:ident, $value:expr, (target_index)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (target_offset)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (pc)) => {
+        $selected.pc = $value;
+    };
+    ($selected:ident, $value:expr, (arms)) => {
+        let _ = $value;
+    };
+}
+
+/// Flattens one row-specific operand structure into this unit's selection.
+macro_rules! flattened {
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
+        let ::polyasm_format::operands::$name { .. } = $row;
+        Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        }
+    }};
+
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
+        let mut selected = Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        };
+        $(carried!(selected, $row.$parameter, $source);)*
+        selected
+    }};
+}
+
+/// Derives the exhaustive typed-operand distribution from the registry.
+macro_rules! flattened_rows {
+    (
+        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+            => [$($banks:tt)*] => $immediate:expr
+            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
+    ) => {
+        #[inline]
+        pub(crate) fn flattened(opcode: &OpCode<'_>) -> Selected {
+            match opcode {
+                $(
+                    OpCode::$name(row) => {
+                        ::polyasm_format::operand_signature! {
+                            [flattened] [row] [] $name $layout $(($named))?
+                            $([$family $($declared)*])?
+                        }
+                    }
+                )+
+            }
+        }
+    };
+}
+
+::polyasm_format::opcode_registry!(flattened_rows);
 
 impl Selected {
     /// Answers the opcode this instruction is selected as.
@@ -186,44 +270,6 @@ pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a step this unit reaches through something other than an
-/// instruction.
-///
-/// Three opcode families have no spelling here and all three are facts about
-/// this device, and none of them about any operand. A host call is a
-/// doorbell and a completion poll, so a record that must reach the host is
-/// a work's `poll`. A direct call names the record it enters through
-/// [`::polyasm_format::ir::Program::callee`] and never through the step, so a
-/// selection (which sees one step and no program) has no name to write after
-/// `bl`. And the transfer that names a register as its destination has no
-/// landing in the text at all.
-pub fn reached(opcode: Opcode) -> Result<()> {
-    if opcode == Opcode::CallIndirectHost {
-        bail!(
-            Unsupported,
-            "reaching the host from this unit is a doorbell and a completion \
-             poll; a record that must reach the host is a \
-             work's poll, which returns and is entered again"
-        )
-    }
-    if calls_direct(opcode) {
-        bail!(
-            Unsupported,
-            "{opcode:?} enters the record `Program::callee` answers, which a \
-             step does not carry; this machine spells a direct call from the \
-             directive that names the record"
-        )
-    }
-    if opcode == Opcode::XJump {
-        bail!(
-            Unsupported,
-            "{opcode:?} transfers to whatever a register holds, and the text \
-             this machine writes reaches a landing by name"
-        )
-    }
-    Ok(())
-}
-
 /// Refuses a selection naming a register this convention has no room for.
 ///
 /// Which slots name a register is [`Opcode::banks`]'s answer, so a schema
@@ -239,15 +285,14 @@ fn admitted(
         selected.registers.iter().zip(opcode.banks().slots())
     {
         match bank {
-            Some(Bank::Float) => float::admits(
-                register.number(),
-                vector::floating_registers(options)?,
-            )?,
+            Some(Bank::Float) => {
+                float::admits(*register, vector::floating_registers(options)?)?
+            }
             Some(Bank::Vector) => {
-                vector::admits(register.number(), options)?;
+                vector::admits(*register, options)?;
             }
             Some(Bank::Integer) => {
-                emit::admits(registers, register.number())?;
+                emit::admits(registers, *register)?;
             }
             None => {}
         }
@@ -372,9 +417,6 @@ fn framed(selected: &Selected, opcode: Opcode) -> u32 {
     if !frames_by_schema(opcode) {
         return 0;
     }
-    if saved::halves(opcode) {
-        return saved::extent(selected.auxiliary);
-    }
     selected.auxiliary
 }
 
@@ -416,8 +458,50 @@ pub fn lower(
 ) -> Result<()> {
     let opcode = selected.opcode()?;
     let operation = selected.operation;
+    match opcode {
+        Opcode::EpipeRunHost => bail!(
+            Unsupported,
+            "this data-path unit has no host-owned ePipe execution ABI"
+        ),
+        Opcode::RuntimeWorkRead => bail!(
+            Unsupported,
+            "this data-path unit has no runtime work-read ABI"
+        ),
+        Opcode::RuntimeWorkAbort => bail!(
+            Unsupported,
+            "this data-path unit has no runtime work-abort ABI"
+        ),
+        Opcode::RuntimeWorkWake => bail!(
+            Unsupported,
+            "this data-path unit has no targeted runtime work-wake ABI"
+        ),
+        Opcode::RuntimeWorkWakeCurrent => bail!(
+            Unsupported,
+            "this data-path unit has no current runtime work-wake ABI"
+        ),
+        Opcode::CallIndirectHost => bail!(
+            Unsupported,
+            "this data-path unit has no generic indirect-host-call ABI"
+        ),
+        Opcode::Call1 => bail!(
+            Unsupported,
+            "Call1 carries call arguments this data-path unit does not place"
+        ),
+        Opcode::Call2 => bail!(
+            Unsupported,
+            "Call2 carries call arguments this data-path unit does not place"
+        ),
+        Opcode::Call3 => bail!(
+            Unsupported,
+            "Call3 carries call arguments this data-path unit does not place"
+        ),
+        Opcode::Call4 => bail!(
+            Unsupported,
+            "Call4 carries call arguments this data-path unit does not place"
+        ),
+        _ => {}
+    }
     banked(opcode, options)?;
-    reached(opcode)?;
     admitted(registers, selected, opcode, options)?;
     let held = selected.registers;
     let (Some(first), Some(second), Some(third)) =
@@ -428,8 +512,7 @@ pub fn lower(
             "a selection carries fewer registers than a step names"
         )
     };
-    let (first, second, third) =
-        (first.number(), second.number(), third.number());
+    let (first, second, third) = (*first, *second, *third);
     if let Some(shape) = access(opcode) {
         if float::accessed(opcode).is_some() {
             let memory = emit::float_accessed(operation)?;
@@ -475,7 +558,17 @@ pub fn lower(
             target,
         );
     }
-    if calls(opcode) {
+    if calls_direct(opcode) {
+        let Some(record) = selected.callee else {
+            bail!(
+                InvalidData,
+                "a direct call at pc {} names no record",
+                selected.pc
+            )
+        };
+        return emit::call(sink, options, record);
+    }
+    if opcode == Opcode::CallIndirect {
         return emit::call_indirect(sink, options, first);
     }
     if let Some(shape) = vector::shape(opcode) {
@@ -488,7 +581,7 @@ pub fn lower(
                 "a selection carries fewer registers than a float step names"
             )
         };
-        let slots: [u8; FLOAT_SLOTS] = [first, second, third, fourth.number()];
+        let slots: [u8; FLOAT_SLOTS] = [first, second, third, *fourth];
         let placed = match placement(opcode) {
             Some(_) => Some(constant_of(selected, opcode)?),
             None => None,

@@ -306,7 +306,9 @@ impl Bodies {
             .enumerate()
             .filter(|(_, step)| step.live)
             .map(|(offset, _)| {
-                u32::try_from(offset).ok().and_then(|offset| body.first.checked_add(offset))
+                u32::try_from(offset)
+                    .ok()
+                    .and_then(|offset| body.first.checked_add(offset))
             })
             .collect()
     }
@@ -515,11 +517,7 @@ impl Program for Bodies {
     /// something a step holds — a replacement that turned some other step
     /// into a call would inherit a branch's destination and reach the wrong
     /// body.
-    fn replace(
-        &mut self,
-        site: Site,
-        opcode: &OpCode<'_>,
-    ) -> FormatResult<()> {
+    fn replace(&mut self, site: Site, opcode: &OpCode<'_>) -> FormatResult<()> {
         let Some(body) = self.body_at(site.record) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
@@ -573,11 +571,7 @@ impl Program for Bodies {
     /// whatever owns the array, and this crate deliberately does not do it, a
     /// pass that means to add work writes it over a `Nop` the frontend left,
     /// and a plugin that cannot is told so here rather than being half-applied.
-    fn stage(
-        &mut self,
-        _site: Site,
-        _opcode: &OpCode<'_>,
-    ) -> FormatResult<()> {
+    fn stage(&mut self, _site: Site, _opcode: &OpCode<'_>) -> FormatResult<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
 
@@ -689,9 +683,8 @@ macro_rules! read_operand {
         $held.aux = u32::from($c.$p);
     };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (extent)) => {
-        $held.immediate = i64::from(
-            $c.$p.map_or(0, ::core::num::NonZeroU32::get)
-        );
+        $held.immediate =
+            i64::from($c.$p.map_or(0, ::core::num::NonZeroU32::get));
     };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (step)) => {
         $held.step = $c.$p;
@@ -700,12 +693,12 @@ macro_rules! read_operand {
         $held.pc = $c.$p;
     };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (target)) => {
-        let Some(landing) = self::program_target(
-            $crate::analysis::steps::Rebasing {
+        let Some(landing) =
+            self::program_target($crate::analysis::steps::Rebasing {
                 index: Some($c.$p),
                 window: $window,
-            }
-        ) else {
+            })
+        else {
             bail!(
                 InvalidData,
                 "a transfer lands outside the record that makes it"
@@ -815,9 +808,8 @@ macro_rules! written_operand {
         Ok(())
     }};
     ($held:ident $window:ident $c:ident $p:ident (extent)) => {{
-        $held.immediate = i64::from(
-            $c.$p.map_or(0, ::core::num::NonZeroU32::get)
-        );
+        $held.immediate =
+            i64::from($c.$p.map_or(0, ::core::num::NonZeroU32::get));
         Ok(())
     }};
     ($held:ident $window:ident $c:ident $p:ident (step)) => {{
@@ -829,12 +821,11 @@ macro_rules! written_operand {
         Ok(())
     }};
     ($held:ident $window:ident $c:ident $p:ident (target)) => {{
-        $held.target = self::program_target(
-            $crate::analysis::steps::Rebasing {
+        $held.target =
+            self::program_target($crate::analysis::steps::Rebasing {
                 index: Some($c.$p),
                 window: $window,
-            }
-        );
+            });
         Ok(())
     }};
     ($held:ident $window:ident $c:ident $p:ident (address)) => {{
@@ -914,21 +905,21 @@ macro_rules! writing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::polyasm_format::{
-        bank::IntegerFile,
-        executable::Opcode,
-        ir::Attributes,
-        operands::carried,
-        register::{Banked, Register},
-    };
     use crate::{
-        Capabilities,
+        Capabilities, Counting,
         analysis::{
             recording::{Directive, RecordingMachine},
             steps::{Rewriting, Rewritten},
         },
         rows::Issue,
         walk::{self, Shape},
+    };
+    use ::polyasm_format::{
+        bank::IntegerFile,
+        executable::Opcode,
+        ir::Attributes,
+        operands::carried,
+        register::{Banked, Register},
     };
 
     struct RelocationProgram;
@@ -1097,14 +1088,8 @@ mod tests {
             record: None,
             address: data_step.address,
         };
-        assert_eq!(
-            crate::rows::operand!(data_issue [u32] (target_index)),
-            101,
-        );
-        assert_eq!(
-            crate::rows::operand!(data_issue [u32] (target_offset)),
-            202,
-        );
+        assert_eq!(crate::rows::operand!(data_issue[u32](target_index)), 101,);
+        assert_eq!(crate::rows::operand!(data_issue[u32](target_offset)), 202,);
 
         let function_step = &bodies.steps()[1];
         let function_issue = Issue {
@@ -1122,11 +1107,11 @@ mod tests {
             address: function_step.address,
         };
         assert_eq!(
-            crate::rows::operand!(function_issue [u32] (target_index)),
+            crate::rows::operand!(function_issue[u32](target_index)),
             303,
         );
         assert_eq!(
-            crate::rows::operand!(function_issue [u32] (target_offset)),
+            crate::rows::operand!(function_issue[u32](target_offset)),
             404,
         );
 
@@ -1165,5 +1150,217 @@ mod tests {
                 .as_slice(),
             ),
         );
+    }
+
+    struct DedicatedHostProgram;
+
+    impl Program for DedicatedHostProgram {
+        fn entry(&self) -> Option<u32> {
+            Some(0)
+        }
+
+        fn records(&self) -> u32 {
+            1
+        }
+
+        fn record(&self, ordinal: u32) -> Option<Record> {
+            (ordinal == 0).then_some(Record {
+                ordinal,
+                steps: 6,
+                pc: 0,
+                code_size: 32,
+                answers: Some(0),
+            })
+        }
+
+        fn record_name(&self, ordinal: u32) -> &str {
+            if ordinal == 0 { "dedicated-host" } else { "" }
+        }
+
+        fn attributes(&self, _record: u32) -> Attributes {
+            Attributes::NONE
+        }
+
+        fn length(&self, record: u32) -> u32 {
+            if record == 0 { 6 } else { 0 }
+        }
+
+        fn at(&self, site: Site) -> Option<OpCode<'_>> {
+            if site.record != 0 {
+                return None;
+            }
+            let integer = |register| Banked {
+                register,
+                file: IntegerFile,
+            };
+            match site.index {
+                0 => Some(OpCode::EpipeRunHost(carried::EpipeRunHost {
+                    answer: integer(Register::R0),
+                    return_slot: integer(Register::R1),
+                    command_pointer: integer(Register::R2),
+                    command_length: integer(Register::R3),
+                })),
+                1 => Some(OpCode::RuntimeWorkRead(carried::RuntimeWorkRead {
+                    answer: integer(Register::R4),
+                })),
+                2 => {
+                    Some(OpCode::RuntimeWorkAbort(carried::RuntimeWorkAbort {
+                        target: integer(Register::R5),
+                    }))
+                }
+                3 => Some(OpCode::RuntimeWorkWake(carried::RuntimeWorkWake {
+                    target: integer(Register::R6),
+                })),
+                4 => Some(OpCode::RuntimeWorkWakeCurrent(
+                    carried::RuntimeWorkWakeCurrent {},
+                )),
+                5 => Some(OpCode::Ret(carried::Ret {})),
+                _ => None,
+            }
+        }
+
+        fn callee(&self, _site: Site) -> Option<u32> {
+            None
+        }
+
+        fn counter(&self, site: Site) -> Option<u32> {
+            (site.record == 0 && site.index < 6).then_some(site.index)
+        }
+
+        fn replace(
+            &mut self,
+            _site: Site,
+            _opcode: &OpCode<'_>,
+        ) -> FormatResult<()> {
+            Err(Error::module(ErrorKind::InvalidSection))
+        }
+
+        fn stage(
+            &mut self,
+            _site: Site,
+            _opcode: &OpCode<'_>,
+        ) -> FormatResult<()> {
+            Err(Error::module(ErrorKind::InvalidSection))
+        }
+
+        fn commit(&mut self) -> FormatResult<()> {
+            Ok(())
+        }
+
+        fn constants(&self) -> &[u8] {
+            &[]
+        }
+    }
+
+    #[test]
+    fn dedicated_host_rows_keep_independent_shapes_and_calls() {
+        let bodies = Bodies::from_ir(&DedicatedHostProgram)
+            .expect("dedicated host rows open through the analysis IR");
+        let body = &bodies.bodies()[0];
+        let mut plan: Vec<(u32, Shape)> = Vec::new();
+        walk::plan(walk::Planning {
+            bodies: &bodies,
+            body,
+            plugin: &(),
+            capabilities: &Capabilities::NATIVE,
+            plan: &mut plan,
+            ending: true,
+        })
+        .expect("dedicated host rows each acquire a shape");
+
+        assert_eq!(
+            plan.iter().map(|(_, shape)| *shape).collect::<Vec<_>>(),
+            [
+                Shape::EpipeRunHost,
+                Shape::RuntimeWorkRead,
+                Shape::RuntimeWorkAbort,
+                Shape::RuntimeWorkWake,
+                Shape::RuntimeWorkWakeCurrent,
+                Shape::Return,
+            ],
+        );
+        for step in &bodies.window(body)[..5] {
+            assert!(step.transfers());
+            assert!(!step.reads_target());
+        }
+        let demands = walk::demands(&walk::Demanding {
+            bodies: &bodies,
+            body,
+            plugin: &(),
+            requested: Attributes::NONE,
+        });
+        assert!(
+            demands
+                .needs
+                .contains(::polytime_core::placement::Needs::HOST_CALL)
+        );
+        assert!(
+            !demands
+                .needs
+                .contains(::polytime_core::placement::Needs::INDIRECT_CALL)
+        );
+
+        let mut recorder = RecordingMachine::<32> {
+            capabilities: Capabilities::NATIVE,
+            ..Default::default()
+        };
+        let mut scratch: Vec<(u32, Shape)> = Vec::new();
+        walk::direct(walk::Directing {
+            bodies: &bodies,
+            body,
+            plugin: &(),
+            machine: &mut recorder,
+            scratch: &mut scratch,
+            placed: &[],
+            here: 0,
+            forwarding: true,
+            widening: true,
+            turning: true,
+            ending: true,
+        })
+        .expect("dedicated host rows issue independently");
+        assert_eq!(
+            recorder
+                .record(0)
+                .expect("the dedicated host record was recorded")
+                .iter()
+                .filter_map(|directive| match directive {
+                    Directive::Directed { opcode, .. } => Some(*opcode),
+                    Directive::Label { .. }
+                    | Directive::Foreign { .. }
+                    | Directive::Trap { .. } => None,
+                })
+                .collect::<Vec<_>>(),
+            [
+                Opcode::EpipeRunHost,
+                Opcode::RuntimeWorkRead,
+                Opcode::RuntimeWorkAbort,
+                Opcode::RuntimeWorkWake,
+                Opcode::RuntimeWorkWakeCurrent,
+                Opcode::Ret,
+            ],
+        );
+
+        let mut counter = Counting {
+            capabilities: Capabilities::NATIVE,
+            ..Default::default()
+        };
+        let mut counted_scratch: Vec<(u32, Shape)> = Vec::new();
+        let counted = walk::direct(walk::Directing {
+            bodies: &bodies,
+            body,
+            plugin: &(),
+            machine: &mut counter,
+            scratch: &mut counted_scratch,
+            placed: &[],
+            here: 0,
+            forwarding: true,
+            widening: true,
+            turning: true,
+            ending: true,
+        })
+        .expect("dedicated host rows are counted independently");
+        assert_eq!(counted, 6);
+        assert_eq!(counter.directives(), 6);
     }
 }

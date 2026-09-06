@@ -5,26 +5,30 @@
 //! and reads it back. So a claim made here about a record is a claim about a
 //! record the format carries.
 //!
-//! Two kinds of assertion live here. One is agreement: for every record, the
-//! design must answer what the host machine answers, leave the same memory
-//! and retire the same instructions, so a difference between the two is a
-//! difference in the design rather than in the measurement. The other is
-//! cost: the cycle counter must charge exactly what the design's options say
-//! a port access, a taken transfer and a host handshake cost. No assertion
-//! reads a clock.
+//! Two kinds of assertion live here. One is behaviour: every record must
+//! answer what its fixture declares, leave the expected memory and retire the
+//! expected instructions. The other is cost: the cycle counter must charge
+//! exactly what the design's options say a port access, a taken transfer and
+//! a host handshake cost. No assertion reads a clock.
 
 #![feature(const_trait_impl)]
 
 use wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
 use polyasm_format::{
+    bank::{FloatFile, IntegerFile, SCHEMA_SLOTS, VectorFile},
+    decode::{Fields as OperandFields, decoded},
     executable::{Opcode, instructions},
-    ir::{STEP_REGISTERS, Step},
-    syscall::Id,
+    fault::Refusal,
+    operands::{self, OpCode},
+    register::{Banked, Register},
+    syscall::{Id, PointerWidth},
 };
-use polytime_core::capability::Ground;
-use polytime_machine_host::{
-    HostMachine, HostMachineOptions, step::STEP_BYTES,
+use polytime_core::{
+    capability::Ground,
+    environment::Calling,
+    machine::{Finishing, Labeled, Selecting, Trapped},
+    portable::site::Site,
 };
 use polytime_machine_verilog::{
     Emitter, Environment, Machine, Selected, VerilogMachine,
@@ -35,12 +39,6 @@ mod fixture;
 
 use fixture::{Program, program};
 
-/// The callee-saved set a fixture frame preserves.
-///
-/// Empty: these bodies open a frame for their locals and save no
-/// register, which is the plain `PushFrame` PolyASM spells.
-const SAVES_NOTHING: u32 = 0;
-
 /// How much room an emitted design is given.
 const OBJECT_BYTES: usize = 1 << 20;
 
@@ -49,9 +47,6 @@ const REGISTERS: usize = 8;
 
 /// The byte a copying record's source is filled with, as the demo fills it.
 const FILLER: u8 = 42;
-
-/// How many bytes one memory port access carries.
-const WORD: u64 = 8;
 
 fn options() -> VerilogMachineOptions {
     VerilogMachineOptions {
@@ -88,47 +83,6 @@ fn run(
     let record = program.record(name).expect("the record is there");
     let status = machine.enter(record).expect("the record runs");
     (status, machine.cycles(), machine.retired())
-}
-
-#[test]
-fn every_record_answers_what_the_host_machine_answers() {
-    let program = program();
-    let mut lent = vec![0; program.linear_bytes()];
-    let mut lent_object = vec![0; OBJECT_BYTES];
-    let mut synthesized = vec![0; program.linear_bytes()];
-    let mut synthesized_object = vec![0; OBJECT_BYTES];
-    lent[..4096].fill(FILLER);
-    synthesized[..4096].fill(FILLER);
-    let mut host = HostMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut lent,
-        &mut lent_object,
-        HostMachineOptions {
-            identity: 7,
-            stack_bytes: 8 * 1024 * 1024,
-        },
-    )
-    .expect("the machine takes the program");
-    let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut synthesized,
-        &mut synthesized_object,
-        options(),
-    )
-    .expect("the design takes the image");
-    for (record, named) in program.named().iter().enumerate() {
-        let record =
-            u32::try_from_usize(record).expect("the record numbers fit");
-        let answered = host.enter(record).expect("the host machine runs it");
-        let emitted = design.enter(record).expect("the design runs it");
-        assert_eq!(answered, emitted, "{}", named.name);
-        assert_eq!(host.retired(), design.retired(), "{}", named.name);
-        assert_eq!(host.stack(), design.stack(), "{}", named.name);
-        assert_eq!(*host.registers(), *design.registers(), "{}", named.name);
-        assert_eq!(host.linear(), design.linear(), "{}", named.name);
-    }
 }
 
 #[test]
@@ -199,8 +153,8 @@ fn the_handshake_is_charged_only_where_a_host_call_stands() {
         host_call_cycles: 9,
         ..options()
     };
-    let (_, quick, _) = run(&program, "host-current-id-call", options());
-    let (_, slow, _) = run(&program, "host-current-id-call", slower.clone());
+    let (_, quick, _) = run(&program, "time-sleep-raw-call", options());
+    let (_, slow, _) = run(&program, "time-sleep-raw-call", slower.clone());
     assert_eq!(slow - quick, 9);
     let (_, quick, _) = run(&program, "constant-return", options());
     let (_, slow, _) = run(&program, "constant-return", slower);
@@ -273,116 +227,171 @@ fn a_host_call_answers_into_the_slice_it_was_given_or_refuses() {
     let mut answers = [u64::MAX; 4];
     assert_eq!(
         machine
-            .call(u32::from(Id::RuntimeCurrentId.to_byte()), &[], &mut answers)
-            .expect("the design knows which one it is"),
+            .call(Calling {
+                ordinal: u32::from(Id::TimeSleepRaw.to_byte()),
+                arguments: &[0; 3],
+                answers: &mut answers,
+            })
+            .expect("the design serves its unrelated host call"),
         1
     );
-    assert_eq!(answers[0], u64::from(options().identity));
+    assert_eq!(answers[0], 0);
     assert_eq!(answers[1], u64::MAX);
     assert!(
         machine
-            .call(u32::from(Id::RuntimeCurrentId.to_byte()), &[], &mut [])
+            .call(Calling {
+                ordinal: u32::from(Id::TimeSleepRaw.to_byte()),
+                arguments: &[0; 3],
+                answers: &mut [],
+            })
             .is_err()
     );
     assert!(
         machine
-            .call(u32::from(Id::TimeSleepRaw.to_byte()), &[], &mut [0; 4])
+            .call(Calling {
+                ordinal: u32::MAX,
+                arguments: &[],
+                answers: &mut [0; 4],
+            })
             .is_err()
     );
-    assert!(machine.call(u32::MAX, &[], &mut [0; 4]).is_err());
     assert!(
         machine
-            .call(u32::from(Id::EdmaRead.to_byte()), &[0; 4], &mut [0; 4])
+            .call(Calling {
+                ordinal: u32::from(Id::EdmaRead.to_byte()),
+                arguments: &[0; 4],
+                answers: &mut [0; 4],
+            })
             .is_err()
     );
-    assert!(
-        machine
-            .call(u32::from(Id::RuntimeAbort.to_byte()), &[0], &mut [0; 4])
-            .is_err()
-    );
 }
 
-/// Answers what any machine answers for one record, naming no machine.
-fn through_the_boundary(machine: &mut impl Machine, record: u32) -> u32 {
-    machine.enter(record).expect("the record runs")
+/// Names an integer register operand without losing its bank in a byte.
+fn integer(register: Register) -> Banked<IntegerFile> {
+    Banked {
+        register,
+        file: IntegerFile,
+    }
 }
 
-#[test]
-fn the_no_op_machine_and_this_design_are_reached_the_same_way() {
-    let program = program();
-    let mut linear = vec![0; program.linear_bytes()];
-    let mut object = vec![0; OBJECT_BYTES];
-    let mut machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
-    )
-    .expect("the design takes the image");
-    let record = program.record("copy-one-word").expect("it is there");
-    assert_eq!(through_the_boundary(&mut machine, record), 1);
-
-    let mut nothing = ();
-    assert_eq!(through_the_boundary(&mut nothing, record), 0);
-    assert!(nothing.linear().is_empty());
-}
-
-/// The register a lowering borrows to materialise what PolyASM folded in.
-///
-/// PolyASM adds an immediate and compares-and-branches in one instruction;
-/// the directive family names neither, so whoever walks it must borrow a
-/// register to hold the immediate and the comparison. That choice is the
-/// backend's, which is why it is made here and not in either machine.
-const SCRATCH: u8 = match (REGISTERS - 1).try_to_u8() {
-    Some(name) => name,
-    None => panic!("the scratch register has to name one byte"),
-};
-
-/// Answers the wire tag one opcode carries.
-fn tag(opcode: Opcode) -> u32 {
-    u32::from(opcode.tag())
-}
-
-/// Issues one directive of every kind, as a backend walking a record does.
+/// Issues representative row-specific directives as a backend does.
 fn direct(machine: &mut impl Machine, record: u32) -> usize {
     Emitter::open(&mut *machine, record).expect("the record opens");
-    Emitter::emit_const(&mut *machine, tag(Opcode::Xconst64), 1, 42)
-        .expect("a constant");
-    Emitter::emit_move(&mut *machine, tag(Opcode::Xmov), 2, 1).expect("a move");
-    Emitter::emit_binary(&mut *machine, tag(Opcode::Xadd64), 3, 1, 2)
-        .expect("a sum");
-    Emitter::emit_binary_constant(
+    Emitter::emit_Xconst64(
         &mut *machine,
-        tag(Opcode::Xadd64U32),
-        3,
-        1,
-        16,
+        &operands::Xconst64 {
+            into: integer(Register::R1),
+            immediate: 42,
+        },
+    )
+    .expect("a constant");
+    Emitter::emit_Xmov(
+        &mut *machine,
+        &operands::Xmov {
+            into: integer(Register::R2),
+            from: integer(Register::R1),
+        },
+    )
+    .expect("a move");
+    Emitter::emit_Xadd64(
+        &mut *machine,
+        &operands::Xadd64 {
+            into: integer(Register::R3),
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+        },
+    )
+    .expect("a sum");
+    Emitter::emit_Xadd64U32(
+        &mut *machine,
+        &operands::Xadd64U32 {
+            into: integer(Register::R3),
+            from: integer(Register::R1),
+            immediate: 16,
+        },
     )
     .expect("a folded sum");
-    Emitter::emit_unary(&mut *machine, tag(Opcode::Zext8), 4, 3)
-        .expect("an extension");
-    Emitter::emit_load(&mut *machine, tag(Opcode::XLoad64LeO32), 5, 1, 0)
-        .expect("a load");
-    Emitter::emit_store(&mut *machine, tag(Opcode::XStore64LeO32), 5, 2, 8)
-        .expect("a store");
-    Emitter::emit_binary(&mut *machine, tag(Opcode::Xult64), 6, 1, 2)
-        .expect("a comparison");
-    Emitter::emit_branch(&mut *machine, tag(Opcode::BrIfXult64), 1, 2, 0, 0)
-        .expect("a branch");
-    Emitter::emit_jump(&mut *machine, 11).expect("a jump");
-    Emitter::emit_frame_open(&mut *machine, 64, SAVES_NOTHING)
-        .expect("a frame opening");
-    Emitter::emit_frame_pointer(&mut *machine, 7).expect("a frame pointer");
-    Emitter::emit_frame_close(&mut *machine, 64, SAVES_NOTHING)
-        .expect("a frame closing");
-    Emitter::emit_host_call(
+    Emitter::emit_Xzero(
         &mut *machine,
-        u32::from(Id::TimeSleepRaw.to_byte()),
+        &operands::Xzero {
+            into: integer(Register::R4),
+        },
+    )
+    .expect("a zero");
+    Emitter::emit_XLoad64LeO32(
+        &mut *machine,
+        &operands::XLoad64LeO32 {
+            value: integer(Register::R5),
+            base: integer(Register::R1),
+            displacement: 0,
+        },
+    )
+    .expect("a load");
+    Emitter::emit_XStore64LeO32(
+        &mut *machine,
+        &operands::XStore64LeO32 {
+            value: integer(Register::R5),
+            base: integer(Register::R2),
+            displacement: 8,
+        },
+    )
+    .expect("a store");
+    Emitter::emit_Xult64(
+        &mut *machine,
+        &operands::Xult64 {
+            into: integer(Register::R6),
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+        },
+    )
+    .expect("a comparison");
+    Emitter::emit_BrIfXult64(
+        &mut *machine,
+        &operands::BrIfXult64 {
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+            target: 0,
+        },
+    )
+    .expect("a branch");
+    Emitter::emit_Jump(&mut *machine, &operands::Jump { target: 11 })
+        .expect("a jump");
+    Emitter::emit_StackAlloc32(
+        &mut *machine,
+        &operands::StackAlloc32 { word: 64 },
+    )
+    .expect("a frame opening");
+    Emitter::emit_XmovFp(
+        &mut *machine,
+        &operands::XmovFp {
+            into: integer(Register::R7),
+        },
+    )
+    .expect("a frame pointer");
+    Emitter::emit_StackFree32(
+        &mut *machine,
+        &operands::StackFree32 { word: 64 },
+    )
+    .expect("a frame closing");
+    Emitter::emit_CallIndirectHost(
+        &mut *machine,
+        &operands::CallIndirectHost {
+            syscall: Id::TimeSleepRaw.to_byte(),
+        },
     )
     .expect("a host call");
-    Emitter::emit_trap(&mut *machine, 3, 7).expect("a guard");
-    Emitter::emit_return(&mut *machine).expect("a return");
+    Emitter::emit_trap(
+        &mut *machine,
+        Trapped {
+            refusal: Refusal::Zero,
+            site: Site {
+                function: record,
+                pc: 7,
+            },
+        },
+    )
+    .expect("a guard");
+    Emitter::emit_Ret(&mut *machine, &operands::Ret {}).expect("a return");
     16
 }
 
@@ -423,57 +432,71 @@ fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
     for frame in instructions(bytes, body[2]).expect("the body is framed") {
         let fields = fields(frame, pc).expect("the operands read");
         let [first, second, _, _] = fields.regs;
+        let first = integer(
+            Register::named(first).expect("the first operand names a register"),
+        );
+        let second = integer(
+            Register::named(second)
+                .expect("the second operand names a register"),
+        );
         match frame.opcode() {
-            Opcode::Xzero => Emitter::emit_const(
+            Opcode::Xzero => Emitter::emit_Xzero(
                 &mut *machine,
-                tag(Opcode::Xconst64),
-                first,
-                0,
+                &operands::Xzero { into: first },
             )
             .expect("a constant"),
-            Opcode::Xconst64 => Emitter::emit_const(
+            Opcode::Xconst64 => Emitter::emit_Xconst64(
                 &mut *machine,
-                tag(Opcode::Xconst64),
-                first,
-                u128::from(fields.immediate.cast_unsigned()),
+                &operands::Xconst64 {
+                    into: first,
+                    immediate: fields.immediate,
+                },
             )
             .expect("a constant"),
-            Opcode::XLoad64LeO32 => Emitter::emit_load(
+            Opcode::XLoad64LeO32 => Emitter::emit_XLoad64LeO32(
                 &mut *machine,
-                tag(frame.opcode()),
-                first,
-                second,
-                fields.immediate,
+                &operands::XLoad64LeO32 {
+                    value: first,
+                    base: second,
+                    displacement: fields
+                        .immediate
+                        .try_to_i32()
+                        .expect("the displacement is a word"),
+                },
             )
             .expect("a load"),
-            Opcode::XStore64LeO32 => Emitter::emit_store(
+            Opcode::XStore64LeO32 => Emitter::emit_XStore64LeO32(
                 &mut *machine,
-                tag(frame.opcode()),
-                first,
-                second,
-                fields.immediate,
+                &operands::XStore64LeO32 {
+                    value: first,
+                    base: second,
+                    displacement: fields
+                        .immediate
+                        .try_to_i32()
+                        .expect("the displacement is a word"),
+                },
             )
             .expect("a store"),
-            Opcode::Xadd64U32 => Emitter::emit_binary_constant(
+            Opcode::Xadd64U32 => Emitter::emit_Xadd64U32(
                 &mut *machine,
-                tag(frame.opcode()),
-                first,
-                second,
-                i64::from(fields.aux),
+                &operands::Xadd64U32 {
+                    into: first,
+                    from: second,
+                    immediate: fields.aux,
+                },
             )
             .expect("a folded sum"),
-            Opcode::BrIfXult64 => Emitter::emit_branch(
+            Opcode::BrIfXult64 => Emitter::emit_BrIfXult64(
                 &mut *machine,
-                tag(frame.opcode()),
-                first,
-                second,
-                0,
-                at(fields.target),
+                &operands::BrIfXult64 {
+                    lhs: first,
+                    rhs: second,
+                    target: at(fields.target),
+                },
             )
             .expect("a branch"),
-            Opcode::Ret => {
-                Emitter::emit_return(&mut *machine).expect("a return")
-            }
+            Opcode::Ret => Emitter::emit_Ret(&mut *machine, &operands::Ret {})
+                .expect("a return"),
             opcode => panic!("the walk does not direct {opcode:?}"),
         }
         pc += u32::from(frame.advance());
@@ -482,23 +505,10 @@ fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
 }
 
 #[test]
-fn one_directive_stream_reaches_both_machines_and_both_answer_for_it() {
+fn one_directive_stream_reaches_the_design_and_rejects_host_owned_rows() {
     let program = program();
-    let mut lent = vec![0; program.linear_bytes()];
-    let mut lent_object = vec![0; OBJECT_BYTES];
     let mut synthesized = vec![0; program.linear_bytes()];
     let mut synthesized_object = vec![0; OBJECT_BYTES];
-    let mut host = HostMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut lent,
-        &mut lent_object,
-        HostMachineOptions {
-            identity: 7,
-            stack_bytes: 8 * 1024 * 1024,
-        },
-    )
-    .expect("the machine takes the program");
     let mut design = VerilogMachine::<REGISTERS>::new(
         program.code(),
         program.bodies(),
@@ -509,56 +519,61 @@ fn one_directive_stream_reaches_both_machines_and_both_answer_for_it() {
     .expect("the design takes the image");
 
     let record = program.record("constant-return").expect("it is there");
-    let directed = direct(&mut host, record);
-    assert_eq!(directed, direct(&mut design, record));
+    let directed = direct(&mut design, record);
+    let r0 = integer(Register::R0);
+    let r1 = integer(Register::R1);
+    let r2 = integer(Register::R2);
+    let r3 = integer(Register::R3);
+    assert!(
+        Emitter::emit_EpipeRunHost(
+            &mut design,
+            &operands::EpipeRunHost {
+                answer: r0,
+                return_slot: r1,
+                command_pointer: r2,
+                command_length: r3,
+            },
+        )
+        .is_err(),
+        "host-owned ePipe execution has its own static refusal"
+    );
+    assert!(
+        Emitter::emit_RuntimeWorkRead(
+            &mut design,
+            &operands::RuntimeWorkRead { answer: r0 },
+        )
+        .is_err(),
+        "runtime work reading has its own static refusal"
+    );
+    assert!(
+        Emitter::emit_RuntimeWorkAbort(
+            &mut design,
+            &operands::RuntimeWorkAbort { target: r1 },
+        )
+        .is_err(),
+        "runtime work abortion has its own static refusal"
+    );
+    assert!(
+        Emitter::emit_RuntimeWorkWake(
+            &mut design,
+            &operands::RuntimeWorkWake { target: r2 },
+        )
+        .is_err(),
+        "runtime work waking has its own static refusal"
+    );
+    assert!(
+        Emitter::emit_RuntimeWorkWakeCurrent(
+            &mut design,
+            &operands::RuntimeWorkWakeCurrent {},
+        )
+        .is_err(),
+        "current runtime work waking has its own static refusal"
+    );
 
-    for (name, refused) in [("a vector step", true), ("an atomic step", true)] {
-        assert_eq!(
-            Emitter::emit_vector(&mut host, 0, 1, 2, 3).is_err(),
-            refused,
-            "{name}"
-        );
-        assert_eq!(
-            Emitter::emit_vector(&mut design, 0, 1, 2, 3).is_err(),
-            refused,
-            "{name}"
-        );
-        assert_eq!(
-            Emitter::emit_atomic(&mut host, 0, 1, 2, 0, 3).is_err(),
-            refused,
-            "{name}"
-        );
-        assert_eq!(
-            Emitter::emit_atomic(&mut design, 0, 1, 2, 0, 3).is_err(),
-            refused,
-            "{name}"
-        );
-    }
-    assert!(
-        !Emitter::emit_memory_constant(&mut host, 0, 1, 2, 8)
-            .expect("the host answers"),
-        "the host declines an expansion, as its capabilities say"
-    );
-    assert!(
-        !Emitter::emit_memory_constant(&mut design, 0, 1, 2, 8)
-            .expect("the design answers"),
-        "the design declines an expansion, as its capabilities say"
-    );
-    assert!(
-        Emitter::emit_call(&mut host, record, &[]).is_ok(),
-        "a machine with a step table can call a record"
-    );
-    assert!(
-        Emitter::emit_call(&mut design, record, &[]).is_err(),
-        "a design of one module per record has no stack to return through"
-    );
-
-    Emitter::close(&mut host).expect("the record closes");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert_eq!(arms(&text), directed);
-    assert_eq!(host.emitted().len(), (directed + 1) * STEP_BYTES);
 }
 
 #[test]
@@ -649,10 +664,24 @@ fn a_load_drives_the_registered_port_in_two_phases() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_load(&mut design, tag(Opcode::XLoad64LeO32), 4, 5, 0)
-        .expect("a load");
-    Emitter::emit_store(&mut design, tag(Opcode::XStore8O32), 4, 6, 16)
-        .expect("a store");
+    Emitter::emit_XLoad64LeO32(
+        &mut design,
+        &operands::XLoad64LeO32 {
+            value: integer(Register::R4),
+            base: integer(Register::R5),
+            displacement: 0,
+        },
+    )
+    .expect("a load");
+    Emitter::emit_XStore8O32(
+        &mut design,
+        &operands::XStore8O32 {
+            value: integer(Register::R4),
+            base: integer(Register::R6),
+            displacement: 16,
+        },
+    )
+    .expect("a store");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -681,13 +710,23 @@ fn a_guard_becomes_a_signal_rather_than_a_transfer() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_trap(&mut design, 9, 4).expect("a guard");
-    Emitter::emit_return(&mut design).expect("a return");
+    Emitter::emit_trap(
+        &mut design,
+        Trapped {
+            refusal: Refusal::Unsupported,
+            site: Site { function: 0, pc: 4 },
+        },
+    )
+    .expect("a guard");
+    Emitter::emit_Ret(&mut design, &operands::Ret {}).expect("a return");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
     assert!(text.contains("trapped <= 1'b1;"));
-    assert!(text.contains("trap_kind <= 8'd9;"));
+    assert!(text.contains(&format!(
+        "trap_kind <= 8'd{};",
+        Refusal::Unsupported.code()
+    )));
     assert!(text.contains("output reg trapped,"));
     let arm = text
         .split("32'd0: begin")
@@ -711,9 +750,20 @@ fn a_host_call_names_the_ordinal_it_hands_the_host() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_host_call(&mut design, u32::from(Id::TimeSleepRaw.to_byte()))
-        .expect("a host call");
-    assert!(Emitter::emit_host_call(&mut design, u32::MAX).is_err());
+    Emitter::emit_CallIndirectHost(
+        &mut design,
+        &operands::CallIndirectHost {
+            syscall: Id::TimeSleepRaw.to_byte(),
+        },
+    )
+    .expect("a host call");
+    assert!(
+        Emitter::emit_CallIndirectHost(
+            &mut design,
+            &operands::CallIndirectHost { syscall: u8::MAX },
+        )
+        .is_err()
+    );
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -746,8 +796,14 @@ fn the_shape_of_the_design_is_the_shape_the_options_named() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 1, 7)
-        .expect("a constant");
+    Emitter::emit_Xconst64(
+        &mut design,
+        &operands::Xconst64 {
+            into: integer(Register::R1),
+            immediate: 7,
+        },
+    )
+    .expect("a constant");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -791,30 +847,87 @@ fn a_register_file_this_design_has_not_is_refused_on_the_directive_road() {
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
 
-    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 1, 7)
-        .expect("the integer constant this design does spell");
+    Emitter::emit_Xconst64(
+        &mut design,
+        &operands::Xconst64 {
+            into: integer(Register::R1),
+            immediate: 7,
+        },
+    )
+    .expect("the integer constant this design does spell");
     assert!(
-        Emitter::emit_const(&mut design, tag(Opcode::FConst32), 1, 7).is_err(),
+        Emitter::emit_FConst32(
+            &mut design,
+            &operands::FConst32 {
+                into: Banked {
+                    register: Register::R1,
+                    file: FloatFile,
+                },
+                value: 7,
+            },
+        )
+        .is_err(),
         "a float constant was written into the integer file with nothing \
          said, which is the exact fault asking on the selection road exists \
          to prevent",
     );
     assert!(
-        Emitter::emit_const(&mut design, tag(Opcode::Vconst128), 1, 7)
-            .is_err(),
+        Emitter::emit_Vconst128(
+            &mut design,
+            &operands::Vconst128 {
+                into: Banked {
+                    register: Register::R1,
+                    file: VectorFile,
+                },
+                value: 7,
+            },
+        )
+        .is_err(),
         "a vector constant was written into the integer file with nothing \
          said",
     );
 
-    Emitter::emit_move(&mut design, tag(Opcode::Xmov), 2, 1)
-        .expect("the integer move this design does spell");
+    Emitter::emit_Xmov(
+        &mut design,
+        &operands::Xmov {
+            into: integer(Register::R2),
+            from: integer(Register::R1),
+        },
+    )
+    .expect("the integer move this design does spell");
     assert!(
-        Emitter::emit_move(&mut design, tag(Opcode::Fmov), 2, 1).is_err(),
+        Emitter::emit_Fmov(
+            &mut design,
+            &operands::Fmov {
+                into: Banked {
+                    register: Register::R2,
+                    file: FloatFile,
+                },
+                from: Banked {
+                    register: Register::R1,
+                    file: FloatFile,
+                },
+            },
+        )
+        .is_err(),
         "a float move carried a rounding file's value through the integer \
          file",
     );
     assert!(
-        Emitter::emit_move(&mut design, tag(Opcode::Vmov), 2, 1).is_err(),
+        Emitter::emit_Vmov(
+            &mut design,
+            &operands::Vmov {
+                into: Banked {
+                    register: Register::R2,
+                    file: VectorFile,
+                },
+                from: Banked {
+                    register: Register::R1,
+                    file: VectorFile,
+                },
+            },
+        )
+        .is_err(),
         "a vector move carried a packed lane layout through the integer file",
     );
 }
@@ -833,23 +946,68 @@ fn a_register_the_design_has_not_is_refused() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 3, 1)
-        .expect("a register it has");
+    Emitter::emit_Xconst64(
+        &mut design,
+        &operands::Xconst64 {
+            into: integer(Register::R3),
+            immediate: 1,
+        },
+    )
+    .expect("a register it has");
     assert!(
-        Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 4, 1).is_err()
+        Emitter::emit_Xconst64(
+            &mut design,
+            &operands::Xconst64 {
+                into: integer(Register::R4),
+                immediate: 1,
+            },
+        )
+        .is_err()
     );
-    assert!(Emitter::emit_move(&mut design, tag(Opcode::Xmov), 0, 9).is_err());
     assert!(
-        Emitter::emit_load(&mut design, tag(Opcode::XLoad64LeO32), 9, 0, 0)
-            .is_err()
+        Emitter::emit_Xmov(
+            &mut design,
+            &operands::Xmov {
+                into: integer(Register::R0),
+                from: integer(Register::R9),
+            },
+        )
+        .is_err()
     );
     assert!(
-        Emitter::emit_load(&mut design, tag(Opcode::XLoad64LeG32), 0, 0, 0)
-            .is_err()
+        Emitter::emit_XLoad64LeO32(
+            &mut design,
+            &operands::XLoad64LeO32 {
+                value: integer(Register::R9),
+                base: integer(Register::R0),
+                displacement: 0,
+            },
+        )
+        .is_err()
     );
     assert!(
-        Emitter::emit_store(&mut design, tag(Opcode::XLoad64LeO32), 0, 0, 0)
-            .is_err()
+        Emitter::emit_XLoad64LeG32(
+            &mut design,
+            &operands::XLoad64LeG32 {
+                value: integer(Register::R0),
+                memory: integer(Register::R1),
+                bound: integer(Register::R2),
+                address: integer(Register::R3),
+                displacement: 0,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        Emitter::emit_XStore64LeO32(
+            &mut design,
+            &operands::XStore64LeO32 {
+                value: integer(Register::R0),
+                base: integer(Register::R4),
+                displacement: 0,
+            },
+        )
+        .is_err()
     );
 }
 
@@ -916,7 +1074,7 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     assert_eq!(capabilities.ground, Ground::Bare);
     assert!(!capabilities.hosted());
     assert_eq!(capabilities.page_bytes, None);
-    assert_eq!(capabilities.pointer_width, 32);
+    assert_eq!(capabilities.pointer_width, PointerWidth::Bits32);
     assert_eq!(capabilities.word_bytes, 4);
     let design = capabilities
         .design
@@ -941,13 +1099,15 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     );
     assert!(capabilities.checked().is_ok());
     assert!(!capabilities.needs_atomics());
-    assert!(!capabilities.needs_fences());
-    assert_eq!(capabilities.vector_bytes(), 0);
+    assert_eq!(capabilities.vector_bytes(), None);
     assert!(!capabilities.vectorises_search());
     assert!(!capabilities.expands_copy(1));
     assert_eq!(
         capabilities.held_registers,
-        u32::try_from_usize(REGISTERS).expect("the count fits a register name")
+        ::core::num::NonZeroU32::new(
+            u32::try_from_usize(REGISTERS)
+                .expect("the count fits a register name"),
+        )
     );
 }
 
@@ -965,19 +1125,41 @@ fn a_branch_carries_its_own_comparator_rather_than_reading_a_predicate() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_branch(&mut design, tag(Opcode::BrIfXult64), 1, 2, 0, 6)
-        .expect("an unsigned wide branch");
-    Emitter::emit_branch(&mut design, tag(Opcode::BrIfXslt32), 1, 2, 0, 6)
-        .expect("a signed narrow branch");
-    Emitter::emit_branch(&mut design, tag(Opcode::BrIfXeq64I32), 3, 0, -1, 6)
-        .expect("a branch against a constant");
-    Emitter::emit_branch(&mut design, tag(Opcode::BrIf), 4, 0, 0, 6)
-        .expect("a branch on a register alone");
-    assert!(
-        Emitter::emit_branch(&mut design, tag(Opcode::Xadd64), 1, 2, 0, 6)
-            .is_err(),
-        "an arithmetic tag is no transfer"
-    );
+    Emitter::emit_BrIfXult64(
+        &mut design,
+        &operands::BrIfXult64 {
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+            target: 6,
+        },
+    )
+    .expect("an unsigned wide branch");
+    Emitter::emit_BrIfXslt32(
+        &mut design,
+        &operands::BrIfXslt32 {
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+            target: 6,
+        },
+    )
+    .expect("a signed narrow branch");
+    Emitter::emit_BrIfXeq64I32(
+        &mut design,
+        &operands::BrIfXeq64I32 {
+            lhs: integer(Register::R3),
+            rhs: u32::MAX,
+            target: 6,
+        },
+    )
+    .expect("a branch against a constant");
+    Emitter::emit_BrIf(
+        &mut design,
+        &operands::BrIf {
+            condition: integer(Register::R4),
+            target: 6,
+        },
+    )
+    .expect("a branch on a register alone");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -1019,33 +1201,24 @@ fn a_folded_constant_becomes_a_literal_in_the_arm_it_is_read_in() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_binary_constant(
+    Emitter::emit_Xadd64U32(
         &mut design,
-        tag(Opcode::Xadd64U32),
-        1,
-        1,
-        4096,
+        &operands::Xadd64U32 {
+            into: integer(Register::R1),
+            from: integer(Register::R1),
+            immediate: 4096,
+        },
     )
     .expect("a folded sum");
-    Emitter::emit_binary_constant(
+    Emitter::emit_Xband64S32(
         &mut design,
-        tag(Opcode::Xband64S32),
-        2,
-        1,
-        255,
+        &operands::Xband64S32 {
+            into: integer(Register::R2),
+            from: integer(Register::R1),
+            immediate: 255,
+        },
     )
     .expect("a folded mask");
-    assert!(
-        Emitter::emit_binary_constant(
-            &mut design,
-            tag(Opcode::Xult64),
-            3,
-            1,
-            1
-        )
-        .is_err(),
-        "a comparison carries no folded constant here"
-    );
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -1068,15 +1241,24 @@ fn a_landing_writes_no_arm_and_is_held_to_the_arm_it_stands_before() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_label(&mut design, 0).expect("a landing at the first arm");
-    Emitter::emit_const(&mut design, tag(Opcode::Xconst64), 1, 7)
-        .expect("a constant");
+    Emitter::emit_label(&mut design, Labeled { step: 0 })
+        .expect("a landing at the first arm");
+    Emitter::emit_Xconst64(
+        &mut design,
+        &operands::Xconst64 {
+            into: integer(Register::R1),
+            immediate: 7,
+        },
+    )
+    .expect("a constant");
     assert!(
-        Emitter::emit_label(&mut design, 0).is_err(),
+        Emitter::emit_label(&mut design, Labeled { step: 0 }).is_err(),
         "a landing that names a written arm has drifted"
     );
-    Emitter::emit_label(&mut design, 1).expect("a landing at the next arm");
-    Emitter::emit_jump(&mut design, 0).expect("a jump back to the landing");
+    Emitter::emit_label(&mut design, Labeled { step: 1 })
+        .expect("a landing at the next arm");
+    Emitter::emit_Jump(&mut design, &operands::Jump { target: 0 })
+        .expect("a jump back to the landing");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -1098,15 +1280,24 @@ fn the_frame_pointer_a_guest_reads_is_the_stack_pointer_the_module_holds() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_frame_open(&mut design, 32, SAVES_NOTHING)
-        .expect("a frame opening");
-    Emitter::emit_frame_pointer(&mut design, 2).expect("a frame pointer");
+    Emitter::emit_StackAlloc32(
+        &mut design,
+        &operands::StackAlloc32 { word: 32 },
+    )
+    .expect("a frame opening");
+    Emitter::emit_XmovFp(
+        &mut design,
+        &operands::XmovFp {
+            into: integer(Register::R2),
+        },
+    )
+    .expect("a frame pointer");
     assert!(
-        Emitter::emit_frame_pointer(
+        Emitter::emit_XmovFp(
             &mut design,
-            REGISTERS
-                .try_to_u8()
-                .expect("the count fits a register name")
+            &operands::XmovFp {
+                into: integer(Register::R8),
+            },
         )
         .is_err(),
         "a register the design has not is refused"
@@ -1132,12 +1323,33 @@ fn a_narrow_load_widens_the_way_its_tag_asks_and_no_other_way() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_load(&mut design, tag(Opcode::XLoad8U32O32), 1, 0, 0)
-        .expect("an unsigned byte");
-    Emitter::emit_load(&mut design, tag(Opcode::XLoad8S32O32), 2, 0, 0)
-        .expect("a signed byte");
-    Emitter::emit_load(&mut design, tag(Opcode::XLoad16LeS32O32), 3, 0, 0)
-        .expect("a signed halfword");
+    Emitter::emit_XLoad8U32O32(
+        &mut design,
+        &operands::XLoad8U32O32 {
+            value: integer(Register::R1),
+            base: integer(Register::R0),
+            displacement: 0,
+        },
+    )
+    .expect("an unsigned byte");
+    Emitter::emit_XLoad8S32O32(
+        &mut design,
+        &operands::XLoad8S32O32 {
+            value: integer(Register::R2),
+            base: integer(Register::R0),
+            displacement: 0,
+        },
+    )
+    .expect("a signed byte");
+    Emitter::emit_XLoad16LeS32O32(
+        &mut design,
+        &operands::XLoad16LeS32O32 {
+            value: integer(Register::R3),
+            base: integer(Register::R0),
+            displacement: 0,
+        },
+    )
+    .expect("a signed halfword");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -1174,6 +1386,38 @@ const SELECTION_BYTES: usize = 1 << 14;
 /// nothing reads its instruction image.
 const ONE_EMPTY_BODY: &[[u32; 3]] = &[[0, 0, 0]];
 
+/// The typed register slots used for a registry-wide selection census.
+const CENSUS_REGISTERS: [Option<Register>; SCHEMA_SLOTS] = [
+    Some(Register::R1),
+    Some(Register::R2),
+    Some(Register::R3),
+    Some(Register::R4),
+    Some(Register::R5),
+    Some(Register::R6),
+];
+
+/// The valid landing carried by a census jump table.
+const CENSUS_ARMS: [Option<u32>; 1] = [Some(0)];
+
+/// Builds the row-specific operand struct the registry declares.
+fn census_instruction(opcode: Opcode) -> Option<OpCode<'static>> {
+    decoded(&OperandFields {
+        opcode,
+        registers: CENSUS_REGISTERS,
+        immediate: 1,
+        auxiliary: u32::from(Id::TimeSleepRaw.to_byte()),
+        step: 1,
+        mask: 0,
+        landing: Some(0),
+        address: 0,
+        target_index: 0,
+        target_offset: 0,
+        arms: &CENSUS_ARMS,
+        site: 0,
+    })
+    .ok()
+}
+
 /// Answers what `iverilog` said about one emitted design.
 ///
 /// `named` is what keeps two assertions running at once out of each other's
@@ -1203,20 +1447,6 @@ fn elaborated(text: &str, named: &str) -> std::process::Output {
         })
 }
 
-/// Answers one step naming registers and no transfer.
-fn step(opcode: Opcode, registers: [u8; STEP_REGISTERS], pc: u32) -> Step {
-    Step {
-        opcode,
-        registers: ::polyasm_format::register::named(registers),
-        immediate: 0,
-        auxiliary: 0,
-        mask: 0,
-        target: None,
-        callee: None,
-        pc,
-    }
-}
-
 /// Answers the whole design one selection of steps becomes.
 ///
 /// The steps carry a constant, a sum, a load and a transfer, which is the
@@ -1233,39 +1463,31 @@ fn step(opcode: Opcode, registers: [u8; STEP_REGISTERS], pc: u32) -> Step {
 /// out of a file holding five hundred and twelve bits.
 fn one_design() -> String {
     let steps = [
-        Step {
-            opcode: Opcode::Xconst64,
-            registers: ::polyasm_format::register::named([1, 0, 0, 0, 0, 0]),
+        OpCode::Xconst64(operands::carried::Xconst64 {
+            into: integer(Register::R1),
             immediate: 42,
-            auxiliary: 0,
-            mask: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        },
-        step(Opcode::Xadd64, [3, 1, 2, 0, 0, 0], 1),
-        Step {
-            opcode: Opcode::XLoad32LeO32,
-            registers: ::polyasm_format::register::named([4, 2, 0, 0, 0, 0]),
-            immediate: 8,
-            auxiliary: 0,
-            mask: 0,
-            target: None,
-            callee: None,
-            pc: 2,
-        },
-        Step {
-            opcode: Opcode::BrIfXeq64,
-            registers: ::polyasm_format::register::named([3, 2, 0, 0, 0, 0]),
-            immediate: 0,
-            auxiliary: 0,
-            mask: 0,
-            target: Some(0),
-            callee: None,
-            pc: 3,
-        },
-        step(Opcode::Xadd64, [0, 3, 4, 0, 0, 0], 4),
-        step(Opcode::Ret, [0; STEP_REGISTERS], 5),
+        }),
+        OpCode::Xadd64(operands::carried::Xadd64 {
+            into: integer(Register::R3),
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+        }),
+        OpCode::XLoad32LeO32(operands::carried::XLoad32LeO32 {
+            value: integer(Register::R4),
+            base: integer(Register::R2),
+            displacement: 8,
+        }),
+        OpCode::BrIfXeq64(operands::carried::BrIfXeq64 {
+            lhs: integer(Register::R3),
+            rhs: integer(Register::R2),
+            target: 0,
+        }),
+        OpCode::Xadd64(operands::carried::Xadd64 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R3),
+            rhs: integer(Register::R4),
+        }),
+        OpCode::Ret(operands::carried::Ret {}),
     ];
 
     let mut linear = vec![0_u8; 1 << 16];
@@ -1282,13 +1504,25 @@ fn one_design() -> String {
     let mut emits = vec![Selected::default(); steps.len()];
     let mut written = 0;
     for held in &steps {
-        written += Emitter::select(&design, *held, &mut emits[written..])
-            .expect("the step is selected");
+        written += Emitter::select(
+            &design,
+            Selecting {
+                into: &mut emits[written..],
+                opcode: held,
+            },
+        )
+        .expect("the step is selected");
     }
     assert_eq!(written, steps.len(), "one arm names one step");
     let mut bytes = vec![0_u8; SELECTION_BYTES];
-    let length = Emitter::finish(&design, &emits[..written], &mut bytes)
-        .expect("the selection is written");
+    let length = Emitter::finish(
+        &design,
+        Finishing {
+            emits: &emits[..written],
+            into: &mut bytes,
+        },
+    )
+    .expect("the selection is written");
     bytes.truncate(length);
     let arms = String::from_utf8(bytes).expect("it is text");
 
@@ -1339,11 +1573,40 @@ fn refuses_a_floating_point_step_rather_than_assigning_an_integer_register() {
     .expect("the design takes the image");
     let mut emits = [Selected::default(); 1];
 
-    for opcode in [Opcode::FConst64, Opcode::Fmov, Opcode::Vconst128] {
+    let instructions = [
+        OpCode::FConst64(operands::carried::FConst64 {
+            into: Banked {
+                register: Register::R1,
+                file: FloatFile,
+            },
+            immediate: 0,
+        }),
+        OpCode::Fmov(operands::carried::Fmov {
+            into: Banked {
+                register: Register::R1,
+                file: FloatFile,
+            },
+            from: Banked {
+                register: Register::R2,
+                file: FloatFile,
+            },
+        }),
+        OpCode::Vconst128(operands::carried::Vconst128 {
+            into: Banked {
+                register: Register::R1,
+                file: VectorFile,
+            },
+            value: 0,
+        }),
+    ];
+    for instruction in instructions {
+        let opcode = instruction.opcode();
         let refusal = Emitter::select(
             &design,
-            step(opcode, [1, 2, 0, 0, 0, 0], 0),
-            &mut emits,
+            Selecting {
+                into: &mut emits,
+                opcode: &instruction,
+            },
         );
         assert!(
             refusal.is_err(),
@@ -1355,7 +1618,7 @@ fn refuses_a_floating_point_step_rather_than_assigning_an_integer_register() {
 }
 
 #[test]
-fn refuses_a_call_because_a_record_here_is_a_module_with_no_return_stack() {
+fn refuses_record_calls_and_host_owned_runtime_rows_by_their_own_contracts() {
     let mut linear = vec![0_u8; 1 << 16];
     let mut object = vec![0_u8; OBJECT_BYTES];
     let design = VerilogMachine::<REGISTERS>::new(
@@ -1368,22 +1631,54 @@ fn refuses_a_call_because_a_record_here_is_a_module_with_no_return_stack() {
     .expect("the design takes the image");
     let mut emits = [Selected::default(); 1];
 
-    for opcode in [Opcode::Call, Opcode::CallIndirect] {
+    let refused = [
+        OpCode::Call(operands::carried::Call { record: 0 }),
+        OpCode::CallIndirect(operands::carried::CallIndirect {
+            target: integer(Register::R1),
+        }),
+        OpCode::EpipeRunHost(operands::carried::EpipeRunHost {
+            answer: integer(Register::R0),
+            return_slot: integer(Register::R1),
+            command_pointer: integer(Register::R2),
+            command_length: integer(Register::R3),
+        }),
+        OpCode::RuntimeWorkRead(operands::carried::RuntimeWorkRead {
+            answer: integer(Register::R0),
+        }),
+        OpCode::RuntimeWorkAbort(operands::carried::RuntimeWorkAbort {
+            target: integer(Register::R1),
+        }),
+        OpCode::RuntimeWorkWake(operands::carried::RuntimeWorkWake {
+            target: integer(Register::R2),
+        }),
+        OpCode::RuntimeWorkWakeCurrent(
+            operands::carried::RuntimeWorkWakeCurrent {},
+        ),
+    ];
+    for instruction in refused {
+        let opcode = instruction.opcode();
         let refusal = Emitter::select(
             &design,
-            step(opcode, [1, 0, 0, 0, 0, 0], 0),
-            &mut emits,
+            Selecting {
+                into: &mut emits,
+                opcode: &instruction,
+            },
         );
         assert!(
             refusal.is_err(),
-            "{opcode:?} enters another module, and there is no stack to \
-             return through"
+            "{opcode:?} must not pass this design's static selection contract"
         );
     }
     let host = Emitter::select(
         &design,
-        step(Opcode::CallIndirectHost, [0; STEP_REGISTERS], 0),
-        &mut emits,
+        Selecting {
+            into: &mut emits,
+            opcode: &OpCode::CallIndirectHost(
+                operands::carried::CallIndirectHost {
+                    syscall: Id::TimeSleepRaw.to_byte(),
+                },
+            ),
+        },
     );
     assert!(
         host.is_ok(),
@@ -1690,23 +1985,30 @@ fn the_registry_rows_this_design_writes_are_counted_so_a_loss_is_visible() {
             continue;
         };
         rows += 1;
-        let asked = Step {
-            opcode,
-            registers: ::polyasm_format::register::named([1, 2, 3, 4, 1, 2]),
-            immediate: 8,
-            auxiliary: 8,
-            mask: 0,
-            target: Some(0),
-            callee: None,
-            pc: 0,
+        let Some(asked) = census_instruction(opcode) else {
+            continue;
         };
         let mut emits = [Selected::default(); 8];
-        let Ok(taken) = Emitter::select(&machine, asked, &mut emits) else {
+        let Ok(taken) = Emitter::select(
+            &machine,
+            Selecting {
+                into: &mut emits,
+                opcode: &asked,
+            },
+        ) else {
             continue;
         };
         selects += 1;
         let mut bytes = vec![0_u8; SELECTION_BYTES];
-        if Emitter::finish(&machine, &emits[..taken], &mut bytes).is_ok() {
+        if Emitter::finish(
+            &machine,
+            Finishing {
+                emits: &emits[..taken],
+                into: &mut bytes,
+            },
+        )
+        .is_ok()
+        {
             writes += 1;
         }
     }

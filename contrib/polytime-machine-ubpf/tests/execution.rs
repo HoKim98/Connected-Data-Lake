@@ -142,13 +142,18 @@ fn integer(text: &str) -> Option<i128> {
         Some(hexadecimal) => i128::from_str_radix(hexadecimal, 16).ok()?,
         None => digits.parse::<i128>().ok()?,
     };
-    if negative { magnitude.checked_neg() } else { Some(magnitude) }
+    if negative {
+        magnitude.checked_neg()
+    } else {
+        Some(magnitude)
+    }
 }
 
 /// Answers the register one operand names, or nothing where it names no
 /// register.
 fn register(text: &str) -> Option<u8> {
-    text.strip_prefix("%r").and_then(|digits| digits.parse::<u8>().ok())
+    text.strip_prefix("%r")
+        .and_then(|digits| digits.parse::<u8>().ok())
 }
 
 /// Answers the base register and displacement one bracketed operand names.
@@ -185,7 +190,9 @@ fn split(text: &str) -> Line {
     let operands = if rest.is_empty() {
         Vec::new()
     } else {
-        rest.split(',').map(|one| String::from(one.trim())).collect()
+        rest.split(',')
+            .map(|one| String::from(one.trim()))
+            .collect()
     };
     Line { mnemonic, operands }
 }
@@ -238,20 +245,21 @@ fn read(root: &str, name: &str) -> Option<Fixture> {
             Some("asm") => lines.push(String::from(trimmed)),
             Some("mem") => {
                 for byte in trimmed.split_whitespace() {
-                    memory.push(
-                        u8::from_str_radix(byte, 16).unwrap_or_else(|error| {
+                    memory.push(u8::from_str_radix(byte, 16).unwrap_or_else(
+                        |error| {
                             panic!("{path} writes {byte} as memory: {error}")
-                        }),
-                    );
+                        },
+                    ));
                 }
             }
             Some("result") => {
                 let number = integer(trimmed).unwrap_or_else(|| {
                     panic!("{path} answers {trimmed}, which is no number")
                 });
-                expected = Some(u64::try_from(number).unwrap_or_else(
-                    |error| panic!("{path} answers {number}: {error}"),
-                ));
+                expected =
+                    Some(u64::try_from(number).unwrap_or_else(|error| {
+                        panic!("{path} answers {number}: {error}")
+                    }));
             }
             _ => continue,
         }
@@ -426,7 +434,9 @@ fn program(fixture: &Fixture) -> Result<Program, String> {
                     .map_err(|error| format!("{error}"))?
                     .checked_add(1)
                     .and_then(|next| next.checked_add(displacement))
-                    .ok_or_else(|| String::from("a landing left the program"))?;
+                    .ok_or_else(|| {
+                        String::from("a landing left the program")
+                    })?;
                 u32::try_from(ahead).map_err(|error| format!("{error}"))?
             }
         };
@@ -512,7 +522,8 @@ fn direct(
             )
             .map_err(failed));
         }
-        let Some(immediate) = integer(second).and_then(|wide| i64::try_from(wide).ok())
+        let Some(immediate) =
+            integer(second).and_then(|wide| i64::try_from(wide).ok())
         else {
             return Err(format!("{second} is no number a branch folds"));
         };
@@ -566,10 +577,8 @@ fn direct(
         let Some(value) = carried(value) else {
             return Err(format!("{value} is no constant eBPF carries"));
         };
-        return Ok(
-            Emitter::emit_const(machine, tag(operation), into, value)
-                .map_err(failed),
-        );
+        return Ok(Emitter::emit_const(machine, tag(operation), into, value)
+            .map_err(failed));
     }
 
     if mnemonic == "lddw" {
@@ -603,10 +612,14 @@ fn direct(
                  the one upstream writes",
             ));
         }
-        return Ok(
-            Emitter::emit_load(machine, tag(operation), into, base, offset)
-                .map_err(failed),
-        );
+        return Ok(Emitter::emit_load(
+            machine,
+            tag(operation),
+            into,
+            base,
+            offset,
+        )
+        .map_err(failed));
     }
     if let Some(operation) = stored(mnemonic) {
         let Some((base, offset)) = address(first) else {
@@ -623,10 +636,14 @@ fn direct(
                  not the one upstream writes",
             ));
         }
-        return Ok(
-            Emitter::emit_store(machine, tag(operation), from, base, offset)
-                .map_err(failed),
-        );
+        return Ok(Emitter::emit_store(
+            machine,
+            tag(operation),
+            from,
+            base,
+            offset,
+        )
+        .map_err(failed));
     }
     if matches!(mnemonic, "stb" | "sth" | "stw" | "stdw") {
         return Err(String::from(
@@ -657,16 +674,14 @@ fn direct(
     let Some((operation, meaning)) = folded_meaning(mnemonic, immediate) else {
         return Err(format!("{immediate} is no word eBPF folds"));
     };
-    Ok(
-        Emitter::emit_binary_constant(
-            machine,
-            tag(operation),
-            into,
-            into,
-            meaning,
-        )
-        .map_err(failed),
+    Ok(Emitter::emit_binary_constant(
+        machine,
+        tag(operation),
+        into,
+        into,
+        meaning,
     )
+    .map_err(failed))
 }
 
 /// Runs one upstream fixture through this machine and answers what it left.
@@ -694,7 +709,10 @@ fn answer(fixture: &Fixture) -> Answer {
         return Answer::Refused(format!("{error}"));
     }
     for (at, line) in program.instructions.iter().enumerate() {
-        if program.landings.values().any(|slot| usize::try_from(*slot) == Ok(at))
+        if program
+            .landings
+            .values()
+            .any(|slot| usize::try_from(*slot) == Ok(at))
         {
             let Ok(here) = u32::try_from(at) else {
                 return Answer::Failed(String::from("a slot past a word"));
@@ -708,7 +726,10 @@ fn answer(fixture: &Fixture) -> Answer {
                 return Answer::Absent(format!("{}: {missing}", line.mnemonic));
             }
             Ok(Err(refused)) => {
-                return Answer::Refused(format!("{}: {refused}", line.mnemonic));
+                return Answer::Refused(format!(
+                    "{}: {refused}",
+                    line.mnemonic
+                ));
             }
             Ok(Ok(())) => continue,
         }
@@ -782,8 +803,7 @@ fn the_five_answers_account_for_every_fixture() {
             }
             Answer::Refused(sentence) => {
                 refused += 1;
-                unagreed
-                    .push(format!("refused\t{}\t{sentence}", fixture.name));
+                unagreed.push(format!("refused\t{}\t{sentence}", fixture.name));
             }
             Answer::Failed(sentence) => {
                 failed += 1;

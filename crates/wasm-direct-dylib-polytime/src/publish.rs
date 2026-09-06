@@ -7,7 +7,7 @@
 //! library is opened. That check only buys anything if the process a guest is
 //! opened in defines them, and a process that defines none of them cannot open
 //! any lowered guest at all: `dlopen` answers `undefined symbol:
-//! wasm-direct::polytime::host-call::18` and the run ends before a single
+//! wasm-direct::polytime::host-call::32` and the run ends before a single
 //! record retires.
 //!
 //! That is what this module answers. [`crate::dispatch::host_call`] is a
@@ -34,9 +34,9 @@ use ::alloc::{string::String, vec::Vec};
 /// numbers were published.
 ///
 /// The name is built with `concat!` from [`host_call_symbol_prefix`] rather
-/// than written out, so the thirty-six names are one spelling. Each entry
+/// than written out, so every numeric name has one spelling. Each entry
 /// lives in its own anonymous constant because a `macro_rules!` cannot build
-/// thirty-six distinct identifiers out of thirty-six literals, and an item
+/// distinct identifiers out of the numeric literals, and an item
 /// inside an anonymous constant is still an item of this crate: the export
 /// name is what the linker sees, and the Rust name is reached by nothing.
 macro_rules! publish_host_calls {
@@ -73,8 +73,8 @@ macro_rules! publish_host_calls {
 }
 
 publish_host_calls!(
-    0, 1, 2, 3, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 48, 49, 50, 51,
-    52, 53, 64, 65, 66, 67, 68, 69, 70, 80, 96, 97, 98, 112, 113, 114,
+    0, 1, 2, 3, 32, 33, 34, 35, 36, 37, 38, 39, 48, 49, 50, 51, 52, 53, 64, 65,
+    66, 67, 68, 69, 70, 80, 96, 97, 98, 113,
 );
 
 /// Names every strong import of one library that this process does not
@@ -89,7 +89,7 @@ publish_host_calls!(
 ///
 /// It reads the file rather than the loader's message because the message is
 /// already gone by the time a caller has the error, and because one name is
-/// not the answer: a process missing thirty-six entry symbols is told about
+/// not the answer: a process missing every entry symbol is told about
 /// one, fixes nothing, and is told about the next.
 ///
 /// A weak import is left out. Nothing has to define one for the library to

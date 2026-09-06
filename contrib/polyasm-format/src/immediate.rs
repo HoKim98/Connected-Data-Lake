@@ -166,7 +166,12 @@ mod tests {
             | OperandLayout::CountedFill
             | OperandLayout::CountedCompare
             | OperandLayout::SixRegisters
-            | OperandLayout::PackedRegisters => None,
+            | OperandLayout::PackedRegisters
+            | OperandLayout::EpipeRunHost
+            | OperandLayout::RuntimeWorkRead
+            | OperandLayout::RuntimeWorkAbort
+            | OperandLayout::RuntimeWorkWake
+            | OperandLayout::RuntimeWorkWakeCurrent => None,
             OperandLayout::RegisterI8
             | OperandLayout::RegisterI16
             | OperandLayout::RegisterI32
@@ -222,7 +227,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 526);
+        assert_eq!(covered, 531);
         assert_eq!(
             every_opcode().len() - covered,
             52,
@@ -378,8 +383,8 @@ mod tests {
 
         assert_eq!(signed, 235);
         assert_eq!(unsigned, 100);
-        assert_eq!(absent, 243);
-        assert_eq!(signed + unsigned + absent, 578);
+        assert_eq!(absent, 248);
+        assert_eq!(signed + unsigned + absent, 583);
     }
 
     /// The registry holds no four-byte integer constant read as unsigned.

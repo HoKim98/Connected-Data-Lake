@@ -23,13 +23,15 @@
 //! [`Opcode::operand_layout`].
 
 use ::polyasm_format::{
-    access::{Direction, access, run},
+    SCHEMA_SLOTS,
+    access::{Direction, RunExtent, access, run},
     bank::Bank,
     executable::{Opcode, OperandLayout},
     frame::frames_by_schema,
     immediate::Immediate,
-    ir::STEP_REGISTERS,
+    operands::OpCode,
     place::{Placement, moves, placement, places_constant},
+    register::Register,
     saved,
     transfer::{branches, calls_direct},
 };
@@ -40,10 +42,12 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{REFUSED_KIND, SAVES_NOTHING},
-    emit::{
-        Assembler, VectorReads, lane_of, mask_slot_of, shuffling, vector_reads,
+    consts::{
+        LOCAL_SCRATCH_LEFT, OP_I32_ADD, OP_I32_AND, OP_I32_NE, OP_I32_WRAP_I64,
+        OP_I64_ADD, OP_I64_AND, OP_I64_EXTEND_I32_U, OP_I64_NE, OP_LOCAL_GET,
+        OP_LOCAL_SET, REFUSED_KIND, SAVES_NOTHING,
     },
+    emit::{Assembler, VectorReads, lane_of, shuffling, vector_reads},
 };
 
 /// One PolyASM step this machine has decided to write.
@@ -53,7 +57,7 @@ use crate::{
 /// selected into it. The default value is that empty buffer slot and never an
 /// instruction: every element up to the length `select` answers is written
 /// before it is read.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selected {
     /// The operation this step performs, as the opcode tag it came from.
     ///
@@ -64,10 +68,10 @@ pub struct Selected {
 
     /// The guest registers the step's schema named, in schema order.
     ///
-    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
+    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
     /// whole. A schema naming fewer leaves the rest zero, and the opcode's
     /// own banks say which of them are live.
-    pub registers: [u8; STEP_REGISTERS],
+    pub registers: [Register; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -105,6 +109,112 @@ pub struct Selected {
     /// show the guest the site it refused at.
     pub pc: u32,
 }
+
+impl Default for Selected {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            operation: 0,
+            registers: [Register::R0; SCHEMA_SLOTS],
+            immediate: 0,
+            auxiliary: 0,
+            mask: 0,
+            target: None,
+            pc: 0,
+        }
+    }
+}
+
+/// Places one named typed operand into this machine's flat selection.
+macro_rules! carried {
+    ($selected:ident, $value:expr, (register $slot:literal)) => {
+        $selected.registers[$slot] = $value.register;
+    };
+    ($selected:ident, $value:expr, (signed)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (unsigned)) => {
+        $selected.auxiliary = u32::from($value);
+    };
+    ($selected:ident, $value:expr, (wide)) => {
+        $selected.mask = u128::from($value);
+    };
+    ($selected:ident, $value:expr, (step)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (extent)) => {
+        $selected.auxiliary =
+            $value.map(::core::num::NonZeroU32::get).unwrap_or(0);
+    };
+    ($selected:ident, $value:expr, (target)) => {
+        $selected.target = Some($value);
+    };
+    ($selected:ident, $value:expr, (record)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (address)) => {
+        $selected.auxiliary = $value;
+    };
+    ($selected:ident, $value:expr, (target_index)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (target_offset)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (pc)) => {
+        $selected.pc = $value;
+    };
+    ($selected:ident, $value:expr, (arms)) => {
+        let _ = $value;
+    };
+}
+
+/// Flattens one row-specific operand structure into this machine's selection.
+macro_rules! flattened {
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
+        let ::polyasm_format::operands::$name { .. } = $row;
+        Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        }
+    }};
+
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
+        #[allow(unused_mut)]
+        let mut selected = Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        };
+        $(carried!(selected, $row.$parameter, $source);)*
+        selected
+    }};
+}
+
+/// Derives the exhaustive typed-operand distribution from the registry.
+macro_rules! flattened_rows {
+    (
+        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+            => [$($banks:tt)*] => $immediate:expr
+            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
+    ) => {
+        #[inline]
+        pub(crate) fn flattened(opcode: &OpCode<'_>) -> Selected {
+            match opcode {
+                $(
+                    OpCode::$name(row) => {
+                        ::polyasm_format::operand_signature! {
+                            [flattened] [row] [] $name $layout $(($named))?
+                            $([$family $($declared)*])?
+                        }
+                    }
+                )+
+            }
+        }
+    };
+}
+
+::polyasm_format::opcode_registry!(flattened_rows);
 
 impl Selected {
     /// Answers the opcode this step is selected as.
@@ -201,13 +311,6 @@ pub fn reached(opcode: Opcode) -> Result<()> {
              directive that names the record"
         )
     }
-    if opcode == Opcode::XJump {
-        bail!(
-            Unsupported,
-            "{opcode:?} transfers to whatever a register holds, and \
-             WebAssembly's branches only leave the block they stand in"
-        )
-    }
     Ok(())
 }
 
@@ -268,26 +371,14 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u128> {
 /// two readings, and the registry declares which reading each row takes, so
 /// this widens by the declaration and refuses nothing.
 ///
-/// The `PackedU6` shift is the one schema whose constant is in neither
-/// immediate. It packs its amount into the third register slot, which
-/// [`::polyasm_format::bank::Banks`] declares to be no register at all, and
-/// reading that slot as a register is what makes a shift by three read
-/// whatever register three happens to hold. It is taken here as the amount
-/// it is.
+/// The `PackedU6` shift carries its amount as the schema's unsigned field,
+/// never as a register: treating it as a register would keep an unrelated
+/// value live and read its register number as the shift amount.
 fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
     let answer = match opcode.operand_layout() {
-        OperandLayout::PackedU6 => {
-            let Some(amount) = selected.registers.get(2) else {
-                bail!(
-                    InvalidData,
-                    "{opcode:?} packs its shift amount in the third slot and \
-                     this selection carries fewer"
-                )
-            };
-            i64::from(*amount)
-        }
+        OperandLayout::PackedU6 => i64::from(selected.auxiliary),
         OperandLayout::TwoRegistersI8 => selected.immediate,
-        OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
+        OperandLayout::TwoRegistersU8 => selected.immediate,
         OperandLayout::TwoRegistersU32 => match opcode.immediate() {
             Some(Immediate::Signed) => {
                 i64::from(selected.auxiliary.cast_signed())
@@ -337,7 +428,7 @@ fn framed(selected: &Selected, opcode: Opcode) -> u32 {
     if !frames_by_schema(opcode) {
         return 0;
     }
-    if saved::halves(opcode) {
+    if opcode.operand_layout() == OperandLayout::TwoU16 {
         return saved::extent(selected.auxiliary);
     }
     selected.auxiliary
@@ -437,24 +528,191 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         };
     }
     if let Some(shape) = run(opcode) {
-        return match (opcode.operand_layout(), shape.disjoint) {
-            (OperandLayout::ThreeRegisters, None) => {
+        return match (opcode.operand_layout(), shape.extent, shape.disjoint) {
+            (OperandLayout::CountedFill, RunExtent::Counted, None) => {
                 assembler.write_memory_set(*first, *second, *third)
             }
-            (OperandLayout::ThreeRegisters, Some(_)) => {
+            (OperandLayout::CountedCopy, RunExtent::Counted, Some(_)) => {
                 assembler.write_memory_copy(*first, *second, *third)
             }
-            (OperandLayout::FourRegisters, _) => bail!(
+            (OperandLayout::TwoRegisters, RunExtent::Fixed(bytes), Some(_)) => {
+                assembler.write_memory_copy_fixed(
+                    *first,
+                    *second,
+                    u64::from(bytes.bytes()),
+                )
+            }
+            (OperandLayout::CountedCompare, RunExtent::Counted, _) => bail!(
                 Unsupported,
                 "{opcode:?} compares two runs, and WebAssembly copies and \
                  fills memory in one instruction and compares it in none"
             ),
-            (layout, _) => bail!(
+            (layout, extent, _) => bail!(
                 InvalidData,
-                "{opcode:?} moves a counted run and carries a {layout:?} \
-                 operand, which names neither a fill nor a copy"
+                "{opcode:?} moves a {extent:?} run and carries a {layout:?} \
+                 operand, which names no supported run operation"
             ),
         };
+    }
+    match opcode {
+        Opcode::Xlowbits32U6 => {
+            let surviving = selected.auxiliary % u32::BITS;
+            let mask = 1_u32.wrapping_shl(surviving).wrapping_sub(1);
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *second,
+                crate::emit::Kind::I32,
+            )?;
+            assembler.constant(
+                i64::from(mask.cast_signed()),
+                crate::emit::Kind::I32,
+            )?;
+            assembler.put(OP_I32_AND)?;
+            return assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I32,
+            );
+        }
+        Opcode::Xlowbits64U6 => {
+            let surviving = selected.auxiliary % u64::BITS;
+            let mask = 1_u64.wrapping_shl(surviving).wrapping_sub(1);
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *second,
+                crate::emit::Kind::I64,
+            )?;
+            assembler.constant(mask.cast_signed(), crate::emit::Kind::I64)?;
+            assembler.put(OP_I64_AND)?;
+            return assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            );
+        }
+        Opcode::XaddBrIfXneq32I32 => {
+            let Some(landing) = selected.target else {
+                bail!(InvalidData, "XaddBrIfXneq32I32 names no landing")
+            };
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I32,
+            )?;
+            assembler.constant(selected.immediate, crate::emit::Kind::I32)?;
+            assembler.put(OP_I32_ADD)?;
+            assembler.put(OP_I64_EXTEND_I32_U)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+            assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            )?;
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+            assembler.put(OP_I32_WRAP_I64)?;
+            assembler.constant(
+                i64::from(selected.auxiliary.cast_signed()),
+                crate::emit::Kind::I32,
+            )?;
+            assembler.put(OP_I32_NE)?;
+            return assembler.transfer(landing, true);
+        }
+        Opcode::XaddBrIfXneq64I32 => {
+            let Some(landing) = selected.target else {
+                bail!(InvalidData, "XaddBrIfXneq64I32 names no landing")
+            };
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            )?;
+            assembler.constant(selected.immediate, crate::emit::Kind::I64)?;
+            assembler.put(OP_I64_ADD)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+            assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            )?;
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+            assembler.constant(
+                i64::from(selected.auxiliary.cast_signed()),
+                crate::emit::Kind::I64,
+            )?;
+            assembler.put(OP_I64_NE)?;
+            return assembler.transfer(landing, true);
+        }
+        Opcode::Xacc32U32 => {
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I32,
+            )?;
+            assembler.constant(
+                i64::from(selected.auxiliary.cast_signed()),
+                crate::emit::Kind::I32,
+            )?;
+            assembler.put(OP_I32_ADD)?;
+            return assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I32,
+            );
+        }
+        Opcode::Xacc64U32 => {
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            )?;
+            assembler.constant(
+                i64::from(selected.auxiliary),
+                crate::emit::Kind::I64,
+            )?;
+            assembler.put(OP_I64_ADD)?;
+            return assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            );
+        }
+        Opcode::Xand32U32 => {
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I32,
+            )?;
+            assembler.constant(
+                i64::from(selected.auxiliary.cast_signed()),
+                crate::emit::Kind::I32,
+            )?;
+            assembler.put(OP_I32_AND)?;
+            return assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I32,
+            );
+        }
+        Opcode::Xand64U32 => {
+            assembler.push(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            )?;
+            assembler.constant(
+                i64::from(selected.auxiliary),
+                crate::emit::Kind::I64,
+            )?;
+            assembler.put(OP_I64_AND)?;
+            return assembler.pop(
+                crate::emit::Bank::Integer,
+                *first,
+                crate::emit::Kind::I64,
+            );
+        }
+        _ => {}
     }
     if branches(opcode) {
         let Some(target) = selected.target else {
@@ -481,17 +739,29 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         };
     }
     if lane_of(opcode).is_some() {
+        let lane = match opcode.operand_layout() {
+            OperandLayout::TwoRegistersU8 => {
+                let Ok(lane) = u32::try_from(selected.immediate) else {
+                    bail!(
+                        InvalidData,
+                        "{opcode:?} carries a lane outside the unsigned-byte range"
+                    )
+                };
+                lane
+            }
+            OperandLayout::ThreeRegistersU8 => selected.auxiliary,
+            layout => bail!(
+                InvalidData,
+                "{opcode:?} carries a {layout:?} operand, which names no lane"
+            ),
+        };
         return assembler.write_lane(
             opcode,
             *first,
             *second,
             filling(opcode).then_some(*third),
-            selected.auxiliary,
+            lane,
         );
-    }
-    if mask_slot_of(opcode).is_some() {
-        return assembler
-            .write_select(opcode, *first, *second, *third, *fourth);
     }
     if shuffling(opcode) {
         return assembler.write_shuffle(
@@ -508,6 +778,31 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         Opcode::CallIndirectHost => {
             assembler.write_host_call(selected.auxiliary)
         }
+        Opcode::EpipeRunHost => bail!(
+            Unsupported,
+            "EpipeRunHost requires the host ePipe ABI, which a standalone \
+             WebAssembly module does not import"
+        ),
+        Opcode::RuntimeWorkRead => bail!(
+            Unsupported,
+            "RuntimeWorkRead requires the runtime work-result ABI, which a \
+             standalone WebAssembly module does not import"
+        ),
+        Opcode::RuntimeWorkAbort => bail!(
+            Unsupported,
+            "RuntimeWorkAbort requires the runtime work-abort ABI, which a \
+             standalone WebAssembly module does not import"
+        ),
+        Opcode::RuntimeWorkWake => bail!(
+            Unsupported,
+            "RuntimeWorkWake requires the runtime work-wake ABI, which a \
+             standalone WebAssembly module does not import"
+        ),
+        Opcode::RuntimeWorkWakeCurrent => bail!(
+            Unsupported,
+            "RuntimeWorkWakeCurrent requires the current-work wake ABI, \
+             which a standalone WebAssembly module does not import"
+        ),
         Opcode::Jump => {
             let Some(target) = selected.target else {
                 bail!(
@@ -521,6 +816,16 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
         Opcode::Ret => assembler.write_return(),
         Opcode::Trap => assembler.write_trap(REFUSED_KIND, selected.pc),
         Opcode::XmovFp => assembler.write_frame_pointer(*first),
+        Opcode::DataAddress => bail!(
+            Unsupported,
+            "DataAddress materializes a linked-image data address, which a \
+             standalone WebAssembly module does not possess"
+        ),
+        Opcode::FunctionAddress => bail!(
+            Unsupported,
+            "FunctionAddress materializes a linked-image function address, \
+             which a standalone WebAssembly module does not possess"
+        ),
         _ if moves(opcode) => assembler.write_move(opcode, *first, *second),
         _ if places_constant(opcode) => assembler.write_constant(
             opcode,
@@ -555,26 +860,13 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                     *second,
                     folded(selected, opcode)?,
                 ),
-            OperandLayout::FourRegisters => match opcode {
-                Opcode::XSelect32
-                | Opcode::XSelect64
-                | Opcode::FSelect32
-                | Opcode::FSelect64 => assembler
-                    .write_select(opcode, *first, *second, *third, *fourth),
-                Opcode::Xmadd32 | Opcode::Xmadd64 => assembler
-                    .write_multiply_add(
-                        opcode, *first, *second, *third, *fourth,
-                    ),
-                Opcode::Xwidemul64S | Opcode::Xwidemul64U => assembler
-                    .write_multiply_wide(
-                        opcode, *first, *second, *third, *fourth,
-                    ),
-                _ => bail!(
-                    Unsupported,
-                    "{opcode:?} names four registers and is none of the \
-                     four-register steps this machine spells"
-                ),
-            },
+            OperandLayout::SelectRegisters => {
+                assembler.write_select(opcode, *first, *second, *third, *fourth)
+            }
+            OperandLayout::AccumulateRegisters => assembler
+                .write_multiply_add(opcode, *first, *second, *third, *fourth),
+            OperandLayout::WideMultiply => assembler
+                .write_multiply_wide(opcode, *first, *second, *third, *fourth),
             OperandLayout::SixRegisters => assembler.write_add_wide(
                 opcode, *first, *second, *third, *fourth, *fifth, *sixth,
             ),

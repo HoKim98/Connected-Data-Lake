@@ -208,7 +208,7 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
         })
     };
     match frame.opcode().operand_layout() {
-        OperandLayout::None => {}
+        OperandLayout::None | OperandLayout::Site => {}
         OperandLayout::Register => fields.regs[0] = operands.register()?,
         OperandLayout::TwoRegisters => {
             fields.regs[0] = operands.register()?;
@@ -245,7 +245,12 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[1] = operands.register()?;
             fields.aux = operands.u32()?;
         }
-        OperandLayout::FourRegisters => {
+        OperandLayout::ThreeRegisters => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.regs[2] = operands.register()?;
+        }
+        OperandLayout::AccumulateRegisters | OperandLayout::SelectRegisters => {
             fields.regs[0] = operands.register()?;
             fields.regs[1] = operands.register()?;
             fields.regs[2] = operands.register()?;
@@ -279,19 +284,27 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[1] = operands.register()?;
             fields.target = target(&mut operands)?;
         }
-        OperandLayout::AddressOffset => {
+        OperandLayout::AddressOffsetLoad => {
+            let Some(shape) = access(frame.opcode()) else {
+                bail!(Unsupported, "this design has no {:?}", frame.opcode())
+            };
+            if !shape.load {
+                bail!(InvalidData, "a load layout names a store")
+            }
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.immediate = i64::from(operands.i32()?);
+        }
+        OperandLayout::AddressOffsetStore => {
             let Some(shape) = access(frame.opcode()) else {
                 bail!(Unsupported, "this design has no {:?}", frame.opcode())
             };
             if shape.load {
-                fields.regs[0] = operands.register()?;
-                fields.regs[1] = operands.register()?;
-                fields.immediate = i64::from(operands.i32()?);
-            } else {
-                fields.regs[1] = operands.register()?;
-                fields.immediate = i64::from(operands.i32()?);
-                fields.regs[0] = operands.register()?;
+                bail!(InvalidData, "a store layout names a load")
             }
+            fields.regs[1] = operands.register()?;
+            fields.immediate = i64::from(operands.i32()?);
+            fields.regs[0] = operands.register()?;
         }
         OperandLayout::RegisterImmediate8Target => {
             let signed = comparison(frame.opcode())
@@ -318,7 +331,21 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.target = target(&mut operands)?;
         }
         OperandLayout::U32 => fields.aux = operands.u32()?,
-        OperandLayout::Byte => fields.aux = u32::from(operands.byte()?),
+        OperandLayout::SyscallId => {
+            fields.aux = u32::from(operands.byte()?);
+        }
+        OperandLayout::EpipeRunHost => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.regs[2] = operands.register()?;
+            fields.regs[3] = operands.register()?;
+        }
+        OperandLayout::RuntimeWorkRead
+        | OperandLayout::RuntimeWorkAbort
+        | OperandLayout::RuntimeWorkWake => {
+            fields.regs[0] = operands.register()?;
+        }
+        OperandLayout::RuntimeWorkWakeCurrent => {}
         layout => bail!(Unsupported, "this design has no {layout:?} operand"),
     }
     Ok(fields)
@@ -341,14 +368,14 @@ pub fn access(opcode: Opcode) -> Option<Access> {
     let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
         shape.atomic.is_none()
             && shape.address_bytes == DRIVEN_ADDRESS_BYTES
-            && !matches!(shape.family, AddressFamily::Guarded)
+            && matches!(shape.family, AddressFamily::Offset)
             && matches!(shape.value, Value::Integer { .. })
             && !matches!(shape.order, Some(ByteOrder::Big))
     })?;
     Some(Access {
         load: matches!(shape.direction, Direction::Read),
         signed: matches!(shape.value, Value::Integer { signed: true }),
-        width: u32::from(shape.width),
+        width: u32::from(shape.width.bytes()),
     })
 }
 

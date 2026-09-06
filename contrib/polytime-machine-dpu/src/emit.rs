@@ -633,7 +633,7 @@ pub fn access(operation: u32) -> Result<Transfer> {
     };
     let reads = matches!(shape.direction, Direction::Read);
     let signed = matches!(shape.value, Value::Integer { signed: true });
-    let answer = match (reads, signed, shape.width) {
+    let answer = match (reads, signed, shape.width.bytes()) {
         (true, true, 1) => Transfer::LoadSignedByte,
         (true, true, 2) => Transfer::LoadSignedHalf,
         (true, false, 1) => Transfer::LoadByte,

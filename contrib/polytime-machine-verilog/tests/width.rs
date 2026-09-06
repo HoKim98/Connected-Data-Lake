@@ -18,7 +18,12 @@
 
 use ::std::{string::String, vec, vec::Vec};
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{
+    bank::IntegerFile,
+    executable::Opcode,
+    operands,
+    register::{Banked, Register},
+};
 use ::polytime_machine_verilog::{
     Emitter, VerilogMachine, VerilogMachineOptions,
 };
@@ -62,14 +67,30 @@ fn arm(opcode: Opcode) -> String {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_binary(
-        &mut design,
-        u32::from(opcode.tag()),
-        1,
-        2,
-        3,
-    )
-    .expect("the row is refused");
+    let into = Banked {
+        register: Register::R1,
+        file: IntegerFile,
+    };
+    let lhs = Banked {
+        register: Register::R2,
+        file: IntegerFile,
+    };
+    let rhs = Banked {
+        register: Register::R3,
+        file: IntegerFile,
+    };
+    match opcode {
+        Opcode::Xadd32 => Emitter::emit_Xadd32(
+            &mut design,
+            &operands::Xadd32 { into, lhs, rhs },
+        ),
+        Opcode::Xadd64 => Emitter::emit_Xadd64(
+            &mut design,
+            &operands::Xadd64 { into, lhs, rhs },
+        ),
+        _ => panic!("the width fixture names no {opcode:?}"),
+    }
+    .expect("the row emits");
     Emitter::close(&mut design).expect("the record closes");
     String::from_utf8(design.emitted().to_vec()).expect("it is text")
 }

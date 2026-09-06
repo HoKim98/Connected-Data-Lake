@@ -248,7 +248,7 @@ fn a_call_names_a_record_through_a_relocation_rather_than_a_distance() {
 /// A host call carries the relocation the loader reads it through.
 #[test]
 fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
-    let ordinal = Id::RuntimeCurrentId.to_byte();
+    let ordinal = Id::ClockWallClockNowRaw.to_byte();
     let mut entry = body();
     Emitter::emit(
         &mut entry,
@@ -297,8 +297,109 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
     let bytes = image::envelope(&built, 1).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 
-    assert_eq!(linked.imports, [Id::RuntimeCurrentId]);
+    assert_eq!(linked.imports, [Id::ClockWallClockNowRaw]);
     assert_eq!(steps(&program, 0)[0].opcode, Opcode::CallIndirectHost);
+}
+
+/// Frontend bodies encode dedicated ePipe and work-lifecycle rows directly,
+/// without manufacturing a host-call relocation beside them.
+#[test]
+fn dedicated_epipe_and_runtime_rows_need_no_body_relocation() {
+    let mut entry = body();
+    Emitter::emit(
+        &mut entry,
+        &OpCode::EpipeRunHost(operands::EpipeRunHost {
+            answer: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            return_slot: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            command_pointer: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            command_length: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an ePipe host run is written");
+    Emitter::emit(
+        &mut entry,
+        &OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+            answer: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work read is written");
+    Emitter::emit(
+        &mut entry,
+        &OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+            target: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work abort is written");
+    Emitter::emit(
+        &mut entry,
+        &OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+            target: Banked {
+                register: Register::R6,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work wake is written");
+    Emitter::emit(
+        &mut entry,
+        &OpCode::RuntimeWorkWakeCurrent(operands::RuntimeWorkWakeCurrent {}),
+    )
+    .expect("a current-work wake is written");
+    Emitter::emit(&mut entry, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
+    let entry = entry.finish().expect("the body closed");
+
+    assert!(entry.relocations.is_empty());
+    let bytes = file(vec![("Aentry", entry)]);
+    let (linked, program) = loaded(&bytes);
+    let instructions = steps(&program, 0);
+
+    assert!(linked.imports.is_empty());
+    assert_eq!(
+        instructions
+            .iter()
+            .map(|instruction| instruction.opcode)
+            .collect::<Vec<_>>(),
+        [
+            Opcode::EpipeRunHost,
+            Opcode::RuntimeWorkRead,
+            Opcode::RuntimeWorkAbort,
+            Opcode::RuntimeWorkWake,
+            Opcode::RuntimeWorkWakeCurrent,
+            Opcode::Ret,
+        ]
+    );
+    assert_eq!(
+        instructions[0].regs[..4],
+        [
+            Some(Register::R0),
+            Some(Register::R1),
+            Some(Register::R2),
+            Some(Register::R3),
+        ]
+    );
+    assert_eq!(instructions[1].regs[0], Some(Register::R4));
+    assert_eq!(instructions[2].regs[0], Some(Register::R5));
+    assert_eq!(instructions[3].regs[0], Some(Register::R6));
+    assert!(instructions[4].regs.iter().all(Option::is_none));
 }
 
 /// A lane index rides in the field its schema names, and no register does.

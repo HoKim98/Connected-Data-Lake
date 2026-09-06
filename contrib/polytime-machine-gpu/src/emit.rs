@@ -312,7 +312,7 @@ pub fn access(operation: u32) -> Result<Access> {
         )
     };
     let signed = matches!(shape.value, Value::Integer { signed: true });
-    let kind = match (signed, shape.width) {
+    let kind = match (signed, shape.width.bytes()) {
         (true, 1) => "s8",
         (true, 2) => "s16",
         (true, 4) => "s32",
@@ -325,7 +325,7 @@ pub fn access(operation: u32) -> Result<Access> {
     Ok(Access {
         load: matches!(shape.direction, Direction::Read),
         kind,
-        width: u32::from(shape.width),
+        width: u32::from(shape.width.bytes()),
     })
 }
 

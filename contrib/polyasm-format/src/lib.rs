@@ -352,8 +352,8 @@ pub mod result {
 
 pub use self::{
     container::{
-        CONTAINER_HEADER_SIZE, Container, Header, SECTION_HEADER_SIZE,
-        Spanned, View, decode_container, decode_sections, encode_container,
+        CONTAINER_HEADER_SIZE, Container, Header, SECTION_HEADER_SIZE, Spanned,
+        View, decode_container, decode_sections, encode_container,
         encode_sections,
     },
     error::{Error, ErrorKind},

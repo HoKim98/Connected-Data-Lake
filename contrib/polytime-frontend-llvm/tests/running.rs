@@ -518,8 +518,7 @@ fn a_byte_equals_the_constant_llvm_spells_signed() {
             ("byte_is_the_one_below", u64::from(tag == 0xfe)),
             ("byte_read_from_memory_is_all_ones", u64::from(tag == 0xff)),
         ] {
-            let Some(answered) =
-                judged(NARROW_CONSTANT_TAGS, entry, &[held])
+            let Some(answered) = judged(NARROW_CONSTANT_TAGS, entry, &[held])
             else {
                 continue;
             };
@@ -536,10 +535,12 @@ fn a_short_and_a_word_equal_the_constant_llvm_spells_signed() {
     for held in [0_u64, 1, 0x7fff, 0x8000, 0xfffe, 0xffff, 0xffff_ffff] {
         for (entry, expected) in [
             ("short_is_all_ones", u64::from(held & 0xffff == 0xffff)),
-            ("word_is_all_ones", u64::from(held & 0xffff_ffff == 0xffff_ffff)),
+            (
+                "word_is_all_ones",
+                u64::from(held & 0xffff_ffff == 0xffff_ffff),
+            ),
         ] {
-            let Some(answered) =
-                judged(NARROW_CONSTANT_TAGS, entry, &[held])
+            let Some(answered) = judged(NARROW_CONSTANT_TAGS, entry, &[held])
             else {
                 continue;
             };

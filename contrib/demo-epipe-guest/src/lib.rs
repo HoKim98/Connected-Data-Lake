@@ -107,5 +107,5 @@ pub async fn consume_epipe(
     let command = format!(
         "regionsrc capability={capability} offset={offset} size={size} chunk-size={chunk_size} ring-capacity={ring_capacity} pool-min-chunks={pool_min_chunks} timeout-ms={timeout_ms} fold={fold} ! noop"
     );
-    EPipeCommand::new()?.eval(&command).await
+    EPipeCommand::new().eval(&command).await
 }

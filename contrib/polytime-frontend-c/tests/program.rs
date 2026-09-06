@@ -1,18 +1,19 @@
 //! What the IR this frontend builds answers through [`Program`].
 //!
 //! These are the tests of the boundary rather than of the translation: that a
-//! walk sees what the lowering put there, that a rewrite through `replace_step`
+//! walk sees what the lowering put there, that a rewrite through `replace`
 //! is visible to the next walk, that `stage` moves nothing until `commit` and
 //! that `commit` repairs every index and every target it displaced, including
 //! the arms of a jump table.
 
 mod support;
 
-use ::wasm_direct_core::primitive::ShortPrimitive;
-
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{
+    ir::Site as IrSite,
+    operands::{self, OpCode},
+};
 use ::polytime_frontend_c::{
-    CFrontend, CIr, Frontend, Options, Program, Shape, Step,
+    CFrontend, CIr, Frontend, Options, Program, Shape,
 };
 
 use self::support::{Machine, run_c};
@@ -33,6 +34,18 @@ int probe(int count) {
 }
 ";
 
+fn target(opcode: &OpCode<'_>) -> Option<u32> {
+    match opcode {
+        OpCode::Jump(operands) => Some(operands.target),
+        OpCode::BrIf(operands) => Some(operands.target),
+        OpCode::BrIfNot(operands) => Some(operands.target),
+        OpCode::BrIfXeq64(operands) => Some(operands.target),
+        OpCode::BrIfXeq64I32(operands) => Some(operands.target),
+        OpCode::BrIfXugteq64U32(operands) => Some(operands.target),
+        _ => None,
+    }
+}
+
 #[test]
 fn a_walk_sees_every_record_and_every_step() {
     let ir = lower(
@@ -48,20 +61,30 @@ int second(int a) { return first(a) * 2; }
     for ordinal in 0..ir.records() {
         let record = ir.record(ordinal).expect("a record at every ordinal");
         assert_eq!(record.ordinal, ordinal);
-        assert_eq!(record.steps, ir.steps(ordinal));
+        assert_eq!(record.steps, ir.length(ordinal));
         assert_eq!(
             record.code_size, record.steps,
             "this program counts its program counter in steps"
         );
         for index in 0..record.steps {
-            let step = ir.step(ordinal, index).expect("a step at every index");
+            let site = IrSite {
+                record: ordinal,
+                index,
+            };
+            let counter = ir.counter(site).expect("a counter at every index");
             assert_eq!(
-                step.pc,
+                counter,
                 record.pc + index,
                 "a step's program counter is its position in the program"
             );
         }
-        assert!(ir.step(ordinal, record.steps).is_none());
+        assert!(
+            ir.at(IrSite {
+                record: ordinal,
+                index: record.steps,
+            })
+            .is_none()
+        );
     }
     assert!(ir.record(ir.records()).is_none());
 }
@@ -72,8 +95,10 @@ fn every_program_counter_maps_back_to_the_line_that_wrote_it() {
     let record = ir.record(0).expect("one record");
     let mut lines: Vec<u32> = Vec::new();
     for index in 0..record.steps {
-        let step = ir.step(0, index).expect("a step");
-        let site = ir.site(step.pc).expect("a site for every step");
+        let counter = ir
+            .counter(IrSite { record: 0, index })
+            .expect("a counter for every step");
+        let site = ir.site(counter).expect("a site for every step");
         assert!(site.line > 0, "every step names the line that wrote it");
         lines.push(site.line);
     }
@@ -108,22 +133,34 @@ fn a_program_built_from_source_carries_no_canonical_bytes() {
 fn a_replaced_step_is_what_the_next_walk_reads() {
     let mut ir = lower(COUNTED);
     let mut replaced = None;
-    for index in 0..ir.steps(0) {
-        let step = ir.step(0, index).expect("a step");
-        if step.opcode == Opcode::Xadd64 {
-            let mut carried = step;
-            carried.opcode = Opcode::Xsub64;
-            ir.replace_step(0, index, carried)
-                .expect("the rewrite lands");
-            replaced = Some(index);
-            break;
-        }
+    for index in 0..ir.length(0) {
+        let site = IrSite { record: 0, index };
+        let Some(OpCode::Xadd64(operands)) = ir.at(site) else {
+            continue;
+        };
+        let replacement = OpCode::Xsub64(operands::Xsub64 {
+            into: operands.into,
+            lhs: operands.lhs,
+            rhs: operands.rhs,
+        });
+        ir.replace(site, &replacement).expect("the rewrite lands");
+        replaced = Some(index);
+        break;
     }
     let replaced = replaced.expect("the body carries an addition");
-    assert_eq!(ir.step(0, replaced).expect("a step").opcode, Opcode::Xsub64);
+    assert!(matches!(
+        ir.at(IrSite {
+            record: 0,
+            index: replaced,
+        }),
+        Some(OpCode::Xsub64(_))
+    ));
+    let outside = IrSite {
+        record: 0,
+        index: ir.length(0),
+    };
     assert!(
-        ir.replace_step(0, ir.steps(0), ir.step(0, 0).expect("a step"))
-            .is_err(),
+        ir.replace(outside, &OpCode::Nop(operands::Nop {})).is_err(),
         "an index past the end names no step"
     );
 }
@@ -131,38 +168,34 @@ fn a_replaced_step_is_what_the_next_walk_reads() {
 #[test]
 fn nothing_moves_until_a_commit_and_everything_is_repaired_by_one() {
     let mut ir = lower(COUNTED);
-    let before = ir.steps(0);
-    let charge = Step {
-        opcode: Opcode::Nop,
-        registers: [::polyasm_format::register::Register::ZERO; 6],
-        immediate: 0,
-        auxiliary: 0,
-        mask: 0,
-        target: None,
-        callee: None,
-        pc: 0,
-    };
+    let before = ir.length(0);
     let transfers: Vec<(u32, u32)> = (0..before)
         .filter_map(|index| {
-            let step = ir.step(0, index)?;
-            step.target.map(|target| (index, target))
+            let opcode = ir.at(IrSite { record: 0, index })?;
+            target(&opcode).map(|target| (index, target))
         })
         .collect();
     assert!(!transfers.is_empty(), "a loop carries transfers");
     for index in 0..before {
-        ir.stage(0, index, charge).expect("a staged step");
+        ir.stage(IrSite { record: 0, index }, &OpCode::Nop(operands::Nop {}))
+            .expect("a staged step");
     }
     assert_eq!(
-        ir.steps(0),
+        ir.length(0),
         before,
         "staging moves nothing, so a walk in progress stays valid"
     );
     ir.commit().expect("the insertions apply");
-    assert_eq!(ir.steps(0), before * 2);
+    assert_eq!(ir.length(0), before * 2);
     for (index, target) in transfers {
-        let moved = ir.step(0, index * 2 + 1).expect("the displaced step");
+        let moved = ir
+            .at(IrSite {
+                record: 0,
+                index: index * 2 + 1,
+            })
+            .expect("the displaced step");
         assert_eq!(
-            moved.target,
+            self::target(&moved),
             Some(target * 2 + 1),
             "a transfer follows the step it named"
         );
@@ -184,31 +217,36 @@ int probe(int value) {
 ";
     let ir = lower(source);
     let mut found = None;
-    for index in 0..ir.steps(0) {
-        let step = ir.step(0, index).expect("a step");
-        if step.opcode == Opcode::BrTable32 {
-            found = Some((index, step.auxiliary));
+    for index in 0..ir.length(0) {
+        if let Some(OpCode::BrTable32(operands)) =
+            ir.at(IrSite { record: 0, index })
+        {
+            found = Some((index, operands.arms));
         }
     }
     let (index, arms) = found.expect("a dense switch builds a table");
-    let mut buffer = vec![None; arms.to_usize()];
-    assert_eq!(ir.table(0, index, &mut buffer), arms.to_usize());
     assert!(
-        buffer
-            .iter()
-            .all(|target| target.is_some_and(|at| at < ir.steps(0))),
-        "every arm names a step of this record: {buffer:?}"
+        arms.iter()
+            .all(|target| target.is_some_and(|at| at < ir.length(0))),
+        "every arm names a step of this record: {arms:?}"
     );
-    let mut narrow = [None; 1];
-    assert_eq!(
-        ir.table(0, index, &mut narrow),
-        1,
-        "the caller's buffer is the bound on the answer"
+    assert!(
+        !arms.is_empty(),
+        "a dense switch carries at least one table arm"
     );
-    assert_eq!(
-        ir.table(0, 0, &mut buffer),
-        0,
-        "a step with no table answers nothing"
+    assert!(matches!(
+        ir.at(IrSite { record: 0, index }),
+        Some(OpCode::BrTable32(_))
+    ));
+    assert!(
+        !matches!(
+            ir.at(IrSite {
+                record: 0,
+                index: 0,
+            }),
+            Some(OpCode::BrTable32(_))
+        ),
+        "a step with no table does not borrow any arms"
     );
 }
 
@@ -226,18 +264,9 @@ int probe(int value) {
 }
 ";
     let mut ir = lower(source);
-    let charge = Step {
-        opcode: Opcode::Nop,
-        registers: [::polyasm_format::register::Register::ZERO; 6],
-        immediate: 0,
-        auxiliary: 0,
-        mask: 0,
-        target: None,
-        callee: None,
-        pc: 0,
-    };
-    for index in 0..ir.steps(0) {
-        ir.stage(0, index, charge).expect("a staged step");
+    for index in 0..ir.length(0) {
+        ir.stage(IrSite { record: 0, index }, &OpCode::Nop(operands::Nop {}))
+            .expect("a staged step");
     }
     ir.commit().expect("the insertions apply");
     let base = Options::default().constants_base;
@@ -283,7 +312,7 @@ int main(void) { return helper(1); }
 fn the_shape_of_a_record_says_what_a_machine_will_be_handed() {
     let ir = lower(COUNTED);
     let shape = Shape::of(&ir, 0);
-    assert_eq!(shape.steps, ir.steps(0));
+    assert_eq!(shape.steps, ir.length(0));
     assert_eq!(shape.nops, 0, "the frontend hands over no dead steps");
     assert!(shape.transfers >= 2, "a loop tests and repeats");
     assert_eq!(shape.calls, 0);

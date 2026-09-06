@@ -414,17 +414,15 @@ compares! {
 /// two rows spell one each, and neither crosses unchanged:
 ///
 /// - The stepping row reads its constant **unsigned** — that is what
-///   [`Opcode::immediate`] declares for every `Xadd`/`Xsub` immediate row —
-///   and the stepped row reads its step **signed**. At thirty-two bits the
-///   two are the same bits and every constant crosses; at sixty-four they are
-///   not, and a constant above `i32::MAX` names a step the fused row cannot
-///   carry.
+///   [`Opcode::immediate`] declares for every `Xadd`/`Xsub` immediate row — and
+///   the stepped row reads its step **signed**. At thirty-two bits the two are
+///   the same bits and every constant crosses; at sixty-four they are not, and
+///   a constant above `i32::MAX` names a step the fused row cannot carry.
 /// - A subtracting row crosses as a negated step, because the fused row only
 ///   adds.
-/// - The branch reads its comparand **signed at its own width** — one byte
-///   for the `I8` spellings — and the fused row reads four. A caller that
-///   copied the byte across would compare against `255` where the guest wrote
-///   `-1`.
+/// - The branch reads its comparand **signed at its own width** — one byte for
+///   the `I8` spellings — and the fused row reads four. A caller that copied
+///   the byte across would compare against `255` where the guest wrote `-1`.
 ///
 /// Each of those is a value a caller would have had to derive, and a caller
 /// that derived one of the three wrongly writes a guest that runs and answers
@@ -820,7 +818,11 @@ mod tests {
                  different signedness at a width where the reading shows",
             );
             assert_eq!(
-                crate::bank::banks(gathered).slots().iter().flatten().count(),
+                crate::bank::banks(gathered)
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .count(),
                 crate::bank::banks(opcode)
                     .slots()
                     .iter()
@@ -1451,10 +1453,14 @@ mod tests {
                     absorbed += 1;
                 }
                 (Reading::Absorbed(named), None) => {
-                    unreachable!("{opcode:?} reads at {named:?} and folds to no branch")
+                    unreachable!(
+                        "{opcode:?} reads at {named:?} and folds to no branch"
+                    )
                 }
                 (Reading::Own | Reading::Paired, Some(branch)) => {
-                    unreachable!("{opcode:?} folds to {branch:?} and reads elsewhere")
+                    unreachable!(
+                        "{opcode:?} folds to {branch:?} and reads elsewhere"
+                    )
                 }
                 (Reading::Own | Reading::Paired, None) => {}
             }

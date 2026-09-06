@@ -1,4 +1,5 @@
-//! Asks the invocation whether it named the file pair the ePipe stage evaluates.
+//! Asks the invocation whether it named the file pair the ePipe stage
+//! evaluates.
 //!
 //! The benchmark invocation stages a source and a sink and exports their paths,
 //! and the guest is rebuilt per invocation, so the pair belongs in the compiled

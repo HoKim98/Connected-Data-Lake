@@ -10,10 +10,9 @@ use ::criterion::{Criterion, criterion_group, criterion_main};
 use ::polyasm_format::{
     Container, Header, Section, encode_container,
     executable::{
-        CallingConvention, DefinedFunction, Function, Image,
-        InstructionRecord, InstructionStream, Linkage, Opcode, OperandSite,
-        Relocation, RelocationKind, RelocationTarget,
-        encode as encode_executable,
+        CallingConvention, DefinedFunction, Function, Image, InstructionRecord,
+        InstructionStream, Linkage, Opcode, OperandSite, Relocation,
+        RelocationKind, RelocationTarget, encode as encode_executable,
     },
 };
 use ::polytime_backend_aot::{AheadOfTime, decode_image};

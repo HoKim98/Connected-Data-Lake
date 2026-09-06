@@ -198,8 +198,7 @@ mod tests {
         let mut celled = 0_usize;
         let mut framed = 0_usize;
         let mut walked = 0_usize;
-        for opcode in (u16::MIN..=u16::MAX)
-            .filter_map(super::Opcode::from_tag)
+        for opcode in (u16::MIN..=u16::MAX).filter_map(super::Opcode::from_tag)
         {
             walked += 1;
             let moves = super::frame(opcode).is_some();

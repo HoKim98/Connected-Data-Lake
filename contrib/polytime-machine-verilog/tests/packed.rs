@@ -50,8 +50,8 @@ const AMOUNT: u8 = 33;
 /// verification holds a frame to.
 fn framed(opcode: Opcode, word: u16) -> Vec<u8> {
     let operands = word.to_le_bytes();
-    let offset = u16::try_from(size_of::<u16>())
-        .expect("an opcode tag is two bytes");
+    let offset =
+        u16::try_from(size_of::<u16>()).expect("an opcode tag is two bytes");
     let length = u16::try_from(operands.len())
         .expect("one packed operand word is two bytes");
     let advance = offset
@@ -99,12 +99,8 @@ fn a_packed_shift_amount_is_read_six_bits_wide() {
     );
     let size = u32::try_from(bytes.len())
         .expect("one frame is no larger than a counter names")
-        .saturating_sub(
-            u32::try_from(FRAME_HEADER_BYTES).unwrap_or_default(),
-        )
-        .saturating_add(
-            u32::try_from(size_of::<u16>()).unwrap_or_default(),
-        );
+        .saturating_sub(u32::try_from(FRAME_HEADER_BYTES).unwrap_or_default())
+        .saturating_add(u32::try_from(size_of::<u16>()).unwrap_or_default());
     let frame = instructions(&bytes, size)
         .expect("a frame the format verifies")
         .next()
@@ -151,18 +147,16 @@ fn a_packed_operand_names_a_register_from_the_upper_half_of_the_file() {
     );
     let [first, second, third] = UPPER_REGISTERS;
     assert!(
-        UPPER_REGISTERS.iter().all(|register| *register >= UPPER_HALF),
+        UPPER_REGISTERS
+            .iter()
+            .all(|register| *register >= UPPER_HALF),
         "a fixture for the upper half of the file names a register below it",
     );
     let bytes = framed(Opcode::Xadd64, packed(first, second, third));
     let size = u32::try_from(bytes.len())
         .expect("one frame is no larger than a counter names")
-        .saturating_sub(
-            u32::try_from(FRAME_HEADER_BYTES).unwrap_or_default(),
-        )
-        .saturating_add(
-            u32::try_from(size_of::<u16>()).unwrap_or_default(),
-        );
+        .saturating_sub(u32::try_from(FRAME_HEADER_BYTES).unwrap_or_default())
+        .saturating_add(u32::try_from(size_of::<u16>()).unwrap_or_default());
     let frame = instructions(&bytes, size)
         .expect("a frame the format verifies")
         .next()
@@ -171,7 +165,12 @@ fn a_packed_operand_names_a_register_from_the_upper_half_of_the_file() {
 
     assert_eq!(
         read.regs,
-        [UPPER_REGISTERS[0], UPPER_REGISTERS[1], UPPER_REGISTERS[2], 0],
+        [
+            UPPER_REGISTERS[0],
+            UPPER_REGISTERS[1],
+            UPPER_REGISTERS[2],
+            0
+        ],
         "a packed operand lost the fifth bit of a register's name, so every \
          register at or above sixteen reads as the one fifteen below it",
     );

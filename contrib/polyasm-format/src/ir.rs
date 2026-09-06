@@ -541,7 +541,7 @@ mod tests {
             .count();
         assert_eq!(
             (rows, rows - wide),
-            (578, 573),
+            (583, 578),
             "the registry is not the size this file's prose counts from",
         );
     }

@@ -308,6 +308,15 @@ impl LlvmFrontend {
         imported.retain(|name| !defined.contains(name));
         imported.sort();
         imported.dedup();
+        let mut dedicated = HashMap::new();
+        imported.retain(|name| {
+            let host = imported_name(module, &bodies, name, &self.options);
+            let Some(callee) = dedicated_callee(host.as_str()) else {
+                return true;
+            };
+            dedicated.insert(name.clone(), (callee, host));
+            false
+        });
         let mut records: Vec<String> =
             defined.iter().chain(&imported).cloned().collect();
         records.sort();
@@ -330,6 +339,7 @@ impl LlvmFrontend {
             };
             callees.insert(name.clone(), (Callee::Record(index), name.clone()));
         }
+        callees.extend(dedicated);
         let mut hosts = HashMap::new();
         for name in &imported {
             let host = imported_name(module, &bodies, name, &self.options);
@@ -991,6 +1001,28 @@ fn imported_name(
         return import;
     }
     format!("{module_name}::{import}")
+}
+
+/// Answers the dedicated instruction one imported operation names.
+///
+/// These operations have no syscall descriptor and produce no imported
+/// record. Their names are compile-time identities only: the executable
+/// carries the typed opcode and its named registers, so retaining a raw
+/// syscall byte beside it would be a second spelling of the same work.
+#[inline]
+fn dedicated_callee(name: &str) -> Option<Callee> {
+    match name {
+        "wasm-direct::interface::e-pipe::run-host-raw" => {
+            Some(Callee::EpipeRunHost)
+        }
+        "wasm-direct::runtime::current::id" => Some(Callee::RuntimeWorkRead),
+        "wasm-direct::runtime::abort" => Some(Callee::RuntimeWorkAbort),
+        "wasm-direct::runtime::wake" => Some(Callee::RuntimeWorkWake),
+        "wasm-direct::runtime::current::wake" => {
+            Some(Callee::RuntimeWorkWakeCurrent)
+        }
+        _ => None,
+    }
 }
 
 /// Whether the selection spells one intrinsic inline rather than calling it.

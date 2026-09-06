@@ -262,7 +262,6 @@ pub struct LlvmFrontendOptions {
     )]
     pub resident_hold: bool,
 
-
     /// Whether a counter's step is folded into the branch that reads it.
     ///
     /// One row where an addition, a comparison and a branch were three. It is

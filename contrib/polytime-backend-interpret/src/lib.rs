@@ -24,11 +24,11 @@
 //!
 //! # It is what makes a placement total
 //!
-//! A record no machine will accept is not a program that cannot run. It is a
-//! record that runs here. Because this backend asks nothing of a target, there
-//! is no record it can refuse for want of an instruction, so
+//! A record no machine will accept is not thereby a program that cannot run.
+//! Because this backend asks nothing of a target,
 //! [`::polytime_core::placement::Placed::Interpreted`] is an answer a
-//! placement may always give and every body has somewhere to go.
+//! placement may always give. Whether the environment then carries the role a
+//! particular instruction requires remains an execution-time fact.
 //!
 //! # What it does not perform
 //!
@@ -38,6 +38,13 @@
 //! the trait boundary showing through and not work left undone, and it is
 //! refused by name rather than mis-performed. A float step is performed, out
 //! of the file `Environment::floats` lends.
+//!
+//! The role-specific `EpipeRunHost`, `RuntimeWorkRead`, `RuntimeWorkAbort`,
+//! `RuntimeWorkWake` and `RuntimeWorkWakeCurrent` steps are refused by name as
+//! well. [`Environment`] carries the numeric [`Calling`] contract used by the
+//! unrelated `CallIndirectHost` instruction, but no contract for any of those
+//! five roles. Recasting one as a numeric call would erase the opcode boundary
+//! and is therefore not an interpretation this backend offers.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
 //! Anything said is said through `tracing`, behind the `tracing` and

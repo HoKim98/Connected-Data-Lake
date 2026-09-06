@@ -30,7 +30,7 @@
 //! once and no comparison of bytes against bytes can see it.
 
 use ::cranelift_codegen::data_value::DataValue;
-use ::cranelift_codegen::ir::Function as ClifFunction;
+use ::cranelift_codegen::ir::{ExternalName, Function as ClifFunction};
 use ::cranelift_interpreter::{
     environment::FunctionStore,
     interpreter::{Interpreter, InterpreterState},
@@ -58,7 +58,9 @@ use ::polytime_core::{
         link::{Linkable, link},
     },
 };
-use ::polytime_frontend_cranelift::{DEFAULT_REGISTERS, Options, lower::lower};
+use ::polytime_frontend_cranelift::{
+    DEFAULT_REGISTERS, Options, Shape, lower::lower, shape,
+};
 use ::wasm_direct_core::primitive::BigPrimitive;
 
 /// The register file every fixture here is lowered against and run on.
@@ -409,6 +411,25 @@ fn options() -> Options {
         memory_bytes: u64::from_usize(LINEAR),
         ..Options::default()
     }
+}
+
+/// Reads the production shape analysis over records lowered by one fixture.
+fn emitted_shape(
+    records: &[::polyasm_format::executable::InstructionRecord],
+) -> Shape {
+    let stream = InstructionStream::try_encoded(records)
+        .expect("the dedicated instruction records do not encode");
+    let function = Function::defined(DefinedFunction {
+        alignment: 1,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: "clif/dedicated".to_owned(),
+        params: Vec::new(),
+        relocations: Vec::new(),
+        returns: Vec::new(),
+        stream,
+    });
+    shape::of(&function).expect("the dedicated instruction shape is unreadable")
 }
 
 /// Parses one fixture with Cranelift's own reader.
@@ -1576,6 +1597,281 @@ fn a_clif_call_of_two_arguments_answers_what_cranelift_answers() {
 #[test]
 fn a_clif_call_of_three_arguments_answers_what_cranelift_answers() {
     a_call_unit_agrees(UNIT_TRIPLE, Opcode::Call3, 3)
+}
+
+#[test]
+fn epipe_run_host_fixed_symbol_is_one_dedicated_instruction() {
+    let mut function = parse_functions(
+        "function %epipe(i64, i64, i64) -> i64 fast {
+    sig0 = (i64, i64, i64) -> i64 fast
+    fn0 = %host sig0
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = call fn0(v0, v1, v2)
+    return v3
+}",
+    )
+    .expect("Cranelift refused the ePipe fixed-symbol fixture")
+    .pop()
+    .expect("the ePipe fixed-symbol fixture defined no function");
+    let (_, external) = function
+        .dfg
+        .ext_funcs
+        .iter_mut()
+        .next()
+        .expect("the ePipe fixture declared no fixed symbol");
+    external.name =
+        ExternalName::testcase(b"wasm-direct::interface::e-pipe::run-host-raw");
+
+    let lowered = lower::<REGISTERS>(&function, &options())
+        .expect("the frontend refused the ePipe fixed symbol");
+    let instructions = lowered
+        .records
+        .iter()
+        .filter(|record| record.opcode == Opcode::EpipeRunHost)
+        .collect::<Vec<_>>();
+    assert_eq!(instructions.len(), 1);
+    assert_eq!(instructions[0].operands.len(), 4);
+    assert!(lowered.relocations.is_empty());
+    assert!(lowered.records.iter().all(|record| !matches!(
+        record.opcode,
+        Opcode::Call
+            | Opcode::Call1
+            | Opcode::Call2
+            | Opcode::Call3
+            | Opcode::CallIndirect
+            | Opcode::CallIndirectHost
+    )));
+    let shape = emitted_shape(&lowered.records);
+    assert_eq!(shape.epipe_run_host, 1);
+    assert_eq!(shape.runtime_work_reads, 0);
+    assert_eq!(shape.runtime_work_aborts, 0);
+    assert_eq!(shape.runtime_work_wakes, 0);
+    assert_eq!(shape.runtime_work_wakes_current, 0);
+}
+
+#[test]
+fn runtime_work_read_fixed_symbol_is_one_dedicated_instruction() {
+    let mut function = parse_functions(
+        "function %work_read() -> i64 fast {
+    sig0 = () -> i64 fast
+    fn0 = %host sig0
+block0:
+    v0 = call fn0()
+    return v0
+}",
+    )
+    .expect("Cranelift refused the runtime work-read fixture")
+    .pop()
+    .expect("the runtime work-read fixture defined no function");
+    let (_, external) = function
+        .dfg
+        .ext_funcs
+        .iter_mut()
+        .next()
+        .expect("the runtime work-read fixture declared no fixed symbol");
+    external.name =
+        ExternalName::testcase(b"wasm-direct::runtime::current::id");
+
+    let lowered = lower::<REGISTERS>(&function, &options())
+        .expect("the frontend refused the runtime work-read fixed symbol");
+    let instructions = lowered
+        .records
+        .iter()
+        .filter(|record| record.opcode == Opcode::RuntimeWorkRead)
+        .collect::<Vec<_>>();
+    assert_eq!(instructions.len(), 1);
+    assert_eq!(instructions[0].operands.len(), 1);
+    assert!(lowered.relocations.is_empty());
+    assert!(lowered.records.iter().all(|record| !matches!(
+        record.opcode,
+        Opcode::Call
+            | Opcode::Call1
+            | Opcode::Call2
+            | Opcode::Call3
+            | Opcode::CallIndirect
+            | Opcode::CallIndirectHost
+    )));
+    let shape = emitted_shape(&lowered.records);
+    assert_eq!(shape.epipe_run_host, 0);
+    assert_eq!(shape.runtime_work_reads, 1);
+    assert_eq!(shape.runtime_work_aborts, 0);
+    assert_eq!(shape.runtime_work_wakes, 0);
+    assert_eq!(shape.runtime_work_wakes_current, 0);
+}
+
+#[test]
+fn runtime_work_abort_fixed_symbol_is_one_dedicated_instruction() {
+    let mut function = parse_functions(
+        "function %work_abort(i64) -> i64 fast {
+    sig0 = (i64) fast
+    fn0 = %host sig0
+block0(v0: i64):
+    call fn0(v0)
+    return v0
+}",
+    )
+    .expect("Cranelift refused the runtime work-abort fixture")
+    .pop()
+    .expect("the runtime work-abort fixture defined no function");
+    let (_, external) = function
+        .dfg
+        .ext_funcs
+        .iter_mut()
+        .next()
+        .expect("the runtime work-abort fixture declared no fixed symbol");
+    external.name = ExternalName::testcase(b"wasm-direct::runtime::abort");
+
+    let lowered = lower::<REGISTERS>(&function, &options())
+        .expect("the frontend refused the runtime work-abort fixed symbol");
+    let instructions = lowered
+        .records
+        .iter()
+        .filter(|record| record.opcode == Opcode::RuntimeWorkAbort)
+        .collect::<Vec<_>>();
+    assert_eq!(instructions.len(), 1);
+    assert_eq!(instructions[0].operands.len(), 1);
+    assert!(lowered.relocations.is_empty());
+    assert!(lowered.records.iter().all(|record| !matches!(
+        record.opcode,
+        Opcode::Call
+            | Opcode::Call1
+            | Opcode::Call2
+            | Opcode::Call3
+            | Opcode::CallIndirect
+            | Opcode::CallIndirectHost
+    )));
+    let shape = emitted_shape(&lowered.records);
+    assert_eq!(shape.epipe_run_host, 0);
+    assert_eq!(shape.runtime_work_reads, 0);
+    assert_eq!(shape.runtime_work_aborts, 1);
+    assert_eq!(shape.runtime_work_wakes, 0);
+    assert_eq!(shape.runtime_work_wakes_current, 0);
+}
+
+#[test]
+fn runtime_work_wake_fixed_symbol_is_one_dedicated_instruction() {
+    let mut function = parse_functions(
+        "function %work_wake(i64) -> i64 fast {
+    sig0 = (i64) fast
+    fn0 = %host sig0
+block0(v0: i64):
+    call fn0(v0)
+    return v0
+}",
+    )
+    .expect("Cranelift refused the runtime work-wake fixture")
+    .pop()
+    .expect("the runtime work-wake fixture defined no function");
+    let (_, external) = function
+        .dfg
+        .ext_funcs
+        .iter_mut()
+        .next()
+        .expect("the runtime work-wake fixture declared no fixed symbol");
+    external.name = ExternalName::testcase(b"wasm-direct::runtime::wake");
+
+    let lowered = lower::<REGISTERS>(&function, &options())
+        .expect("the frontend refused the runtime work-wake fixed symbol");
+    let instructions = lowered
+        .records
+        .iter()
+        .filter(|record| record.opcode == Opcode::RuntimeWorkWake)
+        .collect::<Vec<_>>();
+    assert_eq!(instructions.len(), 1);
+    assert_eq!(instructions[0].operands.len(), 1);
+    assert!(lowered.relocations.is_empty());
+    assert!(lowered.records.iter().all(|record| !matches!(
+        record.opcode,
+        Opcode::Call
+            | Opcode::Call1
+            | Opcode::Call2
+            | Opcode::Call3
+            | Opcode::CallIndirect
+            | Opcode::CallIndirectHost
+    )));
+    let shape = emitted_shape(&lowered.records);
+    assert_eq!(shape.epipe_run_host, 0);
+    assert_eq!(shape.runtime_work_reads, 0);
+    assert_eq!(shape.runtime_work_aborts, 0);
+    assert_eq!(shape.runtime_work_wakes, 1);
+    assert_eq!(shape.runtime_work_wakes_current, 0);
+}
+
+#[test]
+fn runtime_work_wake_current_fixed_symbol_is_one_dedicated_instruction() {
+    let mut function = parse_functions(
+        "function %work_wake_current() fast {
+    sig0 = () fast
+    fn0 = %host sig0
+block0:
+    call fn0()
+    return
+}",
+    )
+    .expect("Cranelift refused the current runtime work-wake fixture")
+    .pop()
+    .expect("the current runtime work-wake fixture defined no function");
+    let (_, external) = function.dfg.ext_funcs.iter_mut().next().expect(
+        "the current runtime work-wake fixture declared no fixed symbol",
+    );
+    external.name =
+        ExternalName::testcase(b"wasm-direct::runtime::current::wake");
+
+    let lowered = lower::<REGISTERS>(&function, &options()).expect(
+        "the frontend refused the current runtime work-wake fixed symbol",
+    );
+    let instructions = lowered
+        .records
+        .iter()
+        .filter(|record| record.opcode == Opcode::RuntimeWorkWakeCurrent)
+        .collect::<Vec<_>>();
+    assert_eq!(instructions.len(), 1);
+    assert_eq!(instructions[0].operands.len(), 0);
+    assert!(lowered.relocations.is_empty());
+    assert!(lowered.records.iter().all(|record| !matches!(
+        record.opcode,
+        Opcode::Call
+            | Opcode::Call1
+            | Opcode::Call2
+            | Opcode::Call3
+            | Opcode::CallIndirect
+            | Opcode::CallIndirectHost
+    )));
+    let shape = emitted_shape(&lowered.records);
+    assert_eq!(shape.epipe_run_host, 0);
+    assert_eq!(shape.runtime_work_reads, 0);
+    assert_eq!(shape.runtime_work_aborts, 0);
+    assert_eq!(shape.runtime_work_wakes, 0);
+    assert_eq!(shape.runtime_work_wakes_current, 1);
+}
+
+#[test]
+fn removed_epipe_spawn_symbol_has_no_generic_call_lowering() {
+    let mut function = parse_functions(
+        "function %epipe_spawn(i64) -> i64 fast {
+    sig0 = (i64) -> i64 fast
+    fn0 = %host sig0
+block0(v0: i64):
+    v1 = call fn0(v0)
+    return v1
+}",
+    )
+    .expect("Cranelift refused the removed ePipe spawn fixture")
+    .pop()
+    .expect("the removed ePipe spawn fixture defined no function");
+    let (_, external) = function
+        .dfg
+        .ext_funcs
+        .iter_mut()
+        .next()
+        .expect("the removed ePipe spawn fixture declared no fixed symbol");
+    external.name =
+        ExternalName::testcase(b"wasm-direct::interface::e-pipe::spawn-raw");
+
+    assert!(
+        lower::<REGISTERS>(&function, &options()).is_err(),
+        "the removed ePipe spawn symbol retained a generic call spelling"
+    );
 }
 
 #[test]

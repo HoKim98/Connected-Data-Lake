@@ -31,7 +31,12 @@
 // permission is the blunt one.
 #![allow(dead_code)]
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{
+    bank::File,
+    executable::Opcode,
+    operands::{OpCode, carried},
+    register::{Banked, Register},
+};
 use ::polytime_core::{Result, machine::Emitter};
 use ::wasm_direct_core::error::bail;
 
@@ -83,7 +88,7 @@ pub struct Operands {
     pub preserved: u32,
 
     /// The landings a jump table names.
-    pub arms: &'static [u32],
+    pub arms: &'static [Option<u32>],
 }
 
 impl Default for Operands {
@@ -135,209 +140,117 @@ impl Operands {
         let [a, b, c, d, ..] = self.immediate.to_le_bytes();
         i32::from_le_bytes([a, b, c, d])
     }
+
+    /// Names one fixture slot in the integer register file.
+    #[inline]
+    fn register<F: File>(&self, slot: usize) -> Result<Banked<F>> {
+        let number = self.at(slot);
+        let Some(register) = Register::named(number) else {
+            bail!(InvalidInput, "{number} names no PolyASM register")
+        };
+        Ok(Banked {
+            register,
+            file: F::FILE,
+        })
+    }
 }
 
-/// Writes one match arm per registry row, reading the row's own schema.
+/// Builds one fixture value for a named typed operand source.
+macro_rules! fixture {
+    ($held:ident, (register $slot:literal), $kind:ty) => {
+        $held.register($slot)?
+    };
+    ($held:ident, (signed), $kind:ty) => {
+        <$kind>::try_from($held.immediate).unwrap_or_default()
+    };
+    ($held:ident, (unsigned), $kind:ty) => {
+        <$kind>::try_from($held.word).unwrap_or_default()
+    };
+    ($held:ident, (wide), $kind:ty) => {
+        $held.mask
+    };
+    ($held:ident, (step), $kind:ty) => {
+        <$kind>::try_from($held.immediate).unwrap_or_default()
+    };
+    ($held:ident, (extent), $kind:ty) => {
+        ::core::num::NonZeroU32::new($held.word)
+    };
+    ($held:ident, (target), $kind:ty) => {
+        $held.target
+    };
+    ($held:ident, (record), $kind:ty) => {
+        $held.target
+    };
+    ($held:ident, (address), $kind:ty) => {
+        $held.word
+    };
+    ($held:ident, (target_index), $kind:ty) => {
+        $held.word
+    };
+    ($held:ident, (target_offset), $kind:ty) => {
+        $held.word
+    };
+    ($held:ident, (pc), $kind:ty) => {
+        $held.site
+    };
+    ($held:ident, (arms), $kind:ty) => {
+        $held.arms
+    };
+}
+
+/// Constructs and emits one registry row from its typed operand signature.
+macro_rules! constructed {
+    ([$held:ident] $name:ident
+        [$($banks:tt)*] [$($attributes:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
+        let operands = carried::$name {
+            $(
+                $parameter: fixture!($held, $source, $kind),
+            )*
+        };
+        OpCode::$name(operands)
+    }};
+}
+
+/// Writes one match arm per registry row from the registry's own signatures.
 macro_rules! walked_rows {
     (
         $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => $banks:expr => $immediate:expr
+            => [$($banks:tt)*] => $immediate:expr
             $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
     ) => {
-        /// Puts one walk's operands to the method the named row carries.
-        ///
-        /// A row the registry declares no operand list for answers a refusal
-        /// naming itself: `polytime_core::portable::decode` refuses such a
-        /// row, so no step carries one and the trait declares no method for
-        /// it, and a walk over the whole tag space still has to say
-        /// something about it.
-        pub fn directed<M: Emitter>(
-            machine: &mut M,
+        /// Builds one typed instruction from one walk's operands.
+        pub fn instruction(
             operation: u32,
             held: Operands,
-        ) -> Result<()> {
+        ) -> Result<OpCode<'static>> {
             let Some(opcode) =
                 u16::try_from(operation).ok().and_then(Opcode::from_tag)
             else {
                 bail!(InvalidInput, "{operation} names no PolyASM opcode")
             };
-            match opcode {
-                $(Opcode::$name => walked_rows!(
-                    @row machine held $name $layout $(($named))?
-                    $([$family $($declared)*])?
-                ),)+
-            }
+            Ok(match opcode {
+                $(
+                    Opcode::$name => {
+                        ::polyasm_format::operand_signature! {
+                            [constructed] [held] [] $name $layout
+                            $(($named))?
+                            $([$family $($declared)*])?
+                        }
+                    }
+                )+
+            })
         }
-    };
 
-    (@row $m:ident $h:ident Trap None $($rest:tt)*) => {
-        Emitter::emit_Trap($m, $h.site)
-    };
-    (@row $m:ident $h:ident Call Target $($rest:tt)*) => {
-        Emitter::emit_Call($m, $h.target)
-    };
-    (@row $m:ident $h:ident PushFrameSave U32 $($rest:tt)*) => {
-        Emitter::emit_PushFrameSave($m, $h.word, $h.preserved)
-    };
-    (@row $m:ident $h:ident PopFrameRestore U32 $($rest:tt)*) => {
-        Emitter::emit_PopFrameRestore($m, $h.word, $h.preserved)
-    };
-
-    (@row $m:ident $h:ident $name:ident Atomic
-        [atomic AtomicOperation::Load, $($rest:tt)*]) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.displacement
-        )
-    };
-    (@row $m:ident $h:ident $name:ident Atomic
-        [atomic AtomicOperation::Store, $($rest:tt)*]) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.displacement, $h.at(1)
-        )
-    };
-    (@row $m:ident $h:ident $name:ident Atomic
-        [atomic $($rest:tt)*]) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.displacement, $h.at(2)
-        )
-    };
-    (@row $m:ident $h:ident $name:ident Atomic) => {
-        Emitter::${concat(emit_, $name)}($m)
-    };
-
-    (@row $m:ident $h:ident $name:ident RegisterU32
-        [$shape:ident $direction:ident, Guarded, $($rest:tt)*]) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.at(3), $h.word
-        )
-    };
-    (@row $m:ident $h:ident $name:ident RegisterU32 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.word)
-    };
-    (@row $m:ident $h:ident $name:ident U32Register $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.at(3), $h.word
-        )
-    };
-    (@row $m:ident $h:ident $name:ident AddressGuarded $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.at(3), $h.word
-        )
-    };
-    (@row $m:ident $h:ident $name:ident AddressOffset $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.displacement
-        )
-    };
-
-    (@row $m:ident $h:ident $name:ident None $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m)
-    };
-    (@row $m:ident $h:ident $name:ident Target $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.target)
-    };
-    (@row $m:ident $h:ident $name:ident RegistersTarget(1)
-        $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.target)
-    };
-    (@row $m:ident $h:ident $name:ident RegistersTarget(2)
-        $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.target)
-    };
-    (@row $m:ident $h:ident $name:ident RegistersTarget(3)
-        $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.target
-        )
-    };
-    (@row $m:ident $h:ident $name:ident RegistersTarget(4)
-        $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.at(3), $h.target
-        )
-    };
-    (@row $m:ident $h:ident $name:ident Register $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0))
-    };
-    (@row $m:ident $h:ident $name:ident RegisterTarget $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.target)
-    };
-    (@row $m:ident $h:ident $name:ident TwoRegistersTarget
-        $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.target)
-    };
-    (@row $m:ident $h:ident $name:ident RegisterImmediate8Target
-        $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.byte, $h.target)
-    };
-    (@row $m:ident $h:ident $name:ident RegisterImmediate32Target
-        $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.word, $h.target)
-    };
-    (@row $m:ident $h:ident $name:ident JumpTable $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.arms)
-    };
-    (@row $m:ident $h:ident $name:ident TwoRegisters $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1))
-    };
-    (@row $m:ident $h:ident $name:ident RegisterI8 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.narrow())
-    };
-    (@row $m:ident $h:ident $name:ident RegisterI16 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.half())
-    };
-    (@row $m:ident $h:ident $name:ident RegisterI32 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.word_of())
-    };
-    (@row $m:ident $h:ident $name:ident RegisterI64 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.immediate)
-    };
-    (@row $m:ident $h:ident $name:ident PackedRegisters $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.at(2))
-    };
-    (@row $m:ident $h:ident $name:ident PackedU6 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.byte)
-    };
-    (@row $m:ident $h:ident $name:ident TwoRegistersU8 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.byte)
-    };
-    (@row $m:ident $h:ident $name:ident TwoRegistersI8 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.narrow())
-    };
-    (@row $m:ident $h:ident $name:ident TwoRegistersU32 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.word)
-    };
-    (@row $m:ident $h:ident $name:ident ThreeRegisters $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.at(1), $h.at(2))
-    };
-    (@row $m:ident $h:ident $name:ident ThreeRegistersU8 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.byte
-        )
-    };
-    (@row $m:ident $h:ident $name:ident ThreeRegistersU128 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.mask
-        )
-    };
-    (@row $m:ident $h:ident $name:ident FourRegisters $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.at(3)
-        )
-    };
-    (@row $m:ident $h:ident $name:ident SixRegisters $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}(
-            $m, $h.at(0), $h.at(1), $h.at(2), $h.at(3), $h.at(4), $h.at(5)
-        )
-    };
-    (@row $m:ident $h:ident $name:ident RegisterU128 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.at(0), $h.mask)
-    };
-    (@row $m:ident $h:ident $name:ident U32 $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.word)
-    };
-    (@row $m:ident $h:ident $name:ident Byte $($rest:tt)*) => {
-        Emitter::${concat(emit_, $name)}($m, $h.byte)
+        /// Puts one walk's operands to the method the named row carries.
+        pub fn directed<M: Emitter>(
+            machine: &mut M,
+            operation: u32,
+            held: Operands,
+        ) -> Result<()> {
+            let opcode = instruction(operation, held)?;
+            Emitter::emit(machine, &opcode)
+        }
     };
 }
 
@@ -564,6 +477,7 @@ pub fn lane<M: Emitter>(
         operation,
         Operands {
             registers: [into, vector, value, 0, 0, 0],
+            immediate: i64::from(index),
             byte: u8::try_from(index).unwrap_or_default(),
             word: index,
             ..Operands::default()

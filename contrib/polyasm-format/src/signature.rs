@@ -677,6 +677,39 @@ macro_rules! operand_signature {
             @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
             [syscall: u8 = (unsigned)] }
     };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident EpipeRunHost $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [
+            answer: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0),
+            return_slot: $crate::register::Banked<$crate::bank_file!($($banks)* 1)> = (register 1),
+            command_pointer: $crate::register::Banked<$crate::bank_file!($($banks)* 2)> = (register 2),
+            command_length: $crate::register::Banked<$crate::bank_file!($($banks)* 3)> = (register 3)
+        ] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident RuntimeWorkRead $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
+            [answer: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident RuntimeWorkAbort $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
+            [target: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident RuntimeWorkWake $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name
+            [target: $crate::register::Banked<$crate::bank_file!($($banks)* 0)> = (register 0)] }
+    };
+    ([$($shape:tt)*] [$($carried:tt)*] [$($banks:tt)*]
+        $name:ident RuntimeWorkWakeCurrent $($rest:tt)*) => {
+        $crate::operand_signature! {
+            @carry [$($shape)*] [$($carried)*] [$($banks)*] $name [] }
+    };
 }
 
 /// Hands every registry row's operand signature to a macro of the caller's
@@ -951,7 +984,7 @@ mod tests {
     fn the_banks_handed_over_are_the_banks_the_row_declares() {
         let rows = handed();
 
-        assert_eq!(rows.len(), 578, "the walk did not reach every row");
+        assert_eq!(rows.len(), 583, "the walk did not reach every row");
         for row in rows {
             assert_eq!(
                 row.banks,
@@ -1060,7 +1093,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1838,
+            checked, 1845,
             "the registry hands over a different count of operands, so this \
              walk no longer covers what it claims to"
         );
@@ -1079,7 +1112,7 @@ mod tests {
              above is an empty walk and not a boundary",
         );
         assert_eq!(
-            loose, 942,
+            loose, 948,
             "the unbounded net catches a different count, so the walk it \
              shares with the bounded one has moved",
         );
@@ -1127,7 +1160,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1401,
+            checked, 1408,
             "the registry hands over a different count of register slots"
         );
     }
@@ -1181,13 +1214,13 @@ mod tests {
 
         assert_eq!(
             (checked, registers.len()),
-            (1401, 1401),
+            (1408, 1408),
             "the types name a different count of register operands than the \
              sources hand over",
         );
         assert_eq!(
             others,
-            1838 - 1401,
+            1845 - 1408,
             "the operands that are not registers are a different count, so \
              the rule telling the two apart has moved",
         );

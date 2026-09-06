@@ -121,7 +121,7 @@ fn opcodes(program: &Program, record: u32) -> Vec<Opcode> {
 /// nothing. Both are asserted on the decoded image rather than on the bytes.
 #[test]
 fn a_file_this_crate_wrote_is_one_a_backend_can_read() {
-    let ordinal = Id::RuntimeCurrentId.to_byte();
+    let ordinal = Id::ClockWallClockNowRaw.to_byte();
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
     Emitter::emit(&mut machine, &OpCode::Call(operands::Call { record: 2 }))
@@ -480,7 +480,7 @@ fn a_call_naming_a_record_nothing_opened_still_links() {
 /// it, and this is what proves the derivation happened.
 #[test]
 fn a_host_call_is_imported_by_the_image_that_reaches_it() {
-    let ordinal = Id::RuntimeCurrentId.to_byte();
+    let ordinal = Id::ClockWallClockNowRaw.to_byte();
     let mut machine = machine();
     Emitter::open(&mut machine, 0).expect("a record opened");
     Emitter::emit(
@@ -497,7 +497,7 @@ fn a_host_call_is_imported_by_the_image_that_reaches_it() {
     let bytes = image::encode(&machine).expect("a file is written");
     let (linked, program) = loaded(&bytes);
 
-    assert_eq!(linked.imports, [Id::RuntimeCurrentId]);
+    assert_eq!(linked.imports, [Id::ClockWallClockNowRaw]);
     assert_eq!(
         opcodes(&program, 0),
         [Opcode::CallIndirectHost, Opcode::Ret]
@@ -511,6 +511,104 @@ fn a_host_call_is_imported_by_the_image_that_reaches_it() {
                 .to_byte()
         )
     );
+}
+
+/// Dedicated ePipe and work-lifecycle instructions survive the complete
+/// container/link/decode road without borrowing the generic syscall table.
+#[test]
+fn dedicated_epipe_and_runtime_rows_link_without_syscall_imports() {
+    let mut machine = machine();
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::EpipeRunHost(operands::EpipeRunHost {
+            answer: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            return_slot: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            command_pointer: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            command_length: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an ePipe host run is written");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+            answer: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work read is written");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+            target: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work abort is written");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+            target: Banked {
+                register: Register::R6,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work wake is written");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkWakeCurrent(operands::RuntimeWorkWakeCurrent {}),
+    )
+    .expect("a current-work wake is written");
+    Emitter::emit(&mut machine, &OpCode::Ret(operands::Ret {}))
+        .expect("a return is written");
+    Emitter::close(&mut machine).expect("a record closed");
+
+    let bytes = image::encode(&machine).expect("a file is written");
+    let (linked, program) = loaded(&bytes);
+    let instructions = body(&program, 0);
+
+    assert!(linked.imports.is_empty());
+    assert_eq!(
+        opcodes(&program, 0),
+        [
+            Opcode::EpipeRunHost,
+            Opcode::RuntimeWorkRead,
+            Opcode::RuntimeWorkAbort,
+            Opcode::RuntimeWorkWake,
+            Opcode::RuntimeWorkWakeCurrent,
+            Opcode::Ret,
+        ]
+    );
+    assert_eq!(
+        instructions[0].regs[..4],
+        [
+            Some(Register::R0),
+            Some(Register::R1),
+            Some(Register::R2),
+            Some(Register::R3),
+        ]
+    );
+    assert_eq!(instructions[1].regs[0], Some(Register::R4));
+    assert_eq!(instructions[2].regs[0], Some(Register::R5));
+    assert_eq!(instructions[3].regs[0], Some(Register::R6));
+    assert!(instructions[4].regs.iter().all(Option::is_none));
 }
 
 /// A frame this machine opens is the pair PolyASM spells it in.

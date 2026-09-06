@@ -246,10 +246,8 @@ fn generate(seed: u64) -> String {
             let cond = body.next.saturating_add(1);
             let limit = cond.saturating_add(1);
             let _constant = writeln!(blocks, "    v{limit} = iconst.i32 3");
-            let _compare = writeln!(
-                blocks,
-                "    v{cond} = icmp ugt v{counter}, v{limit}"
-            );
+            let _compare =
+                writeln!(blocks, "    v{cond} = icmp ugt v{counter}, v{limit}");
             let _leave = writeln!(
                 blocks,
                 "{}",

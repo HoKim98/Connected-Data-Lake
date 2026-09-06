@@ -28,7 +28,15 @@ use ::wasm_direct_core::{
 };
 
 pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
-use crate::{build::record_of, options::Options};
+use crate::{
+    build::record_of,
+    consts::{
+        EPIPE_RUN_HOST_SYMBOL, RUNTIME_WORK_ABORT_SYMBOL,
+        RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
+        RUNTIME_WORK_WAKE_SYMBOL,
+    },
+    options::Options,
+};
 
 /// Answers a wire-format refusal in the failure vocabulary every crate here
 /// shares, so nothing below defines a second one.
@@ -54,6 +62,38 @@ pub struct Lowered {
     pub records: Vec<InstructionRecord>,
     /// The record-to-record references the image resolves.
     pub relocations: Vec<Relocation>,
+}
+
+/// The one dedicated PolyASM operation a fixed Cranelift symbol names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DedicatedCallee {
+    EpipeRunHost,
+    RuntimeWorkRead,
+    RuntimeWorkAbort,
+    RuntimeWorkWake,
+    RuntimeWorkWakeCurrent,
+}
+
+/// Resolves only fixed symbols that own a dedicated PolyASM opcode.
+///
+/// A dedicated operation is neither a record nor a raw host syscall.  Its
+/// external name disappears at selection and its typed operands remain in the
+/// instruction stream, leaving no relocation or untyped syscall byte behind.
+#[inline]
+fn dedicated_callee(name: &ExternalName) -> Option<DedicatedCallee> {
+    let ExternalName::TestCase(name) = name else {
+        return None;
+    };
+    match name.raw() {
+        EPIPE_RUN_HOST_SYMBOL => Some(DedicatedCallee::EpipeRunHost),
+        RUNTIME_WORK_READ_SYMBOL => Some(DedicatedCallee::RuntimeWorkRead),
+        RUNTIME_WORK_ABORT_SYMBOL => Some(DedicatedCallee::RuntimeWorkAbort),
+        RUNTIME_WORK_WAKE_SYMBOL => Some(DedicatedCallee::RuntimeWorkWake),
+        RUNTIME_WORK_WAKE_CURRENT_SYMBOL => {
+            Some(DedicatedCallee::RuntimeWorkWakeCurrent)
+        }
+        _ => None,
+    }
 }
 
 /// Answers where every value lives and which spans are loops.
@@ -170,7 +210,7 @@ fn call_width(function: &Function) -> usize {
                                     | LibCall::Memset
                                     | LibCall::Memcmp
                             )
-                        )
+                        ) || dedicated_callee(&function.name).is_some()
                     },
                 ) {
                     continue;
@@ -2325,6 +2365,241 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     bail!(Unsupported, "a call names no external function")
                 };
                 let arguments = args.as_slice(&self.function.dfg.value_lists);
+                match dedicated_callee(external) {
+                    Some(DedicatedCallee::EpipeRunHost) => {
+                        let [
+                            return_slot_value,
+                            command_pointer_value,
+                            command_length_value,
+                        ] = arguments
+                        else {
+                            bail!(
+                                InvalidData,
+                                "an ePipe host run must name its return slot, command pointer, and command length"
+                            )
+                        };
+                        let [answer_value] = results else {
+                            bail!(
+                                InvalidData,
+                                "an ePipe host run must answer one integer work ID"
+                            )
+                        };
+                        if !matches!(
+                            bank_of(
+                                self.function.dfg.value_type(*answer_value)
+                            ),
+                            Some(Bank::Integer)
+                        ) {
+                            bail!(
+                                InvalidData,
+                                "an ePipe host run answer must occupy one integer register"
+                            )
+                        }
+                        if !matches!(
+                            bank_of(
+                                self.function
+                                    .dfg
+                                    .value_type(*return_slot_value)
+                            ),
+                            Some(Bank::Integer)
+                        ) {
+                            bail!(
+                                InvalidData,
+                                "an ePipe host run return slot must occupy one integer register"
+                            )
+                        }
+                        if !matches!(
+                            bank_of(
+                                self.function
+                                    .dfg
+                                    .value_type(*command_pointer_value)
+                            ),
+                            Some(Bank::Integer)
+                        ) {
+                            bail!(
+                                InvalidData,
+                                "an ePipe host run command pointer must occupy one integer register"
+                            )
+                        }
+                        if !matches!(
+                            bank_of(
+                                self.function
+                                    .dfg
+                                    .value_type(*command_length_value)
+                            ),
+                            Some(Bank::Integer)
+                        ) {
+                            bail!(
+                                InvalidData,
+                                "an ePipe host run command length must occupy one integer register"
+                            )
+                        }
+                        let answer = self.register(*answer_value)?;
+                        let return_slot = self.register(*return_slot_value)?;
+                        let command_pointer =
+                            self.register(*command_pointer_value)?;
+                        let command_length =
+                            self.register(*command_length_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::EpipeRunHost(operands::EpipeRunHost {
+                                answer: Banked {
+                                    register: answer,
+                                    file: IntegerFile,
+                                },
+                                return_slot: Banked {
+                                    register: return_slot,
+                                    file: IntegerFile,
+                                },
+                                command_pointer: Banked {
+                                    register: command_pointer,
+                                    file: IntegerFile,
+                                },
+                                command_length: Banked {
+                                    register: command_length,
+                                    file: IntegerFile,
+                                },
+                            }),
+                        )?;
+                        return Ok(());
+                    }
+                    Some(DedicatedCallee::RuntimeWorkRead) => {
+                        let [] = arguments else {
+                            bail!(
+                                InvalidData,
+                                "reading the current runtime work must name no operands"
+                            )
+                        };
+                        let [answer_value] = results else {
+                            bail!(
+                                InvalidData,
+                                "reading the current runtime work must answer one integer work ID"
+                            )
+                        };
+                        if !matches!(
+                            bank_of(
+                                self.function.dfg.value_type(*answer_value)
+                            ),
+                            Some(Bank::Integer)
+                        ) {
+                            bail!(
+                                InvalidData,
+                                "the current runtime work ID must occupy one integer register"
+                            )
+                        }
+                        let answer = self.register(*answer_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::RuntimeWorkRead(
+                                operands::RuntimeWorkRead {
+                                    answer: Banked {
+                                        register: answer,
+                                        file: IntegerFile,
+                                    },
+                                },
+                            ),
+                        )?;
+                        return Ok(());
+                    }
+                    Some(DedicatedCallee::RuntimeWorkAbort) => {
+                        let [target_value] = arguments else {
+                            bail!(
+                                InvalidData,
+                                "aborting runtime work must name one target"
+                            )
+                        };
+                        let [] = results else {
+                            bail!(
+                                InvalidData,
+                                "aborting runtime work must answer no value"
+                            )
+                        };
+                        if !matches!(
+                            bank_of(
+                                self.function.dfg.value_type(*target_value)
+                            ),
+                            Some(Bank::Integer)
+                        ) {
+                            bail!(
+                                InvalidData,
+                                "an aborted runtime target must occupy one integer register"
+                            )
+                        }
+                        let target = self.register(*target_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::RuntimeWorkAbort(
+                                operands::RuntimeWorkAbort {
+                                    target: Banked {
+                                        register: target,
+                                        file: IntegerFile,
+                                    },
+                                },
+                            ),
+                        )?;
+                        return Ok(());
+                    }
+                    Some(DedicatedCallee::RuntimeWorkWake) => {
+                        let [target_value] = arguments else {
+                            bail!(
+                                InvalidData,
+                                "waking runtime work must name one target"
+                            )
+                        };
+                        let [] = results else {
+                            bail!(
+                                InvalidData,
+                                "waking runtime work must answer no value"
+                            )
+                        };
+                        if !matches!(
+                            bank_of(
+                                self.function.dfg.value_type(*target_value)
+                            ),
+                            Some(Bank::Integer)
+                        ) {
+                            bail!(
+                                InvalidData,
+                                "a woken runtime target must occupy one integer register"
+                            )
+                        }
+                        let target = self.register(*target_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::RuntimeWorkWake(
+                                operands::RuntimeWorkWake {
+                                    target: Banked {
+                                        register: target,
+                                        file: IntegerFile,
+                                    },
+                                },
+                            ),
+                        )?;
+                        return Ok(());
+                    }
+                    Some(DedicatedCallee::RuntimeWorkWakeCurrent) => {
+                        let [] = arguments else {
+                            bail!(
+                                InvalidData,
+                                "waking the current runtime work must name no operands"
+                            )
+                        };
+                        let [] = results else {
+                            bail!(
+                                InvalidData,
+                                "waking the current runtime work must answer no value"
+                            )
+                        };
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::RuntimeWorkWakeCurrent(
+                                operands::RuntimeWorkWakeCurrent {},
+                            ),
+                        )?;
+                        return Ok(());
+                    }
+                    None => {}
+                }
                 match external {
                     ExternalName::LibCall(LibCall::Memcpy) => {
                         let [destination_value, source_value, count_value] =

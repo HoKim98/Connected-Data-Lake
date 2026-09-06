@@ -95,6 +95,11 @@ pub enum OperandLayout {
     U32,
     TwoU16,
     SyscallId,
+    EpipeRunHost,
+    RuntimeWorkRead,
+    RuntimeWorkAbort,
+    RuntimeWorkWake,
+    RuntimeWorkWakeCurrent,
     /// One integer register read and written, and an unsigned constant.
     ///
     /// The one schema whose register slot is both an operand and the
@@ -2434,6 +2439,16 @@ macro_rules! opcode_registry {
                     => Some(Unsigned);
                 Xand64U32 = 5145 => AccumulateU32 => [Integer]
                     => Some(Unsigned);
+                EpipeRunHost = 5146 => EpipeRunHost
+                    => [Integer Integer Integer Integer] => None;
+                RuntimeWorkRead = 5147 => RuntimeWorkRead => [Integer]
+                    => None;
+                RuntimeWorkAbort = 5148 => RuntimeWorkAbort => [Integer]
+                    => None;
+                RuntimeWorkWake = 5149 => RuntimeWorkWake => [Integer]
+                    => None;
+                RuntimeWorkWakeCurrent = 5150 => RuntimeWorkWakeCurrent => []
+                    => None;
         }
     };
 }

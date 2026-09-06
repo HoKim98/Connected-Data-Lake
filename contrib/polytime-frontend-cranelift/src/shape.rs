@@ -22,6 +22,8 @@ pub struct Shape {
     pub calls_direct: usize,
     /// Calls that jump through a register, which is what a trampoline is.
     pub calls_indirect: usize,
+    /// Host-owned ePipe commands selected as their dedicated instruction.
+    pub epipe_run_host: usize,
     /// Integer materializations.
     pub constants: usize,
     /// Branches whose target lies ahead of them.
@@ -36,6 +38,14 @@ pub struct Shape {
     pub moves: usize,
     /// Record-to-record references the image resolves.
     pub relocations: usize,
+    /// Aborts of one named runtime work item.
+    pub runtime_work_aborts: usize,
+    /// Reads of the current runtime work identifier.
+    pub runtime_work_reads: usize,
+    /// Wakes of one named runtime work item.
+    pub runtime_work_wakes: usize,
+    /// Wakes of the current runtime work item.
+    pub runtime_work_wakes_current: usize,
     /// Writes to guest memory.
     pub stores: usize,
     /// The record's virtual length.
@@ -49,6 +59,7 @@ impl Shape {
             back_edges: self.back_edges + other.back_edges,
             calls_direct: self.calls_direct + other.calls_direct,
             calls_indirect: self.calls_indirect + other.calls_indirect,
+            epipe_run_host: self.epipe_run_host + other.epipe_run_host,
             constants: self.constants + other.constants,
             forward_branches: self.forward_branches + other.forward_branches,
             frame_instructions: self.frame_instructions
@@ -57,6 +68,14 @@ impl Shape {
             loads: self.loads + other.loads,
             moves: self.moves + other.moves,
             relocations: self.relocations + other.relocations,
+            runtime_work_aborts: self.runtime_work_aborts
+                + other.runtime_work_aborts,
+            runtime_work_reads: self.runtime_work_reads
+                + other.runtime_work_reads,
+            runtime_work_wakes: self.runtime_work_wakes
+                + other.runtime_work_wakes,
+            runtime_work_wakes_current: self.runtime_work_wakes_current
+                + other.runtime_work_wakes_current,
             stores: self.stores + other.stores,
             virtual_size: self.virtual_size.saturating_add(other.virtual_size),
         }
@@ -183,6 +202,15 @@ pub fn of(function: &Function) -> Result<Shape> {
         shape.constants += usize::from(is_constant(opcode));
         shape.calls_direct += usize::from(is_direct_call(opcode));
         shape.calls_indirect += usize::from(is_indirect_call(opcode));
+        shape.epipe_run_host += usize::from(opcode == Opcode::EpipeRunHost);
+        shape.runtime_work_reads +=
+            usize::from(opcode == Opcode::RuntimeWorkRead);
+        shape.runtime_work_aborts +=
+            usize::from(opcode == Opcode::RuntimeWorkAbort);
+        shape.runtime_work_wakes +=
+            usize::from(opcode == Opcode::RuntimeWorkWake);
+        shape.runtime_work_wakes_current +=
+            usize::from(opcode == Opcode::RuntimeWorkWakeCurrent);
         shape.moves += usize::from(opcode == Opcode::Xmov);
         if is_branch(opcode)
             && let Some(field) = target_field(opcode)

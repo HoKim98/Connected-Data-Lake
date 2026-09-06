@@ -959,7 +959,6 @@ pub(crate) fn instruction_relative() -> Field {
     Register::Rbp.field()
 }
 
-
 /// One instruction of the arithmetic and logic group, named by the field it
 /// occupies where a register would.
 ///
@@ -1481,7 +1480,6 @@ pub(crate) struct Spelled {
 /// byte only where a prefix is written, and read the *high* byte of another
 /// register where one is not. An instruction that carried no prefix, spelled
 /// against one of those four, would compare a byte the guest never named.
-///
 
 /// Written as a walk over the closed set of this processor's opcodes rather
 /// than as a list of the ones that answer, so an opcode added beside them is
@@ -2582,9 +2580,9 @@ pub(crate) const fn string_destination() -> Register {
 /// stack first and takes it back after, and it is the only borrowing left in
 /// this emitter: what obliges it is the record, which may have seated a guest
 /// register here, and not the platform, which lets a body destroy this
-/// register as freely as it destroys [`address_scratch`]. No slot of the file is added
-/// beside it, because a value that lived in memory for the length of a fold
-/// would be the memory access this machine spends its rows avoiding.
+/// register as freely as it destroys [`address_scratch`]. No slot of the file
+/// is added beside it, because a value that lived in memory for the length of a
+/// fold would be the memory access this machine spends its rows avoiding.
 #[inline]
 #[must_use]
 pub(crate) const fn second_scratch() -> Register {
@@ -2987,7 +2985,8 @@ pub(crate) struct Narrowed {
 /// callee's declaration can disagree with the rows already spelled beside
 /// this call. A row that cannot say — an indirect entry, an entry into the
 /// host — passes nothing and is answered [`Reader::Whole`], which is what
-/// [`owed`] answers [`housed`](::polytime_core::machine::housed) for arm for arm.
+/// [`owed`] answers [`housed`](::polytime_core::machine::housed) for arm for
+/// arm.
 #[inline]
 #[must_use]
 pub(crate) const fn narrowed(narrowed: Narrowed) -> Reader {
@@ -3034,10 +3033,10 @@ pub(crate) enum Forgiving {
 /// can name. Two kinds of cell stand above that count and are read by every
 /// callee there is.
 ///
-/// The first is [`::polyasm_format::executable::STACK_POINTER`]. A body reads it
-/// to open its own frame before it does anything else, and it is the cell the
-/// hot bodies of this image read most — nine hundred and forty-nine times in
-/// `Dlmalloc::malloc` and two hundred and sixty-nine in `Dlmalloc::free`,
+/// The first is [`::polyasm_format::executable::STACK_POINTER`]. A body reads
+/// it to open its own frame before it does anything else, and it is the cell
+/// the hot bodies of this image read most — nine hundred and forty-nine times
+/// in `Dlmalloc::malloc` and two hundred and sixty-nine in `Dlmalloc::free`,
 /// which is why it is the first seat both of them take. A machine that
 /// forgave its write-back would hand every callee the stack pointer of some
 /// earlier moment.
@@ -3095,9 +3094,7 @@ pub(crate) fn narrowable(narrowable: Narrowable) -> Reader {
         reader,
     } = narrowable;
     match (keeping, forgiving(cell)) {
-        (Keeping::Free, _) | (Keeping::Owed, Forgiving::Never) => {
-            Reader::Whole
-        }
+        (Keeping::Free, _) | (Keeping::Owed, Forgiving::Never) => Reader::Whole,
         (Keeping::Owed, Forgiving::Allowed) => reader,
     }
 }
@@ -3171,12 +3168,13 @@ pub(crate) struct Housed {
     ///
     /// **The field the seven written cells wait on.** Every point that hands
     /// the file to somebody else used to name [`Home::CellMirrored`] where it
-    /// stood, so [`housed`](::polytime_core::machine::housed) could answer [`Settled::EndedOwing`] at none of
-    /// them and no seat could ever hold a value the cell did not. A seat that
-    /// is [`Home::Register`] owes the cell a write at each of those points,
-    /// and the owing is what lets a cell the record *writes* be seated at
-    /// all: the write goes to the register, and the file learns of it once,
-    /// where somebody else could read it.
+    /// stood, so [`housed`](::polytime_core::machine::housed) could answer
+    /// [`Settled::EndedOwing`] at none of them and no seat could ever hold
+    /// a value the cell did not. A seat that is [`Home::Register`] owes
+    /// the cell a write at each of those points, and the owing is what
+    /// lets a cell the record *writes* be seated at all: the write goes to
+    /// the register, and the file learns of it once, where somebody else
+    /// could read it.
     pub(crate) home: Home,
 }
 
@@ -3231,7 +3229,8 @@ pub(crate) struct Fetching {
 /// One leaving, and how far the body it hands the file to reaches into it.
 ///
 /// The two travel together because a debt is decided by both and a site that
-/// named one without the other would be asking [`housed`](::polytime_core::machine::housed)'s question again.
+/// named one without the other would be asking
+/// [`housed`](::polytime_core::machine::housed)'s question again.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settling {
     /// What reached the housed cells.
@@ -4122,8 +4121,8 @@ impl Seats {
     #[must_use]
     pub(crate) fn cell(memory: Memory) -> Option<usize> {
         let stride = i32::try_from(word_bytes()).ok()?;
-        let number = usize::try_from(memory.displacement.checked_div(stride)?)
-            .ok()?;
+        let number =
+            usize::try_from(memory.displacement.checked_div(stride)?).ok()?;
         (memory.base == register_file()
             && memory.displacement.checked_rem(stride) == Some(i32::default())
             && number < REGISTER_SET_WIDTH)
@@ -4583,26 +4582,24 @@ impl Assembler<'_> {
             }),
             Wrote::Nothing | Wrote::FoldedRegister => None,
         };
-        let ended = self
-            .written
-            .checked_add(mem::size_of::<u8>())
-            .and_then(|after| {
-                after.checked_add(trailing(Trailing {
-                    shape: form.shape,
-                    size: prefixed.prefix.size,
-                }))
-            });
+        let ended =
+            self.written
+                .checked_add(mem::size_of::<u8>())
+                .and_then(|after| {
+                    after.checked_add(trailing(Trailing {
+                        shape: form.shape,
+                        size: prefixed.prefix.size,
+                    }))
+                });
         let (Some(register), Some(ended)) = (wrote, ended) else {
             self.preceding = None;
             return;
         };
         match prefixed.prefix.size {
-            OperandSize::Doubleword => {
-                self.clearings.clear(Clearing {
-                    register,
-                    since: ended,
-                })
-            }
+            OperandSize::Doubleword => self.clearings.clear(Clearing {
+                register,
+                since: ended,
+            }),
             OperandSize::Quadword => (),
         }
         self.preceding = Some(Preceding {
@@ -4999,14 +4996,15 @@ impl Assembler<'_> {
     /// Pays what the seats owe the file where somebody else reads it, and
     /// marks every one of them stale.
     ///
-    /// The answer is [`housed`](::polytime_core::machine::housed)'s and not this machine's, so an arm added to
-    /// [`Home`] or [`Leaving`] is named there rather than falling to a
-    /// comparison written here.
+    /// The answer is [`housed`](::polytime_core::machine::housed)'s and not
+    /// this machine's, so an arm added to [`Home`] or [`Leaving`] is named
+    /// there rather than falling to a comparison written here.
     ///
     /// **The home is the seat's own and no longer a constant.** It was
     /// written [`Home::CellMirrored`] at every one of these points, which is
     /// a true statement about every seat handed out so far and a false one
-    /// about the arrangement: a constant there makes [`housed`](::polytime_core::machine::housed) answer
+    /// about the arrangement: a constant there makes
+    /// [`housed`](::polytime_core::machine::housed) answer
     /// [`Settled::Ended`] whatever the seat is, so a seat holding a value the
     /// cell does not could never be handed out, and the seven cells the walk
     /// calls written — 3,736 of the 4,251 file touches the two hot bodies
@@ -5199,9 +5197,9 @@ impl Assembler<'_> {
                     reader,
                 }),
             }) {
-                Settled::Stands
-                | Settled::Ended
-                | Settled::EndedUnread => continue,
+                Settled::Stands | Settled::Ended | Settled::EndedUnread => {
+                    continue;
+                }
                 Settled::EndedOwing => (),
             }
             self.fetch(Fetching { memory, register })?;
@@ -5231,13 +5229,14 @@ impl Assembler<'_> {
     /// `Jump`, `BrTable32` and the sixty-two `BrIf*`. They pay here.
     ///
     /// **The reader is asked for and no longer assumed.** [`owed`] is
-    /// [`housed`](::polytime_core::machine::housed) narrowed by the one fact the housing cannot carry: how far
-    /// into the file the body this leaving hands it to actually reaches. A
-    /// call of two arguments names `R0` and `R1` and nothing above them, so a
-    /// seat holding `R5` across it owed a write-back to a reader the format
-    /// says does not exist. Reached with [`Reader::Whole`] this answers
-    /// [`housed`](::polytime_core::machine::housed) arm for arm, so a row that cannot name its reader keeps
-    /// paying exactly what it paid.
+    /// [`housed`](::polytime_core::machine::housed) narrowed by the one fact
+    /// the housing cannot carry: how far into the file the body this
+    /// leaving hands it to actually reaches. A call of two arguments names
+    /// `R0` and `R1` and nothing above them, so a seat holding `R5` across
+    /// it owed a write-back to a reader the format says does not exist.
+    /// Reached with [`Reader::Whole`] this answers
+    /// [`housed`](::polytime_core::machine::housed) arm for arm, so a row that
+    /// cannot name its reader keeps paying exactly what it paid.
     #[inline]
     pub(crate) fn settles(&mut self, settling: Settling) -> Result<()> {
         let Settling { leaving, reader } = settling;
@@ -5265,9 +5264,7 @@ impl Assembler<'_> {
                     reader,
                 }),
             }) {
-                Settled::Stands
-                | Settled::Ended
-                | Settled::EndedUnread => (),
+                Settled::Stands | Settled::Ended | Settled::EndedUnread => (),
                 Settled::EndedOwing => self.keep(Sitting {
                     cell,
                     memory,
@@ -5399,7 +5396,6 @@ impl Assembler<'_> {
         }
     }
 
-
     /// Whether the cell one address names is served out of a host register.
     ///
     /// Three things have to hold, and nothing here can refuse: a machine that
@@ -5411,8 +5407,8 @@ impl Assembler<'_> {
     /// - The register still carries what the cell holds. It stops carrying it
     ///   at a call and at every write of the cell, and it starts again where
     ///   [`Self::returns`] reads it back.
-    /// - The instruction reads its memory field and writes nothing to it,
-    ///   which [`reads_its_memory_field`] answers over the closed set of this
+    /// - The instruction reads its memory field and writes nothing to it, which
+    ///   [`reads_its_memory_field`] answers over the closed set of this
     ///   processor's opcodes and an opcode this reader cannot take apart
     ///   answers as a write.
     ///
@@ -5458,7 +5454,12 @@ impl Assembler<'_> {
                 seat.freshness = Freshness::Fresh;
                 Ok(Residing::Housed(register, written, Refill::Standing))
             }
-            (Home::CellAlone | Home::CellMirrored, true, Refill::Standing, _) => {
+            (
+                Home::CellAlone | Home::CellMirrored,
+                true,
+                Refill::Standing,
+                _,
+            ) => {
                 seat.freshness = Freshness::Fresh;
                 Ok(Residing::Housed(register, written, refill))
             }
@@ -5636,8 +5637,7 @@ impl Assembler<'_> {
                 Ok(())
             }
             (Presence::Omitted, Presence::Written) => {
-                let Some(end) =
-                    self.written.checked_add(mem::size_of::<u8>())
+                let Some(end) = self.written.checked_add(mem::size_of::<u8>())
                 else {
                     bail!(
                         WriteZero,
@@ -5742,9 +5742,7 @@ impl Assembler<'_> {
             && preceding.register == register
             && preceding.ended == prefixed.began;
         let above = match (preceding.size, prefixed.prefix.size) {
-            (OperandSize::Doubleword, OperandSize::Quadword) => {
-                Seated::Cleared
-            }
+            (OperandSize::Doubleword, OperandSize::Quadword) => Seated::Cleared,
             (OperandSize::Doubleword, OperandSize::Doubleword)
             | (OperandSize::Quadword, OperandSize::Doubleword)
             | (OperandSize::Quadword, OperandSize::Quadword) => Seated::Kept,
@@ -5888,21 +5886,21 @@ impl Assembler<'_> {
     ///
     /// - The walk named a cell for this step, and said how far its permission
     ///   reaches. The permission is *read* here and not spent, because what
-    ///   makes a later address in the same body safe is no longer its
-    ///   position: the bytes between the write and this read are walked and
-    ///   the register is vouched for, so an address that comes second in a
-    ///   row reaches the cell exactly when the first one did not write over
-    ///   it. Spending the permission at the first address — which is what
-    ///   this did while adjacency was the whole rule — refused every row
-    ///   whose forwarded operand is not the one it loads first.
+    ///   makes a later address in the same body safe is no longer its position:
+    ///   the bytes between the write and this read are walked and the register
+    ///   is vouched for, so an address that comes second in a row reaches the
+    ///   cell exactly when the first one did not write over it. Spending the
+    ///   permission at the first address — which is what this did while
+    ///   adjacency was the whole rule — refused every row whose forwarded
+    ///   operand is not the one it loads first.
     /// - The cell it named is of the integer file. The other two banks are
     ///   written out of vector registers and read back by other opcodes, and
-    ///   [`Bank`] travelling with the cell is what lets this say so instead
-    ///   of comparing two register numbers that mean different cells.
-    /// - The instruction reads its memory field and writes nothing back to
-    ///   it, which [`reads_its_memory_field`] answers over the closed set of
-    ///   this processor's opcodes. A store spelled against a register would
-    ///   write the register and leave the cell holding what it held, and the
+    ///   [`Bank`] travelling with the cell is what lets this say so instead of
+    ///   comparing two register numbers that mean different cells.
+    /// - The instruction reads its memory field and writes nothing back to it,
+    ///   which [`reads_its_memory_field`] answers over the closed set of this
+    ///   processor's opcodes. A store spelled against a register would write
+    ///   the register and leave the cell holding what it held, and the
     ///   directive gives no permission to drop a write.
     /// - The address is that cell's own address in the file, by the same
     ///   [`slot`] every row reaches it through.
@@ -5910,16 +5908,16 @@ impl Assembler<'_> {
     ///   ended exactly where this instruction began. Anything at all between
     ///   the two is an instruction that may have written the register.
     /// - The write that filled the cell was at least as wide as this read. A
-    ///   cell is one machine word; a write of half a word leaves the upper
-    ///   half of it holding what an earlier store put there, and no register
-    ///   holds that, so a whole-word read of a half-word write would read
-    ///   bytes the register never carried.
+    ///   cell is one machine word; a write of half a word leaves the upper half
+    ///   of it holding what an earlier store put there, and no register holds
+    ///   that, so a whole-word read of a half-word write would read bytes the
+    ///   register never carried.
     /// - The half of the file the register sits in is the half the prefix
     ///   already names for the memory field. Three of the four bits of that
-    ///   field's name are written in the operand byte and the fourth is
-    ///   written in the prefix, which was spelled for the file's own base
-    ///   register — so a register out of the other half would be spelled here
-    ///   as its counterpart in this one.
+    ///   field's name are written in the operand byte and the fourth is written
+    ///   in the prefix, which was spelled for the file's own base register — so
+    ///   a register out of the other half would be spelled here as its
+    ///   counterpart in this one.
     ///
     /// # Three answers, because one of them is nothing
     ///
@@ -6014,12 +6012,11 @@ impl Assembler<'_> {
             Vouched::Intact => self.ended,
             Vouched::Ended(ending) => Some(ending),
         };
-        let reaching = match self.stepped.checked_sub(held.stepped)
-            == Some(one_step())
-        {
-            true => Reaching::Next,
-            false => Reaching::Beyond,
-        };
+        let reaching =
+            match self.stepped.checked_sub(held.stepped) == Some(one_step()) {
+                true => Reaching::Next,
+                false => Reaching::Beyond,
+            };
         let overwritten = match vouched {
             Vouched::Intact => None,
             Vouched::Ended(ending) => Some(ending.overwriting()),
@@ -6240,10 +6237,9 @@ impl Assembler<'_> {
             true => Primary::LoadImmediateIntoRegister,
             false => Primary::try_from(byte).ok()?,
         };
-        let operand =
-            ModRm::read(Reading {
-                byte: self.into.get(after).copied()?,
-            })?;
+        let operand = ModRm::read(Reading {
+            byte: self.into.get(after).copied()?,
+        })?;
         let form = match spelling(Spelled {
             opcode,
             extension: operand.register,
@@ -6253,9 +6249,7 @@ impl Assembler<'_> {
         };
         let formed = match form.shape {
             Shape::Nothing | Shape::FoldedImmediate => None,
-            Shape::Address
-            | Shape::AddressByte
-            | Shape::AddressDoubleword => {
+            Shape::Address | Shape::AddressByte | Shape::AddressDoubleword => {
                 Some(self.addressed(Addressing { at: after })?)
             }
         };
@@ -6598,9 +6592,7 @@ impl Assembler<'_> {
                 field: address.register,
                 extended: prefixed.prefix.register,
             }),
-            Wrote::Nothing | Wrote::MemoryField | Wrote::FoldedRegister => {
-                None
-            }
+            Wrote::Nothing | Wrote::MemoryField | Wrote::FoldedRegister => None,
         };
         let ended = self.written.checked_add(trailing(Trailing {
             shape: form.shape,
@@ -6611,12 +6603,10 @@ impl Assembler<'_> {
             return;
         };
         match prefixed.prefix.size {
-            OperandSize::Doubleword => {
-                self.clearings.clear(Clearing {
-                    register,
-                    since: ended,
-                })
-            }
+            OperandSize::Doubleword => self.clearings.clear(Clearing {
+                register,
+                since: ended,
+            }),
             OperandSize::Quadword => (),
         }
         self.preceding = Some(Preceding {

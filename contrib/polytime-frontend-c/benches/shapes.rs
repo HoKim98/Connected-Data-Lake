@@ -8,6 +8,7 @@
 //! crate owns.
 
 use ::criterion::{Criterion, criterion_group, criterion_main};
+use ::polyasm_format::ir::Site;
 use ::polytime_frontend_c::{
     CFrontend, Frontend, Language, Options, Program, clang::Unit,
     lower::Lowering,
@@ -133,9 +134,10 @@ fn steps(criterion: &mut Criterion) {
             bencher.iter(|| {
                 let mut carried = 0_u64;
                 for record in 0..program.records() {
-                    for index in 0..program.steps(record) {
-                        if let Some(step) = program.step(record, index) {
-                            carried += u64::from(step.opcode.tag());
+                    for index in 0..program.length(record) {
+                        if let Some(opcode) = program.at(Site { record, index })
+                        {
+                            carried += u64::from(opcode.opcode().tag());
                         }
                     }
                 }

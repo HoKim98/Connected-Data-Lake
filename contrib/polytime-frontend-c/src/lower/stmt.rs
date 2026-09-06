@@ -21,7 +21,7 @@
 //! them has to be spelled.
 
 use ::alloc::vec::Vec;
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{executable::Opcode, register::Register};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive, SignedPrimitive},
@@ -477,7 +477,11 @@ impl Body<'_, '_> {
     /// becomes a chain of compare-and-branch, because a table over a sparse
     /// range would be an arm per unnamed value and the limit that stops that
     /// is [`crate::Options::jump_table_limit`].
-    fn emit_dispatch(&mut self, control: u8, arms: &Arms) -> Result<Vec<u32>> {
+    fn emit_dispatch(
+        &mut self,
+        control: Register,
+        arms: &Arms,
+    ) -> Result<Vec<u32>> {
         let mut missed = Vec::new();
         if arms.cases.is_empty() {
             return match arms.default {
@@ -548,7 +552,7 @@ impl Body<'_, '_> {
     /// pays a chain only for its outliers.
     fn emit_table(
         &mut self,
-        control: u8,
+        control: Register,
         arms: &Arms,
         low: i64,
         span: u32,

@@ -28,6 +28,16 @@ pub struct RecordShape {
     pub frame_pushes: u32,
     /// Calls left to the host trampoline.
     pub host_calls: u32,
+    /// Host-owned ePipe commands entered through their dedicated instruction.
+    pub epipe_run_host: u32,
+    /// Reads of the current runtime work through their dedicated instruction.
+    pub runtime_work_reads: u32,
+    /// Runtime work aborts through their dedicated instruction.
+    pub runtime_work_aborts: u32,
+    /// Runtime work wakes through their dedicated instruction.
+    pub runtime_work_wakes: u32,
+    /// Wakes of the current runtime work through their dedicated instruction.
+    pub runtime_work_wakes_current: u32,
     /// Framed instructions in this record.
     pub instructions: u32,
     /// Loads of any width.
@@ -219,6 +229,11 @@ fn classify(shape: &mut RecordShape, frame: Instruction<'_>) {
             }
         }
         Opcode::CallIndirectHost => shape.host_calls += 1,
+        Opcode::EpipeRunHost => shape.epipe_run_host += 1,
+        Opcode::RuntimeWorkRead => shape.runtime_work_reads += 1,
+        Opcode::RuntimeWorkAbort => shape.runtime_work_aborts += 1,
+        Opcode::RuntimeWorkWake => shape.runtime_work_wakes += 1,
+        Opcode::RuntimeWorkWakeCurrent => shape.runtime_work_wakes_current += 1,
         Opcode::Xmov => shape.moves += 1,
         Opcode::MemoryCopy8 => {
             shape.loads += 1;

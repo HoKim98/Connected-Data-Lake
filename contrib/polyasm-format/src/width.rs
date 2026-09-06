@@ -923,15 +923,16 @@ fn placed_bits(opcode: Opcode) -> Option<u32> {
     else {
         return None;
     };
-    let field = crate::wire::fields(opcode.operand_layout()).iter().find(
-        |field| {
-            matches!(
-                field.operand,
-                crate::wire::WireOperand::Signed
-                    | crate::wire::WireOperand::Unsigned
-            )
-        },
-    )?;
+    let field =
+        crate::wire::fields(opcode.operand_layout())
+            .iter()
+            .find(|field| {
+                matches!(
+                    field.operand,
+                    crate::wire::WireOperand::Signed
+                        | crate::wire::WireOperand::Unsigned
+                )
+            })?;
     u32::try_from(field.extent.width().bytes())
         .ok()?
         .checked_mul(u8::BITS)
@@ -958,8 +959,8 @@ fn placed_bits(opcode: Opcode) -> Option<u32> {
 ///
 /// * [`Width::answered`] says a [`Width::Low`] row fills the register with
 ///   zeroes above its answer, which is every low row of the scalar table;
-/// * [`Extension::extended`] says an unsigned extension does, and that a
-///   signed one does not;
+/// * [`Extension::extended`] says an unsigned extension does, and that a signed
+///   one does not;
 /// * [`crate::access::Value::Integer`]'s `signed` says whether a narrow load
 ///   does, and [`crate::access::Access::width`] says how far up the load
 ///   defines at all.
@@ -1386,8 +1387,9 @@ mod tests {
     #[test]
     fn every_row_that_promises_a_zero_fill_performs_one() {
         let probe = u64::MAX;
-        let promised: Vec<Opcode> =
-            every_opcode().filter(|opcode| zero_filled(*opcode)).collect();
+        let promised: Vec<Opcode> = every_opcode()
+            .filter(|opcode| zero_filled(*opcode))
+            .collect();
         let arithmetic = promised
             .iter()
             .filter(|opcode| width(**opcode).is_some())
@@ -1569,7 +1571,8 @@ mod tests {
         }
         let whole = every_opcode()
             .filter(|opcode| {
-                width(*opcode) == Some(Width::Whole) && seated(*opcode).is_some()
+                width(*opcode) == Some(Width::Whole)
+                    && seated(*opcode).is_some()
             })
             .count();
         assert_eq!(whole, 0, "a whole row seats a value narrower than itself");
@@ -1584,10 +1587,12 @@ mod tests {
     /// line beside the count of rows that seat at all, and the two are equal.
     #[test]
     fn every_seating_the_registry_states_has_a_row_that_writes_it() {
-        let seating: Vec<Opcode> =
-            every_opcode().filter(|opcode| seated(*opcode).is_some()).collect();
-        let written =
-            seating.iter().filter(|opcode| seating_row(**opcode).is_some());
+        let seating: Vec<Opcode> = every_opcode()
+            .filter(|opcode| seated(*opcode).is_some())
+            .collect();
+        let written = seating
+            .iter()
+            .filter(|opcode| seating_row(**opcode).is_some());
         assert_eq!(
             written.count(),
             seating.len(),
@@ -1595,9 +1600,7 @@ mod tests {
         );
         let signed = seating
             .iter()
-            .filter(|opcode| {
-                seated(**opcode).is_some_and(Extension::is_signed)
-            })
+            .filter(|opcode| seated(**opcode).is_some_and(Extension::is_signed))
             .count();
         let unsigned = seating.len() - signed;
         assert_ne!(signed, 0, "no row of the registry seats with a sign");
@@ -1736,8 +1739,8 @@ mod tests {
         }
         for opcode in [Opcode::Sext8, Opcode::Sext16, Opcode::Sext32] {
             assert!(!zero_filled(opcode), "{opcode:?} fills with zeroes");
-            let carried = extension(opcode)
-                .expect("a widening states how much it reads");
+            let carried =
+                extension(opcode).expect("a widening states how much it reads");
             assert_ne!(
                 carried.extended(u64::MAX) >> Width::Low.bits(),
                 0,

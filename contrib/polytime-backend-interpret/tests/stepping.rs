@@ -37,8 +37,13 @@ use ::polytime_core::{
 
 use crate::fixture::{
     Body, Guest, LINEAR_BYTES as LINEAR, MAX_ACCESS_BYTES, OPERAND_OFFSET,
-    STACK_BASE, STACK_BYTES, WOKEN,
+    STACK_BASE, STACK_BYTES,
 };
+
+/// An unrelated numeric host operation whose one-argument contract exercises
+/// the generic `CallIndirectHost` path without borrowing a runtime-work role.
+const CLOSED: ::polyasm_format::syscall::Id =
+    ::polyasm_format::syscall::Id::PipeClose;
 
 /// The guest register file every fixture runs against.
 ///
@@ -665,7 +670,7 @@ fn a_host_call_is_handed_the_registers_the_convention_passes_in() {
     Emitter::emit(
         &mut body,
         &OpCode::CallIndirectHost(operands::CallIndirectHost {
-            syscall: WOKEN.to_byte(),
+            syscall: CLOSED.to_byte(),
         }),
     )
     .expect("a host call");
@@ -680,7 +685,7 @@ fn a_host_call_is_handed_the_registers_the_convention_passes_in() {
             &mut lent,
         )
         .expect("a run that will not fail");
-    assert_eq!(lent.ordinals, vec![u32::from(WOKEN.to_byte())]);
+    assert_eq!(lent.ordinals, vec![u32::from(CLOSED.to_byte())]);
     assert_eq!(lent.registers[0], 42);
 }
 
@@ -703,7 +708,7 @@ fn a_host_call_is_handed_the_arity_its_own_operation_declares() {
     Emitter::emit(
         &mut body,
         &OpCode::CallIndirectHost(operands::CallIndirectHost {
-            syscall: WOKEN.to_byte(),
+            syscall: CLOSED.to_byte(),
         }),
     )
     .expect("the first host call");
@@ -725,12 +730,203 @@ fn a_host_call_is_handed_the_arity_its_own_operation_declares() {
             &mut lent,
         )
         .expect("a run that will not fail");
-    let woken = ::polyasm_format::syscall::arity(WOKEN.to_byte())
+    let closed = ::polyasm_format::syscall::arity(CLOSED.to_byte())
         .expect("an operation the table names");
     let sent = ::polyasm_format::syscall::arity(SENT.to_byte())
         .expect("an operation the table names");
-    assert_ne!(woken, sent, "two arities that would prove nothing apart");
-    assert_eq!(lent.widths, vec![woken, sent]);
+    assert_ne!(closed, sent, "two arities that would prove nothing apart");
+    assert_eq!(lent.widths, vec![closed, sent]);
+}
+
+/// An ePipe host run is not recast as a numeric host call by this backend.
+#[test]
+fn an_epipe_host_run_is_refused_without_an_epipe_host_contract() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::EpipeRunHost(operands::EpipeRunHost {
+            answer: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            return_slot: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            command_pointer: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+            command_length: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an ePipe host-run row");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let refusal = InterpretBackend::default()
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect_err("an interpreter has no ePipe host contract");
+
+    assert_eq!(
+        *refusal.kind(),
+        ::wasm_direct_core::error::ErrorKind::Unsupported,
+        "an ePipe host run was not refused as an unsupported role: {refusal}",
+    );
+    assert!(
+        lent.ordinals.is_empty(),
+        "an ePipe host run borrowed the numeric host-call path",
+    );
+}
+
+/// A runtime work read is not recast as a numeric host call by this backend.
+#[test]
+fn a_runtime_work_read_is_refused_without_a_work_read_contract() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+            answer: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a runtime work-read row");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let refusal = InterpretBackend::default()
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect_err("an interpreter has no runtime work-read contract");
+
+    assert_eq!(
+        *refusal.kind(),
+        ::wasm_direct_core::error::ErrorKind::Unsupported,
+        "a runtime work read was not refused as an unsupported role: \
+         {refusal}",
+    );
+    assert!(
+        lent.ordinals.is_empty(),
+        "a runtime work read borrowed the numeric host-call path",
+    );
+}
+
+/// A runtime work abort is not recast as a numeric host call by this backend.
+#[test]
+fn a_runtime_work_abort_is_refused_without_a_work_abort_contract() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+            target: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a runtime work-abort row");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let refusal = InterpretBackend::default()
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect_err("an interpreter has no runtime work-abort contract");
+
+    assert_eq!(
+        *refusal.kind(),
+        ::wasm_direct_core::error::ErrorKind::Unsupported,
+        "a runtime work abort was not refused as an unsupported role: \
+         {refusal}",
+    );
+    assert!(
+        lent.ordinals.is_empty(),
+        "a runtime work abort borrowed the numeric host-call path",
+    );
+}
+
+/// A runtime work wake is not recast as a numeric host call by this backend.
+#[test]
+fn a_runtime_work_wake_is_refused_without_a_work_wake_contract() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+            target: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a runtime work-wake row");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let refusal = InterpretBackend::default()
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect_err("an interpreter has no runtime work-wake contract");
+
+    assert_eq!(
+        *refusal.kind(),
+        ::wasm_direct_core::error::ErrorKind::Unsupported,
+        "a runtime work wake was not refused as an unsupported role: \
+         {refusal}",
+    );
+    assert!(
+        lent.ordinals.is_empty(),
+        "a runtime work wake borrowed the numeric host-call path",
+    );
+}
+
+/// A current-work wake is not recast as a numeric host call by this backend.
+#[test]
+fn a_current_work_wake_is_refused_without_a_current_work_contract() {
+    let mut body = Body::new(OPERAND_OFFSET);
+    Emitter::emit(
+        &mut body,
+        &OpCode::RuntimeWorkWakeCurrent(operands::RuntimeWorkWakeCurrent {}),
+    )
+    .expect("a current-work wake row");
+    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+    let program = guest(body);
+    let mut lent = Lent::default();
+    let refusal = InterpretBackend::default()
+        .perform::<Lent>(
+            &Bodies::open(&program).expect("a program opened"),
+            Reach::Entered(only(&program)),
+            &mut lent,
+        )
+        .expect_err("an interpreter has no current-work wake contract");
+
+    assert_eq!(
+        *refusal.kind(),
+        ::wasm_direct_core::error::ErrorKind::Unsupported,
+        "a current-work wake was not refused as an unsupported role: \
+         {refusal}",
+    );
+    assert!(
+        lent.ordinals.is_empty(),
+        "a current-work wake borrowed the numeric host-call path",
+    );
 }
 
 /// Every branch is spelled in a schema that carries the operands it compares.

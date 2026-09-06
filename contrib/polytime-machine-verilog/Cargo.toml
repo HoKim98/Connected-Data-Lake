@@ -55,7 +55,6 @@ wasm-direct-core = { workspace = true, features = ["alloc", "std"] }
 # the guest configuration it is written for.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 criterion = { workspace = true }
-polytime-machine-host = { workspace = true }
 # The census beside `machine.rs` runs one instruction of every registry row
 # through this design's own evaluation, and an instruction it built here
 # would be a second reading of the wire format. The PolyASM machine's encoder

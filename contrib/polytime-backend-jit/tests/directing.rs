@@ -150,15 +150,16 @@ fn allowed(allowing: Allowing<'_>) -> Vec<Opcode> {
                     ::polyasm_format::compose::reversed_form(step.opcode)
                 }),
         );
-        let planned =
-            ::polytime_backend_jit::walk::plan(::polytime_backend_jit::walk::Planning {
+        let planned = ::polytime_backend_jit::walk::plan(
+            ::polytime_backend_jit::walk::Planning {
                 bodies,
                 body,
                 plugin: &(),
                 capabilities: &Capabilities::NATIVE,
                 plan: &mut plan,
                 ending: true,
-            });
+            },
+        );
         if planned.is_err() {
             continue;
         }
@@ -333,23 +334,27 @@ fn a_step_that_reads_the_cell_it_writes_is_directed_as_the_narrow_row() {
     let mut spread = 0_usize;
     let mut planned = 0_usize;
     for body in bodies.bodies() {
-        let walked =
-            ::polytime_backend_jit::walk::plan(::polytime_backend_jit::walk::Planning {
+        let walked = ::polytime_backend_jit::walk::plan(
+            ::polytime_backend_jit::walk::Planning {
                 bodies: &bodies,
                 body,
                 plugin: &(),
                 capabilities: &Capabilities::NATIVE,
                 plan: &mut plan,
                 ending: true,
-            });
+            },
+        );
         if walked.is_err() {
             continue;
         }
         for (index, shape) in &plan {
-            let Some(step) = bodies.steps().get(usize::try_from(*index).unwrap_or(0)) else {
+            let Some(step) =
+                bodies.steps().get(usize::try_from(*index).unwrap_or(0))
+            else {
                 continue;
             };
-            if ::polyasm_format::compose::accumulate_form(step.opcode).is_none() {
+            if ::polyasm_format::compose::accumulate_form(step.opcode).is_none()
+            {
                 continue;
             }
             match step.regs[0] == step.regs[1] {

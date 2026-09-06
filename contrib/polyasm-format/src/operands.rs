@@ -645,6 +645,60 @@ mod tests {
         assert_eq!(written.value, swapped.base);
     }
 
+    /// ePipe and runtime operations expose one typed, field-named operand
+    /// struct per role.
+    #[test]
+    fn epipe_and_runtime_rows_name_their_typed_operands() {
+        let epipe = super::EpipeRunHost {
+            answer: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            return_slot: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            command_pointer: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            command_length: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        };
+        let read = super::RuntimeWorkRead {
+            answer: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+        };
+        let abort = super::RuntimeWorkAbort {
+            target: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+        };
+        let wake = super::RuntimeWorkWake {
+            target: Banked {
+                register: Register::R6,
+                file: IntegerFile,
+            },
+        };
+
+        assert_eq!(epipe.answer.register, Register::R0);
+        assert_eq!(epipe.return_slot.register, Register::R1);
+        assert_eq!(epipe.command_pointer.register, Register::R2);
+        assert_eq!(epipe.command_length.register, Register::R3);
+        assert_eq!(read.answer.register, Register::R4);
+        assert_eq!(abort.target.register, Register::R5);
+        assert_eq!(wake.target.register, Register::R6);
+        assert_eq!(
+            super::RuntimeWorkWakeCurrent {},
+            super::RuntimeWorkWakeCurrent {}
+        );
+    }
+
     /// A machine that answers every row, written the way a machine writes.
     ///
     /// Its bodies are generated because five hundred and twenty-nine
@@ -818,10 +872,10 @@ mod tests {
     /// do, so this cannot go short of the registry — but it can go short of
     /// what a reader believes, and the number is what a reader acts on.
     #[test]
-    fn the_registry_is_five_hundred_and_seventy_eight_rows() {
+    fn the_registry_is_five_hundred_and_eighty_three_rows() {
         assert_eq!(
             (0..=u16::MAX).filter_map(Opcode::from_tag).count(),
-            578,
+            583,
             "the registry changed size, so the struct count changed with it",
         );
     }

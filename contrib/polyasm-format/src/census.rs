@@ -19,24 +19,24 @@
 //! # The axes, and why each is one
 //!
 //! * **records** and **steps** — the two sizes. A pair of images agreeing on
-//!   every other axis and disagreeing here has gained or lost a body, which
-//!   no per-row reading would separate from a body that merely changed.
+//!   every other axis and disagreeing here has gained or lost a body, which no
+//!   per-row reading would separate from a body that merely changed.
 //! * **rows** — one count per [`Opcode`]. The axis every other one is a
 //!   projection of, and the only one that answers in a name a reader can take
 //!   back to the registry.
-//! * **banks** — one count per [`Bank`], over the slots a step actually
-//!   filled. Not the row's declaration summed, because a row may leave a slot
-//!   the schema names empty on the wire, and a reading that summed the
-//!   declaration would count a register nothing wrote.
+//! * **banks** — one count per [`Bank`], over the slots a step actually filled.
+//!   Not the row's declaration summed, because a row may leave a slot the
+//!   schema names empty on the wire, and a reading that summed the declaration
+//!   would count a register nothing wrote.
 //! * **fills** — one count per [`Immediate`]. What a machine does with the
 //!   bytes above the field, which is the one thing two rows sharing a schema
 //!   and a width can still disagree about.
 //! * **magnitudes** — one count per [`Magnitude`], over the number a step
-//!   really carries. Two images may spell the same rows and hand them
-//!   different constants, and that is a difference in what runs.
+//!   really carries. Two images may spell the same rows and hand them different
+//!   constants, and that is a difference in what runs.
 //! * **transitions** — one count per [`Pair`] of steps standing next to each
-//!   other **inside one record**. The axis that moves when nothing else does:
-//!   a reordering keeps every row count and changes what follows what.
+//!   other **inside one record**. The axis that moves when nothing else does: a
+//!   reordering keeps every row count and changes what follows what.
 //!
 //! # Why a record is opened rather than announced
 //!
@@ -277,10 +277,7 @@ impl Recording<'_> {
         }
         if let Some(fill) = step.opcode.immediate() {
             counted(self.census.fills.entry(fill).or_insert(0));
-            let magnitude = Magnitude::holding(carried(Carried {
-                fill,
-                step,
-            }));
+            let magnitude = Magnitude::holding(carried(Carried { fill, step }));
             counted(self.census.magnitudes.entry(magnitude).or_insert(0));
         }
         if let Some(lhs) = self.standing {
@@ -395,9 +392,7 @@ impl Difference {
 
     /// Answers the magnitudes the two disagree on.
     #[inline]
-    pub fn magnitudes(
-        &self,
-    ) -> impl Iterator<Item = (Magnitude, Counts)> + '_ {
+    pub fn magnitudes(&self) -> impl Iterator<Item = (Magnitude, Counts)> + '_ {
         self.magnitudes
             .iter()
             .map(|(magnitude, counts)| (*magnitude, *counts))
@@ -430,7 +425,9 @@ impl Difference {
     /// Answers the adjacent row pairs the two disagree on.
     #[inline]
     pub fn transitions(&self) -> impl Iterator<Item = (Pair, Counts)> + '_ {
-        self.transitions.iter().map(|(pair, counts)| (*pair, *counts))
+        self.transitions
+            .iter()
+            .map(|(pair, counts)| (*pair, *counts))
     }
 }
 

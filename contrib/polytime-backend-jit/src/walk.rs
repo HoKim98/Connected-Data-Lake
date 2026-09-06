@@ -18,6 +18,22 @@ use crate::analysis::{
     Bodies, passes,
     steps::{self, Body, Step, Window},
 };
+/// How many bytes an access moves, read only where a census reads it.
+///
+/// The census that names it is compiled under `tracing` alone, so the
+/// import is too: what the walk *decides* holds for an access of any
+/// width, and only the count held against the two hot bodies' word-wide
+/// rows names this.
+#[cfg(feature = "tracing")]
+use ::polyasm_format::access::Span;
+/// The width a whole low half of a cell is, read only where a census reads
+/// it.
+///
+/// The census that names it is compiled under `tracing` alone, so the
+/// import is too. Standing in the block above it is an unused name in
+/// every build that does not trace, which is the build this backend ships.
+#[cfg(feature = "tracing")]
+use ::polyasm_format::width::Width;
 use ::polyasm_format::{
     access::{AddressFamily, Direction, RunExtent},
     bank::{Bank, Banks, SCHEMA_SLOTS},
@@ -31,20 +47,6 @@ use ::polyasm_format::{
     register::Register,
     saved,
 };
-/// The width a whole low half of a cell is, read only where a census reads it.
-///
-/// The census that names it is compiled under `tracing` alone, so the import
-/// is too. Standing in the block above it is an unused name in every build
-/// that does not trace, which is the build this backend ships.
-#[cfg(feature = "tracing")]
-use ::polyasm_format::width::Width;
-/// How many bytes an access moves, read only where a census reads it.
-///
-/// The census that names it is compiled under `tracing` alone, so the import
-/// is too: what the walk *decides* holds for an access of any width, and only
-/// the count held against the two hot bodies' word-wide rows names this.
-#[cfg(feature = "tracing")]
-use ::polyasm_format::access::Span;
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
@@ -55,8 +57,7 @@ use ::polytime_core::{
     },
     placement::{Demands, Needs, Placed},
     plugin::{
-        Admitting, Counted, Guard, Refusal, Refused, Stretch, Touched,
-        admitted,
+        Admitting, Counted, Guard, Refusal, Refused, Stretch, Touched, admitted,
     },
     portable::site::Site,
 };
@@ -282,8 +283,19 @@ pub enum Shape {
     Call(usize),
     /// Whatever record a register names is entered.
     CallIndirect,
-    /// A host operation is entered.
+    /// A generic numeric host operation is entered.
     HostCall,
+    /// A host-owned ePipe command is started and its work identifier answers
+    /// the first register.
+    EpipeRunHost,
+    /// The current runtime work identifier answers the named register.
+    RuntimeWorkRead,
+    /// The runtime work named by the operand is aborted.
+    RuntimeWorkAbort,
+    /// The runtime work named by the operand is woken.
+    RuntimeWorkWake,
+    /// The runtime work currently executing is woken.
+    RuntimeWorkWakeCurrent,
     /// The body answers its caller.
     Return,
     /// The body refuses to go on.
@@ -331,6 +343,11 @@ impl Shape {
             | Self::FrameOpen(_)
             | Self::FramePointer
             | Self::HostCall
+            | Self::EpipeRunHost
+            | Self::RuntimeWorkRead
+            | Self::RuntimeWorkAbort
+            | Self::RuntimeWorkWake
+            | Self::RuntimeWorkWakeCurrent
             | Self::Jump
             | Self::Lane
             | Self::Load
@@ -392,9 +409,7 @@ impl Framed {
     /// operand asks here.
     #[inline]
     #[must_use]
-    pub fn banked(
-        &self,
-    ) -> Option<::polyasm_format::register::RegisterSet> {
+    pub fn banked(&self) -> Option<::polyasm_format::register::RegisterSet> {
         saved::banked(self.preserved.word())
     }
 }
@@ -558,6 +573,11 @@ fn constant_of(step: &Step) -> Option<u64> {
             | OperandLayout::U32
             | OperandLayout::TwoU16
             | OperandLayout::SyscallId
+            | OperandLayout::EpipeRunHost
+            | OperandLayout::RuntimeWorkRead
+            | OperandLayout::RuntimeWorkAbort
+            | OperandLayout::RuntimeWorkWake
+            | OperandLayout::RuntimeWorkWakeCurrent
             | OperandLayout::ThreeRegisters
             | OperandLayout::ThreeRegistersU8
             | OperandLayout::ThreeRegistersU128
@@ -1316,6 +1336,11 @@ where
         }
         Opcode::CallIndirect => Shape::CallIndirect,
         Opcode::CallIndirectHost => Shape::HostCall,
+        Opcode::EpipeRunHost => Shape::EpipeRunHost,
+        Opcode::RuntimeWorkRead => Shape::RuntimeWorkRead,
+        Opcode::RuntimeWorkAbort => Shape::RuntimeWorkAbort,
+        Opcode::RuntimeWorkWake => Shape::RuntimeWorkWake,
+        Opcode::RuntimeWorkWakeCurrent => Shape::RuntimeWorkWakeCurrent,
         Opcode::Ret => Shape::Return,
         Opcode::Trap => Shape::Trap,
         opcode if constant(opcode) => Shape::Constant,
@@ -1354,12 +1379,12 @@ where
                 } else {
                     let Some(widened) = compose::register_form(opcode) else {
                         plugin.refuse(Refused {
-                        site: Site {
-                            function: record,
-                            pc: step.pc,
-                        },
-                        refusal: Refusal::Shape,
-                    })?;
+                            site: Site {
+                                function: record,
+                                pc: step.pc,
+                            },
+                            refusal: Refusal::Shape,
+                        })?;
                         bail!(
                             Unsupported,
                             "no register-operand form answers {}",
@@ -1768,6 +1793,26 @@ where
                     pc: step.pc,
                 },
             })?,
+            Shape::EpipeRunHost => rows::issue(rows::Directing {
+                machine,
+                issued: &spelled,
+            })?,
+            Shape::RuntimeWorkRead => rows::issue(rows::Directing {
+                machine,
+                issued: &spelled,
+            })?,
+            Shape::RuntimeWorkAbort => rows::issue(rows::Directing {
+                machine,
+                issued: &spelled,
+            })?,
+            Shape::RuntimeWorkWake => rows::issue(rows::Directing {
+                machine,
+                issued: &spelled,
+            })?,
+            Shape::RuntimeWorkWakeCurrent => rows::issue(rows::Directing {
+                machine,
+                issued: &spelled,
+            })?,
             Shape::FramePointer
             | Shape::ReturnAddress
             | Shape::Constant
@@ -1936,23 +1981,54 @@ const LIVENESS_ROUNDS: usize = 64;
 ///   [`Shape::AddWide`] name registers in slots whose direction this walk has
 ///   no separate statement of. Each is one reading of `banks` away from being
 ///   named exactly.
+///
+/// The five dedicated host rows do not surrender the whole file. Their named
+/// operand structs state every guest register they read and write, so
+/// [`traffic`] can answer them exactly. They still answer `true` from
+/// [`hands_over`], because the native call they become may clobber a host
+/// register holding a forwarded cell.
 const fn surrenders(shape: &Shape) -> bool {
-    matches!(
-        shape,
+    match shape {
         Shape::AddWide
-            | Shape::Atomic
-            | Shape::Call(_)
-            | Shape::CallIndirect
-            | Shape::Fence
-            | Shape::FrameClose(_)
-            | Shape::FrameOpen(_)
-            | Shape::HostCall
-            | Shape::MultiplyWide
-            | Shape::Refused
-            | Shape::Return
-            | Shape::Table(_)
-            | Shape::Trap
-    )
+        | Shape::Atomic
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::Fence
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::HostCall
+        | Shape::MultiplyWide
+        | Shape::Refused
+        | Shape::Return
+        | Shape::Table(_)
+        | Shape::Trap => true,
+        Shape::EpipeRunHost => false,
+        Shape::RuntimeWorkRead => false,
+        Shape::RuntimeWorkAbort => false,
+        Shape::RuntimeWorkWake => false,
+        Shape::RuntimeWorkWakeCurrent => false,
+        Shape::Accumulate(_)
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Branch
+        | Shape::Constant
+        | Shape::Folded
+        | Shape::FramePointer
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Unary
+        | Shape::Vector => false,
+    }
 }
 
 /// Whether one shape puts a host register beyond what the machine can read
@@ -1993,20 +2069,47 @@ const fn surrenders(shape: &Shape) -> bool {
 /// every one of them writes while this walk answered that they wrote nothing,
 /// and every reader of that answer refused the position before it asked.
 const fn hands_over(shape: &Shape) -> bool {
-    matches!(
-        shape,
+    match shape {
         Shape::AddWide
-            | Shape::Atomic
-            | Shape::Call(_)
-            | Shape::CallIndirect
-            | Shape::Fence
-            | Shape::HostCall
-            | Shape::MultiplyWide
-            | Shape::Refused
-            | Shape::Return
-            | Shape::Table(_)
-            | Shape::Trap
-    )
+        | Shape::Atomic
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::Fence
+        | Shape::HostCall
+        | Shape::MultiplyWide
+        | Shape::Refused
+        | Shape::Return
+        | Shape::Table(_)
+        | Shape::Trap => true,
+        Shape::EpipeRunHost => true,
+        Shape::RuntimeWorkRead => true,
+        Shape::RuntimeWorkAbort => true,
+        Shape::RuntimeWorkWake => true,
+        Shape::RuntimeWorkWakeCurrent => true,
+        Shape::Accumulate(_)
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Branch
+        | Shape::Constant
+        | Shape::Folded
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::FramePointer
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Unary
+        | Shape::Vector => false,
+    }
 }
 
 /// Whether one shape is the last thing the body runs.
@@ -2027,7 +2130,45 @@ const fn hands_over(shape: &Shape) -> bool {
 /// not return, so for the two bodies the allocating cases spend their time in
 /// this is the only clause that ever fired.
 const fn ends_a_body(shape: &Shape) -> bool {
-    matches!(shape, Shape::Refused | Shape::Return | Shape::Trap)
+    match shape {
+        Shape::Refused | Shape::Return | Shape::Trap => true,
+        Shape::EpipeRunHost => false,
+        Shape::RuntimeWorkRead => false,
+        Shape::RuntimeWorkAbort => false,
+        Shape::RuntimeWorkWake => false,
+        Shape::RuntimeWorkWakeCurrent => false,
+        Shape::Accumulate(_)
+        | Shape::AddWide
+        | Shape::Atomic
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Branch
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::Constant
+        | Shape::Fence
+        | Shape::Folded
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::FramePointer
+        | Shape::HostCall
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::MultiplyWide
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Table(_)
+        | Shape::Unary
+        | Shape::Vector => false,
+    }
 }
 
 /// Answers the bit one of a step's slots names, where that slot is an integer.
@@ -2535,10 +2676,12 @@ fn traffic(named: &Moving<'_>) -> Traffic {
         directed: Directed { shape, step },
         width,
     } = named;
-    let bit = |slot: usize| integer_bit(&Slot {
-        naming: Naming { step, file: width },
-        slot,
-    });
+    let bit = |slot: usize| {
+        integer_bit(&Slot {
+            naming: Naming { step, file: width },
+            slot,
+        })
+    };
     match shape {
         Shape::Folded | Shape::Jump => Traffic {
             reads: 0,
@@ -2582,6 +2725,26 @@ fn traffic(named: &Moving<'_>) -> Traffic {
         },
         Shape::Store => Traffic {
             reads: bit(0) | bit(1),
+            writes: 0,
+        },
+        Shape::EpipeRunHost => Traffic {
+            reads: bit(1) | bit(2) | bit(3),
+            writes: bit(0),
+        },
+        Shape::RuntimeWorkRead => Traffic {
+            reads: 0,
+            writes: bit(0),
+        },
+        Shape::RuntimeWorkAbort => Traffic {
+            reads: bit(0),
+            writes: 0,
+        },
+        Shape::RuntimeWorkWake => Traffic {
+            reads: bit(0),
+            writes: 0,
+        },
+        Shape::RuntimeWorkWakeCurrent => Traffic {
+            reads: 0,
             writes: 0,
         },
         Shape::Branch => Traffic {
@@ -2640,11 +2803,12 @@ fn traffic(named: &Moving<'_>) -> Traffic {
 /// back edge, and only the write that kills it before that read says so.
 fn liveness(named: Liveness<'_, '_>) -> Result<()> {
     let Liveness {
-        walking: Walking {
-            bodies,
-            plan,
-            width,
-        },
+        walking:
+            Walking {
+                bodies,
+                plan,
+                width,
+            },
         arriving: into,
         leaving: out,
     } = named;
@@ -2832,12 +2996,12 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
 ///
 /// - **Both positions issue exactly one directive.** A folded position emits
 ///   nothing, so the step the machine last saw is somewhere further back and
-///   the two are not adjacent in the instructions at all. A position that
-///   emits two — a materialised constant, a multiply-add — puts a directive
-///   between the write and the read, and the first of the two writes the very
-///   register the step is about to read.
-/// - **The reading position is not landed and not joined, or every edge into
-///   it agrees about the cell.** A landing is a point another edge arrives at
+///   the two are not adjacent in the instructions at all. A position that emits
+///   two — a materialised constant, a multiply-add — puts a directive between
+///   the write and the read, and the first of the two writes the very register
+///   the step is about to read.
+/// - **The reading position is not landed and not joined, or every edge into it
+///   agrees about the cell.** A landing is a point another edge arrives at
 ///   carrying its own register file, so a cell named there is a claim about
 ///   every one of those edges and not only about the step spelled before it.
 ///
@@ -2853,23 +3017,22 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
 ///   [`agreeing`] is the question that lets those two in and keeps the rest
 ///   out, and what it asks of every edge that is not the fall-through is
 ///   stated there.
-/// - **Neither position hands the file to somebody else.** [`surrenders`]
-///   names those, and the list is the same one the liveness walk reads: a
-///   call, a computed call, a host operation, a return, a trap and a refusal
-///   all leave the body, and a refusal and a trap do not even spell the row
-///   their step names. A cell named across one of those is a host register
-///   somebody else's code has written since.
-/// - **The writing step does not transfer.** Where it does, the position
-///   after it is reached by falling through and also by whatever the transfer
-///   names, and the cell holds on one path only.
+/// - **Neither position hands the file to somebody else.** [`surrenders`] names
+///   those, and the list is the same one the liveness walk reads: a call, a
+///   computed call, a host operation, a return, a trap and a refusal all leave
+///   the body, and a refusal and a trap do not even spell the row their step
+///   names. A cell named across one of those is a host register somebody else's
+///   code has written since.
+/// - **The writing step does not transfer.** Where it does, the position after
+///   it is reached by falling through and also by whatever the transfer names,
+///   and the cell holds on one path only.
 /// - **The writing step names exactly one cell, and not a vector one.** Every
-///   call, frame directive, counted run and atomic reaches cells no operand
-///   of theirs names, and those answer nothing rather than a guess; a vector
-///   cell is refused for a different reason, which
-///   [`passes::writes_cell`] states.
-/// - **The reading step reads that cell.** Bank and number both, for the
-///   reason [`Forwarded`] carries the bank: a comparison over numbers alone
-///   answers *equal* for a float cell named against an integer store.
+///   call, frame directive, counted run and atomic reaches cells no operand of
+///   theirs names, and those answer nothing rather than a guess; a vector cell
+///   is refused for a different reason, which [`passes::writes_cell`] states.
+/// - **The reading step reads that cell.** Bank and number both, for the reason
+///   [`Forwarded`] carries the bank: a comparison over numbers alone answers
+///   *equal* for a float cell named against an integer store.
 fn forwarding(named: Permitting<'_, '_>) -> Result<()> {
     let Permitting {
         walking: Walking { bodies, plan, .. },
@@ -3125,11 +3288,11 @@ fn arriving(named: &Arriving<'_>) -> Option<Forwarded> {
 /// - **It hands the file to nobody else.** [`surrenders`] names those, and a
 ///   run crossing one is a host register somebody else's code has written
 ///   since.
-/// - **It is not landed and not joined.** Another edge arriving anywhere in
-///   the run carries its own file, and what the machine holds on the way in
-///   is not what it holds on the way round.
-/// - **The walk can name what it writes.** A step whose write answers neither
-///   a cell nor nothing writes registers no operand of it names, and a run
+/// - **It is not landed and not joined.** Another edge arriving anywhere in the
+///   run carries its own file, and what the machine holds on the way in is not
+///   what it holds on the way round.
+/// - **The walk can name what it writes.** A step whose write answers neither a
+///   cell nor nothing writes registers no operand of it names, and a run
 ///   crossing one is a claim about a file the walk did not read.
 ///
 /// The run also stops **after** the first position that writes the cell
@@ -3231,12 +3394,11 @@ fn sources(named: &Sourced<'_>) -> bool {
 ///   walk chose, and turning the step's opcode would leave the spelled row
 ///   untouched and the registers exchanged under it.
 /// * **The registry names a reversal**, which is what refuses the immediate
-///   forms and the stepped branches: those read one source out of the file
-///   and one out of their own bytes, and there is no second source to bring
+///   forms and the stepped branches: those read one source out of the file and
+///   one out of their own bytes, and there is no second source to bring
 ///   forward.
 /// * **The cell does not already stand in the first source**, because the
-///   permission reaches it where it stands and an exchange would carry it
-///   away.
+///   permission reaches it where it stands and an exchange would carry it away.
 /// * **The cell stands in the second source.** A cell read at neither is a
 ///   destination the step writes, and a turn there moves nothing.
 ///
@@ -3278,10 +3440,18 @@ fn turning(named: Turning<'_, '_>) -> Result<()> {
         let Some(second) = first.checked_add(1) else {
             continue;
         };
-        if self::sources(&Sourced { step, slot: first, cell }) {
+        if self::sources(&Sourced {
+            step,
+            slot: first,
+            cell,
+        }) {
             continue;
         }
-        if !self::sources(&Sourced { step, slot: second, cell }) {
+        if !self::sources(&Sourced {
+            step,
+            slot: second,
+            cell,
+        }) {
             continue;
         }
         let Some(slot) = into.get_mut(position) else {
@@ -3310,9 +3480,10 @@ fn exchanged(
         step,
         turned: Turned { first, second, .. },
     } = named;
-    let (Some(head), Some(tail)) =
-        (step.regs.get(first).copied(), step.regs.get(second).copied())
-    else {
+    let (Some(head), Some(tail)) = (
+        step.regs.get(first).copied(),
+        step.regs.get(second).copied(),
+    ) else {
         bail!(
             InvalidData,
             "a turned row names a source its operand schema does not"
@@ -3398,12 +3569,12 @@ fn preceding(named: Preceding<'_, '_>) -> Result<()> {
 ///   this permission for, and it is the only one whose host register this can
 ///   reason about at all.
 /// - **The landing's own step writes that same cell.** This is what makes the
-///   landing the last writer of the cell on every way round: the stretch
-///   below writes nothing, so the value in the host register when control
-///   leaves the back edge is the one the landing itself put there.
+///   landing the last writer of the cell on every way round: the stretch below
+///   writes nothing, so the value in the host register when control leaves the
+///   back edge is the one the landing itself put there.
 /// - **Every other edge comes from at or after the landing.** An edge from
-///   earlier in the record is a path that never passed the landing's own
-///   store, and what it carries is whatever its own last step left.
+///   earlier in the record is a path that never passed the landing's own store,
+///   and what it carries is whatever its own last step left.
 /// - **The stretch that edge runs through carries the cell untouched**, which
 ///   is [`running`]'s question.
 fn agreeing(named: Agreeing<'_>) -> Result<bool> {
@@ -3462,30 +3633,30 @@ fn agreeing(named: Agreeing<'_>) -> Result<bool> {
 /// exactly these, so what is asked of them is that none of them can have
 /// written over the value on its way past.
 ///
-/// - **Each is reached from the position before it and from nowhere else.**
-///   A position some other edge also arrives at is a way into the stretch
-///   that never passed the landing's store, and a position the record's own
-///   entry reaches is another. The list [`preceding`] answers is compared
-///   whole rather than counted, so both are refused by one reading.
+/// - **Each is reached from the position before it and from nowhere else.** A
+///   position some other edge also arrives at is a way into the stretch that
+///   never passed the landing's store, and a position the record's own entry
+///   reaches is another. The list [`preceding`] answers is compared whole
+///   rather than counted, so both are refused by one reading.
 /// - **None of them writes any cell.** [`passes::writes_no_cell`] and not
 ///   "writes some cell other than this one": a machine forms every answer it
 ///   writes into the file in a host register first, and that register is the
 ///   one this permission is about.
 /// - **None of them hands the file to somebody else**, which is the same
 ///   [`surrenders`] the rest of this walk reads.
-/// - **Each is a jump naming no register, or a branch comparing this very
-///   cell against an immediate that fits a doubleword.** This is the narrow
-///   part, and it is narrow because the question underneath it is a machine's:
-///   *does the instruction this becomes write the register the machine forms
-///   its answers in?* A jump with no operands spells one transfer. A branch
-///   that compares a cell against a doubleword immediate spells the
-///   comparison against the cell's own address in the file and reads no value
-///   into a register at all — which is what the five instructions this whole
-///   extension exists for do, and it is why the counter's cell survives the
-///   comparison that stands between its store and the branch. A branch
-///   naming a second register, or one whose immediate is wider than the
-///   comparison can spell, is a value a machine has to form somewhere first,
-///   and this refuses both rather than guessing where.
+/// - **Each is a jump naming no register, or a branch comparing this very cell
+///   against an immediate that fits a doubleword.** This is the narrow part,
+///   and it is narrow because the question underneath it is a machine's: *does
+///   the instruction this becomes write the register the machine forms its
+///   answers in?* A jump with no operands spells one transfer. A branch that
+///   compares a cell against a doubleword immediate spells the comparison
+///   against the cell's own address in the file and reads no value into a
+///   register at all — which is what the five instructions this whole extension
+///   exists for do, and it is why the counter's cell survives the comparison
+///   that stands between its store and the branch. A branch naming a second
+///   register, or one whose immediate is wider than the comparison can spell,
+///   is a value a machine has to form somewhere first, and this refuses both
+///   rather than guessing where.
 fn running(named: Running<'_>) -> Result<bool> {
     let Running {
         bodies,
@@ -3534,17 +3705,15 @@ fn running(named: Running<'_>) -> Result<bool> {
                     return Ok(false);
                 }
                 let banks = step.opcode.banks();
-                let spared = banks
-                    .slots()
-                    .iter()
-                    .zip(step.regs.iter())
-                    .all(|(bank, named)| match named {
+                let spared = banks.slots().iter().zip(step.regs.iter()).all(
+                    |(bank, named)| match named {
                         None => true,
                         Some(register) => {
                             *bank == Some(cell.bank)
                                 && *register == cell.register
                         }
-                    });
+                    },
+                );
                 if !spared {
                     return Ok(false);
                 }
@@ -3564,6 +3733,11 @@ fn running(named: Running<'_>) -> Result<bool> {
             | Shape::FrameOpen(_)
             | Shape::FramePointer
             | Shape::HostCall
+            | Shape::EpipeRunHost
+            | Shape::RuntimeWorkRead
+            | Shape::RuntimeWorkAbort
+            | Shape::RuntimeWorkWake
+            | Shape::RuntimeWorkWakeCurrent
             | Shape::Lane
             | Shape::Load
             | Shape::MemoryRun
@@ -3588,11 +3762,12 @@ fn running(named: Running<'_>) -> Result<bool> {
 
 fn chained(named: Chaining<'_, '_>) -> Result<()> {
     let Chaining {
-        walking: Walking {
-            bodies,
-            plan,
-            width,
-        },
+        walking:
+            Walking {
+                bodies,
+                plan,
+                width,
+            },
         arriving,
         chained: into,
     } = named;
@@ -3758,6 +3933,21 @@ where
             answer.needs |= Needs::DIVIDE;
         }
         if matches!(step.opcode, Opcode::CallIndirectHost) {
+            answer.needs |= Needs::HOST_CALL;
+        }
+        if matches!(step.opcode, Opcode::EpipeRunHost) {
+            answer.needs |= Needs::HOST_CALL;
+        }
+        if matches!(step.opcode, Opcode::RuntimeWorkRead) {
+            answer.needs |= Needs::HOST_CALL;
+        }
+        if matches!(step.opcode, Opcode::RuntimeWorkAbort) {
+            answer.needs |= Needs::HOST_CALL;
+        }
+        if matches!(step.opcode, Opcode::RuntimeWorkWake) {
+            answer.needs |= Needs::HOST_CALL;
+        }
+        if matches!(step.opcode, Opcode::RuntimeWorkWakeCurrent) {
             answer.needs |= Needs::HOST_CALL;
         }
         if matches!(step.opcode, Opcode::CallIndirect) {
@@ -6728,6 +6918,63 @@ impl Emitter for Counting {
     fn emit_CallIndirectHost(
         &mut self,
         operands: &::polyasm_format::operands::carried::CallIndirectHost<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
     ) -> Result<()> {
         let _ = operands;
         self.directives = self.directives.saturating_add(1);
@@ -10596,21 +10843,53 @@ enum Known {
 
 /// Answers whether one step hands the guest's memory to somebody else.
 ///
-/// A call, a computed call, a host operation, an indivisible access and a
-/// fence all reach memory this walk cannot name, so a cell a host register
-/// stands for is written back before one and read again after it. Which is
-/// why what matters about them here is only whether a promoted access is
-/// reachable *from* one: everything else about them is the machine's to
-/// answer.
+/// A call, a computed call, a generic host operation, an ePipe host run, an
+/// indivisible access and a fence all reach memory this walk cannot name, so a
+/// cell a host register stands for is written back before one and read again
+/// after it. The four runtime work-lifecycle rows reach runtime state but no
+/// guest memory, so each is explicitly answered `false`.
 const fn foreign(shape: &Shape) -> bool {
-    matches!(
-        shape,
+    match shape {
         Shape::Atomic
-            | Shape::Call(_)
-            | Shape::CallIndirect
-            | Shape::Fence
-            | Shape::HostCall
-    )
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::Fence
+        | Shape::HostCall => true,
+        Shape::EpipeRunHost => true,
+        Shape::RuntimeWorkRead => false,
+        Shape::RuntimeWorkAbort => false,
+        Shape::RuntimeWorkWake => false,
+        Shape::RuntimeWorkWakeCurrent => false,
+        Shape::Accumulate(_)
+        | Shape::AddWide
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Branch
+        | Shape::Constant
+        | Shape::Folded
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::FramePointer
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::MultiplyWide
+        | Shape::Refused
+        | Shape::Return
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Table(_)
+        | Shape::Trap
+        | Shape::Unary
+        | Shape::Vector => false,
+    }
 }
 
 /// One directed step of a plan, held against every body the program carries.
@@ -10646,10 +10925,10 @@ struct Entering<'a> {
 /// is `None` wherever the image declared none — a body that returns nothing
 /// and a body that never returns answer that field the same way. What tells
 /// them apart is whether the body spells a return at all, and
-/// [`Opcode::Ret`] is the one row that does: [`::polyasm_format::transfer::onward`]
-/// answers `Leaves` for it by name, every other row that leaves reaches a
-/// target inside its own body, and a body with no return in it therefore has
-/// no road back to its caller.
+/// [`Opcode::Ret`] is the one row that does:
+/// [`::polyasm_format::transfer::onward`] answers `Leaves` for it by name,
+/// every other row that leaves reaches a target inside its own body, and a body
+/// with no return in it therefore has no road back to its caller.
 ///
 /// Every answer this cannot reach is `true`, which is the reading that
 /// escapes: a shape that is not a direct call, a call whose record no body
@@ -10731,6 +11010,11 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
             }
             named
         }
+        Shape::EpipeRunHost => bit(1) | bit(2),
+        Shape::RuntimeWorkRead => 0,
+        Shape::RuntimeWorkAbort => 0,
+        Shape::RuntimeWorkWake => 0,
+        Shape::RuntimeWorkWakeCurrent => 0,
         Shape::Accumulate(_)
         | Shape::Atomic
         | Shape::Binary
@@ -10752,11 +11036,13 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
         | Shape::Shuffle
         | Shape::Store
         | Shape::Unary
-        | Shape::Vector => traffic(&Moving {
-            directed: Directed { shape, step },
-            width,
-        })
-        .reads,
+        | Shape::Vector => {
+            traffic(&Moving {
+                directed: Directed { shape, step },
+                width,
+            })
+            .reads
+        }
     }
 }
 
@@ -10826,6 +11112,11 @@ fn hands_an_address(named: &Moving<'_>) -> u32 {
         }
         Shape::CallIndirect => window | bit(0),
         Shape::HostCall => window,
+        Shape::EpipeRunHost => bit(1) | bit(2),
+        Shape::RuntimeWorkRead => 0,
+        Shape::RuntimeWorkAbort => 0,
+        Shape::RuntimeWorkWake => 0,
+        Shape::RuntimeWorkWakeCurrent => 0,
         Shape::Atomic | Shape::Fence => EVERY_REGISTER,
         Shape::Accumulate(_)
         | Shape::AddWide
@@ -10887,6 +11178,11 @@ fn writes_of(named: &Moving<'_>) -> u32 {
         | Shape::Call(_)
         | Shape::CallIndirect
         | Shape::HostCall => 0,
+        Shape::EpipeRunHost => bit(0),
+        Shape::RuntimeWorkRead => bit(0),
+        Shape::RuntimeWorkAbort => 0,
+        Shape::RuntimeWorkWake => 0,
+        Shape::RuntimeWorkWakeCurrent => 0,
         Shape::FrameOpen(_) | Shape::FrameClose(_) => {
             let register = ::polyasm_format::executable::STACK_POINTER;
             if usize::from(register.number()) < width {
@@ -10915,11 +11211,13 @@ fn writes_of(named: &Moving<'_>) -> u32 {
         | Shape::Shuffle
         | Shape::Store
         | Shape::Unary
-        | Shape::Vector => traffic(&Moving {
-            directed: Directed { shape, step },
-            width,
-        })
-        .writes,
+        | Shape::Vector => {
+            traffic(&Moving {
+                directed: Directed { shape, step },
+                width,
+            })
+            .writes
+        }
     }
 }
 
@@ -11000,6 +11298,11 @@ fn successors(named: Successors<'_, '_>) -> Result<()> {
         | Shape::FrameOpen(_)
         | Shape::FramePointer
         | Shape::HostCall
+        | Shape::EpipeRunHost
+        | Shape::RuntimeWorkRead
+        | Shape::RuntimeWorkAbort
+        | Shape::RuntimeWorkWake
+        | Shape::RuntimeWorkWakeCurrent
         | Shape::Lane
         | Shape::Load
         | Shape::MemoryRun
@@ -11139,11 +11442,12 @@ fn widening(named: &Directed<'_>) -> bool {
 /// set everywhere, which leaves the machine exactly where it was.
 fn narrowed(named: Narrowing<'_, '_>) -> Result<()> {
     let Narrowing {
-        walking: Walking {
-            bodies,
-            plan,
-            width,
-        },
+        walking:
+            Walking {
+                bodies,
+                plan,
+                width,
+            },
         narrow: into,
     } = named;
     into.clear();
@@ -11444,6 +11748,11 @@ fn carries(named: &Carrying<'_>) -> Known {
         | Shape::Call(_)
         | Shape::CallIndirect
         | Shape::HostCall
+        | Shape::EpipeRunHost
+        | Shape::RuntimeWorkRead
+        | Shape::RuntimeWorkAbort
+        | Shape::RuntimeWorkWake
+        | Shape::RuntimeWorkWakeCurrent
         | Shape::Return
         | Shape::Trap
         | Shape::Refused => Known::Nothing,
@@ -11470,11 +11779,12 @@ fn carries(named: &Carrying<'_>) -> Known {
 /// on the strength of a step nothing runs.
 fn settles(named: Settling<'_, '_>) -> Result<()> {
     let Settling {
-        walking: Walking {
-            bodies,
-            plan,
-            width,
-        },
+        walking:
+            Walking {
+                bodies,
+                plan,
+                width,
+            },
         indices,
         frame_bytes,
         states,
@@ -11772,6 +12082,11 @@ fn issues_a_narrow_write(named: &Directed<'_>) -> bool {
         | Shape::FrameOpen(_)
         | Shape::FramePointer
         | Shape::HostCall
+        | Shape::EpipeRunHost
+        | Shape::RuntimeWorkRead
+        | Shape::RuntimeWorkAbort
+        | Shape::RuntimeWorkWake
+        | Shape::RuntimeWorkWakeCurrent
         | Shape::Jump
         | Shape::Lane
         | Shape::Load
@@ -12026,9 +12341,7 @@ fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
             for register in 0..width {
                 let names = u32::try_from_usize(register)
                     .is_some_and(|slot| moved.writes & (1_u32 << slot) != 0);
-                if let (true, Some(seen)) =
-                    (names, opening.get_mut(register))
-                {
+                if let (true, Some(seen)) = (names, opening.get_mut(register)) {
                     *seen = seen.or(Some(position));
                 }
                 if let (true, Some(count)) = (names, changes.get_mut(register))
@@ -12263,6 +12576,8 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
     #[cfg(feature = "tracing")]
     let mut hosted = 0_usize;
     #[cfg(feature = "tracing")]
+    let mut epipe_hosted = 0_usize;
+    #[cfg(feature = "tracing")]
     let mut indivisible = 0_usize;
     #[cfg(feature = "tracing")]
     let mut fenced = 0_usize;
@@ -12296,9 +12611,7 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         if matches!(shape, Shape::Load | Shape::Store) {
             let base = step.regs.get(1).copied().flatten();
             let inside = base
-                .and_then(|base| {
-                    known.get(usize::from(base.number())).copied()
-                })
+                .and_then(|base| known.get(usize::from(base.number())).copied())
                 .unwrap_or(Known::Nothing);
             let placed = base
                 .zip(::polyasm_format::access::access(step.opcode))
@@ -12344,7 +12657,9 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
                 #[cfg(feature = "tracing")]
                 {
                     called += usize::from(
-                        hands_it_over && seen && matches!(shape, Shape::Call(_)),
+                        hands_it_over
+                            && seen
+                            && matches!(shape, Shape::Call(_)),
                     );
                     computed += usize::from(
                         hands_it_over
@@ -12355,6 +12670,11 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
                         hands_it_over
                             && seen
                             && matches!(shape, Shape::HostCall),
+                    );
+                    epipe_hosted += usize::from(
+                        hands_it_over
+                            && seen
+                            && matches!(shape, Shape::EpipeRunHost),
                     );
                     indivisible += usize::from(
                         hands_it_over && seen && matches!(shape, Shape::Atomic),
@@ -12372,10 +12692,11 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
             if !named {
                 continue;
             }
-            let base = matches!(shape, Shape::Load | Shape::Store)
-                && step.regs.get(1).copied().flatten().is_some_and(|slot| {
-                    usize::from(slot.number()) == register
-                });
+            let base =
+                matches!(shape, Shape::Load | Shape::Store)
+                    && step.regs.get(1).copied().flatten().is_some_and(
+                        |slot| usize::from(slot.number()) == register,
+                    );
             if !base && !matches!(answer, Known::Stack(_)) {
                 escaped = true;
                 #[cfg(feature = "tracing")]
@@ -12392,6 +12713,7 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
             called,
             computed,
             hosted,
+            epipe_hosted,
             indivisible,
             fenced,
             valued,
@@ -12538,8 +12860,11 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         })?;
         for position in positions.iter() {
             let Some(reachable) = seen.get(*position).copied() else {
-                bail!(InvalidData, "an access lies off the plan it was read \
-                                    from")
+                bail!(
+                    InvalidData,
+                    "an access lies off the plan it was read \
+                                    from"
+                )
             };
             if reachable {
                 #[cfg(feature = "tracing")]

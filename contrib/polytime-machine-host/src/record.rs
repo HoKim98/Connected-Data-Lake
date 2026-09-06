@@ -82,4 +82,3 @@ pub enum Kind {
     /// standing registers before the body may run.
     External,
 }
-

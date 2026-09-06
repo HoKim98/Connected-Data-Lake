@@ -69,6 +69,26 @@ pub const ENTRY_RECORD: u32 = 0;
 /// head of the source rather than from its call sites.
 pub const HOST_KEYWORD: &str = "host";
 
+/// The fixed symbol a host-owned ePipe command is lowered from.
+pub(crate) const EPIPE_RUN_HOST_SYMBOL: &[u8] =
+    b"wasm-direct::interface::e-pipe::run-host-raw";
+
+/// The fixed symbol that reads the current runtime work identifier.
+pub(crate) const RUNTIME_WORK_READ_SYMBOL: &[u8] =
+    b"wasm-direct::runtime::current::id";
+
+/// The fixed symbol that aborts one runtime work item.
+pub(crate) const RUNTIME_WORK_ABORT_SYMBOL: &[u8] =
+    b"wasm-direct::runtime::abort";
+
+/// The fixed symbol that wakes one runtime work item.
+pub(crate) const RUNTIME_WORK_WAKE_SYMBOL: &[u8] =
+    b"wasm-direct::runtime::wake";
+
+/// The fixed symbol that wakes the current runtime work item.
+pub(crate) const RUNTIME_WORK_WAKE_CURRENT_SYMBOL: &[u8] =
+    b"wasm-direct::runtime::current::wake";
+
 /// The Cranelift ISA whose mid-end pipeline a raised function is optimized
 /// under.
 ///

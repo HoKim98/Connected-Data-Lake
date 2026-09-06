@@ -1,6 +1,3 @@
-#[cfg(feature = "epipe-parser")]
-extern crate alloc;
-
 use core::{
     pin::{Pin, pin},
     ptr,
@@ -71,6 +68,15 @@ where
                 ::tracing::debug!("completed");
                 return Poll::Ready(Ok(()));
             }
+        }
+
+        // A command made entirely of host elements has no guest completion
+        // or submission work to service. Its stream is the sole completion
+        // signal, and the graph/element cardinality invariant established by
+        // `spawn_unchecked` guarantees that an empty element list has no
+        // guest node whose queue could require progress here.
+        if elements.num_elements() == EPipeSize::ZERO {
+            return Poll::Pending;
         }
 
         // enter
@@ -336,220 +342,25 @@ where
     })
 }
 
-/// A lazy `ePipe` command.
-#[cfg(feature = "epipe-parser")]
-pub struct EPipeCommand {
-    elements: super::element::DynElementList<EPipeSize>,
-    graph: LazyGraph<EPipeSize>,
-    interpreter: super::runtime::EPipeInterpreter<EPipeSize>,
-    state: super::element::ElementState<EPipeSize>,
-}
+/// A host-owned `ePipe` command request.
+pub struct EPipeCommand;
 
-#[cfg(feature = "epipe-parser")]
-impl ::core::ops::Deref for EPipeCommand {
-    type Target = super::runtime::EPipeInterpreter<EPipeSize>;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.interpreter
-    }
-}
-
-#[cfg(feature = "epipe-parser")]
-impl ::core::ops::DerefMut for EPipeCommand {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.interpreter
-    }
-}
-
-#[cfg(feature = "epipe-parser")]
 impl EPipeCommand {
     /// Creates a new [`EPipeCommand`].
     #[inline]
-    pub fn new() -> Result<Self> {
-        let interpreter: super::runtime::EPipeInterpreter<EPipeSize> =
-            crate::default::TryDefault::try_default()?;
-        Ok(Self {
-            elements: Default::default(),
-            graph: Default::default(),
-            interpreter,
-            state: Default::default(),
-        })
+    pub fn new() -> Self {
+        Self
     }
 
-    /// Registers a new [`Element`].
-    #[inline]
-    pub fn add_element(
-        self,
-        element: impl Element<EPipeSize> + 'static,
-    ) -> Self {
-        let element = alloc::boxed::Box::pin(element);
-        self.add_element_dyn(element)
-    }
-
-    /// Registers a new [`super::element::DynElement`].
-    #[inline]
-    pub fn add_element_dyn(
-        mut self,
-        element: super::element::DynElement<EPipeSize>,
-    ) -> Self {
-        self.elements.push(element);
-        self
-    }
-
-    /// Spawns an `ePipe` with given `command`.
+    /// Runs an `ePipe` with the given host-owned `command`.
     #[inline]
     pub async fn eval(self, command: &str) -> Result<()> {
-        use alloc::{boxed::Box, vec::Vec};
-        use core::cell::UnsafeCell;
-
-        use crate::ring::{GuestRing, RawGuestRing};
-
-        // unpack
-        let Self {
-            elements,
-            graph: graph_host,
-            interpreter,
-            state,
-        } = self;
-
-        let command_nodes =
-            match interpreter.calculate_links(command).checked_add(1) {
-                Some(capacity) => capacity,
-                None => {
-                    crate::error::bail!(
-                        OutOfMemory,
-                        "ePipe graph exceeds the host address space"
-                    )
-                }
-            };
-        let graph_nodes = match graph_host.num_nodes().try_to_usize() {
-            Some(capacity) => capacity,
-            None => {
-                crate::error::bail!(
-                    OutOfMemory,
-                    "ePipe graph exceeds the host address space"
-                )
-            }
-        };
-        let active_nodes = ::core::cmp::max(command_nodes, graph_nodes);
-        if active_nodes == 0 {
-            crate::error::bail!(
-                InvalidInput,
-                "ePipe queue requires at least one command or graph node"
+        unsafe {
+            crate::builtins::epipe::run_host_raw(
+                command.as_ptr(),
+                command.len().to_u64(),
             )
         }
-
-        let queue_capacity = match active_nodes
-            .checked_add(1)
-            .and_then(usize::checked_next_power_of_two)
-        {
-            Some(capacity) => capacity,
-            None => crate::error::bail!(
-                OutOfMemory,
-                "ePipe queue capacity overflow for {active_nodes} nodes"
-            ),
-        };
-        let capacity = match EPipeSize::try_from(queue_capacity) {
-            Ok(capacity) => capacity,
-            Err(_) => crate::error::bail!(
-                OutOfMemory,
-                "ePipe queue capacity exceeds the ABI size"
-            ),
-        };
-
-        // create a queue buffer
-        let mut cq =
-            match Box::<[EPipeEntry]>::try_new_zeroed_slice(queue_capacity) {
-                Ok(cq) => cq,
-                Err(_) => crate::error::bail!(
-                    OutOfMemory,
-                    "cannot allocate ePipe completion queue"
-                ),
-            };
-        let mut sq =
-            match Box::<[EPipeEntry]>::try_new_zeroed_slice(queue_capacity) {
-                Ok(sq) => sq,
-                Err(_) => crate::error::bail!(
-                    OutOfMemory,
-                    "cannot allocate ePipe submission queue"
-                ),
-            };
-        let wq = FIFOWorkQueue::try_with_capacity(capacity)?;
-
-        // create a queue ring
-        let mut cq = unsafe {
-            let raw = match RawGuestRing::from_raw_slice(&mut cq) {
-                Some(raw) => raw,
-                None => crate::error::bail!(
-                    InvalidInput,
-                    "invalid ePipe completion queue"
-                ),
-            };
-            UnsafeCell::new(raw)
-        };
-        let mut sq = unsafe {
-            let raw = match RawGuestRing::from_raw_slice(&mut sq) {
-                Some(raw) => raw,
-                None => crate::error::bail!(
-                    InvalidInput,
-                    "invalid ePipe submission queue"
-                ),
-            };
-            UnsafeCell::new(raw)
-        };
-
-        // create a queue pair buffers
-        let cq = GuestRing::from_host(&mut cq)?;
-        let sq = GuestRing::from_host(&mut sq)?;
-        let wq = LocalWorkTable::try_with_capacity(wq, capacity)?;
-
-        // create a queue pair
-        let cq = {
-            // create a work completion queue
-            let queue = GuestWorkQueue::new(cq);
-            LocalWorkTable::try_with_capacity(queue, capacity)?
-        };
-        let sq = {
-            // create a work submission queue
-            let queue = GuestWorkQueue::new(sq);
-            LocalWorkQueue::new(queue)
-        };
-
-        // build guest buffers
-        let mut bufs_host = state.into_bufs();
-        let mut bufs_guest = Vec::new();
-        if bufs_guest.try_reserve_exact(bufs_host.len()).is_err() {
-            crate::error::bail!(
-                OutOfMemory,
-                "cannot allocate ePipe guest buffer table"
-            )
-        }
-        bufs_guest.extend(
-            bufs_host
-                .iter()
-                .map(|buf| buf.as_raw().expose_provenance().to_u64()),
-        );
-        let mut bufs_guest: Box<[_]> = bufs_guest.into();
-
-        // spawn
-        let graph_guest = unsafe { graph_host.to_guest() };
-        let epipe = unsafe {
-            spawn_unchecked(
-                command,
-                &mut bufs_guest,
-                &mut bufs_host,
-                &graph_guest,
-                &graph_host,
-                elements,
-                cq,
-                sq,
-                wq,
-            )?
-        };
-
-        // wait
-        epipe.await
+        .await
     }
 }

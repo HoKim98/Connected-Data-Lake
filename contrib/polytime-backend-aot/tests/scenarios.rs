@@ -9,11 +9,12 @@
 use ::polyasm_format::{
     Container, Header, Section, encode_container,
     executable::{
-        CallingConvention, DefinedFunction, Function, Image,
-        InstructionRecord, InstructionStream, Linkage, Opcode, OperandSite,
-        Relocation, RelocationKind, RelocationTarget, SyscallFunction,
+        CallingConvention, DefinedFunction, Function, Image, InstructionRecord,
+        InstructionStream, Linkage, Opcode, OperandSite, Relocation,
+        RelocationKind, RelocationTarget, SyscallFunction,
         encode as encode_executable,
     },
+    register::Register,
     syscall,
 };
 use ::polytime_backend_aot::{
@@ -21,7 +22,7 @@ use ::polytime_backend_aot::{
     object::{self, Edge, Placed as PlacedBody},
     options::AotBackendOptions,
 };
-use ::wasm_direct_core::primitive::Primitive;
+use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
 const ALPHA: u32 = 0;
 const BETA: u32 = 1;
@@ -31,6 +32,12 @@ const CALL_FRAME: u16 = 6;
 
 /// How wide a host call's frame is, header and its one operand together.
 const HOST_CALL_FRAME: u16 = 3;
+
+/// How wide the dedicated ePipe host operation's four named registers are.
+const EPIPE_RUN_HOST_FRAME: u16 = 6;
+
+/// How wide a runtime operation carrying one named register is.
+const RUNTIME_REGISTER_FRAME: u16 = 3;
 
 /// How wide a return's frame is, which is its header and nothing else.
 const RETURN_FRAME: u16 = 2;
@@ -110,21 +117,53 @@ fn defined(
     })
 }
 
-/// Builds a program whose first record calls the second and whose second
-/// calls a host operation, so one call binds and one cannot.
+/// Builds a program whose first record calls the second and whose second keeps
+/// one unrelated generic host relocation beside the five dedicated ePipe and
+/// runtime instructions.
 fn program() -> Vec<u8> {
-    let host = syscall::DESCRIPTORS
-        .iter()
-        .find(|descriptor| {
-            descriptor.name() == "wasm-direct::interface::e-pipe::run-host-raw"
-        })
-        .expect("the host operation is registered");
+    let host = syscall::by_id(syscall::Id::ClockWallClockNowRaw.to_byte())
+        .expect("the unrelated clock operation is registered");
     let beta_body = vec![
         InstructionRecord {
             advance: HOST_CALL_FRAME,
             opcode: Opcode::CallIndirectHost,
             operand_offset: OPERAND_OFFSET,
             operands: vec![host.id().to_byte()],
+        },
+        InstructionRecord {
+            advance: EPIPE_RUN_HOST_FRAME,
+            opcode: Opcode::EpipeRunHost,
+            operand_offset: OPERAND_OFFSET,
+            operands: vec![
+                Register::R0.number(),
+                Register::R1.number(),
+                Register::R2.number(),
+                Register::R3.number(),
+            ],
+        },
+        InstructionRecord {
+            advance: RUNTIME_REGISTER_FRAME,
+            opcode: Opcode::RuntimeWorkRead,
+            operand_offset: OPERAND_OFFSET,
+            operands: vec![Register::R4.number()],
+        },
+        InstructionRecord {
+            advance: RUNTIME_REGISTER_FRAME,
+            opcode: Opcode::RuntimeWorkAbort,
+            operand_offset: OPERAND_OFFSET,
+            operands: vec![Register::R5.number()],
+        },
+        InstructionRecord {
+            advance: RUNTIME_REGISTER_FRAME,
+            opcode: Opcode::RuntimeWorkWake,
+            operand_offset: OPERAND_OFFSET,
+            operands: vec![Register::R6.number()],
+        },
+        InstructionRecord {
+            advance: RETURN_FRAME,
+            opcode: Opcode::RuntimeWorkWakeCurrent,
+            operand_offset: OPERAND_OFFSET,
+            operands: Vec::new(),
         },
         InstructionRecord {
             advance: RETURN_FRAME,
@@ -224,6 +263,41 @@ fn a_call_naming_a_record_in_the_image_loses_its_trampoline() {
     assert_eq!(bound.len(), 1, "{edges:?} bound the record call");
     assert_eq!(bound[0].caller, ALPHA, "{bound:?}");
     assert_eq!(bound[0].callee, Some(BETA), "{bound:?}");
+}
+
+#[test]
+fn dedicated_epipe_and_runtime_rows_do_not_borrow_a_syscall_edge() {
+    let backend = AheadOfTime::default();
+    let image = decode_image(&program()).expect("the image decodes");
+    let beta = &image.functions()[BETA.to_usize()];
+    let opcodes: Vec<Opcode> = beta
+        .instructions()
+        .map(|instruction| instruction.opcode())
+        .collect();
+
+    assert_eq!(
+        opcodes,
+        vec![
+            Opcode::CallIndirectHost,
+            Opcode::EpipeRunHost,
+            Opcode::RuntimeWorkRead,
+            Opcode::RuntimeWorkAbort,
+            Opcode::RuntimeWorkWake,
+            Opcode::RuntimeWorkWakeCurrent,
+            Opcode::Ret,
+        ],
+        "each dedicated role remains its own instruction"
+    );
+
+    let edges = backend.edges(&image).expect("the call graph reads");
+    let trampolines: Vec<&Edge> =
+        edges.iter().filter(|edge| !edge.is_bound()).collect();
+    assert_eq!(
+        trampolines.len(),
+        1,
+        "only the unrelated clock syscall owns a generic edge"
+    );
+    assert_eq!(trampolines[0].caller, BETA, "the clock call is in beta");
 }
 
 #[test]

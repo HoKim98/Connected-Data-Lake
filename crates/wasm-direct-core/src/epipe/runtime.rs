@@ -1,11 +1,6 @@
 extern crate alloc;
 
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, VecDeque},
-    string::String,
-    vec::Vec,
-};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::{
     marker::PhantomData,
     pin::{Pin, pin},
@@ -536,13 +531,13 @@ where
 {
     #[inline]
     fn is_terminated(&self) -> bool {
-        self.work_queue.is_empty() && self.handler.is_busy()
+        self.work_queue.is_empty() && !self.handler.is_busy()
     }
 }
 
 /// A standalone `ePipe` builder.
 pub struct EPipeBuilder<U = usize> {
-    builders: BTreeMap<String, Box<dyn ElementBuilder<U>>>,
+    builders: Vec<Box<dyn ElementBuilder<U>>>,
 }
 
 impl<U> TryDefault for EPipeBuilder<U>
@@ -588,7 +583,7 @@ impl<U> EPipeBuilder<U> {
         args: Value,
         state: &mut ElementState<U>,
     ) -> Result<DynElement<U>> {
-        match self.builders.get(kind) {
+        match self.builders.iter().find(|builder| builder.name() == kind) {
             Some(builder) => {
                 // validate the sources
                 let min_srcs = builder.num_srcs();
@@ -621,8 +616,19 @@ impl<U> EPipeBuilder<U> {
 
     #[inline]
     fn register_dyn(&mut self, builder: Box<dyn ElementBuilder<U>>) {
-        let name = builder.name().into();
-        self.builders.insert(name, builder);
+        match self
+            .builders
+            .iter()
+            .position(|registered| registered.name() == builder.name())
+        {
+            Some(index) => self.builders[index] = builder,
+            None => self.builders.push(builder),
+        }
+    }
+
+    #[inline]
+    pub(super) fn reserve_exact(&mut self, additional: usize) {
+        self.builders.reserve_exact(additional)
     }
 }
 
@@ -1437,6 +1443,20 @@ pub(super) mod tests {
         let handler = NopHandler::default();
         let epipe = EPipe::new(&graph, &mut elements, handler, state);
         crate::block_on(epipe)
+    }
+
+    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
+    #[test]
+    fn epipe_reports_terminated_after_ready() {
+        let state = ElementState::default();
+        let graph = ElementGraph::<usize>::with_capacity(0);
+        let elements: Box<[DynElement<usize>]> = Vec::new().into_boxed_slice();
+        let handler = NopHandler::default();
+        let mut epipe = pin!(EPipe::new(graph, elements, handler, state));
+
+        let runtime = crate::runtime::LocalRuntime::try_default().unwrap();
+        assert!(runtime.block_on(epipe.as_mut()).is_ok());
+        assert!(epipe.is_terminated());
     }
 
     /// Every malformed command is refused as typed input.

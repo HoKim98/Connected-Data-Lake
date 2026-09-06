@@ -819,7 +819,7 @@ async fn run_host_diagnostic(a: &HostDiagnosticArgs) -> Result<()> {
     }
     let extent = normalized_region_extent(&a.size)?;
     grant_guest_region(a.capability, &a.path, a.offset, extent, a.max_wait_ms)?;
-    let result = EPipeCommand::new()?.eval(&a.cmd).await;
+    let result = EPipeCommand::new().eval(&a.cmd).await;
     clear_region_capabilities();
     result
 }

@@ -185,6 +185,11 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::None => 0,
         OperandLayout::Site => 0,
         OperandLayout::SyscallId => 1,
+        OperandLayout::EpipeRunHost => 4,
+        OperandLayout::RuntimeWorkRead => 1,
+        OperandLayout::RuntimeWorkAbort => 1,
+        OperandLayout::RuntimeWorkWake => 1,
+        OperandLayout::RuntimeWorkWakeCurrent => 0,
         OperandLayout::Register => 1,
         OperandLayout::PackedU6 => 2,
         OperandLayout::PackedRegisters => 2,
@@ -348,6 +353,45 @@ pub fn encode(
             };
             byte(narrow, &mut at, into)?;
         }
+        OperandLayout::EpipeRunHost => {
+            let (
+                Some(Some(answer)),
+                Some(Some(return_slot)),
+                Some(Some(command_pointer)),
+                Some(Some(command_length)),
+            ) = (
+                registers.first(),
+                registers.get(1),
+                registers.get(2),
+                registers.get(3),
+            )
+            else {
+                bail!(InvalidData, "{opcode:?} names registers a step lacks")
+            };
+            byte(answer.number(), &mut at, into)?;
+            byte(return_slot.number(), &mut at, into)?;
+            byte(command_pointer.number(), &mut at, into)?;
+            byte(command_length.number(), &mut at, into)?;
+        }
+        OperandLayout::RuntimeWorkRead => {
+            let Some(Some(answer)) = registers.first() else {
+                bail!(InvalidData, "{opcode:?} names a register a step lacks")
+            };
+            byte(answer.number(), &mut at, into)?;
+        }
+        OperandLayout::RuntimeWorkAbort => {
+            let Some(Some(target)) = registers.first() else {
+                bail!(InvalidData, "{opcode:?} names a register a step lacks")
+            };
+            byte(target.number(), &mut at, into)?;
+        }
+        OperandLayout::RuntimeWorkWake => {
+            let Some(Some(target)) = registers.first() else {
+                bail!(InvalidData, "{opcode:?} names a register a step lacks")
+            };
+            byte(target.number(), &mut at, into)?;
+        }
+        OperandLayout::RuntimeWorkWakeCurrent => {}
         OperandLayout::Register
         | OperandLayout::TwoRegisters
         | OperandLayout::ThreeRegisters

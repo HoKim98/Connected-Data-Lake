@@ -71,15 +71,14 @@
 
 #![feature(const_trait_impl)]
 
-use ::std::{
-    process::Command,
-    string::String,
-    vec,
-    vec::Vec,
-};
+use ::std::{process::Command, string::String, vec, vec::Vec};
 
 use ::polyasm_format::{
+    bank::SCHEMA_SLOTS,
+    decode::{Fields as OperandFields, decoded},
     executable::{Opcode, OperandLayout},
+    operands::{self, OpCode},
+    register::Register,
     width::{Extension, Width, extension, width},
 };
 use ::polytime_machine_verilog::{
@@ -96,22 +95,38 @@ const OBJECT_BYTES: usize = 1 << 20;
 /// How wide a register file the design under test carries.
 const REGISTERS: usize = 8;
 
-/// Which register the row under test writes.
-const INTO: u8 = 1;
+/// The row-specific registers handed to the format's operand constructor.
+const OPERAND_REGISTERS: [Option<Register>; SCHEMA_SLOTS] = [
+    Some(Register::R1),
+    Some(Register::R2),
+    Some(Register::R3),
+    Some(Register::R4),
+    Some(Register::R5),
+    Some(Register::R6),
+];
 
-/// Which register holds the left operand.
-const LEFT: u8 = 2;
+/// A single valid landing for the jump-table shape, which arithmetic rows do
+/// not otherwise read.
+const ARMS: [Option<u32>; 1] = [Some(0)];
 
-/// Which register holds the right operand.
-const RIGHT: u8 = 3;
-
-/// Which register holds the third operand a four-register row reads.
-///
-/// A conditional move reads its condition here and an accumulating multiply
-/// its addend. Two rows out of ninety-six read a third operand at all, and
-/// giving them the register the other ninety-four leave alone is what lets
-/// one bench drive every row.
-const THIRD: u8 = 4;
+/// Builds the named operand structure for one registry row.
+fn instruction(opcode: Opcode) -> OpCode<'static> {
+    decoded(&OperandFields {
+        opcode,
+        registers: OPERAND_REGISTERS,
+        immediate: 1,
+        auxiliary: 1,
+        step: 1,
+        mask: 0,
+        landing: Some(0),
+        address: 0,
+        target_index: 0,
+        target_offset: 0,
+        arms: &ARMS,
+        site: 0,
+    })
+    .expect("the arithmetic fixture names valid operands")
+}
 
 /// The policy every design here is emitted under.
 fn options() -> VerilogMachineOptions {
@@ -550,9 +565,9 @@ fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
                         wide
                     }
                 }
-                Kind::MultiplyAdd => narrow
-                    .wrapping_mul(wide)
-                    .wrapping_add(low(pair.third)),
+                Kind::MultiplyAdd => {
+                    narrow.wrapping_mul(wide).wrapping_add(low(pair.third))
+                }
                 Kind::Extend => panic!(
                     "an extension reads no arithmetic width and is answered \
                      before it reaches one"
@@ -608,9 +623,7 @@ fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
             }
             Kind::Negate => left.wrapping_neg(),
             Kind::Not => !left,
-            Kind::Absolute => {
-                left.cast_signed().wrapping_abs().cast_unsigned()
-            }
+            Kind::Absolute => left.cast_signed().wrapping_abs().cast_unsigned(),
             Kind::CountLeadingZeros => u64::from(left.leading_zeros()),
             Kind::CountTrailingZeros => u64::from(left.trailing_zeros()),
             Kind::PopulationCount => u64::from(left.count_ones()),
@@ -646,40 +659,10 @@ fn design(opcode: Opcode) -> Result<String, String> {
     )
     .expect("the design takes the image");
     Emitter::open(&mut machine, 0).expect("the record opens");
-    let operation = u32::from(opcode.tag());
-    match opcode.operand_layout() {
-        OperandLayout::TwoRegisters => {
-            Emitter::emit_unary(&mut machine, operation, INTO, LEFT)
-        }
-        OperandLayout::FourRegisters => match kind(opcode) {
-            Some(Kind::Select) => Emitter::emit_select(
-                &mut machine,
-                operation,
-                INTO,
-                LEFT,
-                RIGHT,
-                THIRD,
-            ),
-            Some(Kind::MultiplyAdd) => Emitter::emit_multiply_add(
-                &mut machine,
-                operation,
-                INTO,
-                LEFT,
-                RIGHT,
-                THIRD,
-            ),
-            _ => Emitter::emit_binary(
-                &mut machine,
-                operation,
-                INTO,
-                LEFT,
-                RIGHT,
-            ),
-        },
-        _ => Emitter::emit_binary(&mut machine, operation, INTO, LEFT, RIGHT),
-    }
-    .map_err(|error| format!("{error}"))?;
-    Emitter::emit_return(&mut machine).expect("the return is written");
+    Emitter::emit(&mut machine, &instruction(opcode))
+        .map_err(|error| format!("{error}"))?;
+    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+        .expect("the return is written");
     Emitter::close(&mut machine).expect("the record closes");
     String::from_utf8(machine.emitted().to_vec())
         .map_err(|error| format!("{error}"))
@@ -836,8 +819,9 @@ fn simulate(
             .map_err(|error| format!("{line} is unreadable: {error}"))?;
         answered.push((at, value));
     }
-    ::std::fs::remove_dir_all(&root)
-        .map_err(|error| format!("the simulation is not taken away: {error}"))?;
+    ::std::fs::remove_dir_all(&root).map_err(|error| {
+        format!("the simulation is not taken away: {error}")
+    })?;
     Ok(answered)
 }
 
@@ -893,14 +877,14 @@ fn judge(opcode: Opcode, carried: Reads) -> Verdict {
             Some(String::from("no pair reaches this row unambiguously"));
         return verdict;
     }
-    let answered = match simulate(&format!("{opcode:?}"), &module, &bench(&asked))
-    {
-        Ok(answered) => answered,
-        Err(stopped) => {
-            verdict.absent = Some(stopped);
-            return verdict;
-        }
-    };
+    let answered =
+        match simulate(&format!("{opcode:?}"), &module, &bench(&asked)) {
+            Ok(answered) => answered,
+            Err(stopped) => {
+                verdict.absent = Some(stopped);
+                return verdict;
+            }
+        };
     if answered.len() != asked.len() {
         verdict.absent = Some(format!(
             "the simulation answered {} of {} pairs",
@@ -911,7 +895,9 @@ fn judge(opcode: Opcode, carried: Reads) -> Verdict {
     }
     for (at, held) in answered {
         let Some(pair) = PAIRS.get(at) else {
-            verdict.differed.push(format!("pair {at} is not one of these"));
+            verdict
+                .differed
+                .push(format!("pair {at} is not one of these"));
             continue;
         };
         let wanted = meaning(carried, named, pair);
@@ -961,7 +947,10 @@ fn the_registry_carries_the_widths_this_judge_walks() {
     let whole = every_opcode()
         .filter(|opcode| width(*opcode) == Some(Width::Whole))
         .count();
-    assert_eq!(low, whole, "one operation answers at one width and not both");
+    assert_eq!(
+        low, whole,
+        "one operation answers at one width and not both"
+    );
     assert_eq!(
         low + whole,
         WIDTH_BEARING,
@@ -1078,8 +1067,10 @@ fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
         };
         let paired =
             !matches!(opcode.operand_layout(), OperandLayout::TwoRegisters);
-        let accumulating =
-            matches!(opcode.operand_layout(), OperandLayout::FourRegisters);
+        let accumulating = matches!(
+            opcode.operand_layout(),
+            OperandLayout::AccumulateRegisters | OperandLayout::SelectRegisters
+        );
         for pair in PAIRS.iter().filter(|pair| admits(carried, named, pair)) {
             let right = paired.then_some(pair.right);
             let third = accumulating.then_some(pair.third);

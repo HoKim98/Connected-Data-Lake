@@ -7,7 +7,11 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use polyasm_format::executable::Opcode;
+use polyasm_format::{
+    bank::IntegerFile,
+    operands::carried,
+    register::{Banked, Register},
+};
 use polytime_machine_ebpf::{BpfMachine, BpfMachineOptions, Emitter};
 
 /// How wide a guest register file the benchmarked machine carries.
@@ -18,6 +22,14 @@ const SLOTS: usize = 4096;
 
 /// How many directives one benchmarked record is directed with.
 const DIRECTIVES: u32 = 64;
+
+#[inline]
+const fn integer(register: Register) -> Banked<IntegerFile> {
+    Banked {
+        register,
+        file: IntegerFile,
+    }
+}
 
 fn emission(criterion: &mut Criterion) {
     let mut machine = Box::new(BpfMachine::<REGISTERS, SLOTS>::new(
@@ -31,11 +43,12 @@ fn emission(criterion: &mut Criterion) {
             black_box(Emitter::open(&mut machine, 0))
                 .expect("a record refused to open");
             for step in 0..DIRECTIVES {
-                black_box(Emitter::emit_const(
+                black_box(Emitter::emit_Xconst64(
                     &mut machine,
-                    u32::from(Opcode::Xconst64.tag()),
-                    1,
-                    u128::from(step),
+                    &carried::Xconst64 {
+                        into: integer(Register::R1),
+                        immediate: i64::from(step),
+                    },
                 ))
                 .expect("a constant is refused");
             }
@@ -51,12 +64,13 @@ fn emission(criterion: &mut Criterion) {
                 Emitter::open(&mut machine, 0)
                     .expect("a record refused to open");
             }
-            black_box(Emitter::emit_binary(
+            black_box(Emitter::emit_Xadd64(
                 &mut machine,
-                black_box(u32::from(Opcode::Xadd64.tag())),
-                1,
-                1,
-                2,
+                black_box(&carried::Xadd64 {
+                    into: integer(Register::R1),
+                    lhs: integer(Register::R1),
+                    rhs: integer(Register::R2),
+                }),
             ))
             .expect("an arithmetic directive is refused")
         });
@@ -71,12 +85,13 @@ fn emission(criterion: &mut Criterion) {
                 Emitter::open(&mut machine, 0)
                     .expect("a record refused to open");
             }
-            black_box(Emitter::emit_binary(
+            black_box(Emitter::emit_Xsub64(
                 &mut machine,
-                black_box(u32::from(Opcode::Xsub64.tag())),
-                3,
-                1,
-                2,
+                black_box(&carried::Xsub64 {
+                    into: integer(Register::R3),
+                    lhs: integer(Register::R1),
+                    rhs: integer(Register::R2),
+                }),
             ))
             .expect("a staged directive is refused")
         });

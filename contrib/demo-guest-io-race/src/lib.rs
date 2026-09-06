@@ -40,7 +40,7 @@ pub async fn two() -> Result<()> {
 /// chosen so that ordering the table by name and declaring it in source order
 /// agree, which is what makes one ordinal name the same work on every engine.
 async fn graph(index: u32) -> Result<()> {
-    EPipeCommand::new()?
+    EPipeCommand::new()
         .eval(&format!(
             "filesrc path={SOURCE} ! filesink path=/tmp/edma-race.out.{index}"
         ))

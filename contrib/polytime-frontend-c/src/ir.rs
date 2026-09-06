@@ -39,9 +39,13 @@
 
 use ::alloc::{string::String, vec::Vec};
 use ::polyasm_format::{
+    SCHEMA_SLOTS,
+    decode::{Fields, decoded},
     error::{Error, ErrorKind},
     executable::{Opcode, OperandLayout},
-    ir::{Program, Record, STEP_REGISTERS, Step},
+    ir::{Program, Record, Site as IrSite},
+    operands::{Emitter, OpCode, carried},
+    register::Register,
     result::Result,
 };
 use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
@@ -98,11 +102,143 @@ struct Table {
 }
 
 /// One insertion waiting for [`Program::commit`].
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 struct Staged {
-    record: u32,
-    index: u32,
+    site: IrSite,
     step: Step,
+    arms: Vec<Option<u32>>,
+}
+
+/// One owned row in the C frontend's columnar program.
+///
+/// This is the owned counterpart of [`Fields`].  The only borrowed operand
+/// in [`OpCode`] is a jump table's arms; those live in [`CIr::arms`] and are
+/// attached separately.  Every other field is held here under the same name
+/// the format's decoder reads, so reconstructing an instruction delegates to
+/// [`decoded`] instead of restating any opcode's operand order.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Step {
+    pub opcode: Opcode,
+    pub registers: [Option<Register>; SCHEMA_SLOTS],
+    pub immediate: i64,
+    pub auxiliary: u32,
+    pub step: i32,
+    pub mask: u128,
+    pub landing: Option<u32>,
+    pub address: u32,
+    pub target_index: u32,
+    pub target_offset: u32,
+    pub callee: Option<u32>,
+    pub stated_site: u32,
+}
+
+impl Step {
+    #[inline]
+    const fn empty(opcode: Opcode) -> Self {
+        Self {
+            opcode,
+            registers: [None; SCHEMA_SLOTS],
+            immediate: 0,
+            auxiliary: 0,
+            step: 0,
+            mask: 0,
+            landing: None,
+            address: 0,
+            target_index: 0,
+            target_offset: 0,
+            callee: None,
+            stated_site: 0,
+        }
+    }
+}
+
+/// Captures an owned row into the exact fields [`decoded`] reads back.
+struct Capture {
+    arms: Vec<Option<u32>>,
+}
+
+macro_rules! capture_operand {
+    ($step:ident, $capture:ident, $value:expr, (register $slot:literal)) => {
+        $step.registers[$slot] = Some($value.register);
+    };
+    ($step:ident, $capture:ident, $value:expr, (signed)) => {
+        $step.immediate = i64::from($value);
+    };
+    ($step:ident, $capture:ident, $value:expr, (unsigned)) => {
+        $step.auxiliary = u32::from($value);
+    };
+    ($step:ident, $capture:ident, $value:expr, (step)) => {
+        $step.step = $value;
+    };
+    ($step:ident, $capture:ident, $value:expr, (extent)) => {
+        $step.immediate = $value.map_or(0, |extent| i64::from(extent.get()));
+    };
+    ($step:ident, $capture:ident, $value:expr, (wide)) => {
+        $step.mask = $value;
+    };
+    ($step:ident, $capture:ident, $value:expr, (target)) => {
+        $step.landing = Some($value);
+    };
+    ($step:ident, $capture:ident, $value:expr, (record)) => {
+        $step.landing = Some($value);
+    };
+    ($step:ident, $capture:ident, $value:expr, (address)) => {
+        $step.address = $value;
+    };
+    ($step:ident, $capture:ident, $value:expr, (target_index)) => {
+        $step.target_index = $value;
+    };
+    ($step:ident, $capture:ident, $value:expr, (target_offset)) => {
+        $step.target_offset = $value;
+    };
+    ($step:ident, $capture:ident, $value:expr, (arms)) => {
+        $capture.arms.extend_from_slice($value);
+    };
+    ($step:ident, $capture:ident, $value:expr, (pc)) => {
+        $step.stated_site = $value;
+    };
+}
+
+macro_rules! capture_row {
+    ([$($carried:tt)*] $name:ident [$($banks:tt)*] [#[inline]]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {
+        #[allow(unused_variables)]
+        #[inline]
+        fn $name(
+            &mut self,
+            operands: &carried::$name<'_>,
+        ) -> Self::Answer {
+            let mut step = Step::empty(Opcode::$name);
+            $(capture_operand!(step, self, operands.$parameter, $source);)*
+            step.callee = if ::polyasm_format::transfer::calls_direct(
+                step.opcode,
+            ) {
+                step.landing
+            } else {
+                None
+            };
+            step
+        }
+    };
+}
+
+macro_rules! capture_rows {
+    ($($row:tt)*) => {
+        ::polyasm_format::operand_signatures!([capture_row] $($row)*);
+    };
+}
+
+impl Emitter for Capture {
+    type Answer = Step;
+
+    ::polyasm_format::opcode_registry!(capture_rows);
+}
+
+#[inline]
+fn captured(opcode: &OpCode<'_>) -> (Step, Vec<Option<u32>>) {
+    let mut capture = Capture { arms: Vec::new() };
+    let step = capture.emit(opcode);
+    (step, capture.arms)
 }
 
 /// One PolyASM program built from C or C++ source.
@@ -116,9 +252,16 @@ pub struct CIr {
     entry: Option<u32>,
     bodies: Vec<Body>,
     opcodes: Vec<u16>,
-    registers: Vec<u8>,
+    registers: Vec<Option<Register>>,
     immediates: Vec<i64>,
     auxiliaries: Vec<u32>,
+    steps: Vec<i32>,
+    masks: Vec<u128>,
+    addresses: Vec<u32>,
+    target_indices: Vec<u32>,
+    target_offsets: Vec<u32>,
+    callees: Vec<Option<u32>>,
+    stated_sites: Vec<u32>,
     /// Where each step's transfer goes, absent for a step that transfers
     /// nowhere and for one whose forward branch has not been patched yet.
     targets: Vec<Option<u32>>,
@@ -192,25 +335,50 @@ impl CIr {
     /// source unit, and the caller carries a `Result`, so the defect
     /// arrives as a refusal, with no unwind through a frontend that
     /// has no unwinder.
-    pub fn push(&mut self, step: Step, site: Site) -> Result<u32> {
+    pub(crate) fn push(&mut self, step: Step, site: Site) -> Result<u32> {
         let Some(body) = self.bodies.last_mut() else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
         let index = body.steps;
         body.steps += 1;
         self.opcodes.push(step.opcode.tag());
-        self.registers
-            .extend_from_slice(&::polyasm_format::register::numbers(
-                step.registers,
-            ));
+        self.registers.extend_from_slice(&step.registers);
         self.immediates.push(step.immediate);
         self.auxiliaries.push(step.auxiliary);
-        self.targets.push(step.target);
+        self.steps.push(step.step);
+        self.masks.push(step.mask);
+        self.addresses.push(step.address);
+        self.target_indices.push(step.target_index);
+        self.target_offsets.push(step.target_offset);
+        self.callees.push(step.callee);
+        self.stated_sites.push(step.stated_site);
+        self.targets.push(step.landing);
         self.lines.push(site.line);
         self.columns.push(site.column);
         self.offsets.push(site.offset);
         self.mains.push(site.main);
         self.arms_at.push(None);
+        Ok(index)
+    }
+
+    /// Appends one fully typed instruction selected by the C lowering.
+    ///
+    /// The format's per-opcode operand structs are captured before the
+    /// columnar write, so no caller supplies a raw opcode beside positional
+    /// fields.  A jump table's borrowed arms are copied into this program's
+    /// own arena in the same operation.
+    pub(crate) fn push_opcode(
+        &mut self,
+        opcode: &OpCode<'_>,
+        site: Site,
+    ) -> Result<u32> {
+        let (step, arms) = captured(opcode);
+        let table =
+            matches!(step.opcode.operand_layout(), OperandLayout::JumpTable);
+        let index = self.push(step, site)?;
+        if table {
+            self.attach_table(index, &arms)?;
+        }
         Ok(index)
     }
 
@@ -429,23 +597,23 @@ impl CIr {
     fn read(&self, position: usize) -> Option<Step> {
         let tag = *self.opcodes.get(position)?;
         let opcode = Opcode::from_tag(tag)?;
-        let start = position * STEP_REGISTERS;
-        let registers = self.registers.get(start..start + STEP_REGISTERS)?;
-        let mut carried =
-            [::polyasm_format::register::Register::ZERO; STEP_REGISTERS];
-        for (slot, number) in carried.iter_mut().zip(registers) {
-            *slot = ::polyasm_format::register::Register::new(*number);
-        }
-        let immediate = *self.immediates.get(position)?;
+        let start = position * SCHEMA_SLOTS;
+        let registers = self.registers.get(start..start + SCHEMA_SLOTS)?;
+        let carried: [Option<Register>; SCHEMA_SLOTS] =
+            registers.try_into().ok()?;
         Some(Step {
             opcode,
             registers: carried,
-            immediate,
+            immediate: *self.immediates.get(position)?,
             auxiliary: *self.auxiliaries.get(position)?,
-            mask: 0,
-            target: *self.targets.get(position)?,
-            callee: entered(opcode, immediate),
-            pc: u32::try_from_usize(position)?,
+            step: *self.steps.get(position)?,
+            mask: *self.masks.get(position)?,
+            landing: *self.targets.get(position)?,
+            address: *self.addresses.get(position)?,
+            target_index: *self.target_indices.get(position)?,
+            target_offset: *self.target_offsets.get(position)?,
+            callee: *self.callees.get(position)?,
+            stated_site: *self.stated_sites.get(position)?,
         })
     }
 
@@ -461,30 +629,49 @@ impl CIr {
     ///
     /// Answers `Err` where any one of the arrays is shorter than `position`.
     fn write(&mut self, position: usize, step: Step) -> Result<()> {
-        let start = position * STEP_REGISTERS;
+        let start = position * SCHEMA_SLOTS;
         let (
             Some(opcode),
             Some(registers),
             Some(immediate),
             Some(auxiliary),
+            Some(by),
+            Some(mask),
+            Some(address),
+            Some(target_index),
+            Some(target_offset),
+            Some(callee),
+            Some(stated_site),
             Some(target),
         ) = (
             self.opcodes.get_mut(position),
-            self.registers.get_mut(start..start + STEP_REGISTERS),
+            self.registers.get_mut(start..start + SCHEMA_SLOTS),
             self.immediates.get_mut(position),
             self.auxiliaries.get_mut(position),
+            self.steps.get_mut(position),
+            self.masks.get_mut(position),
+            self.addresses.get_mut(position),
+            self.target_indices.get_mut(position),
+            self.target_offsets.get_mut(position),
+            self.callees.get_mut(position),
+            self.stated_sites.get_mut(position),
             self.targets.get_mut(position),
         )
         else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
         *opcode = step.opcode.tag();
-        registers.copy_from_slice(&::polyasm_format::register::numbers(
-            step.registers,
-        ));
+        registers.copy_from_slice(&step.registers);
         *immediate = step.immediate;
         *auxiliary = step.auxiliary;
-        *target = step.target;
+        *by = step.step;
+        *mask = step.mask;
+        *address = step.address;
+        *target_index = step.target_index;
+        *target_offset = step.target_offset;
+        *callee = step.callee;
+        *stated_site = step.stated_site;
+        *target = step.landing;
         Ok(())
     }
 
@@ -565,16 +752,39 @@ impl Program for CIr {
     /// How many steps one record carries, asked without the rest of the record
     /// because a walk asks it once per record and once per step.
     #[inline]
-    fn steps(&self, record: u32) -> u32 {
+    fn length(&self, record: u32) -> u32 {
         self.bodies
             .get(record.to_usize())
             .map_or(NO_STEPS, |body| body.steps)
     }
 
-    /// One step, reassembled from the parallel arrays.
-    #[inline]
-    fn step(&self, record: u32, index: u32) -> Option<Step> {
-        self.read(self.position(record, index)?)
+    /// One typed instruction, assembled by the format's own schema reader.
+    fn at(&self, site: IrSite) -> Option<OpCode<'_>> {
+        let position = self.position(site.record, site.index)?;
+        let step = self.read(position)?;
+        let arms = match self.arms_at.get(position).copied().flatten() {
+            Some(table) => {
+                let start = table.at.to_usize();
+                let end = start.checked_add(table.count.to_usize())?;
+                self.arms.get(start..end)?
+            }
+            None => &[],
+        };
+        decoded(&Fields {
+            opcode: step.opcode,
+            registers: step.registers,
+            immediate: step.immediate,
+            auxiliary: step.auxiliary,
+            step: step.step,
+            mask: step.mask,
+            landing: step.landing,
+            address: step.address,
+            target_index: step.target_index,
+            target_offset: step.target_offset,
+            arms,
+            site: step.stated_site,
+        })
+        .ok()
     }
 
     /// Answers the record one call step enters.
@@ -585,8 +795,15 @@ impl Program for CIr {
     /// rule that callees live in some particular field, the field a frontend
     /// used is the frontend's business, and this is where it says so.
     #[inline]
-    fn callee(&self, record: u32, index: u32) -> Option<u32> {
-        self.step(record, index)?.callee
+    fn callee(&self, site: IrSite) -> Option<u32> {
+        let position = self.position(site.record, site.index)?;
+        *self.callees.get(position)?
+    }
+
+    /// Source-built rows count their counter in steps.
+    #[inline]
+    fn counter(&self, site: IrSite) -> Option<u32> {
+        u32::try_from_usize(self.position(site.record, site.index)?)
     }
 
     /// Writes one step over another in place.
@@ -595,70 +812,28 @@ impl Program for CIr {
     /// every branch target in the record stays valid. That is why this is
     /// separate from [`Program::stage`], which cannot promise it.
     #[inline]
-    fn replace_step(
-        &mut self,
-        record: u32,
-        index: u32,
-        step: Step,
-    ) -> Result<()> {
-        let Some(position) = self.position(record, index) else {
+    fn replace(&mut self, site: IrSite, opcode: &OpCode<'_>) -> Result<()> {
+        let Some(position) = self.position(site.record, site.index) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
-        self.write(position, step)
-    }
-
-    /// Copies a jump table's arms into the caller's buffer.
-    ///
-    /// The operand layout is checked rather than the arm index alone: a step
-    /// that is not a jump table has no arms, and answering whatever
-    /// `arms_at` held for it would hand back a neighbour's table.
-    ///
-    /// The arms of one table are one contiguous run of [`CIr::arms`] and the
-    /// step keeps a [`Table`] naming it. The answer is the true count while
-    /// only `arms.len()` are written, which is how a caller sizes a buffer it
-    /// did not guess right the first time.
-    fn table(
-        &self,
-        record: u32,
-        index: u32,
-        arms: &mut [Option<u32>],
-    ) -> usize {
-        let Some(position) = self.position(record, index) else {
-            return 0;
+        let (step, arms) = captured(opcode);
+        self.write(position, step)?;
+        let Some(slot) = self.arms_at.get_mut(position) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
         };
-        if !matches!(
-            self.opcodes
-                .get(position)
-                .copied()
-                .and_then(Opcode::from_tag)
-                .map(Opcode::operand_layout),
-            Some(OperandLayout::JumpTable)
-        ) {
-            return 0;
+        if matches!(step.opcode.operand_layout(), OperandLayout::JumpTable) {
+            let (Some(at), Some(count)) = (
+                u32::try_from_usize(self.arms.len()),
+                u32::try_from_usize(arms.len()),
+            ) else {
+                return Err(Error::module(ErrorKind::InvalidSection));
+            };
+            self.arms.extend_from_slice(&arms);
+            *slot = Some(Table { at, count });
+        } else {
+            *slot = None;
         }
-        let Some(Some(table)) = self.arms_at.get(position).copied() else {
-            return 0;
-        };
-        let written = table.count.to_usize().min(arms.len());
-        let start = table.at.to_usize();
-        let (Some(into), Some(read)) = (
-            arms.get_mut(..written),
-            self.arms.get(start..start + written),
-        ) else {
-            return 0;
-        };
-        into.copy_from_slice(read);
-        written
-    }
-
-    /// Answers no wide immediate, because this program carries none.
-    ///
-    /// Nothing that builds one emits a byte shuffle, so no step here is ever
-    /// asked for a mask. A program that gains one has to gain somewhere to
-    /// keep it, and this is the accessor that would read it.
-    #[inline]
-    fn mask(&self, _record: u32, _index: u32) -> u128 {
-        0
+        Ok(())
     }
 
     /// The read-only data the lowering placed, borrowed because nothing below
@@ -677,18 +852,15 @@ impl Program for CIr {
     /// Nothing moves until [`Program::commit`], so a walk in progress keeps
     /// every index it holds. This implementation can grow, so it accepts; a
     /// fixed-arena one refuses here instead.
-    fn stage(&mut self, record: u32, index: u32, step: Step) -> Result<()> {
-        let Some(body) = self.bodies.get(record.to_usize()) else {
+    fn stage(&mut self, site: IrSite, opcode: &OpCode<'_>) -> Result<()> {
+        let Some(body) = self.bodies.get(site.record.to_usize()) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
-        if index > body.steps {
+        if site.index > body.steps {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        self.staged.push(Staged {
-            record,
-            index,
-            step,
-        });
+        let (step, arms) = captured(opcode);
+        self.staged.push(Staged { site, step, arms });
         Ok(())
     }
 
@@ -736,9 +908,27 @@ impl Program for CIr {
                     return Err(Error::module(ErrorKind::InvalidSection));
                 };
                 for entry in &staged {
-                    if entry.record == ordinal && entry.index == index {
+                    if entry.site.record == ordinal && entry.site.index == index
+                    {
                         let site = self.site_of(at);
-                        rebuilt.carry(&mut carried, entry.step, site, None);
+                        let arms = if matches!(
+                            entry.step.opcode.operand_layout(),
+                            OperandLayout::JumpTable
+                        ) {
+                            let (Some(at), Some(count)) = (
+                                u32::try_from_usize(rebuilt.arms.len()),
+                                u32::try_from_usize(entry.arms.len()),
+                            ) else {
+                                return Err(Error::module(
+                                    ErrorKind::InvalidSection,
+                                ));
+                            };
+                            rebuilt.arms.extend_from_slice(&entry.arms);
+                            Some(Table { at, count })
+                        } else {
+                            None
+                        };
+                        rebuilt.carry(&mut carried, entry.step, site, arms);
                     }
                 }
                 if index == body.steps {
@@ -859,13 +1049,17 @@ impl CIr {
     ) {
         body.steps += 1;
         self.opcodes.push(step.opcode.tag());
-        self.registers
-            .extend_from_slice(&::polyasm_format::register::numbers(
-                step.registers,
-            ));
+        self.registers.extend_from_slice(&step.registers);
         self.immediates.push(step.immediate);
         self.auxiliaries.push(step.auxiliary);
-        self.targets.push(step.target);
+        self.steps.push(step.step);
+        self.masks.push(step.mask);
+        self.addresses.push(step.address);
+        self.target_indices.push(step.target_index);
+        self.target_offsets.push(step.target_offset);
+        self.callees.push(step.callee);
+        self.stated_sites.push(step.stated_site);
+        self.targets.push(step.landing);
         self.lines.push(site.line);
         self.columns.push(site.column);
         self.offsets.push(site.offset);
@@ -873,7 +1067,7 @@ impl CIr {
         self.arms_at.push(arms);
     }
 
-    /// Rewrites every branch target to where its step ended up.
+    /// Rewrites every intra-record target to where its step ended up.
     ///
     /// `moved` maps old step index to new, per record, and is built during the
     /// rebuild rather than derived afterwards: once the arrays are rebuilt the
@@ -900,10 +1094,18 @@ impl CIr {
             let first = body.first.to_usize();
             let steps = body.steps.to_usize();
             for position in first..first + steps {
+                let Some(tag) = self.opcodes.get(position).copied() else {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                };
+                let Some(opcode) = Opcode::from_tag(tag) else {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                };
                 let Some(held) = self.targets.get_mut(position) else {
                     return Err(Error::module(ErrorKind::InvalidSection));
                 };
-                if let Some(target) = *held {
+                if !::polyasm_format::transfer::calls_direct(opcode)
+                    && let Some(target) = *held
+                {
                     let Some(moved) = places.get(target.to_usize()).copied()
                     else {
                         return Err(Error::module(ErrorKind::InvalidSection));

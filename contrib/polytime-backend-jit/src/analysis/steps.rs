@@ -11,8 +11,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
-use ::polyasm_format::executable::{Opcode, STACK_POINTER};
 use ::polyasm_format::bank::SCHEMA_SLOTS;
+use ::polyasm_format::executable::{Opcode, STACK_POINTER};
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::polytime_core::portable::{container, decode, link};
@@ -168,10 +168,7 @@ impl Step {
     /// Answers whether this step ends the run it sits in.
     #[inline]
     pub const fn closes(&self) -> bool {
-        matches!(
-            self.opcode,
-            Opcode::Ret | Opcode::Jump | Opcode::Trap
-        )
+        matches!(self.opcode, Opcode::Ret | Opcode::Jump | Opcode::Trap)
     }
 
     /// Answers whether this step may reach somewhere other than the next one.
@@ -186,10 +183,21 @@ impl Step {
     /// than the next. It can, and a row that carried a landing while this
     /// answered `false` would be a transfer no reachability walk followed and
     /// no pass treated as ending a straight run.
+    ///
+    /// Dedicated ePipe and runtime lifecycle rows enter host code and return
+    /// to the next guest step. They therefore split a straight run like the
+    /// generic host call, but [`Self::reads_target`] records independently
+    /// that none of them carries a guest landing.
     pub const fn transfers(&self) -> bool {
         matches!(
             self.opcode,
-            Opcode::Jump | Opcode::BrTable32
+            Opcode::Jump
+                | Opcode::BrTable32
+                | Opcode::EpipeRunHost
+                | Opcode::RuntimeWorkRead
+                | Opcode::RuntimeWorkAbort
+                | Opcode::RuntimeWorkWake
+                | Opcode::RuntimeWorkWakeCurrent
         ) || matches!(
             self.opcode.operand_layout(),
             ::polyasm_format::executable::OperandLayout::SteppedTarget
@@ -243,7 +251,8 @@ impl Step {
             .zip(self.regs.iter())
             .any(|(bank, register)| {
                 matches!(bank, Some(Bank::Integer))
-                    && register.is_some_and(|register| register == STACK_POINTER)
+                    && register
+                        .is_some_and(|register| register == STACK_POINTER)
             })
     }
 
@@ -284,6 +293,11 @@ impl Step {
                 self.opcode,
                 Opcode::CallIndirect
                     | Opcode::CallIndirectHost
+                    | Opcode::EpipeRunHost
+                    | Opcode::RuntimeWorkRead
+                    | Opcode::RuntimeWorkAbort
+                    | Opcode::RuntimeWorkWake
+                    | Opcode::RuntimeWorkWakeCurrent
                     | Opcode::BrTable32
             )
     }
@@ -553,7 +567,11 @@ impl Bodies {
         if u32::try_from_usize(self.bodies.len() + 1).is_none() {
             bail!(OutOfMemory, "more records than the numbering can name")
         }
-        if self.bodies.last().is_some_and(|last| last.first >= body.first) {
+        if self
+            .bodies
+            .last()
+            .is_some_and(|last| last.first >= body.first)
+        {
             bail!(
                 InvalidData,
                 "a record begins at or before the record pushed before it"
@@ -901,12 +919,12 @@ impl Bodies {
                     landings.push(target);
                 }
                 for arm in self.table(step) {
-                    if let Some(landing) = self.live_within(
-                        self::program_target(Rebasing {
+                    if let Some(landing) =
+                        self.live_within(self::program_target(Rebasing {
                             index: *arm,
                             window: held,
-                        }),
-                    ) {
+                        }))
+                    {
                         landings.push(landing);
                     }
                 }

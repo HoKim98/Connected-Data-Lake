@@ -18,7 +18,13 @@
 //! nothing at the call and so spills nothing, which is the ordinary case.
 
 use ::alloc::vec::Vec;
-use ::polyasm_format::{executable::Opcode, syscall};
+use ::polyasm_format::{
+    bank::IntegerFile,
+    executable::Opcode,
+    operands::{self, OpCode},
+    register::{Banked, Register},
+    syscall,
+};
 use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::{error::bail, result::Result};
 
@@ -704,9 +710,9 @@ impl Body<'_, '_> {
                 };
                 self.emit(
                     Opcode::Xshr64SU6,
-                    Self::pack(&[first.register, first.register, shift]),
+                    Self::pack(&[first.register, first.register]),
                     0,
-                    0,
+                    u32::from(shift),
                     None,
                 )?;
             } else {
@@ -1006,8 +1012,282 @@ impl Body<'_, '_> {
                 self.site.line,
             )
         }
+        let answer =
+            shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?;
+        match resolved {
+            Callee::EpipeRunHost => {
+                let [return_slot, command_pointer, command_length] =
+                    evaluated.as_slice()
+                else {
+                    bail!(
+                        InvalidData,
+                        "an ePipe host run names {} operands rather than its \
+                         return slot, command pointer, and command length \
+                         (line {})",
+                        evaluated.len(),
+                        self.site.line,
+                    )
+                };
+                let answer_scalar = match answer {
+                    Shape::Scalar(scalar @ Scalar::Integer { .. }) => scalar,
+                    _ => bail!(
+                        InvalidData,
+                        "an ePipe host run must answer one integer work ID \
+                         (line {})",
+                        self.site.line,
+                    ),
+                };
+                if return_slot.bank() != Bank::Integer {
+                    bail!(
+                        InvalidData,
+                        "an ePipe host run return slot must occupy one integer \
+                         register (line {})",
+                        self.site.line,
+                    )
+                }
+                if command_pointer.bank() != Bank::Integer {
+                    bail!(
+                        InvalidData,
+                        "an ePipe host run command pointer must occupy one \
+                         integer register (line {})",
+                        self.site.line,
+                    )
+                }
+                if command_length.bank() != Bank::Integer {
+                    bail!(
+                        InvalidData,
+                        "an ePipe host run command length must occupy one \
+                         integer register (line {})",
+                        self.site.line,
+                    )
+                }
+                let answer_register = self.registers.take(Bank::Integer)?;
+                if self
+                    .lowering
+                    .ir
+                    .push_opcode(
+                        &OpCode::EpipeRunHost(operands::EpipeRunHost {
+                            answer: Banked {
+                                register: answer_register,
+                                file: IntegerFile,
+                            },
+                            return_slot: Banked {
+                                register: return_slot.register,
+                                file: IntegerFile,
+                            },
+                            command_pointer: Banked {
+                                register: command_pointer.register,
+                                file: IntegerFile,
+                            },
+                            command_length: Banked {
+                                register: command_length.register,
+                                file: IntegerFile,
+                            },
+                        }),
+                        self.site,
+                    )
+                    .is_err()
+                {
+                    bail!(Other, "an ePipe host run could not be emitted")
+                }
+                for value in evaluated {
+                    self.release(value);
+                }
+                return Ok(Value {
+                    register: answer_register,
+                    scalar: answer_scalar,
+                    owned: true,
+                });
+            }
+            Callee::RuntimeWorkRead => {
+                if !evaluated.is_empty() {
+                    bail!(
+                        InvalidData,
+                        "reading the current runtime work names {} operands \
+                         rather than none (line {})",
+                        evaluated.len(),
+                        self.site.line,
+                    )
+                }
+                let answer_scalar = match answer {
+                    Shape::Scalar(scalar @ Scalar::Integer { .. }) => scalar,
+                    _ => bail!(
+                        InvalidData,
+                        "reading the current runtime work must answer one \
+                         integer work ID (line {})",
+                        self.site.line,
+                    ),
+                };
+                let answer_register = self.registers.take(Bank::Integer)?;
+                if self
+                    .lowering
+                    .ir
+                    .push_opcode(
+                        &OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+                            answer: Banked {
+                                register: answer_register,
+                                file: IntegerFile,
+                            },
+                        }),
+                        self.site,
+                    )
+                    .is_err()
+                {
+                    bail!(
+                        Other,
+                        "a current runtime work read could not be emitted"
+                    )
+                }
+                return Ok(Value {
+                    register: answer_register,
+                    scalar: answer_scalar,
+                    owned: true,
+                });
+            }
+            Callee::RuntimeWorkAbort => {
+                let [target] = evaluated.as_slice() else {
+                    bail!(
+                        InvalidData,
+                        "aborting runtime work names {} operands rather than \
+                         one target (line {})",
+                        evaluated.len(),
+                        self.site.line,
+                    )
+                };
+                if answer != Shape::Void {
+                    bail!(
+                        InvalidData,
+                        "aborting runtime work must answer no value (line {})",
+                        self.site.line,
+                    )
+                }
+                if target.bank() != Bank::Integer {
+                    bail!(
+                        InvalidData,
+                        "an aborted runtime target must occupy one integer \
+                         register (line {})",
+                        self.site.line,
+                    )
+                }
+                if self
+                    .lowering
+                    .ir
+                    .push_opcode(
+                        &OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+                            target: Banked {
+                                register: target.register,
+                                file: IntegerFile,
+                            },
+                        }),
+                        self.site,
+                    )
+                    .is_err()
+                {
+                    bail!(Other, "a runtime work abort could not be emitted")
+                }
+                for value in evaluated {
+                    self.release(value);
+                }
+                return Ok(Value {
+                    register: self.lowering.options.result_register,
+                    scalar: crate::consts::PREDICATE,
+                    owned: false,
+                });
+            }
+            Callee::RuntimeWorkWake => {
+                let [target] = evaluated.as_slice() else {
+                    bail!(
+                        InvalidData,
+                        "waking runtime work names {} operands rather than \
+                         one target (line {})",
+                        evaluated.len(),
+                        self.site.line,
+                    )
+                };
+                if answer != Shape::Void {
+                    bail!(
+                        InvalidData,
+                        "waking runtime work must answer no value (line {})",
+                        self.site.line,
+                    )
+                }
+                if target.bank() != Bank::Integer {
+                    bail!(
+                        InvalidData,
+                        "a woken runtime target must occupy one integer \
+                         register (line {})",
+                        self.site.line,
+                    )
+                }
+                if self
+                    .lowering
+                    .ir
+                    .push_opcode(
+                        &OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+                            target: Banked {
+                                register: target.register,
+                                file: IntegerFile,
+                            },
+                        }),
+                        self.site,
+                    )
+                    .is_err()
+                {
+                    bail!(Other, "a runtime work wake could not be emitted")
+                }
+                for value in evaluated {
+                    self.release(value);
+                }
+                return Ok(Value {
+                    register: self.lowering.options.result_register,
+                    scalar: crate::consts::PREDICATE,
+                    owned: false,
+                });
+            }
+            Callee::RuntimeWorkWakeCurrent => {
+                if !evaluated.is_empty() {
+                    bail!(
+                        InvalidData,
+                        "waking the current runtime work names {} operands \
+                         rather than none (line {})",
+                        evaluated.len(),
+                        self.site.line,
+                    )
+                }
+                if answer != Shape::Void {
+                    bail!(
+                        InvalidData,
+                        "waking the current runtime work must answer no value \
+                         (line {})",
+                        self.site.line,
+                    )
+                }
+                if self
+                    .lowering
+                    .ir
+                    .push_opcode(
+                        &OpCode::RuntimeWorkWakeCurrent(
+                            operands::RuntimeWorkWakeCurrent {},
+                        ),
+                        self.site,
+                    )
+                    .is_err()
+                {
+                    bail!(
+                        Other,
+                        "a current runtime work wake could not be emitted"
+                    )
+                }
+                return Ok(Value {
+                    register: self.lowering.options.result_register,
+                    scalar: crate::consts::PREDICATE,
+                    owned: false,
+                });
+            }
+            Callee::Record(_) | Callee::Host(_) => {}
+        }
         self.note_call();
-        let held: Vec<(Bank, u8)> = self
+        let held: Vec<(Bank, Register)> = self
             .registers
             .live()
             .into_iter()
@@ -1017,8 +1297,6 @@ impl Body<'_, '_> {
             .collect();
         self.spill(&held, true)?;
         self.place_arguments(&evaluated)?;
-        let answer =
-            shape_of(self.lowering.unit, self.lowering.unit.ty(cursor))?;
         let Ok(arity) = u8::try_from(evaluated.len()) else {
             bail!(
                 Unsupported,
@@ -1035,7 +1313,11 @@ impl Body<'_, '_> {
                     _ => Opcode::Call4,
                 };
                 let named = arity.min(4);
-                let registers: Vec<u8> = (0..named).collect();
+                let registers: Vec<Register> = Register::EVERY
+                    .iter()
+                    .copied()
+                    .take(usize::from(named))
+                    .collect();
                 self.emit(
                     opcode,
                     Self::pack(&registers),
@@ -1054,12 +1336,20 @@ impl Body<'_, '_> {
                 }
                 self.emit(
                     Opcode::CallIndirectHost,
-                    [0; ::polyasm_format::ir::STEP_REGISTERS],
+                    [None; ::polyasm_format::SCHEMA_SLOTS],
                     0,
                     u32::from(id),
                     None,
                 )?;
             }
+            Callee::EpipeRunHost
+            | Callee::RuntimeWorkRead
+            | Callee::RuntimeWorkAbort
+            | Callee::RuntimeWorkWake
+            | Callee::RuntimeWorkWakeCurrent => bail!(
+                InvalidData,
+                "a dedicated operation reached the generic call path",
+            ),
         }
         for value in evaluated {
             self.release(value);
@@ -1109,12 +1399,12 @@ impl Body<'_, '_> {
     /// pressure pays for the frame.
     fn place_arguments(&mut self, evaluated: &[Value]) -> Result<()> {
         let direct = evaluated.iter().enumerate().all(|(index, value)| {
-            usize::from(value.register) >= evaluated.len()
-                || usize::from(value.register) == index
+            usize::from(value.register.number()) >= evaluated.len()
+                || usize::from(value.register.number()) == index
         });
         if direct {
             for (index, value) in evaluated.iter().enumerate() {
-                let Ok(into) = u8::try_from(index) else {
+                let Some(into) = Register::EVERY.get(index).copied() else {
                     bail!(
                         Unsupported,
                         "a call carries more arguments than the register file \
@@ -1141,7 +1431,7 @@ impl Body<'_, '_> {
             };
             let stack = self.registers.stack();
             let displacement = frame_displacement(offset)?;
-            let Ok(into) = u8::try_from(index) else {
+            let Some(into) = Register::EVERY.get(index).copied() else {
                 bail!(
                     Unsupported,
                     "a call carries more arguments than the register file \
@@ -1154,7 +1444,7 @@ impl Body<'_, '_> {
     }
 
     /// Writes the named registers into the frame, or reads them back.
-    fn spill(&mut self, held: &[(Bank, u8)], out: bool) -> Result<()> {
+    fn spill(&mut self, held: &[(Bank, Register)], out: bool) -> Result<()> {
         for (bank, register) in held {
             let Some(offset) = self.frame.spill(*bank, *register) else {
                 continue;

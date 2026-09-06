@@ -23,6 +23,7 @@
 //! spill area, so the rule is enforced there.
 
 use ::alloc::vec::Vec;
+use ::polyasm_format::register::Register;
 use ::polytime_core::portable::abi::STACK_POINTER;
 use ::wasm_direct_core::{error::bail, result::Result};
 
@@ -53,8 +54,8 @@ impl Bank {
 /// One bank's free list.
 #[derive(Clone, Debug, Default)]
 struct Pool {
-    free: Vec<u8>,
-    held: Vec<u8>,
+    free: Vec<Register>,
+    held: Vec<Register>,
 }
 
 impl Pool {
@@ -64,9 +65,16 @@ impl Pool {
     /// the banks are adjacent, so an inclusive bound here would hand out the
     /// neighbour's first register.
     #[inline]
-    fn new(first: u8, last: u8) -> Self {
+    fn new(first: Register, last: u8) -> Self {
         Self {
-            free: (first..last).collect(),
+            free: Register::EVERY
+                .iter()
+                .copied()
+                .filter(|register| {
+                    register.number() >= first.number()
+                        && register.number() < last
+                })
+                .collect(),
             held: Vec::new(),
         }
     }
@@ -81,7 +89,7 @@ impl Pool {
     /// `None`, because running out is a lowering decision
     /// the caller turns into its own diagnostic with the site attached.
     #[inline]
-    fn take(&mut self) -> Option<u8> {
+    fn take(&mut self) -> Option<Register> {
         let register = self.free.pop()?;
         self.held.push(register);
         Some(register)
@@ -97,7 +105,7 @@ impl Pool {
     /// The free list is re-sorted so [`Pool::take`] keeps handing out the
     /// highest, which is what makes allocation order reproducible across
     /// runs.
-    fn release(&mut self, register: u8) {
+    fn release(&mut self, register: Register) {
         let Some(position) =
             self.held.iter().position(|held| *held == register)
         else {
@@ -114,17 +122,17 @@ impl Pool {
 pub struct Registers {
     integer: Pool,
     floating: Pool,
-    saved: Vec<u8>,
+    saved: Vec<Register>,
     taken_locals: usize,
-    address: u8,
-    first: u8,
+    address: Register,
+    first: Register,
     /// The register number the portable ABI gives the stack pointer.
     ///
     /// Held rather than narrowed at every use: the ABI declares it as a
     /// `usize` and an operand byte carries a `u8`, so the one narrowing is
     /// done once in [`Registers::new`], where a register the file cannot
     /// address is a refusal, and never a truncation.
-    stack: u8,
+    stack: Register,
     width: u8,
 }
 
@@ -144,29 +152,23 @@ impl Registers {
         }
         let last = options
             .first_temporary
+            .number()
             .checked_add(options.temporary_registers)
-            .filter(|last| usize::from(*last) <= STACK_POINTER);
+            .filter(|last| *last <= STACK_POINTER.number());
         let Some(last) = last else {
             bail!(
                 InvalidInput,
                 "the temporaries would reach the stack pointer",
             )
         };
-        if options.address_register < last
-            || usize::from(options.address_register) >= STACK_POINTER
+        if options.address_register.number() < last
+            || options.address_register.number() >= STACK_POINTER.number()
         {
             bail!(
                 InvalidInput,
                 "the address register overlaps the temporaries or the stack",
             )
         }
-        let Ok(stack) = u8::try_from(STACK_POINTER) else {
-            bail!(
-                InvalidInput,
-                "the stack pointer is outside the register file an operand \
-                 byte can address",
-            )
-        };
         Ok(Self {
             integer: Pool::new(options.first_temporary, last),
             floating: Pool::new(options.first_temporary, last),
@@ -174,7 +176,7 @@ impl Registers {
             taken_locals: 0,
             address: options.address_register,
             first: options.first_temporary,
-            stack,
+            stack: STACK_POINTER,
             width: options.temporary_registers,
         })
     }
@@ -199,7 +201,7 @@ impl Registers {
     ///
     /// Answers `Err` where every temporary is held, which is a C expression
     /// nested deeper than the file is wide.
-    pub fn take(&mut self, bank: Bank) -> Result<u8> {
+    pub fn take(&mut self, bank: Bank) -> Result<Register> {
         match self.pool(bank).take() {
             None => bail!(
                 OutOfMemory,
@@ -215,7 +217,7 @@ impl Registers {
     /// borrowed rather than owned) is ignored, so a caller may release
     /// unconditionally.
     #[inline]
-    pub fn release(&mut self, bank: Bank, register: u8) {
+    pub fn release(&mut self, bank: Bank, register: Register) {
         self.pool(bank).release(register);
     }
 
@@ -224,7 +226,7 @@ impl Registers {
     /// This is the set a call spills, and it is answered rather than tracked
     /// by the caller because only the file knows it.
     #[must_use]
-    pub fn live(&self) -> Vec<(Bank, u8)> {
+    pub fn live(&self) -> Vec<(Bank, Register)> {
         let mut answer = Vec::with_capacity(
             self.integer.held.len() + self.floating.held.len(),
         );
@@ -254,7 +256,12 @@ impl Registers {
     /// Answers `None` where the bank it drew from is used up, which is a
     /// record with more locals than the set can carry; the caller gives that
     /// local a frame slot instead, so this is not a refusal.
-    pub fn home(&mut self, limit: u8, bank: Bank, leaf: bool) -> Option<u8> {
+    pub fn home(
+        &mut self,
+        limit: u8,
+        bank: Bank,
+        leaf: bool,
+    ) -> Option<Register> {
         if leaf {
             let pool = self.pool(bank);
             if pool.free.len() <= 2 {
@@ -279,10 +286,10 @@ impl Registers {
     /// [`crate::global::CALLEE_SAVED`] and never from a bare number.
     #[must_use]
     pub fn saved_mask(&self) -> u32 {
-        let base = CALLEE_SAVED[0];
+        let base = CALLEE_SAVED[0].number();
         let mut mask = 0_u32;
         for register in &self.saved {
-            mask |= 1 << u32::from(register - base);
+            mask |= 1 << u32::from(register.number() - base);
         }
         mask
     }
@@ -297,7 +304,7 @@ impl Registers {
     /// Answers the register an address is computed in.
     #[inline]
     #[must_use]
-    pub const fn address(&self) -> u8 {
+    pub const fn address(&self) -> Register {
         self.address
     }
 
@@ -307,14 +314,14 @@ impl Registers {
     /// a refusal [`Registers::new`] makes.
     #[inline]
     #[must_use]
-    pub const fn stack(&self) -> u8 {
+    pub const fn stack(&self) -> Register {
         self.stack
     }
 
     /// Answers the lowest register a temporary can be.
     #[inline]
     #[must_use]
-    pub const fn first(&self) -> u8 {
+    pub const fn first(&self) -> Register {
         self.first
     }
 
@@ -332,9 +339,9 @@ impl Registers {
 /// The spill area comes first so that its offsets never move when a local is
 /// added, which keeps a spill and its reload spelled the same whatever the
 /// rest of the record proves to need.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Frame {
-    first: u8,
+    first: Register,
     slots: u32,
     spill_bytes: u32,
     used: u32,
@@ -382,8 +389,9 @@ impl Frame {
     /// both times and a reload never has to remember which spill it undoes.
     #[must_use]
     #[inline]
-    pub fn spill(&self, bank: Bank, register: u8) -> Option<u32> {
-        let index = u32::from(register.checked_sub(self.first)?);
+    pub fn spill(&self, bank: Bank, register: Register) -> Option<u32> {
+        let index =
+            u32::from(register.number().checked_sub(self.first.number())?);
         if index >= self.slots {
             return None;
         }

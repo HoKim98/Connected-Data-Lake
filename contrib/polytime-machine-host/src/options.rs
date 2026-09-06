@@ -1124,9 +1124,9 @@ pub struct NativeMachineOptions {
     ///
     /// A bound counts the registers the callee's *arguments* occupy, and two
     /// kinds of cell stand above that count and are read by every body there
-    /// is: [`::polyasm_format::executable::STACK_POINTER`], which a body reads to
-    /// open its own frame and which is the cell both hot bodies of this image
-    /// read most, and the bank
+    /// is: [`::polyasm_format::executable::STACK_POINTER`], which a body reads
+    /// to open its own frame and which is the cell both hot bodies of this
+    /// image read most, and the bank
     /// [`::polyasm_format::saved::naming`] carves out of the file's upper
     /// half, where a callee that promises to preserve a register reads the
     /// cell to save it. Both keep paying —

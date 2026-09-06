@@ -29,10 +29,10 @@ use crate::{
     Result, capability::Capabilities, environment::Environment,
     placement::Placed, portable::site::Site,
 };
+use ::polyasm_format::bank::Bank;
 use ::polyasm_format::fault::Refusal;
 use ::polyasm_format::ir::{Program, Site as IrSite};
 use ::polyasm_format::operands::OpCode;
-use ::polyasm_format::bank::Bank;
 use ::polyasm_format::register::{Register, RegisterSet};
 
 /// What a machine writes where a guard closed a site.
@@ -585,8 +585,7 @@ impl Forwarding {
                 Serving::Reader,
                 None,
                 Reaching::Beyond,
-                Standing::UntilCarrierWritten
-                | Standing::UntilCellWritten,
+                Standing::UntilCarrierWritten | Standing::UntilCellWritten,
             ) => Worth::Taken,
         }
     }
@@ -1151,10 +1150,7 @@ pub struct Taking<'a> {
 #[inline]
 #[must_use]
 pub const fn taken(taking: Taking<'_>) -> Worth {
-    let Taking {
-        asked,
-        permission,
-    } = taking;
+    let Taking { asked, permission } = taking;
     let Some(permission) = permission else {
         return Worth::Declined;
     };
@@ -5426,6 +5422,38 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()>;
 
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
+    ) -> Result<()>;
+
     /// Directs whichever row this instruction is.
     ///
     /// The one call a backend outside an implementation makes. It holds a row
@@ -5614,12 +5642,8 @@ pub trait Emitter: Environment {
             OpCode::Xshl64U6(operands) => self.emit_Xshl64U6(operands),
             OpCode::Xshr64SU6(operands) => self.emit_Xshr64SU6(operands),
             OpCode::Xshr64UU6(operands) => self.emit_Xshr64UU6(operands),
-            OpCode::Xlowbits32U6(operands) => {
-                self.emit_Xlowbits32U6(operands)
-            }
-            OpCode::Xlowbits64U6(operands) => {
-                self.emit_Xlowbits64U6(operands)
-            }
+            OpCode::Xlowbits32U6(operands) => self.emit_Xlowbits32U6(operands),
+            OpCode::Xlowbits64U6(operands) => self.emit_Xlowbits64U6(operands),
             OpCode::XaddBrIfXneq32I32(operands) => {
                 self.emit_XaddBrIfXneq32I32(operands)
             }
@@ -6530,6 +6554,19 @@ pub trait Emitter: Environment {
             OpCode::DataAddress(operands) => self.emit_DataAddress(operands),
             OpCode::FunctionAddress(operands) => {
                 self.emit_FunctionAddress(operands)
+            }
+            OpCode::EpipeRunHost(operands) => self.emit_EpipeRunHost(operands),
+            OpCode::RuntimeWorkRead(operands) => {
+                self.emit_RuntimeWorkRead(operands)
+            }
+            OpCode::RuntimeWorkAbort(operands) => {
+                self.emit_RuntimeWorkAbort(operands)
+            }
+            OpCode::RuntimeWorkWake(operands) => {
+                self.emit_RuntimeWorkWake(operands)
+            }
+            OpCode::RuntimeWorkWakeCurrent(operands) => {
+                self.emit_RuntimeWorkWakeCurrent(operands)
             }
         }
     }
@@ -11309,6 +11346,48 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()> {
         (**self).emit_FunctionAddress(operands)
+    }
+
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        (**self).emit_EpipeRunHost(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkRead(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkAbort(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkWake(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkWakeCurrent(operands)
     }
 
     /// Forwards to the value borrowed.
@@ -16191,6 +16270,48 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()> {
         (**self).emit_FunctionAddress(operands)
+    }
+
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        (**self).emit_EpipeRunHost(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkRead(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkAbort(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkWake(operands)
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_RuntimeWorkWakeCurrent(operands)
     }
 
     /// Forwards to the value held.
@@ -23585,6 +23706,66 @@ mod tests {
         }
 
         #[inline]
+        fn emit_EpipeRunHost(
+            &mut self,
+            operands: &carried::EpipeRunHost<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::EpipeRunHost,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkRead(
+            &mut self,
+            operands: &carried::RuntimeWorkRead<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::RuntimeWorkRead,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkAbort(
+            &mut self,
+            operands: &carried::RuntimeWorkAbort<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::RuntimeWorkAbort,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkWake(
+            &mut self,
+            operands: &carried::RuntimeWorkWake<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::RuntimeWorkWake,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkWakeCurrent(
+            &mut self,
+            operands: &carried::RuntimeWorkWakeCurrent<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::RuntimeWorkWakeCurrent,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -30499,6 +30680,66 @@ mod tests {
         }
 
         #[inline]
+        fn emit_EpipeRunHost(
+            &mut self,
+            _operands: &carried::EpipeRunHost<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkRead(
+            &mut self,
+            _operands: &carried::RuntimeWorkRead<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkAbort(
+            &mut self,
+            _operands: &carried::RuntimeWorkAbort<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkWake(
+            &mut self,
+            _operands: &carried::RuntimeWorkWake<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkWakeCurrent(
+            &mut self,
+            _operands: &carried::RuntimeWorkWakeCurrent<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -35101,6 +35342,46 @@ mod tests {
         }
 
         #[inline]
+        fn emit_EpipeRunHost(
+            &mut self,
+            _operands: &carried::EpipeRunHost<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkRead(
+            &mut self,
+            _operands: &carried::RuntimeWorkRead<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkAbort(
+            &mut self,
+            _operands: &carried::RuntimeWorkAbort<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkWake(
+            &mut self,
+            _operands: &carried::RuntimeWorkWake<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_RuntimeWorkWakeCurrent(
+            &mut self,
+            _operands: &carried::RuntimeWorkWakeCurrent<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -35148,7 +35429,7 @@ mod tests {
     /// row of same-typed registers, the two addressed rows whose adjacent
     /// `u8` slots mean opposite things, the one row that borrows its
     /// landings, and the two rows that carry a record and a counter.
-    fn walked() -> ([OpCode<'static>; 11], [Opcode; 11]) {
+    fn walked() -> ([OpCode<'static>; 16], [Opcode; 16]) {
         const LANDINGS: [Option<u32>; 3] = [Some(4), Some(9), None];
 
         (
@@ -35241,6 +35522,45 @@ mod tests {
                     target_index: 17,
                     target_offset: 19,
                 }),
+                OpCode::EpipeRunHost(carried::EpipeRunHost {
+                    answer: Banked {
+                        register: Register::R0,
+                        file: IntegerFile,
+                    },
+                    return_slot: Banked {
+                        register: Register::R1,
+                        file: IntegerFile,
+                    },
+                    command_pointer: Banked {
+                        register: Register::R2,
+                        file: IntegerFile,
+                    },
+                    command_length: Banked {
+                        register: Register::R3,
+                        file: IntegerFile,
+                    },
+                }),
+                OpCode::RuntimeWorkRead(carried::RuntimeWorkRead {
+                    answer: Banked {
+                        register: Register::R4,
+                        file: IntegerFile,
+                    },
+                }),
+                OpCode::RuntimeWorkAbort(carried::RuntimeWorkAbort {
+                    target: Banked {
+                        register: Register::R5,
+                        file: IntegerFile,
+                    },
+                }),
+                OpCode::RuntimeWorkWake(carried::RuntimeWorkWake {
+                    target: Banked {
+                        register: Register::R6,
+                        file: IntegerFile,
+                    },
+                }),
+                OpCode::RuntimeWorkWakeCurrent(
+                    carried::RuntimeWorkWakeCurrent {},
+                ),
                 OpCode::Call(carried::Call { record: 9 }),
                 OpCode::Trap(carried::Trap { site: 22 }),
             ],
@@ -35254,6 +35574,11 @@ mod tests {
                 Opcode::MemoryCopy64,
                 Opcode::DataAddress,
                 Opcode::FunctionAddress,
+                Opcode::EpipeRunHost,
+                Opcode::RuntimeWorkRead,
+                Opcode::RuntimeWorkAbort,
+                Opcode::RuntimeWorkWake,
+                Opcode::RuntimeWorkWakeCurrent,
                 Opcode::Call,
                 Opcode::Trap,
             ],
@@ -35591,10 +35916,9 @@ mod tests {
                     (Standing::UntilCellWritten, Some(Overwritten::Cell)) => {
                         false
                     }
-                    (
-                        Standing::UntilCellWritten,
-                        Some(Overwritten::Parted),
-                    ) => false,
+                    (Standing::UntilCellWritten, Some(Overwritten::Parted)) => {
+                        false
+                    }
                 };
                 judged += 1;
 

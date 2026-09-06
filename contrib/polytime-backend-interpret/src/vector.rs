@@ -366,6 +366,22 @@ fn lane_of(step: &Step) -> Result<usize> {
     let named = match step.opcode.operand_layout() {
         OperandLayout::TwoRegistersU8 => step.immediate.to_unsigned(),
         OperandLayout::ThreeRegistersU8 => u64::from(step.aux),
+        OperandLayout::EpipeRunHost => {
+            bail!(InvalidData, "`EpipeRunHost` names no vector lane index")
+        }
+        OperandLayout::RuntimeWorkRead => {
+            bail!(InvalidData, "`RuntimeWorkRead` names no vector lane index")
+        }
+        OperandLayout::RuntimeWorkAbort => {
+            bail!(InvalidData, "`RuntimeWorkAbort` names no vector lane index")
+        }
+        OperandLayout::RuntimeWorkWake => {
+            bail!(InvalidData, "`RuntimeWorkWake` names no vector lane index")
+        }
+        OperandLayout::RuntimeWorkWakeCurrent => bail!(
+            InvalidData,
+            "`RuntimeWorkWakeCurrent` names no vector lane index"
+        ),
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -665,8 +681,7 @@ where
                     step.opcode
                 )
             };
-            let signed =
-                packed(step.opcode).and_then(|lane| lane.signed);
+            let signed = packed(step.opcode).and_then(|lane| lane.signed);
             let Some(answer) = widened(cells, signed) else {
                 bail!(
                     InvalidData,

@@ -21,7 +21,7 @@ const SINK: &str = "/tmp/edma-bulk.out";
 /// spends outside the kernel is a cycle the engine failed to delegate.
 #[export(namespace = "epipe", name = "bulk")]
 pub async fn move_file() -> Result<()> {
-    EPipeCommand::new()?
+    EPipeCommand::new()
         .eval(&format!("filesrc path={SOURCE} ! filesink path={SINK}"))
         .await
 }

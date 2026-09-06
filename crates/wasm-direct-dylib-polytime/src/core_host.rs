@@ -202,23 +202,6 @@ where
                 ));
             }
             None
-        } else if id == Id::EpipeSpawnRaw {
-            if !self.abi.supports(id) {
-                return Err(failure(
-                    ::polytime_core::portable::error::ErrorKind::UnsupportedSyscall,
-                    site,
-                ));
-            }
-            if args.len() != 8
-                || (args[0] | args[1] | args[3] | args[5] | args[6] | args[7])
-                    > u32::MAX.to_u64()
-            {
-                return Err(failure(
-                    ::polytime_core::portable::error::ErrorKind::InvalidArgument,
-                    site,
-                ));
-            }
-            None
         } else {
             if !self.supports(id) {
                 return Err(failure(
@@ -426,10 +409,7 @@ mod tests {
             if let Some(result) = self.result {
                 return Ok(result);
             }
-            match id {
-                Id::RuntimeCurrentId => Ok(7),
-                _ => Ok(0),
-            }
+            Ok(7)
         }
 
         fn supports(&self, _id: Id) -> bool {
@@ -447,8 +427,8 @@ mod tests {
         }
         let error = host
             .call(
-                Id::RuntimeCurrentId,
-                &[],
+                Id::PipeGetMaxPipeSize,
+                &[0],
                 &mut memory,
                 Some(::polytime_core::portable::site::Site {
                     function: 2,
@@ -470,8 +450,8 @@ mod tests {
 
         assert_eq!(
             host.call(
-                Id::RuntimeCurrentId,
-                &[],
+                Id::PipeGetMaxPipeSize,
+                &[0],
                 &mut memory,
                 Some(::polytime_core::portable::site::Site {
                     function: 2,
@@ -482,7 +462,7 @@ mod tests {
             7
         );
         assert_eq!(memory.0, [0; 16]);
-        assert_eq!(host.abi().calls, [Id::RuntimeCurrentId]);
+        assert_eq!(host.abi().calls, [Id::PipeGetMaxPipeSize]);
 
         assert!(!host.supports(Id::EdmaRead));
         let error = host
@@ -510,8 +490,8 @@ mod tests {
 
         let error = host
             .call(
-                Id::RuntimeCurrentId,
-                &[0],
+                Id::PipeGetMaxPipeSize,
+                &[],
                 &mut memory,
                 Some(::polytime_core::portable::site::Site {
                     function: 5,
@@ -525,8 +505,8 @@ mod tests {
         );
         let error = host
             .call(
-                Id::RuntimeAbort,
-                &[u64::from(u32::MAX) + 1],
+                Id::PipeClose,
+                &[0, u64::from(u32::MAX) + 1],
                 &mut memory,
                 Some(::polytime_core::portable::site::Site {
                     function: 5,
@@ -567,29 +547,12 @@ mod tests {
 
         let error = host
             .call(
-                Id::RuntimeCurrentId,
-                &[],
+                Id::PipeGetMaxPipeSize,
+                &[0],
                 &mut memory,
                 Some(::polytime_core::portable::site::Site {
                     function: 5,
                     pc: 9,
-                }),
-            )
-            .unwrap_err();
-        assert_eq!(
-            error.kind(),
-            ::polytime_core::portable::error::ErrorKind::InvalidArgument
-        );
-
-        host.abi_mut().result = Some(1);
-        let error = host
-            .call(
-                Id::RuntimeCurrentWake,
-                &[],
-                &mut memory,
-                Some(::polytime_core::portable::site::Site {
-                    function: 5,
-                    pc: 10,
                 }),
             )
             .unwrap_err();
@@ -602,7 +565,7 @@ mod tests {
     #[test]
     fn core_inventory_is_exactly_the_nontransport_format_inventory() {
         validate_inventory().unwrap();
-        assert_eq!(CORE_IDS.len(), 31);
+        assert_eq!(CORE_IDS.len(), 25);
         for descriptor in syscall::DESCRIPTORS {
             let expected = !matches!(
                 descriptor.id(),

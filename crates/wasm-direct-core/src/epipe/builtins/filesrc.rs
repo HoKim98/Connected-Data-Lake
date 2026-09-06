@@ -61,7 +61,7 @@ impl StaticElement for FileSrc {
             Ok(bufs)
         } else {
             let chunk_size = template.chunk_size.as_u64().to_usize_or_max();
-            let queue_size = 32;
+            let queue_size = 4;
             Ok([ctx.create_buffer_pool(chunk_size, queue_size)?])
         }
     }

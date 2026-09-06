@@ -136,7 +136,6 @@ stable_enum! {
 const NO_ALIGNMENT: u32 = 0;
 
 /// One typed value in the public PolyASM executable ABI.
-///
 impl ScalarType {
     /// Answers how many bits one value of this scalar occupies.
     ///

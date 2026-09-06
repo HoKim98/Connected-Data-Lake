@@ -27,7 +27,10 @@
 extern crate alloc;
 
 use ::alloc::vec::Vec;
-use ::polyasm_format::{syscall::PointerWidth, work::Role};
+use ::polyasm_format::{
+    syscall::{Id, PointerWidth},
+    work::Role,
+};
 use ::polytime_core::capability::Capabilities;
 
 use crate::{
@@ -219,11 +222,45 @@ pub enum Entered {
         target_offset: u32,
     },
 
-    /// The host operation of this number, as the closed table registers it.
-    Host(u32),
+    /// Runs one host-owned ePipe command through its dedicated native entry.
+    ///
+    /// The emitted call follows the host C ABI with the resolved return-slot
+    /// pointer, resolved command pointer and command length as its three
+    /// arguments, and reads the returned work identity from the C result.
+    EpipeRunHost,
+
+    /// The host operation the closed numeric table names.
+    ///
+    /// Unlike the dedicated variants in this enum, this enters the generic
+    /// two-pointer adapter with the guest register file and linear-memory
+    /// base. Its typed identity cannot name a value outside the closed table.
+    Host(Id),
 
     /// The record of this number, as the program numbers its bodies.
     Record(u32),
+
+    /// Aborts the runtime work named by the operation's target operand.
+    ///
+    /// The emitted call follows the host C ABI with that work identity as its
+    /// sole argument and consumes no result.
+    RuntimeWorkAbort,
+
+    /// Reads the identity of the runtime work currently being polled.
+    ///
+    /// The emitted call takes no argument and reads the work identity from
+    /// the host C result.
+    RuntimeWorkRead,
+
+    /// Wakes the runtime work named by the operation's target operand.
+    ///
+    /// The emitted call follows the host C ABI with that work identity as its
+    /// sole argument and consumes no result.
+    RuntimeWorkWake,
+
+    /// Wakes the runtime work currently being polled.
+    ///
+    /// The emitted call takes no argument and consumes no result.
+    RuntimeWorkWakeCurrent,
 }
 
 /// One entry whose target this machine had no address to write.

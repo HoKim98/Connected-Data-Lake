@@ -317,6 +317,36 @@ where
             host::<E>(environment, step.aux, options)?;
             Next::Onward
         }
+        Opcode::EpipeRunHost => bail!(
+            Unsupported,
+            "`EpipeRunHost` at {} requires the ePipe host contract, which an \
+             interpreter environment does not carry",
+            step.pc
+        ),
+        Opcode::RuntimeWorkRead => bail!(
+            Unsupported,
+            "`RuntimeWorkRead` at {} requires the runtime work-read contract, \
+             which an interpreter environment does not carry",
+            step.pc
+        ),
+        Opcode::RuntimeWorkAbort => bail!(
+            Unsupported,
+            "`RuntimeWorkAbort` at {} requires the runtime work-abort contract, \
+             which an interpreter environment does not carry",
+            step.pc
+        ),
+        Opcode::RuntimeWorkWake => bail!(
+            Unsupported,
+            "`RuntimeWorkWake` at {} requires the runtime work-wake contract, \
+             which an interpreter environment does not carry",
+            step.pc
+        ),
+        Opcode::RuntimeWorkWakeCurrent => bail!(
+            Unsupported,
+            "`RuntimeWorkWakeCurrent` at {} requires the current-work wake \
+             contract, which an interpreter environment does not carry",
+            step.pc
+        ),
         Opcode::Trap => bail!(
             PermissionDenied,
             "a run reached a refusal the guest placed at {}",
@@ -505,6 +535,11 @@ where
         OperandLayout::TwoRegistersRecord => 2_u8,
         OperandLayout::ThreeRegistersRecord => 3_u8,
         OperandLayout::FourRegistersRecord => 4_u8,
+        OperandLayout::EpipeRunHost => return Ok(()),
+        OperandLayout::RuntimeWorkRead => return Ok(()),
+        OperandLayout::RuntimeWorkAbort => return Ok(()),
+        OperandLayout::RuntimeWorkWake => return Ok(()),
+        OperandLayout::RuntimeWorkWakeCurrent => return Ok(()),
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -639,6 +674,11 @@ const fn atomic(layout: OperandLayout) -> bool {
         OperandLayout::AtomicLoad
         | OperandLayout::AtomicStore
         | OperandLayout::Atomic => true,
+        OperandLayout::EpipeRunHost => false,
+        OperandLayout::RuntimeWorkRead => false,
+        OperandLayout::RuntimeWorkAbort => false,
+        OperandLayout::RuntimeWorkWake => false,
+        OperandLayout::RuntimeWorkWakeCurrent => false,
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -717,6 +757,11 @@ where
         | OperandLayout::RegisterImmediate32Target => {
             Some(unsigned(immediate(step)))
         }
+        OperandLayout::EpipeRunHost => None,
+        OperandLayout::RuntimeWorkRead => None,
+        OperandLayout::RuntimeWorkAbort => None,
+        OperandLayout::RuntimeWorkWake => None,
+        OperandLayout::RuntimeWorkWakeCurrent => None,
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -955,6 +1000,11 @@ fn immediate(step: &Step) -> i64 {
         OperandLayout::RegisterImmediate32Target => {
             step.aux.to_signed().to_i64()
         }
+        OperandLayout::EpipeRunHost => 0,
+        OperandLayout::RuntimeWorkRead => 0,
+        OperandLayout::RuntimeWorkAbort => 0,
+        OperandLayout::RuntimeWorkWake => 0,
+        OperandLayout::RuntimeWorkWakeCurrent => 0,
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -1084,6 +1134,27 @@ where
         | OperandLayout::AtomicLoad
         | OperandLayout::AtomicStore
         | OperandLayout::Atomic => read(environment, step.regs[2])?,
+        OperandLayout::EpipeRunHost => bail!(
+            Unsupported,
+            "`EpipeRunHost` cannot borrow the interpreter's arithmetic path"
+        ),
+        OperandLayout::RuntimeWorkRead => bail!(
+            Unsupported,
+            "`RuntimeWorkRead` cannot borrow the interpreter's arithmetic path"
+        ),
+        OperandLayout::RuntimeWorkAbort => bail!(
+            Unsupported,
+            "`RuntimeWorkAbort` cannot borrow the interpreter's arithmetic path"
+        ),
+        OperandLayout::RuntimeWorkWake => bail!(
+            Unsupported,
+            "`RuntimeWorkWake` cannot borrow the interpreter's arithmetic path"
+        ),
+        OperandLayout::RuntimeWorkWakeCurrent => bail!(
+            Unsupported,
+            "`RuntimeWorkWakeCurrent` cannot borrow the interpreter's \
+             arithmetic path"
+        ),
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target

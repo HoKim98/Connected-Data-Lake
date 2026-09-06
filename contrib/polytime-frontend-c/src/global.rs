@@ -7,10 +7,27 @@
 
 /// The registers a record may keep a C object in across a call.
 ///
-/// PolyASM's frame-save spellings take a mask over `x16` upward, so those are
-/// the only registers a value can be held in while a call runs. The set is
-/// listed rather than computed so that a reader sees exactly which registers
-/// a local may land in, and it stops below the stack pointer because
-/// [`::polytime_core::portable::abi`] gives that register another job.
-pub static CALLEE_SAVED: [u8; 14] =
-    [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29];
+/// PolyASM's frame-save spellings take a mask over `x16` upward, so those
+/// are the only registers a value can be held in while a call runs. The
+/// set is listed rather than computed so that a reader sees exactly which
+/// registers a local may land in, and it stops below the stack pointer
+/// because [`::polytime_core::portable::abi`] gives that register another
+/// job.
+use ::polyasm_format::register::Register;
+
+pub static CALLEE_SAVED: [Register; 14] = [
+    Register::R16,
+    Register::R17,
+    Register::R18,
+    Register::R19,
+    Register::R20,
+    Register::R21,
+    Register::R22,
+    Register::R23,
+    Register::R24,
+    Register::R25,
+    Register::R26,
+    Register::R27,
+    Register::R28,
+    Register::R29,
+];

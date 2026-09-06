@@ -27,14 +27,14 @@
 //! steps and says nothing.
 
 use ::polyasm_format::{
+    SCHEMA_SLOTS,
     access::{Direction, access},
     bank::Bank,
     executable::{Opcode, OperandLayout},
     frame::frames_by_schema,
     immediate::Immediate,
-    ir::STEP_REGISTERS,
+    operands::OpCode,
     place::{Placement, placement},
-    saved,
     transfer::{branches, calls, calls_direct},
 };
 use ::polytime_core::Result;
@@ -66,10 +66,10 @@ pub struct Selected {
 
     /// The guest registers the step's schema named, in schema order.
     ///
-    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
+    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
     /// whole. A schema naming fewer leaves the rest zero, and the opcode's
     /// own banks say which of them are live.
-    pub registers: [u8; STEP_REGISTERS],
+    pub registers: [u8; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -85,12 +85,105 @@ pub struct Selected {
     /// names, which is what keeps the label set and the transfers in step.
     pub target: Option<u32>,
 
+    /// The record a direct call enters, absent for every other row.
+    pub callee: Option<u32>,
+
     /// The program counter the guest's own image gave the step.
     ///
     /// Carried so a refusal can name where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
 }
+
+/// Places one named operand into this GPU's flat selection.
+macro_rules! carried {
+    ($selected:ident, $value:expr, (register $slot:literal)) => {
+        $selected.registers[$slot] = $value.register.number();
+    };
+    ($selected:ident, $value:expr, (signed)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (unsigned)) => {
+        $selected.auxiliary = u32::from($value);
+    };
+    ($selected:ident, $value:expr, (wide)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (step)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (extent)) => {
+        $selected.auxiliary =
+            $value.map(::core::num::NonZeroU32::get).unwrap_or(0);
+    };
+    ($selected:ident, $value:expr, (target)) => {
+        $selected.target = Some($value);
+    };
+    ($selected:ident, $value:expr, (record)) => {
+        $selected.callee = Some($value);
+    };
+    ($selected:ident, $value:expr, (address)) => {
+        $selected.auxiliary = $value;
+    };
+    ($selected:ident, $value:expr, (target_index)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (target_offset)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (pc)) => {
+        $selected.pc = $value;
+    };
+    ($selected:ident, $value:expr, (arms)) => {
+        let _ = $value;
+    };
+}
+
+/// Flattens one row-specific operand structure into this GPU's selection.
+macro_rules! flattened {
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
+        let ::polyasm_format::operands::$name { .. } = $row;
+        Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        }
+    }};
+
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
+        let mut selected = Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        };
+        $(carried!(selected, $row.$parameter, $source);)*
+        selected
+    }};
+}
+
+/// Derives the exhaustive typed-operand distribution from the registry.
+macro_rules! flattened_rows {
+    (
+        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+            => [$($banks:tt)*] => $immediate:expr
+            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
+    ) => {
+        #[inline]
+        pub(crate) fn flattened(opcode: &OpCode<'_>) -> Selected {
+            match opcode {
+                $(
+                    OpCode::$name(row) => {
+                        ::polyasm_format::operand_signature! {
+                            [flattened] [row] [] $name $layout $(($named))?
+                            $([$family $($declared)*])?
+                        }
+                    }
+                )+
+            }
+        }
+    };
+}
+
+::polyasm_format::opcode_registry!(flattened_rows);
 
 impl Selected {
     /// Answers the opcode this instruction is selected as.
@@ -167,6 +260,26 @@ pub fn banked(opcode: Opcode) -> Result<()> {
 /// landing is refused for the third reason as well: the text reaches a landing
 /// by name.
 pub fn reached(opcode: Opcode) -> Result<()> {
+    match opcode {
+        Opcode::EpipeRunHost => bail!(
+            Unsupported,
+            "this GPU has no host-owned ePipe execution ABI"
+        ),
+        Opcode::RuntimeWorkRead => {
+            bail!(Unsupported, "this GPU has no runtime work-read ABI")
+        }
+        Opcode::RuntimeWorkAbort => {
+            bail!(Unsupported, "this GPU has no runtime work-abort ABI")
+        }
+        Opcode::RuntimeWorkWake => bail!(
+            Unsupported,
+            "this GPU has no targeted runtime work-wake ABI"
+        ),
+        Opcode::RuntimeWorkWakeCurrent => {
+            bail!(Unsupported, "this GPU has no current runtime work-wake ABI")
+        }
+        _ => {}
+    }
     if opcode == Opcode::CallIndirectHost {
         bail!(
             Unsupported,
@@ -187,13 +300,6 @@ pub fn reached(opcode: Opcode) -> Result<()> {
             "{opcode:?} enters the record `Program::callee` answers, which a \
              step does not carry; this machine spells a direct call from the \
              directive that names the record"
-        )
-    }
-    if opcode == Opcode::XJump {
-        bail!(
-            Unsupported,
-            "{opcode:?} transfers to whatever a register holds, and the text \
-             this machine writes reaches a landing by name"
         )
     }
     Ok(())
@@ -309,39 +415,33 @@ fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
 #[inline]
 fn compared(selected: &Selected, opcode: Opcode) -> i64 {
     match opcode.operand_layout() {
-        OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => selected.immediate,
+        OperandLayout::RegisterImmediate8Target => {
+            let narrow = selected.auxiliary.to_le_bytes()[0];
+            match opcode.immediate() {
+                Some(Immediate::Signed) => i64::from(narrow.cast_signed()),
+                Some(Immediate::Unsigned) | None => i64::from(narrow),
+            }
+        }
+        OperandLayout::RegisterImmediate32Target => match opcode.immediate() {
+            Some(Immediate::Signed) => {
+                i64::from(selected.auxiliary.cast_signed())
+            }
+            Some(Immediate::Unsigned) | None => i64::from(selected.auxiliary),
+        },
         _ => 0,
     }
 }
 
 /// The frame width one frame step reserves or releases.
 ///
-/// The word is not halved here, and which rows carry one at all is not named
-/// here either. Both are the registry's answers,
-/// [`::polyasm_format::frame::frames_by_schema`] and
-/// [`::polyasm_format::saved::extent`] over
-/// [`::polyasm_format::saved::halves`], and every other machine in this tree
-/// asks them.
-///
-/// This one did not. It named `PushFrame` and `PopFrame` as the rows that
-/// reserve nothing, which is the schema question answered by hand, and it cut
-/// the packed word by taking the first two bytes of a little-endian
-/// four — a halving that agrees with the format's only while the two bytes
-/// the word's low half lives in are the two that come first, and an
-/// endianness this machine has no business stating. Both readings agreed with
-/// the format on the day they were written and nothing in the tree held
-/// either to it, because a machine that halves the word itself is right until
-/// the packing moves and then wrong everywhere at once.
+/// Which rows carry a frame extent and how a packed save word exposes that
+/// extent are the operand signature's answers before this selection is built.
 ///
 /// A thread here preserves no bank of its own (the frame is a `.local` array
 /// and the register file is virtual), so only the width is read.
 fn framed(selected: &Selected, opcode: Opcode) -> u32 {
     if !frames_by_schema(opcode) {
         return 0;
-    }
-    if saved::halves(opcode) {
-        return saved::extent(selected.auxiliary);
     }
     selected.auxiliary
 }

@@ -723,7 +723,7 @@ mod tests {
 
         assert_eq!(
             adapter
-                .transfer_admitted::<{ Id::RuntimeWake.to_byte() }>(
+                .transfer_admitted::<{ Id::PipeGetMaxPipeSize.to_byte() }>(
                     7,
                     8,
                     16,
@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(
             adapter
                 .call(
-                    Id::RuntimeWake,
+                    Id::PipeGetMaxPipeSize,
                     &[0],
                     &mut memory,
                     Some(Site { function: 8, pc: 9 })

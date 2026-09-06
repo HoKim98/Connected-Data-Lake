@@ -33,7 +33,6 @@ use ::polyasm_format::{
         AbiParam, CallingConvention, Data, DefinedFunction, Function, Image,
         Linkage, ScalarType, decode, encode,
     },
-    syscall::Id,
 };
 pub use ::polytime_machine_polyasm::{Body, OPERAND_OFFSET};
 use ::polytime_machine_polyasm::{
@@ -44,8 +43,6 @@ pub const LINEAR_BYTES: usize = 4096;
 pub const STACK_BASE: u64 = 2048;
 pub const STACK_BYTES: u64 = 1024;
 pub const MAX_ACCESS_BYTES: u32 = 8;
-pub const WOKEN: Id = Id::RuntimeWake;
-
 const NO_SOURCES: u32 = 0;
 
 static WRITTEN: AtomicU64 = AtomicU64::new(0);

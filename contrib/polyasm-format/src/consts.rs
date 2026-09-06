@@ -788,25 +788,6 @@ pub(crate) const ABI_PARAM_BYTES: usize = 8;
 /// the relocations follow at the lengths this header gives.
 pub(crate) const DATA_HEADER_BYTES: usize = 16;
 
-/// The argument list of the ePipe spawn call.
-///
-/// Eight arguments, but a mixture of words and thirty-two-bit values rather
-/// than eight words, which is why it cannot share [`EIGHT_I64`]. The pattern
-/// (two narrow, one wide, one narrow, one wide, three narrow) is the
-/// descriptor, argument-pointer and flag layout that call takes, and it is
-/// spelled once here so the descriptor table and the host implementation cannot
-/// disagree.
-pub(crate) const EIGHT_EPIPE_SPAWN: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Address,
-    Param::Address,
-];
-
 /// An argument list of eight machine words.
 ///
 /// The widest all-word signature in the table. Eight is also the number of
@@ -891,24 +872,6 @@ pub(crate) const I64: AbiParam = AbiParam::normal(ScalarType::I64);
 /// The shape of a call that answers a length, an address or a time.
 pub(crate) const I64_RESULT: &[Param] = &[Param::Scalar(I64)];
 
-/// The empty parameter list.
-///
-/// Named rather than written as an empty slice at each site so that a call
-/// which genuinely takes nothing is spelled the same way every time, and so the
-/// table reads as a table.
-pub(crate) const NONE: &[Param] = &[];
-
-/// An argument list of one thirty-two-bit value.
-///
-/// Identical in content to [`I32_RESULT`] and named separately because one
-/// describes what a call takes and the other what it answers; keeping them
-/// distinct is what lets a signature be read without counting positions.
-pub(crate) const ONE_I32: &[Param] = &[Param::Scalar(I32)];
-
-/// The four bytes a `.poly` executable section begins with.
-///
-/// `PXE2`, spelling the PolyASM eXecutable at its second revision, so a reader
-/// rejects a section whose framing it cannot walk before it trusts any length
 /// Every `wasm-direct::` import [`crate::syscall::DESCRIPTORS`] declares, in
 /// the order the table declares them.
 ///
@@ -925,10 +888,6 @@ pub(crate) const ONE_I32: &[Param] = &[Param::Scalar(I32)];
 /// against a diff of the table.
 #[cfg(test)]
 pub(crate) const PRODUCTION_WASM_DIRECT_IMPORTS: &[&str] = &[
-    "wasm-direct::runtime::abort",
-    "wasm-direct::runtime::wake",
-    "wasm-direct::runtime::current::wake",
-    "wasm-direct::runtime::current::id",
     "wasm-direct::interface::pipe::pread-raw",
     "wasm-direct::interface::pipe::pwrite-raw",
     "wasm-direct::interface::pipe::copy-piped",
@@ -954,8 +913,6 @@ pub(crate) const PRODUCTION_WASM_DIRECT_IMPORTS: &[&str] = &[
     "wasm-direct::interface::clock::wall-clock-now-raw",
     "wasm-direct::interface::time::sleep-raw",
     "wasm-direct::interface::clock::fill-random-raw",
-    "wasm-direct::interface::e-pipe::run-host-raw",
-    "wasm-direct::interface::e-pipe::spawn-raw",
 ];
 
 /// The prefix every name in the guest's production import surface carries.
@@ -967,6 +924,10 @@ pub(crate) const PRODUCTION_WASM_DIRECT_IMPORTS: &[&str] = &[
 #[cfg(test)]
 pub(crate) const PRODUCTION_WASM_DIRECT_PREFIX: &str = "wasm-direct::";
 
+/// The four bytes a `.poly` executable section begins with.
+///
+/// `PXE2`, spelling the PolyASM eXecutable at its second revision, so a reader
+/// rejects a section whose framing it cannot walk before it trusts any length
 /// inside. Named for the bytes it spells, because
 /// `POLY_MAGIC` is also a magic in this crate, and a bare `MAGIC` in either
 /// module could not say which thing it opened.
@@ -990,11 +951,6 @@ pub(crate) const RET: &[Param] = &[Param::Address];
 
 /// A return list of a status and one guest address.
 pub(crate) const RET_ADDR: &[Param] = &[Param::Address, Param::Scalar(I64)];
-
-/// A return list for an ePipe command: a status, a descriptor and a command
-/// address.
-pub(crate) const RET_EPIPE_COMMAND: &[Param] =
-    &[Param::Address, Param::Address, Param::Scalar(I64)];
 
 /// A return list of a status and one descriptor.
 pub(crate) const RET_FD: &[Param] = &[Param::Address, Param::Scalar(I32)];

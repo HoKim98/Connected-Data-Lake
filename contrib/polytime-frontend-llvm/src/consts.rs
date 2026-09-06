@@ -432,8 +432,8 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 /// * Every destination this frontend names came out of its own register file,
 ///   so *did any row write this register* is *did the file give this register
 ///   away*, which the file records at the one door every hand-out passes
-///   through. The argument window and the stack pointer stand outside the
-///   file and are never a resident register, so what they write is not this
+///   through. The argument window and the stack pointer stand outside the file
+///   and are never a resident register, so what they write is not this
 ///   question.
 /// * A restore writes the bank it preserved and a call writes what the
 ///   convention lets a callee destroy, and neither names a register in an
@@ -533,7 +533,6 @@ pub(crate) const RESIDENT_WINDOW: bool = true;
 /// So the reading is what makes the answer sound and this is what makes it
 /// worth anything, and both stand on.
 pub(crate) const RESIDENT_HOLD: bool = true;
-
 
 /// Whether a counter's step is folded into the branch that reads it.
 ///

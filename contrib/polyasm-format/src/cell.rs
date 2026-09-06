@@ -196,14 +196,8 @@ pub fn touching(step: &Fields<'_>) -> Option<Touching> {
         displacement: i32::try_from(step.immediate).ok()?,
     };
     match carried.direction {
-        Direction::Read => Some(Touching::Read {
-            cell,
-            value,
-        }),
-        Direction::Write => Some(Touching::Written {
-            cell,
-            value,
-        }),
+        Direction::Read => Some(Touching::Read { cell, value }),
+        Direction::Write => Some(Touching::Written { cell, value }),
         Direction::ReadModifyWrite => None,
     }
 }
@@ -427,15 +421,15 @@ mod tests {
                     | OperandLayout::AddressOffsetStore
             );
             if addressed {
-                let carried = access(opcode)
-                    .unwrap_or_else(|| unreachable!("{opcode:?} has no access"));
+                let carried = access(opcode).unwrap_or_else(|| {
+                    unreachable!("{opcode:?} has no access")
+                });
                 assert_ne!(
                     carried.direction,
                     Direction::ReadModifyWrite,
                     "{opcode:?} carries an offset schema and is indivisible",
                 );
-                let named =
-                    matches!(carried.family, AddressFamily::Offset);
+                let named = matches!(carried.family, AddressFamily::Offset);
                 offset += usize::from(named);
                 faulting += usize::from(!named);
                 assert_eq!(
@@ -470,10 +464,7 @@ mod tests {
             "the offset-schema rows that fault on a null base are not \
              twenty-three",
         );
-        assert_eq!(
-            two, 12,
-            "the two-register constant rows are not twelve",
-        );
+        assert_eq!(two, 12, "the two-register constant rows are not twelve",);
     }
 
     /// Every row outside the two offset schemas answers nothing.

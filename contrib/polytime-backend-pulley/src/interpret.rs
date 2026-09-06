@@ -12,12 +12,15 @@
 //! The whole integer core of PolyASM is stepped: constants, moves, the packed
 //! and immediate arithmetic families, the extensions and truncations, the
 //! displaced loads and stores, every branch the ISA fuses a comparison into,
-//! calls, returns, frames and host calls. What is refused, and refused by name,
-//! is a transfer through a register, `XJump` and `CallIndirect`. Those name an
-//! address, and the step form deliberately has no addresses in it: a pass
-//! deletes steps, so a program counter would be a number about a body that no
-//! longer exists. That is a real limit of stepping the shaped form and it is
-//! stated rather than papered over.
+//! calls, returns, frames and generic host calls. What is refused, and refused
+//! by name, is a transfer through a register, `XJump` and `CallIndirect`.
+//! Those name an address, and the step form deliberately has no addresses in
+//! it: a pass deletes steps, so a program counter would be a number about a
+//! body that no longer exists. The dedicated ePipe and runtime-work rows are
+//! refused by name as well: this environment's host contract has no named
+//! operation for any of them, and borrowing the generic ordinal call would
+//! erase the roles the opcodes make distinct. Those are real limits of
+//! stepping the shaped form and they are stated rather than papered over.
 //!
 //! Floating, vector and atomic steps are refused the same way and for a
 //! plainer reason: this crate is about whether the boundary can express
@@ -41,12 +44,12 @@ use ::wasm_direct_core::{
     },
 };
 
-/// What one host call is answered by.
+/// What one generic host call is answered by.
 ///
 /// An interpreter reaches no [`::polytime_core::machine::Machine`], so the
-/// host it asks is its own. The shape is the machine trait's `call` and not
-/// an accident: a host call means the same thing whichever way a body is
-/// reached.
+/// host it asks is its own. This contract belongs only to
+/// [`Opcode::CallIndirectHost`]. Dedicated ePipe and runtime-work opcodes do
+/// not turn their named roles back into ordinals to pass through it.
 pub trait Host {
     /// Answers the host operation one ordinal names.
     ///
@@ -609,6 +612,26 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                 }
                 self.onward(at)
             }
+            Opcode::EpipeRunHost => bail!(
+                Unsupported,
+                "EpipeRunHost has no named Pulley host contract"
+            ),
+            Opcode::RuntimeWorkRead => bail!(
+                Unsupported,
+                "RuntimeWorkRead has no named Pulley host contract"
+            ),
+            Opcode::RuntimeWorkAbort => bail!(
+                Unsupported,
+                "RuntimeWorkAbort has no named Pulley host contract"
+            ),
+            Opcode::RuntimeWorkWake => bail!(
+                Unsupported,
+                "RuntimeWorkWake has no named Pulley host contract"
+            ),
+            Opcode::RuntimeWorkWakeCurrent => bail!(
+                Unsupported,
+                "RuntimeWorkWakeCurrent has no named Pulley host contract"
+            ),
             Opcode::BrIf => {
                 if self.read(RegisterReading {
                     register: step.regs[0],

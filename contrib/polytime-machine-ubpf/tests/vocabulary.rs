@@ -34,9 +34,7 @@ use ::polytime_machine_ebpf::{
 };
 use ::polytime_machine_ubpf::{
     consts::{CLASS, MODE, OPERATION},
-    run::{
-        Shape, atomic, extended, operate, shape, swapped, taken, widened,
-    },
+    run::{Shape, atomic, extended, operate, shape, swapped, taken, widened},
 };
 
 /// The disassembler the instruction set is read out of.

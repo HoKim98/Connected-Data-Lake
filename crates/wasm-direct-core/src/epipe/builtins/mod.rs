@@ -20,6 +20,17 @@ macro_rules! link_builtins {
         where
             U: BigPrimitive + 'static,
         {
+            // Reserve
+            let mut additional_capacity = 0;
+            $(
+                $(#[$meta])*
+                {
+                    additional_capacity += 1;
+                }
+            )*
+            linker.reserve_exact(additional_capacity);
+
+            // Append
             $(
                 $(#[$meta])*
                 {

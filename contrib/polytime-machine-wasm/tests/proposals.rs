@@ -29,6 +29,11 @@
 
 use std::{io::Write, process::Command};
 
+use ::polyasm_format::{
+    bank::IntegerFile,
+    operands::carried,
+    register::{Banked, Register},
+};
 use ::polytime_core::{
     capability::Instructions, environment::Environment, machine::Emitter,
 };
@@ -108,9 +113,36 @@ fn asked(module: &[u8], flags: &[&str], name: &str) -> std::process::Output {
 fn written(options: WasmMachineOptions) -> Vec<u8> {
     let mut machine = Fixture::new(options);
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Xconst64(&mut machine, 1, 7).expect("a constant");
-    Emitter::emit_Xadd64(&mut machine, 0, 1, 1).expect("a sum");
-    Emitter::emit_Ret(&mut machine).expect("a return");
+    Emitter::emit_Xconst64(
+        &mut machine,
+        &carried::Xconst64 {
+            into: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            immediate: 7,
+        },
+    )
+    .expect("a constant");
+    Emitter::emit_Xadd64(
+        &mut machine,
+        &carried::Xadd64 {
+            into: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            lhs: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            rhs: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+        },
+    )
+    .expect("a sum");
+    Emitter::emit_Ret(&mut machine, &carried::Ret {}).expect("a return");
     Emitter::close(&mut machine).expect("a record closed");
     let mut bytes = [0_u8; MODULE];
     let length = machine.module(&mut bytes).expect("a module is written");

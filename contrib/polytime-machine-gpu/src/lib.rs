@@ -18,11 +18,11 @@
 //! waits for the launch rather than for a return.
 //!
 //! Crossing back out is not possible while the kernel runs, which is why
-//! [`Machine::emit_host_call`] is refused here. A record that must reach the
-//! host is a work's `poll` ([`::polyasm_format::work::Role::Poll`]): it
-//! returns, and a launch enters it again. Nothing in this crate invents a
-//! second way for a record to end and resume, because the format already has
-//! one.
+//! [`Emitter::emit_EpipeRunHost`] and each runtime-work row are refused here.
+//! A record that must reach the host is a work's `poll`
+//! ([`::polyasm_format::work::Role::Poll`]): it returns, and a launch enters
+//! it again. Nothing in this crate invents a second way for a record to end
+//! and resume, because the format already has one.
 //!
 //! # It allocates nothing
 //!

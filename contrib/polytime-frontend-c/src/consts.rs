@@ -20,7 +20,7 @@ use crate::layout::Scalar;
 /// Fifteen: immediately above [`TEMPORARY_REGISTERS`] counted from
 /// [`FIRST_TEMPORARY`], so an address never competes with the value being
 /// stored through it and never overlaps a temporary.
-pub const ADDRESS_REGISTER: u8 = 15;
+pub const ADDRESS_REGISTER: &str = "15";
 
 /// The byte C's `\\b` escape stands for.
 ///
@@ -149,7 +149,7 @@ pub const EVALUATION_STR_LIT: i32 = 4;
 /// One, so the result register is never chosen for a temporary and the value
 /// a record is about to answer is never overwritten by the work that
 /// computes the next one.
-pub const FIRST_TEMPORARY: u8 = 1;
+pub const FIRST_TEMPORARY: &str = "1";
 
 /// The alignment a record's frame is rounded up to.
 ///
@@ -292,7 +292,7 @@ pub const REGISTER_OBJECT_BYTES: u32 = REGISTER_BYTES;
 /// Zero, matching where [`::polytime_core::portable::abi`] places the
 /// first argument, so a one-argument record that answers its argument moves
 /// nothing.
-pub const RESULT_REGISTER: u8 = 0;
+pub const RESULT_REGISTER: &str = "0";
 
 /// The C standard a `.c` unit is read under.
 ///

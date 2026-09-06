@@ -54,16 +54,16 @@
 //! and say so, rather than reading a refusal on one road as a fact about
 //! WebAssembly.
 
-#![feature(macro_metavar_expr_concat)]
-
 use ::polyasm_format::{
-    bank::Bank,
+    bank::{Bank, SCHEMA_SLOTS},
     executable::Opcode,
-    ir::{STEP_REGISTERS, Step},
-    register::named,
+    operands::OpCode,
     transfer::{calls, calls_direct},
 };
-use ::polytime_core::{Result, machine::Emitter};
+use ::polytime_core::{
+    Result,
+    machine::{Emitter, Finishing, Selecting},
+};
 use ::polytime_machine_wasm::{Selected, WasmMachine, WasmMachineOptions};
 use ::wasm_direct_core::error::ErrorKind;
 
@@ -87,7 +87,7 @@ const STEPS: usize = 64;
 type Walked = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
 
 /// The registers a step's slots are filled with, distinct and inside the file.
-const SLOTS: [u8; STEP_REGISTERS] = [1, 2, 3, 4, 5, 6];
+const SLOTS: [u8; SCHEMA_SLOTS] = [1, 2, 3, 4, 5, 6];
 
 /// The immediate every step and every directive carries.
 const IMMEDIATE: i64 = 1;
@@ -113,26 +113,25 @@ fn policy(simd: bool) -> WasmMachineOptions {
 
 /// Answers one step naming this opcode, filled so nothing is refused for the
 /// shape of its operands.
-fn step_of(opcode: Opcode) -> Step {
-    Step {
-        opcode,
-        registers: named(SLOTS),
-        immediate: IMMEDIATE,
-        auxiliary: 1,
-        mask: MASK,
-        target: (!calls(opcode)).then_some(0),
-        callee: calls(opcode).then_some(0),
-        pc: 0,
-    }
+fn step_of(opcode: Opcode) -> OpCode<'static> {
+    common::instruction(u32::from(opcode.tag()), carried())
+        .expect("a registry row has a typed operand structure")
 }
 
 /// Answers what the selection road says when it is put one opcode.
 fn selected(simd: bool, opcode: Opcode) -> Result<usize> {
     let machine = Walked::new(policy(simd));
     let mut emits = [Selected::default(); 1];
-    let count = machine.select(step_of(opcode), &mut emits)?;
+    let opcode = step_of(opcode);
+    let count = machine.select(Selecting {
+        into: &mut emits,
+        opcode: &opcode,
+    })?;
     let mut bytes = [0_u8; CODE];
-    machine.finish(&emits[..count], &mut bytes)
+    machine.finish(Finishing {
+        emits: &emits[..count],
+        into: &mut bytes,
+    })
 }
 
 /// Answers whether the selection road refused an opcode because WebAssembly
@@ -150,7 +149,7 @@ fn absent(simd: bool, opcode: Opcode) -> bool {
 }
 
 /// The landings a jump table is handed, which is the one this walk marks.
-const ARMS: [u32; 1] = [0];
+const ARMS: [Option<u32>; 1] = [Some(0)];
 
 /// The operands every ask below hands whichever row it names.
 ///

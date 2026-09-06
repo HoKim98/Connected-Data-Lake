@@ -79,10 +79,10 @@ fn find_fio_src() -> PathBuf {
     // The vendored tree lives under some ancestor of this crate, so walking
     // the ancestors answers where it sits at whatever nesting the crate takes,
     // and a fixed relative depth answers only one of them.
-    let manifest = PathBuf::from(
-        env::var("CARGO_MANIFEST_DIR")
-            .expect("`CARGO_MANIFEST_DIR` is set by cargo for every build script"),
-    );
+    let manifest =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect(
+            "`CARGO_MANIFEST_DIR` is set by cargo for every build script",
+        ));
     let candidates = manifest
         .ancestors()
         .map(|dir| dir.join("3rd").join("fio"))

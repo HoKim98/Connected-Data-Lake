@@ -504,7 +504,8 @@ mod tests {
             | OperandLayout::Record
             | OperandLayout::U32
             | OperandLayout::TwoU16
-            | OperandLayout::SyscallId => 0,
+            | OperandLayout::SyscallId
+            | OperandLayout::RuntimeWorkWakeCurrent => 0,
             OperandLayout::JumpTable
             | OperandLayout::Register
             | OperandLayout::RegisterIndirect
@@ -524,7 +525,10 @@ mod tests {
             | OperandLayout::RegisterU128
             | OperandLayout::AddressGuardedLoad
             | OperandLayout::AddressGuardedStore
-            | OperandLayout::OneRegisterRecord => 1,
+            | OperandLayout::OneRegisterRecord
+            | OperandLayout::RuntimeWorkRead
+            | OperandLayout::RuntimeWorkAbort
+            | OperandLayout::RuntimeWorkWake => 1,
             OperandLayout::TwoRegisters
             | OperandLayout::TwoRegistersRecord
             | OperandLayout::TwoRegistersTarget
@@ -548,7 +552,8 @@ mod tests {
             | OperandLayout::AccumulateRegisters
             | OperandLayout::SelectRegisters
             | OperandLayout::WideMultiply
-            | OperandLayout::CountedCompare => 4,
+            | OperandLayout::CountedCompare
+            | OperandLayout::EpipeRunHost => 4,
             OperandLayout::SixRegisters => 6,
             OperandLayout::AtomicStore | OperandLayout::Atomic => {
                 return None;
@@ -600,7 +605,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 487);
+        assert_eq!(covered, 492);
         assert_eq!(guarded, 39);
     }
 
@@ -924,12 +929,12 @@ mod tests {
             .count();
         assert_eq!(
             (rows, addressing, atomics),
-            (578, 228, 98),
+            (583, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
             atomics - 7,
-            rows - 487,
+            rows - 492,
             "the rows outside what the schema walk covers are not the \
              atomic stores and the read-modify-writes",
         );
@@ -965,6 +970,7 @@ mod tests {
                 Opcode::Trap,
                 Opcode::CallIndirectHost,
                 Opcode::AtomicFence,
+                Opcode::RuntimeWorkWakeCurrent,
             ]
         );
     }

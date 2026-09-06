@@ -8,8 +8,9 @@
 //! machine will be handed rather than what this crate believes it built.
 
 use ::polyasm_format::{
-    executable::{Opcode, OperandLayout},
-    ir::Program,
+    executable::Opcode,
+    ir::{Program, Site},
+    operands::OpCode,
 };
 
 /// What one record, or one whole program, is.
@@ -37,6 +38,21 @@ pub struct Shape {
     /// How many reach another record or a host operation.
     pub calls: u32,
 
+    /// How many host-owned ePipe commands are launched directly.
+    pub epipe_run_host: u32,
+
+    /// How many times the current runtime work identifier is read.
+    pub runtime_work_reads: u32,
+
+    /// How many runtime work identifiers are aborted.
+    pub runtime_work_aborts: u32,
+
+    /// How many named runtime work identifiers are woken.
+    pub runtime_work_wakes: u32,
+
+    /// How many times the current runtime work is woken.
+    pub runtime_work_wakes_current: u32,
+
     /// How many carry a jump table.
     pub tables: u32,
 
@@ -53,16 +69,20 @@ impl Shape {
     #[must_use]
     pub fn of(program: &impl Program, record: u32) -> Self {
         let mut shape = Self::default();
-        let steps = program.steps(record);
+        let steps = program.length(record);
         shape.steps = steps;
-        let mut arms = [None; 1];
         for index in 0..steps {
-            let Some(step) = program.step(record, index) else {
+            let Some(step) = program.at(Site { record, index }) else {
                 continue;
             };
-            match step.opcode {
+            let opcode = step.opcode();
+            match opcode {
                 Opcode::Nop => shape.nops += 1,
-                Opcode::StackAlloc32 => shape.frame = step.auxiliary,
+                Opcode::StackAlloc32 => {
+                    if let OpCode::StackAlloc32(operands) = step {
+                        shape.frame = operands.word;
+                    }
+                }
                 Opcode::Call
                 | Opcode::Call1
                 | Opcode::Call2
@@ -70,20 +90,29 @@ impl Shape {
                 | Opcode::Call4
                 | Opcode::CallIndirect
                 | Opcode::CallIndirectHost => shape.calls += 1,
+                Opcode::EpipeRunHost => shape.epipe_run_host += 1,
+                Opcode::RuntimeWorkRead => shape.runtime_work_reads += 1,
+                Opcode::RuntimeWorkAbort => shape.runtime_work_aborts += 1,
+                Opcode::RuntimeWorkWake => shape.runtime_work_wakes += 1,
+                Opcode::RuntimeWorkWakeCurrent => {
+                    shape.runtime_work_wakes_current += 1;
+                }
                 _ => {}
             }
-            if step.transfers() {
+            if ::polyasm_format::transfer::branches(opcode)
+                || ::polyasm_format::transfer::steps_and_branches(opcode)
+                || matches!(opcode, Opcode::Jump | Opcode::BrTable32)
+            {
                 shape.transfers += 1;
             }
-            if matches!(step.opcode.operand_layout(), OperandLayout::JumpTable)
-                && program.table(record, index, &mut arms) > 0
+            if matches!(step, OpCode::BrTable32(operands) if !operands.arms.is_empty())
             {
                 shape.tables += 1;
             }
-            if reads(step.opcode) {
+            if reads(opcode) {
                 shape.loads += 1;
             }
-            if writes(step.opcode) {
+            if writes(opcode) {
                 shape.stores += 1;
             }
         }
@@ -105,6 +134,12 @@ impl Shape {
             total.stores += shape.stores;
             total.transfers += shape.transfers;
             total.calls += shape.calls;
+            total.epipe_run_host += shape.epipe_run_host;
+            total.runtime_work_reads += shape.runtime_work_reads;
+            total.runtime_work_aborts += shape.runtime_work_aborts;
+            total.runtime_work_wakes += shape.runtime_work_wakes;
+            total.runtime_work_wakes_current +=
+                shape.runtime_work_wakes_current;
             total.tables += shape.tables;
             total.frame = total.frame.max(shape.frame);
         }

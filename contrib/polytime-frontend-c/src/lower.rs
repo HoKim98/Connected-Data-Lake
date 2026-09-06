@@ -58,6 +58,38 @@ pub enum Callee {
 
     /// A registered host operation, reached by its identifier.
     Host(u8),
+
+    /// A host-owned ePipe command, selected as its own instruction.
+    EpipeRunHost,
+
+    /// A read of the current runtime work identifier.
+    RuntimeWorkRead,
+
+    /// An abort of one runtime work identifier.
+    RuntimeWorkAbort,
+
+    /// A wake of one named runtime work identifier.
+    RuntimeWorkWake,
+
+    /// A wake of the current runtime work.
+    RuntimeWorkWakeCurrent,
+}
+
+/// Answers the dedicated instruction one linker name selects.
+#[inline]
+fn dedicated_callee(name: &str) -> Option<Callee> {
+    match name {
+        "wasm-direct::interface::e-pipe::run-host-raw" => {
+            Some(Callee::EpipeRunHost)
+        }
+        "wasm-direct::runtime::current::id" => Some(Callee::RuntimeWorkRead),
+        "wasm-direct::runtime::abort" => Some(Callee::RuntimeWorkAbort),
+        "wasm-direct::runtime::wake" => Some(Callee::RuntimeWorkWake),
+        "wasm-direct::runtime::current::wake" => {
+            Some(Callee::RuntimeWorkWakeCurrent)
+        }
+        _ => None,
+    }
 }
 
 /// One file-scope object.
@@ -233,7 +265,14 @@ impl<'a> Lowering<'a> {
             });
             return Ok(());
         }
-        if let Some(descriptor) = syscall::compiler_by_name(&name) {
+        if let Some(callee) = dedicated_callee(&name) {
+            self.callees.insert(name, callee);
+        } else if name == "wasm-direct::interface::e-pipe::spawn-raw" {
+            // This operation has no PolyASM instruction.  In particular it
+            // must not fall through if a raw host-call table happens to grow
+            // an entry with the old linker name again.
+            return Ok(());
+        } else if let Some(descriptor) = syscall::compiler_by_name(&name) {
             self.callees
                 .insert(name, Callee::Host(descriptor.id().to_byte()));
         }

@@ -78,7 +78,9 @@ fn census(path: &str) -> Census {
             decode_sections(sections).expect("the image has sections")
         }
         Spanned::Domained { .. } => {
-            ::polyasm::decode(&bytes).expect("the image is a module").sections
+            ::polyasm::decode(&bytes)
+                .expect("the image is a module")
+                .sections
         }
     };
     let linked = link(Linkable {
@@ -87,7 +89,9 @@ fn census(path: &str) -> Census {
         heap_end: heap_end(),
     })
     .expect("the image links");
-    decode(&linked.functions).expect("the image decodes").census()
+    decode(&linked.functions)
+        .expect("the image decodes")
+        .census()
 }
 
 /// Answers one path the run was told to read.

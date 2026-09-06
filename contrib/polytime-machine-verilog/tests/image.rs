@@ -17,7 +17,7 @@ use wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
 use polyasm_format::executable::instructions;
 use polytime_machine_verilog::{
-    Environment, Machine, VerilogMachine, VerilogMachineOptions,
+    Environment, VerilogMachine, VerilogMachineOptions,
 };
 
 mod fixture;

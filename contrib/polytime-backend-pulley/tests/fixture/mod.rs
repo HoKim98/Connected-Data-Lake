@@ -78,8 +78,8 @@ pub const COUNTER_REGISTER: Register = Register::R5;
 /// The register the counting record leaves its total in.
 pub const TOTAL_REGISTER: Register = Register::R7;
 
-/// The host operation the record that crosses to the host names.
-pub const WOKEN: Id = Id::RuntimeWake;
+/// The unrelated generic host operation its own record names.
+pub const GENERIC_HOST_CALL: Id = Id::ClockWallClockNowRaw;
 
 /// The byte a frame's operands begin at, counted from the frame's own start.
 ///
@@ -551,6 +551,25 @@ pub fn recipes() -> Vec<Recipe> {
             ],
         },
         Recipe {
+            name: "epipe-run-host",
+            built: vec![
+                Built::Plain(
+                    Opcode::EpipeRunHost,
+                    vec![
+                        Register::R12.number(),
+                        Register::R13.number(),
+                        Register::R14.number(),
+                        Register::R15.number(),
+                    ],
+                ),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "generic-host-call",
+            built: vec![crosses(GENERIC_HOST_CALL), returns()],
+        },
+        Recipe {
             name: "opens-and-closes-a-frame",
             built: opens_and_closes_a_frame,
         },
@@ -559,8 +578,41 @@ pub fn recipes() -> Vec<Recipe> {
             built: vec![returns()],
         },
         Recipe {
-            name: "wakes-the-host",
-            built: vec![crosses(WOKEN), returns()],
+            name: "runtime-work-abort",
+            built: vec![
+                Built::Plain(
+                    Opcode::RuntimeWorkAbort,
+                    vec![Register::R17.number()],
+                ),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "runtime-work-read",
+            built: vec![
+                Built::Plain(
+                    Opcode::RuntimeWorkRead,
+                    vec![Register::R16.number()],
+                ),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "runtime-work-wake",
+            built: vec![
+                Built::Plain(
+                    Opcode::RuntimeWorkWake,
+                    vec![Register::R18.number()],
+                ),
+                returns(),
+            ],
+        },
+        Recipe {
+            name: "runtime-work-wake-current",
+            built: vec![
+                Built::Plain(Opcode::RuntimeWorkWakeCurrent, Vec::new()),
+                returns(),
+            ],
         },
     ];
     recipes.sort_by_key(|recipe| recipe.name);

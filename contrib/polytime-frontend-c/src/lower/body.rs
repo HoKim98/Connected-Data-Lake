@@ -28,18 +28,21 @@ use ::alloc::{
     vec::Vec,
 };
 use ::polyasm_format::{
+    SCHEMA_SLOTS,
     executable::Opcode,
-    ir::{Program, STEP_REGISTERS, Step},
+    ir::{Program, Site as IrSite},
+    operands::{OpCode, carried},
+    register::Register,
 };
 use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::{
     clang::{Cursor, CursorKind, Identity, Site, UnaryOperator},
-    ir::entered,
+    ir::{Step, entered},
     layout::{Scalar, Shape, shape_of},
     lower::{
-        Defined, Lowering,
+        Callee, Defined, Lowering,
         regs::{Bank, Frame, Registers},
     },
 };
@@ -50,7 +53,7 @@ pub enum Local {
     /// In one register, for the whole of the record.
     Register {
         /// The register that carries it.
-        register: u8,
+        register: Register,
 
         /// What it holds.
         scalar: Scalar,
@@ -229,7 +232,29 @@ impl<'a, 'u> Body<'a, 'u> {
     #[must_use]
     pub fn reaches_call(&self, cursor: Cursor) -> bool {
         if self.lowering.unit.kind(cursor) == CursorKind::CallExpr {
-            return true;
+            let parts = self.lowering.unit.parts(cursor);
+            let declaration =
+                self.lowering.unit.referenced(cursor).or_else(|| {
+                    let first = parts.first().copied()?;
+                    self.lowering.unit.referenced(self.strip(first))
+                });
+            let dedicated = declaration
+                .map(|held| self.lowering.name_of(held))
+                .and_then(|name| self.lowering.callees.get(&name).copied())
+                .is_some_and(|callee| {
+                    matches!(
+                        callee,
+                        Callee::EpipeRunHost
+                            | Callee::RuntimeWorkRead
+                            | Callee::RuntimeWorkAbort
+                            | Callee::RuntimeWorkWake
+                            | Callee::RuntimeWorkWakeCurrent
+                    )
+                });
+            if !dedicated {
+                return true;
+            }
+            return parts.into_iter().any(|child| self.reaches_call(child));
         }
         self.lowering
             .unit
@@ -296,7 +321,7 @@ impl<'a, 'u> Body<'a, 'u> {
         if framed {
             self.emit(
                 Opcode::StackFree32,
-                [0; STEP_REGISTERS],
+                [None; SCHEMA_SLOTS],
                 0,
                 frame,
                 None,
@@ -305,7 +330,7 @@ impl<'a, 'u> Body<'a, 'u> {
         if self.registers.saves() {
             self.emit(
                 Opcode::PopFrameRestore,
-                [0; STEP_REGISTERS],
+                [None; SCHEMA_SLOTS],
                 0,
                 mask,
                 None,
@@ -325,30 +350,49 @@ impl<'a, 'u> Body<'a, 'u> {
         let framed = self.framed();
         let mask = self.registers.saved_mask();
         let frame = self.frame.bytes();
-        let mut staged: Vec<(Opcode, u32)> = Vec::new();
         if framed {
-            staged.push((Opcode::PushFrame, 0));
+            if Program::stage(
+                &mut self.lowering.ir,
+                IrSite {
+                    record: ordinal,
+                    index: 0,
+                },
+                &OpCode::PushFrame(carried::PushFrame {}),
+            )
+            .is_err()
+            {
+                bail!(Other, "a frame entry could not be staged")
+            }
         }
         if self.registers.saves() {
-            staged.push((Opcode::PushFrameSave, mask));
+            if Program::stage(
+                &mut self.lowering.ir,
+                IrSite {
+                    record: ordinal,
+                    index: 0,
+                },
+                &OpCode::PushFrameSave(carried::PushFrameSave {
+                    extent: None,
+                    preserved: mask,
+                }),
+            )
+            .is_err()
+            {
+                bail!(Other, "a saved-register entry could not be staged")
+            }
         }
         if framed {
-            staged.push((Opcode::StackAlloc32, frame));
-        }
-        for (opcode, auxiliary) in staged {
-            let step = Step {
-                opcode,
-                registers: [::polyasm_format::register::Register::ZERO;
-                    STEP_REGISTERS],
-                immediate: 0,
-                auxiliary,
-                mask: 0,
-                target: None,
-                callee: entered(opcode, 0),
-                pc: 0,
-            };
-            if self.lowering.ir.stage(ordinal, 0, step).is_err() {
-                bail!(Other, "a prologue step could not be staged")
+            if Program::stage(
+                &mut self.lowering.ir,
+                IrSite {
+                    record: ordinal,
+                    index: 0,
+                },
+                &OpCode::StackAlloc32(carried::StackAlloc32 { word: frame }),
+            )
+            .is_err()
+            {
+                bail!(Other, "a stack allocation could not be staged")
             }
         }
         Ok(())
@@ -385,13 +429,19 @@ impl<'a, 'u> Body<'a, 'u> {
     /// because deleting would move every index and every target in the record.
     fn settle_transfers(&mut self) -> Result<()> {
         let ordinal = self.lowering.ir.records().saturating_sub(1);
-        let steps = self.lowering.ir.steps(ordinal);
+        let steps = self.lowering.ir.length(ordinal);
         for index in 0..steps {
-            let Some(step) = self.lowering.ir.step(ordinal, index) else {
+            let Some(step) = self.lowering.ir.at(IrSite {
+                record: ordinal,
+                index,
+            }) else {
                 continue;
             };
-            if step.opcode == Opcode::Jump && step.target == Some(index + 1) {
-                self.rewrite(index, Opcode::Nop, [0; STEP_REGISTERS], 0, 0)?;
+            if matches!(
+                step,
+                OpCode::Jump(carried::Jump { target }) if target == index + 1
+            ) {
+                self.rewrite_nop(index)?;
             }
         }
         Ok(())
@@ -405,15 +455,15 @@ impl<'a, 'u> Body<'a, 'u> {
     /// in one place.
     fn home_parameters(&mut self, function: &Defined) -> Result<()> {
         let parameters = self.lowering.unit.parameters(function.cursor);
-        let mut register = 0_u8;
+        let mut argument = 0_usize;
         if function.member {
             let home = self.take_home(Shape::Scalar(Scalar::Pointer))?;
-            self.settle_parameter(home, register)?;
+            self.settle_parameter(home, Register::R0)?;
             self.locals.insert(Identity::This, home);
-            register += 1;
+            argument += 1;
         }
         for parameter in parameters {
-            if usize::from(register) >= INTEGER_ARGUMENT_REGISTERS {
+            if argument >= INTEGER_ARGUMENT_REGISTERS {
                 bail!(
                     Unsupported,
                     "a record taking more than {INTEGER_ARGUMENT_REGISTERS} \
@@ -437,9 +487,15 @@ impl<'a, 'u> Body<'a, 'u> {
             } else {
                 self.take_home(shape)?
             };
+            let Some(register) = Register::EVERY.get(argument).copied() else {
+                bail!(
+                    Unsupported,
+                    "an argument position names no PolyASM register",
+                )
+            };
             self.settle_parameter(home, register)?;
             self.locals.insert(identity, home);
-            register += 1;
+            argument += 1;
         }
         Ok(())
     }
@@ -454,7 +510,11 @@ impl<'a, 'u> Body<'a, 'u> {
     /// The bank is chosen from the local's own scalar type, not from the
     /// argument position, since the two banks number their argument
     /// registers separately.
-    fn settle_parameter(&mut self, home: Local, arriving: u8) -> Result<()> {
+    fn settle_parameter(
+        &mut self,
+        home: Local,
+        arriving: Register,
+    ) -> Result<()> {
         match home {
             Local::Register { register, scalar } => {
                 if scalar.floating() {
@@ -534,10 +594,10 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Packs a register list into the fixed-width array a [`Step`] carries.
     #[must_use]
     #[inline]
-    pub fn pack(registers: &[u8]) -> [u8; STEP_REGISTERS] {
-        let mut carried = [0_u8; STEP_REGISTERS];
+    pub fn pack(registers: &[Register]) -> [Option<Register>; SCHEMA_SLOTS] {
+        let mut carried = [None; SCHEMA_SLOTS];
         for (slot, register) in carried.iter_mut().zip(registers.iter()) {
-            *slot = *register;
+            *slot = Some(*register);
         }
         carried
     }
@@ -552,20 +612,24 @@ impl<'a, 'u> Body<'a, 'u> {
     pub fn emit(
         &mut self,
         opcode: Opcode,
-        registers: [u8; STEP_REGISTERS],
+        registers: [Option<Register>; SCHEMA_SLOTS],
         immediate: i64,
         auxiliary: u32,
         target: Option<u32>,
     ) -> Result<u32> {
         let step = Step {
             opcode,
-            registers: ::polyasm_format::register::named(registers),
+            registers,
             immediate,
             auxiliary,
+            step: 0,
             mask: 0,
-            target,
+            landing: target.or_else(|| entered(opcode, immediate)),
             callee: entered(opcode, immediate),
-            pc: 0,
+            address: 0,
+            target_index: 0,
+            target_offset: 0,
+            stated_site: 0,
         };
         let Ok(index) = self.lowering.ir.push(step, self.site) else {
             bail!(Other, "a step is emitted before any record is opened")
@@ -579,7 +643,11 @@ impl<'a, 'u> Body<'a, 'u> {
     ///
     /// Answers `Err` where the record is full.
     #[inline]
-    pub fn plain(&mut self, opcode: Opcode, registers: &[u8]) -> Result<u32> {
+    pub fn plain(
+        &mut self,
+        opcode: Opcode,
+        registers: &[Register],
+    ) -> Result<u32> {
         self.emit(opcode, Self::pack(registers), 0, 0, None)
     }
 
@@ -590,26 +658,18 @@ impl<'a, 'u> Body<'a, 'u> {
     /// through `replace_step`, which cannot change the step count, so every
     /// index handed out stays valid, staging an insertion here would
     /// invalidate the very indices being repaired.
-    fn rewrite(
-        &mut self,
-        index: u32,
-        opcode: Opcode,
-        registers: [u8; STEP_REGISTERS],
-        immediate: i64,
-        auxiliary: u32,
-    ) -> Result<()> {
+    fn rewrite_nop(&mut self, index: u32) -> Result<()> {
         let ordinal = self.lowering.ir.records().saturating_sub(1);
-        let step = Step {
-            opcode,
-            registers: ::polyasm_format::register::named(registers),
-            immediate,
-            auxiliary,
-            mask: 0,
-            target: None,
-            callee: entered(opcode, immediate),
-            pc: 0,
-        };
-        if self.lowering.ir.replace_step(ordinal, index, step).is_err() {
+        if Program::replace(
+            &mut self.lowering.ir,
+            IrSite {
+                record: ordinal,
+                index,
+            },
+            &OpCode::Nop(carried::Nop {}),
+        )
+        .is_err()
+        {
             bail!(Other, "a prologue step could not be rewritten")
         }
         Ok(())
@@ -646,7 +706,7 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Answers `Err` where the record is full.
     #[inline]
     pub fn jump(&mut self) -> Result<u32> {
-        self.emit(Opcode::Jump, [0; STEP_REGISTERS], 0, 0, None)
+        self.emit(Opcode::Jump, [None; SCHEMA_SLOTS], 0, 0, None)
     }
 
     /// Emits a transfer taken when `register` is zero, to be pointed at
@@ -655,7 +715,7 @@ impl<'a, 'u> Body<'a, 'u> {
     /// # Errors
     ///
     /// Answers `Err` where the record is full.
-    pub fn branch_if_zero(&mut self, register: u8) -> Result<u32> {
+    pub fn branch_if_zero(&mut self, register: Register) -> Result<u32> {
         self.emit(Opcode::BrIfNot, Self::pack(&[register]), 0, 0, None)
     }
 
@@ -666,7 +726,7 @@ impl<'a, 'u> Body<'a, 'u> {
     ///
     /// Answers `Err` where the record is full.
     #[inline]
-    pub fn branch_if_nonzero(&mut self, register: u8) -> Result<u32> {
+    pub fn branch_if_nonzero(&mut self, register: Register) -> Result<u32> {
         self.emit(Opcode::BrIf, Self::pack(&[register]), 0, 0, None)
     }
 
@@ -679,7 +739,7 @@ impl<'a, 'u> Body<'a, 'u> {
     /// # Errors
     ///
     /// Answers `Err` where the record is full.
-    pub fn constant(&mut self, register: u8, value: i64) -> Result<()> {
+    pub fn constant(&mut self, register: Register, value: i64) -> Result<()> {
         let one = Self::pack(&[register]);
         match value {
             0 => self.emit(Opcode::Xzero, one, 0, 0, None)?,
@@ -705,7 +765,7 @@ impl<'a, 'u> Body<'a, 'u> {
     ///
     /// Answers `Err` where the record is full.
     #[inline]
-    pub fn mov(&mut self, into: u8, from: u8) -> Result<()> {
+    pub fn mov(&mut self, into: Register, from: Register) -> Result<()> {
         if into == from {
             return Ok(());
         }
@@ -718,7 +778,12 @@ impl<'a, 'u> Body<'a, 'u> {
     /// # Errors
     ///
     /// Answers `Err` where the record is full.
-    pub fn transfer(&mut self, bank: Bank, into: u8, from: u8) -> Result<()> {
+    pub fn transfer(
+        &mut self,
+        bank: Bank,
+        into: Register,
+        from: Register,
+    ) -> Result<()> {
         if into == from {
             return Ok(());
         }
@@ -741,7 +806,11 @@ impl<'a, 'u> Body<'a, 'u> {
     /// # Errors
     ///
     /// Answers `Err` where the record is full.
-    pub fn normalize(&mut self, register: u8, scalar: Scalar) -> Result<()> {
+    pub fn normalize(
+        &mut self,
+        register: Register,
+        scalar: Scalar,
+    ) -> Result<()> {
         if scalar.whole() || scalar.floating() {
             return Ok(());
         }
@@ -773,8 +842,8 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Answers `Err` for a scalar with no load spelling.
     pub fn load(
         &mut self,
-        into: u8,
-        base: u8,
+        into: Register,
+        base: Register,
         offset: i32,
         scalar: Scalar,
     ) -> Result<()> {
@@ -812,8 +881,8 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Answers `Err` for a scalar with no store spelling.
     pub fn store(
         &mut self,
-        from: u8,
-        base: u8,
+        from: Register,
+        base: Register,
         offset: i32,
         scalar: Scalar,
     ) -> Result<()> {
@@ -847,7 +916,12 @@ impl<'a, 'u> Body<'a, 'u> {
     /// # Errors
     ///
     /// Answers `Err` where the record is full.
-    pub fn displace(&mut self, into: u8, base: u8, offset: u32) -> Result<()> {
+    pub fn displace(
+        &mut self,
+        into: Register,
+        base: Register,
+        offset: u32,
+    ) -> Result<()> {
         if offset == 0 {
             return self.mov(into, base);
         }

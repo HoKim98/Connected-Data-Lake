@@ -22,7 +22,7 @@ use ::polyasm_format::{
 use ::polytime_core::{
     Result,
     capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
-    environment::Environment,
+    environment::{Calling, Environment},
     machine::{Emitter, Machine},
 };
 use ::polytime_machine_ebpf::{
@@ -644,27 +644,23 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// Everything else is refused, because a host call is a service of
     /// whatever stands above this machine and inventing one here would be
     /// answering for a host that never agreed to it.
-    fn call(
-        &mut self,
-        ordinal: u32,
-        _arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
+    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
+        let Calling {
+            ordinal,
+            arguments: _,
+            answers,
+        } = calling;
         let id = u8::try_from(ordinal)
             .ok()
             .and_then(syscall::by_id)
             .map(|descriptor| descriptor.id())
             .ok_or_else(|| error!(Unsupported, "no host call {ordinal}"))?;
         match id {
-            Id::RuntimeCurrentWake | Id::RuntimeWake => Ok(0),
             Id::TimeSleepRaw => {
                 if let Some(slot) = answers.first_mut() {
                     *slot = 0;
                 }
                 Ok(answers.len().min(1))
-            }
-            Id::RuntimeAbort => {
-                bail!(Interrupted, "the guest asked this run to stop")
             }
             id => bail!(Unsupported, "this runtime serves no {id:?}"),
         }
@@ -1012,6 +1008,73 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.bpf.emit_trap(kind, pc)
     }
 
+    /// Refuses an ePipe host run because userspace BPF has no instruction or
+    /// role-specific ABI for it.
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no ePipe host-run instruction"
+        )
+    }
+
+    /// Refuses a runtime work read because userspace BPF has no instruction
+    /// or role-specific ABI for it.
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no runtime work-read instruction"
+        )
+    }
+
+    /// Refuses a runtime work abort because userspace BPF has no instruction
+    /// or role-specific ABI for it.
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no runtime work-abort instruction"
+        )
+    }
+
+    /// Refuses a targeted runtime wake because userspace BPF has no
+    /// instruction or role-specific ABI for it.
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no targeted runtime work-wake instruction"
+        )
+    }
+
+    /// Refuses a current-work runtime wake because userspace BPF has no
+    /// instruction or role-specific ABI for it.
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no current runtime work-wake instruction"
+        )
+    }
+
     #[inline]
     fn emit_return(&mut self) -> Result<()> {
         self.bpf.emit_return()
@@ -1042,4 +1105,90 @@ impl<
 const fn low(value: u64) -> u32 {
     let [first, second, third, fourth, ..] = value.to_le_bytes();
     u32::from_le_bytes([first, second, third, fourth])
+}
+
+#[cfg(test)]
+mod tests {
+    use ::polyasm_format::{
+        bank::IntegerFile,
+        operands::carried,
+        register::{Banked, Register},
+    };
+    use ::wasm_direct_core::error::ErrorKind;
+
+    use super::{Emitter, UbpfMachine, UbpfMachineOptions};
+
+    /// Every host-runtime role absent from userspace BPF is refused by its
+    /// own opcode entry and carries its own refusal.
+    #[test]
+    fn dedicated_host_runtime_rows_are_independently_refused() {
+        let mut linear = [0_u8; 64];
+        let mut machine = UbpfMachine::<8, 16, 1>::new(
+            &mut linear,
+            UbpfMachineOptions::default(),
+        );
+        let epipe = Emitter::emit_EpipeRunHost(
+            &mut machine,
+            &carried::EpipeRunHost {
+                answer: Banked {
+                    register: Register::R0,
+                    file: IntegerFile,
+                },
+                return_slot: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
+                command_pointer: Banked {
+                    register: Register::R2,
+                    file: IntegerFile,
+                },
+                command_length: Banked {
+                    register: Register::R3,
+                    file: IntegerFile,
+                },
+            },
+        )
+        .expect_err("userspace BPF must refuse an ePipe host run");
+        let read = Emitter::emit_RuntimeWorkRead(
+            &mut machine,
+            &carried::RuntimeWorkRead {
+                answer: Banked {
+                    register: Register::R4,
+                    file: IntegerFile,
+                },
+            },
+        )
+        .expect_err("userspace BPF must refuse a runtime work read");
+        let abort = Emitter::emit_RuntimeWorkAbort(
+            &mut machine,
+            &carried::RuntimeWorkAbort {
+                target: Banked {
+                    register: Register::R5,
+                    file: IntegerFile,
+                },
+            },
+        )
+        .expect_err("userspace BPF must refuse a runtime work abort");
+        let wake = Emitter::emit_RuntimeWorkWake(
+            &mut machine,
+            &carried::RuntimeWorkWake {
+                target: Banked {
+                    register: Register::R6,
+                    file: IntegerFile,
+                },
+            },
+        )
+        .expect_err("userspace BPF must refuse a targeted runtime work wake");
+        let wake_current = Emitter::emit_RuntimeWorkWakeCurrent(
+            &mut machine,
+            &carried::RuntimeWorkWakeCurrent {},
+        )
+        .expect_err("userspace BPF must refuse a current runtime work wake");
+
+        assert!(matches!(epipe.kind(), ErrorKind::Unsupported));
+        assert!(matches!(read.kind(), ErrorKind::Unsupported));
+        assert!(matches!(abort.kind(), ErrorKind::Unsupported));
+        assert!(matches!(wake.kind(), ErrorKind::Unsupported));
+        assert!(matches!(wake_current.kind(), ErrorKind::Unsupported));
+    }
 }

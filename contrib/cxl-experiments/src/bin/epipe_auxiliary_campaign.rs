@@ -15698,9 +15698,7 @@ fn raw_string_end(bytes: &[u8], start: usize, hashes: usize) -> bool {
 /// followed by an identifier start that is not itself closed by a quote is the
 /// one that opens a lifetime.
 fn opens_lifetime(bytes: &[u8], i: usize) -> bool {
-    i + 2 < bytes.len()
-        && is_ident_start(bytes[i + 1])
-        && bytes[i + 2] != b'\''
+    i + 2 < bytes.len() && is_ident_start(bytes[i + 1]) && bytes[i + 2] != b'\''
 }
 
 fn is_ident_start(byte: u8) -> bool {

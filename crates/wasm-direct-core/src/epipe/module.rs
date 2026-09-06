@@ -381,8 +381,8 @@ impl WorkHandle for EPipeWorkHandle<'_> {}
 /// A standalone [`EPipe`] module.
 #[derive(::wasm_direct_bindgen::TryDefault)]
 pub struct EPipeModule {
-    interpreter: EPipeInterpreter<EPipeSize>,
     guard: Option<LinkGuard<dyn crate::builtins::epipe::EPipeModule>>,
+    interpreter: EPipeInterpreter<EPipeSize>,
 }
 
 impl Future for EPipeModule {
@@ -397,6 +397,43 @@ impl Future for EPipeModule {
 impl WorkHandle for EPipeModule {}
 
 impl crate::builtins::epipe::EPipeModule for EPipeModule {
+    #[inline]
+    unsafe fn __run_host_raw(
+        &self,
+        ret: &'static IntoReturn<Result<()>>,
+        command_ptr: *const u8,
+        command_len: EPipeSize,
+    ) -> crate::runtime::WorkId {
+        let command = match unsafe {
+            CURRENT_GUEST.map_slice_with_ptr(command_ptr, command_len)
+        } {
+            Ok(command) => command,
+            Err(error) => {
+                ret.write(Err(error));
+                return crate::runtime::WorkId::NIL;
+            }
+        };
+        let command = match str::from_utf8(command) {
+            Ok(command) => command,
+            Err(_) => {
+                ret.write_err(crate::error::ErrorKind::InvalidData);
+                return crate::runtime::WorkId::NIL;
+            }
+        };
+        let epipe = match self.interpreter.eval(command) {
+            Ok(epipe) => epipe,
+            Err(error) => {
+                ret.write(Err(error));
+                return crate::runtime::WorkId::NIL;
+            }
+        };
+        let parent = WorkId::current();
+        crate::runtime::spawn_local(async move {
+            ret.write(epipe.await);
+            parent.wake();
+        })
+    }
+
     #[inline]
     unsafe fn __spawn_raw(
         &self,

@@ -24,9 +24,9 @@
 //!   one has to be a work's `poll` ([`::polyasm_format::work::Role::Poll`]). It
 //!   returns rather than blocking, so the unit runs another of its threads
 //!   while the doorbell is answered, and it is entered again. That is why
-//!   [`Machine::emit_host_call`] is refused here rather than spelled as a call:
-//!   the format already fixes how a record ends and resumes, and a second
-//!   convention beside it would be an invention.
+//!   [`Emitter::emit_CallIndirectHost`] and every host-runtime role are refused
+//!   here rather than spelled as calls: the format already fixes how a record
+//!   ends and resumes, and a second convention beside it would be an invention.
 //!
 //! See [`machine`] for the four places the trait and this device disagree.
 //!

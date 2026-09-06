@@ -46,12 +46,15 @@ use ::std::{fs, path::Path, process::Command};
 use ::wasm_direct_core::{primitive::Primitive, result::Result};
 
 use crate::consts::{
-    INDEX_SYMBOL, INDIRECT_SYMBOL, LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS,
-    LINKER_PROGRAM, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
-    MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION,
-    RECORD_SYMBOL_PREFIX, REFUSED_SYMBOL, REGISTER_FILE_SYMBOL,
-    RELOCATION_ABSOLUTE, RELOCATION_ENTERED, RELOCATION_RELATIVE,
-    RELOCATION_TLS_GENERAL_DYNAMIC, SYMBOL_SEPARATOR, TLS_RESOLVER_SYMBOL,
+    EPIPE_RUN_HOST_SYMBOL, INDEX_SYMBOL, INDIRECT_SYMBOL,
+    LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
+    MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
+    MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
+    REFUSED_SYMBOL, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
+    RELOCATION_ENTERED, RELOCATION_RELATIVE, RELOCATION_TLS_GENERAL_DYNAMIC,
+    RUNTIME_WORK_ABORT_SYMBOL, RUNTIME_WORK_READ_SYMBOL,
+    RUNTIME_WORK_WAKE_CURRENT_SYMBOL, RUNTIME_WORK_WAKE_SYMBOL,
+    SYMBOL_SEPARATOR, TLS_RESOLVER_SYMBOL,
 };
 
 /// What one emitted image turned into on disk.
@@ -394,12 +397,12 @@ pub(crate) fn write(
     // libraries of the same tree would disagree about what a
     // host has to publish; declaring all of them makes it one contract, and a
     // process that serves the table opens every library or none of it.
-    let mut operations: Vec<(u8, SymbolId)> =
+    let mut operations: Vec<(::polyasm_format::syscall::Id, SymbolId)> =
         Vec::with_capacity(::polyasm_format::syscall::DESCRIPTORS.len());
     for descriptor in ::polyasm_format::syscall::DESCRIPTORS {
-        let named = descriptor.id().to_byte();
+        let named = descriptor.id();
         let symbol = object.add_symbol(Symbol {
-            name: crate::host_call_symbol(named).into_bytes(),
+            name: crate::host_call_symbol(named.to_byte()).into_bytes(),
             value: 0,
             size: 0,
             kind: SymbolKind::Text,
@@ -410,6 +413,60 @@ pub(crate) fn write(
         });
         operations.push((named, symbol));
     }
+
+    // Dedicated instructions enter their role's native C ABI directly. Each
+    // symbol has one fixed signature in `wasm-direct-core`, and none accepts
+    // a register file, a linear-memory base, or a numeric operation ID.
+    let epipe_run_host = object.add_symbol(Symbol {
+        name: EPIPE_RUN_HOST_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let runtime_work_abort = object.add_symbol(Symbol {
+        name: RUNTIME_WORK_ABORT_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let runtime_work_read = object.add_symbol(Symbol {
+        name: RUNTIME_WORK_READ_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let runtime_work_wake = object.add_symbol(Symbol {
+        name: RUNTIME_WORK_WAKE_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let runtime_work_wake_current = object.add_symbol(Symbol {
+        name: RUNTIME_WORK_WAKE_CURRENT_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
 
     let mut refused = 0_usize;
     for site in image.pending {
@@ -469,16 +526,20 @@ pub(crate) fn write(
                     }
                 }
             },
+            Entered::EpipeRunHost => Bound {
+                addend: stub_abi.relative_relocation_addend,
+                kind: RELOCATION_ENTERED,
+                symbol: epipe_run_host,
+            },
             Entered::Host(named) => {
-                let Some((_, symbol)) = operations
-                    .iter()
-                    .find(|(held, _)| u32::from(*held) == named)
-                    .copied()
+                let Some((_, symbol)) =
+                    operations.iter().find(|(held, _)| *held == named).copied()
                 else {
                     refuse!(
                         NotFound,
-                        "a body enters host operation {named}, which the \
-                         closed table does not register"
+                        "a body enters host operation {}, which the closed \
+                         table does not register",
+                        named.to_byte(),
                     )
                 };
                 Bound {
@@ -487,6 +548,26 @@ pub(crate) fn write(
                     symbol,
                 }
             }
+            Entered::RuntimeWorkAbort => Bound {
+                addend: stub_abi.relative_relocation_addend,
+                kind: RELOCATION_ENTERED,
+                symbol: runtime_work_abort,
+            },
+            Entered::RuntimeWorkRead => Bound {
+                addend: stub_abi.relative_relocation_addend,
+                kind: RELOCATION_ENTERED,
+                symbol: runtime_work_read,
+            },
+            Entered::RuntimeWorkWake => Bound {
+                addend: stub_abi.relative_relocation_addend,
+                kind: RELOCATION_ENTERED,
+                symbol: runtime_work_wake,
+            },
+            Entered::RuntimeWorkWakeCurrent => Bound {
+                addend: stub_abi.relative_relocation_addend,
+                kind: RELOCATION_ENTERED,
+                symbol: runtime_work_wake_current,
+            },
             Entered::Record(record) => Bound {
                 addend: stub_abi.relative_relocation_addend,
                 kind: RELOCATION_ENTERED,

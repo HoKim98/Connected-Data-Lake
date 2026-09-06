@@ -990,16 +990,6 @@ pub(crate) const REGISTER_BYTES: u32 = 8;
 /// one, so there is no bank to write to memory and read back.
 pub(crate) const SAVES_NOTHING: u32 = 0;
 
-/// The frame extent the two rows that carry no field name.
-///
-/// `PushFrame` and `PopFrame` hold no operand at all, and
-/// [`::polyasm_format::frame`] states what that means rather than leaving each
-/// machine to guess: the extent each names is in the opcode and is nothing, so
-/// the adjustment written for them moves the stack pointer by no bytes. It is
-/// named here so that the number appears as the format's answer and not as a
-/// zero somebody typed.
-pub(crate) const RESERVES_NOTHING: u32 = 0;
-
 /// The section that carries every function body.
 pub(crate) const SECTION_CODE: u8 = 0x0a;
 
@@ -1174,14 +1164,6 @@ pub(crate) const VECTOR_V128_OR: u32 = 80;
 
 /// The selector that exclusive-ors two vectors bit for bit.
 pub(crate) const VECTOR_V128_XOR: u32 = 81;
-
-/// The selector that picks each bit from one of two vectors by a third.
-///
-/// Three operands: the vector each set bit of the mask reads, the vector each
-/// clear bit reads, and the mask, in that order. Which register of the step is
-/// the mask is `polyasm-format`'s answer, because all three name the vector
-/// file and nothing else can tell them apart.
-pub(crate) const VECTOR_V128_BITSELECT: u32 = 82;
 
 /// The selector that reads the top bit of every one of sixteen byte lanes into
 /// an integer.

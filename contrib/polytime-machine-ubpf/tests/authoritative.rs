@@ -73,9 +73,7 @@
 use ::std::{collections::BTreeSet, fs, string::String, vec::Vec};
 
 use ::polytime_machine_ebpf::{INSTRUCTION_BYTES, Insn};
-use ::polytime_machine_ubpf::{
-    Environment, UbpfMachine, UbpfMachineOptions,
-};
+use ::polytime_machine_ubpf::{Environment, UbpfMachine, UbpfMachineOptions};
 
 /// How wide a guest register file the machine under test carries.
 ///
@@ -282,7 +280,11 @@ fn the_corpus_is_the_size_upstream_normalised_to() {
          provenance was normalised to",
     );
     assert_eq!(
-        cases.iter().map(|case| case.id.as_str()).collect::<BTreeSet<_>>().len(),
+        cases
+            .iter()
+            .map(|case| case.id.as_str())
+            .collect::<BTreeSet<_>>()
+            .len(),
         cases.len(),
         "the corpus names one upstream case twice, so a case is judged \
          under another's identity",
@@ -337,9 +339,7 @@ fn every_case_that_runs_answers_what_the_kernel_answers() {
         .iter()
         .filter_map(|case| match answer(case) {
             Answer::Ran(held) if held == case.expected => None,
-            Answer::Ran(held) => {
-                Some((case.id.clone(), held, case.expected))
-            }
+            Answer::Ran(held) => Some((case.id.clone(), held, case.expected)),
             Answer::Failed(_) => None,
         })
         .collect();

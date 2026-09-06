@@ -165,7 +165,11 @@ mod tests {
     ///
     /// Every other field is what a row that carries none of them holds, so a
     /// judge below changes exactly the thing it is asking about.
-    fn step(opcode: Opcode, registers: [Option<Register>; 2], word: u32) -> Fields<'static> {
+    fn step(
+        opcode: Opcode,
+        registers: [Option<Register>; 2],
+        word: u32,
+    ) -> Fields<'static> {
         let [lhs, rhs] = registers;
         Fields {
             opcode,
@@ -286,7 +290,10 @@ mod tests {
             idle(&step(Opcode::Sext32, [Some(one), Some(one)], 0)),
             Some(Idle::Reseated),
         );
-        assert_eq!(idle(&step(Opcode::Zext32, [Some(one), Some(other)], 0)), None);
+        assert_eq!(
+            idle(&step(Opcode::Zext32, [Some(one), Some(other)], 0)),
+            None
+        );
     }
 
     /// A row that seats a narrow value and is not itself a seating answers
@@ -327,15 +334,22 @@ mod tests {
             moved += usize::from(move_row);
             seated += usize::from(seating);
             assert!(
-                usize::from(frame) + usize::from(move_row)
+                usize::from(frame)
+                    + usize::from(move_row)
                     + usize::from(seating)
                     <= 1,
                 "{opcode:?} belongs to more than one of the three readings",
             );
         }
         assert_eq!(framed, 4, "the frame-sized rows are not four");
-        assert_eq!(moved, 3, "the rows that carry bits between names are not three");
-        assert_eq!(seated, 6, "the rows that are their own seating are not six");
+        assert_eq!(
+            moved, 3,
+            "the rows that carry bits between names are not three"
+        );
+        assert_eq!(
+            seated, 6,
+            "the rows that are their own seating are not six"
+        );
     }
 
     /// Every row outside those ten answers nothing, whatever it is handed.

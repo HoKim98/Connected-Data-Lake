@@ -43,19 +43,18 @@
 //!   where they are. `Capabilities` says as much by carrying `VECTOR128` and
 //!   neither wider flag, and only a walk reading the two together hears it.
 
-#![feature(macro_metavar_expr_concat)]
-
 use ::polyasm_format::{
     access::{Access, AddressFamily, Value, access},
-    bank::Bank,
+    bank::{Bank, SCHEMA_SLOTS},
     executable::{ByteOrder, Opcode},
-    ir::{STEP_REGISTERS, Step},
-    register::named,
-    transfer::{calls, calls_direct},
+    operands::OpCode,
+    transfer::calls_direct,
 };
 use ::polytime_core::{
-    Result, capability::Instructions, environment::Environment,
-    machine::Emitter,
+    Result,
+    capability::Instructions,
+    environment::Environment,
+    machine::{Emitter, Finishing, Selecting},
 };
 use ::polytime_machine_wasm::{
     Selected, WasmMachine, WasmMachineOptions,
@@ -91,7 +90,7 @@ type Walked = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
 /// happens to equal an operand is not what a refusal is about. Slot zero
 /// takes register one rather than register zero for the same reason: a
 /// destination of zero and an unnamed slot of zero read alike.
-const SLOTS: [u8; STEP_REGISTERS] = [1, 2, 3, 4, 5, 6];
+const SLOTS: [u8; SCHEMA_SLOTS] = [1, 2, 3, 4, 5, 6];
 
 /// The immediate every step carries.
 ///
@@ -121,17 +120,9 @@ fn registry() -> Vec<Opcode> {
 
 /// Answers one step naming this opcode, filled so nothing is refused for the
 /// shape of its operands.
-fn step_of(opcode: Opcode) -> Step {
-    Step {
-        opcode,
-        registers: named(SLOTS),
-        immediate: IMMEDIATE,
-        auxiliary: 1,
-        mask: MASK,
-        target: (!calls(opcode)).then_some(0),
-        callee: calls(opcode).then_some(0),
-        pc: 0,
-    }
+fn step_of(opcode: Opcode) -> OpCode<'static> {
+    common::instruction(u32::from(opcode.tag()), carried())
+        .expect("a registry row has a typed operand structure")
 }
 
 /// Answers whether one opcode names a given register file in any slot.
@@ -155,9 +146,16 @@ fn policy(simd: bool) -> WasmMachineOptions {
 /// Answers what this machine says when it is put one opcode.
 fn answered(machine: &Walked, opcode: Opcode) -> Result<usize> {
     let mut emits = [Selected::default(); 1];
-    let count = machine.select(step_of(opcode), &mut emits)?;
+    let opcode = step_of(opcode);
+    let count = machine.select(Selecting {
+        into: &mut emits,
+        opcode: &opcode,
+    })?;
     let mut bytes = [0_u8; CODE];
-    machine.finish(&emits[..count], &mut bytes)
+    machine.finish(Finishing {
+        emits: &emits[..count],
+        into: &mut bytes,
+    })
 }
 
 /// Answers whether this machine writes anything at all for one opcode.
@@ -204,7 +202,13 @@ fn refused_though_integer() -> Vec<Opcode> {
                 || addresses_what_this_module_cannot(*opcode)
                 || runs_beside_something(*opcode)
                 || reads_a_site_no_module_holds(*opcode)
+                || materializes_a_linked_image_address(*opcode)
                 || compares_two_runs_of_bytes(*opcode)
+                || requires_the_host_epipe_abi(*opcode)
+                || requires_the_runtime_work_result_abi(*opcode)
+                || requires_the_runtime_work_abort_abi(*opcode)
+                || requires_the_runtime_work_wake_abi(*opcode)
+                || requires_the_current_work_wake_abi(*opcode)
                 || has_no_instruction_at_all(*opcode)
         })
         .collect()
@@ -235,7 +239,7 @@ fn enters_a_record_a_step_does_not_place(opcode: Opcode) -> bool {
 /// step, because the dispatch is the record's shape and not one instruction
 /// inside it.
 fn reaches_what_a_value_chose(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::XJump | Opcode::BrTable32)
+    matches!(opcode, Opcode::BrTable32)
 }
 
 /// The access one opcode performs, where what refuses it could be the
@@ -326,6 +330,16 @@ fn reads_a_site_no_module_holds(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::Xpcadd | Opcode::XmovLr)
 }
 
+/// A standalone module possesses neither kind of linked-image address.
+///
+/// Data lives in the module's own indexed linear memory and functions are
+/// reached through its function table. Neither index is the native address
+/// the linked PolyASM image assigned, so materializing either value would
+/// produce a valid module holding a false address.
+fn materializes_a_linked_image_address(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::DataAddress | Opcode::FunctionAddress)
+}
+
 /// The steps WebAssembly has no instruction for and no run of instructions
 /// this machine will write in their place.
 ///
@@ -354,6 +368,31 @@ fn reads_a_site_no_module_holds(opcode: Opcode) -> bool {
 /// counted run was left in software on this target.
 fn compares_two_runs_of_bytes(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::MemoryCompare)
+}
+
+/// The standalone module imports no host-side ePipe command ABI.
+fn requires_the_host_epipe_abi(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::EpipeRunHost)
+}
+
+/// The standalone module imports no runtime work-result ABI.
+fn requires_the_runtime_work_result_abi(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::RuntimeWorkRead)
+}
+
+/// The standalone module imports no runtime work-abort ABI.
+fn requires_the_runtime_work_abort_abi(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::RuntimeWorkAbort)
+}
+
+/// The standalone module imports no runtime work-wake ABI.
+fn requires_the_runtime_work_wake_abi(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::RuntimeWorkWake)
+}
+
+/// The standalone module imports no ABI for waking the current work.
+fn requires_the_current_work_wake_abi(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::RuntimeWorkWakeCurrent)
 }
 
 fn has_no_instruction_at_all(opcode: Opcode) -> bool {
@@ -474,7 +513,8 @@ fn permutes_more_than_one_vector(opcode: Opcode) -> bool {
 /// machine that did would report [`Instructions::VECTOR256`] and then run at a
 /// fraction of the rate a caller reading that flag planned for.
 fn is_wider_than_one_vector_register(opcode: Opcode) -> bool {
-    if access(opcode).is_some_and(|shape| u32::from(shape.width) > VECTOR_BYTES)
+    if access(opcode)
+        .is_some_and(|shape| u32::from(shape.width.bytes()) > VECTOR_BYTES)
     {
         return true;
     }
@@ -519,7 +559,11 @@ fn every_opcode_in_the_registry_is_answered_and_none_of_them_is_a_panic() {
     );
     for opcode in &opcodes {
         let mut emits = [Selected::default(); 1];
-        if let Ok(count) = machine.select(step_of(*opcode), &mut emits) {
+        let instruction = step_of(*opcode);
+        if let Ok(count) = machine.select(Selecting {
+            into: &mut emits,
+            opcode: &instruction,
+        }) {
             assert!(
                 count <= emits.len(),
                 "{opcode:?} claims {count} emits and is lent {}",
@@ -578,6 +622,56 @@ fn nothing_is_refused_for_the_shape_of_this_walks_operands() {
              the ones named beside it",
         );
     }
+}
+
+/// The ePipe host command row is refused as its own missing ABI.
+#[test]
+fn epipe_run_host_is_refused_as_its_own_runtime_abi() {
+    let machine = Walked::new(policy(true));
+    assert!(matches!(
+        answered(&machine, Opcode::EpipeRunHost),
+        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
+    ));
+}
+
+/// Reading a work result is refused independently of every other work role.
+#[test]
+fn runtime_work_read_is_refused_as_its_own_runtime_abi() {
+    let machine = Walked::new(policy(true));
+    assert!(matches!(
+        answered(&machine, Opcode::RuntimeWorkRead),
+        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
+    ));
+}
+
+/// Aborting work is refused independently of every other work role.
+#[test]
+fn runtime_work_abort_is_refused_as_its_own_runtime_abi() {
+    let machine = Walked::new(policy(true));
+    assert!(matches!(
+        answered(&machine, Opcode::RuntimeWorkAbort),
+        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
+    ));
+}
+
+/// Waking named work is refused independently of every other work role.
+#[test]
+fn runtime_work_wake_is_refused_as_its_own_runtime_abi() {
+    let machine = Walked::new(policy(true));
+    assert!(matches!(
+        answered(&machine, Opcode::RuntimeWorkWake),
+        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
+    ));
+}
+
+/// Waking current work is refused independently of every other work role.
+#[test]
+fn runtime_work_wake_current_is_refused_as_its_own_runtime_abi() {
+    let machine = Walked::new(policy(true));
+    assert!(matches!(
+        answered(&machine, Opcode::RuntimeWorkWakeCurrent),
+        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
+    ));
 }
 
 /// The integer-file opcodes this target refuses are the ones named above.
@@ -762,14 +856,14 @@ fn the_census_of_this_machine_is_this() {
     };
 
     assert_eq!(
-        (
+        [
             vectors.len(),
             spelled(&vectors),
             counted(&vectors, carries_a_bound_this_module_does_not_take),
             counted(&vectors, permutes_more_than_one_vector),
             counted(&vectors, is_wider_than_one_vector_register),
-        ),
-        (68, 42, 2, 2, 22),
+        ],
+        [68, 42, 2, 2, 22],
         "the vector census",
     );
     assert_eq!(
@@ -797,7 +891,7 @@ fn the_census_of_this_machine_is_this() {
         "the float census",
     );
     assert_eq!(
-        (
+        [
             integers.len(),
             spelled(&integers),
             counted(&integers, enters_a_record_a_step_does_not_place),
@@ -806,18 +900,24 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, runs_beside_something),
             counted(&integers, reads_a_site_no_module_holds),
             counted(&integers, compares_two_runs_of_bytes),
+            counted(&integers, requires_the_host_epipe_abi),
+            counted(&integers, requires_the_runtime_work_result_abi),
+            counted(&integers, requires_the_runtime_work_abort_abi),
+            counted(&integers, requires_the_runtime_work_wake_abi),
+            counted(&integers, requires_the_current_work_wake_abi),
+            counted(&integers, materializes_a_linked_image_address),
             counted(&integers, has_no_instruction_at_all),
-        ),
-        (374, 205, 5, 2, 52, 99, 2, 1, 6),
+        ],
+        [428, 242, 5, 1, 63, 99, 2, 1, 1, 1, 1, 1, 1, 2, 6],
         "the integer census",
     );
     assert_eq!(
-        5 + 2 + 52 + 99 + 2 + 1 + 6,
+        5 + 1 + 63 + 99 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 6,
         integers
             .iter()
             .filter(|opcode| absent(&machine, **opcode))
             .count(),
-        "the seven integer groups divide the target's refusals and share \
+        "the integer groups divide the target's refusals and share \
          none of them",
     );
     assert_eq!(
@@ -837,7 +937,7 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, carries_a_bound_this_module_checks_itself),
             counted(&integers, orders_the_value_the_other_way),
         ),
-        (22, 33, 8),
+        (33, 33, 8),
         "the three refusals the address group holds, each on its own",
     );
     assert_eq!(
@@ -912,7 +1012,8 @@ fn what_this_machine_claims_is_what_it_spells() {
         let wider = registry().into_iter().any(|opcode| {
             access(opcode).is_some_and(|shape| {
                 matches!(shape.value, Value::Vector { .. })
-                    && u32::from(shape.width) > claimed.windows.max_access_bytes
+                    && u32::from(shape.width.bytes())
+                        > claimed.windows.max_access_bytes
             }) && spells(&machine, opcode)
         });
         assert_eq!(
@@ -959,7 +1060,7 @@ fn what_this_machine_claims_is_what_it_spells() {
 }
 
 /// The landings a jump table is handed, which is the one this walk marks.
-const ARMS: [u32; 1] = [0];
+const ARMS: [Option<u32>; 1] = [Some(0)];
 
 /// The operands every ask below hands whichever row it names.
 ///

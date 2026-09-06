@@ -266,6 +266,11 @@ pub const fn schema(opcode: Opcode) -> Schema {
             wide_multiply: true,
             ..NOTHING
         },
+        OperandLayout::EpipeRunHost => NOTHING,
+        OperandLayout::RuntimeWorkRead => NOTHING,
+        OperandLayout::RuntimeWorkAbort => NOTHING,
+        OperandLayout::RuntimeWorkWake => NOTHING,
+        OperandLayout::RuntimeWorkWakeCurrent => NOTHING,
         OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Register

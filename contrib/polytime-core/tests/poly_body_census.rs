@@ -91,7 +91,9 @@ fn program(path: &str) -> Program {
             decode_sections(sections).expect("the image has sections")
         }
         Spanned::Domained { .. } => {
-            ::polyasm::decode(&bytes).expect("the image is a module").sections
+            ::polyasm::decode(&bytes)
+                .expect("the image is a module")
+                .sections
         }
     };
     let linked = link(Linkable {
@@ -751,9 +753,9 @@ fn tallied(tallying: Tallying<'_, '_>) {
         held.call_unknown = held
             .call_unknown
             .saturating_add(u64::from(crossed.call_unknown));
-        held.call_idle = held.call_idle.saturating_add(u64::from(
-            !reached && !crossed.call_unknown,
-        ));
+        held.call_idle = held
+            .call_idle
+            .saturating_add(u64::from(!reached && !crossed.call_unknown));
     }
     let Some(at) = crossed.conditional_at else {
         return;
@@ -816,7 +818,12 @@ fn reads_ahead(ahead: Ahead<'_, '_>) -> bool {
             Some(Touching::Written { .. }) => return false,
             Some(Touching::Read { .. }) | None => (),
         }
-        if step.registers.iter().flatten().any(|named| *named == cell.base) {
+        if step
+            .registers
+            .iter()
+            .flatten()
+            .any(|named| *named == cell.base)
+        {
             return false;
         }
         if forks(steps, at, false) {
@@ -898,9 +905,9 @@ fn joined(
             *roads_in = roads_in.saturating_add(1);
             let elsewhere = match roads {
                 Roads::Coarse => true,
-                Roads::Single
-                | Roads::Straight
-                | Roads::Threaded => Some(*landing) != above,
+                Roads::Single | Roads::Straight | Roads::Threaded => {
+                    Some(*landing) != above
+                }
             };
             if elsewhere {
                 held.insert(*landing);
@@ -1013,11 +1020,9 @@ fn reached(walking: Walking<'_>) -> Reached {
                 .and_then(touching)
                 .is_some_and(|touch| touch.cell().base == names.into);
             if feeds {
-                held.carried_feeding =
-                    held.carried_feeding.saturating_add(1);
-                held.carried_adds_feeding = held
-                    .carried_adds_feeding
-                    .saturating_add(u64::from(adds));
+                held.carried_feeding = held.carried_feeding.saturating_add(1);
+                held.carried_adds_feeding =
+                    held.carried_adds_feeding.saturating_add(u64::from(adds));
             }
         }
         let Some(touch) = touching(step) else {
@@ -1092,9 +1097,8 @@ fn reached(walking: Walking<'_>) -> Reached {
                                 Some(Touching::Written { .. })
                             );
                             if stored {
-                                held.repeats_from_store = held
-                                    .repeats_from_store
-                                    .saturating_add(1);
+                                held.repeats_from_store =
+                                    held.repeats_from_store.saturating_add(1);
                             } else {
                                 held.repeats_clear =
                                     held.repeats_clear.saturating_add(1);
@@ -1119,8 +1123,7 @@ fn reached(walking: Walking<'_>) -> Reached {
                         to: at,
                     })
                     .is_none();
-                    held.stores_touched =
-                        held.stores_touched.saturating_add(1);
+                    held.stores_touched = held.stores_touched.saturating_add(1);
                     held.stores_dead =
                         held.stores_dead.saturating_add(u64::from(dead));
                 }
@@ -1258,15 +1261,13 @@ fn absorb(into: &mut Reached, from: &Reached) {
     into.own = into.own.saturating_add(from.own);
     into.paired = into.paired.saturating_add(from.paired);
     into.frame_reads = into.frame_reads.saturating_add(from.frame_reads);
-    into.frame_touches =
-        into.frame_touches.saturating_add(from.frame_touches);
+    into.frame_touches = into.frame_touches.saturating_add(from.frame_touches);
     into.frame_writes = into.frame_writes.saturating_add(from.frame_writes);
     into.reads = into.reads.saturating_add(from.reads);
     into.repeats = into.repeats.saturating_add(from.repeats);
     into.repeats_aliased =
         into.repeats_aliased.saturating_add(from.repeats_aliased);
-    into.repeats_clear =
-        into.repeats_clear.saturating_add(from.repeats_clear);
+    into.repeats_clear = into.repeats_clear.saturating_add(from.repeats_clear);
     into.repeats_crossed =
         into.repeats_crossed.saturating_add(from.repeats_crossed);
     into.repeats_from_store = into
@@ -1463,8 +1464,9 @@ fn the_named_bodies_are_counted_row_by_row() {
             control.reseated_whole.saturating_add(body.reseated_whole);
         control.reseated_parted =
             control.reseated_parted.saturating_add(body.reseated_parted);
-        control.reseated_unknown =
-            control.reseated_unknown.saturating_add(body.reseated_unknown);
+        control.reseated_unknown = control
+            .reseated_unknown
+            .saturating_add(body.reseated_unknown);
         control.restated = control.restated.saturating_add(body.restated);
         absorb(
             &mut reaching,
@@ -1568,8 +1570,7 @@ fn the_named_bodies_are_counted_row_by_row() {
         ));
     }
     for (opcode, count) in whole.rows() {
-        written =
-            written.and(writeln!(held, "control\t{opcode:?}\t\t{count}"));
+        written = written.and(writeln!(held, "control\t{opcode:?}\t\t{count}"));
     }
     for record in program.records().collect::<Vec<_>>() {
         let Some((_, body)) = program.body_of(record) else {
@@ -1621,10 +1622,8 @@ fn the_named_bodies_are_counted_row_by_row() {
         }
     }
     for (displacement, (reads, writes)) in &slots {
-        written = written.and(writeln!(
-            held,
-            "slot\t{displacement}\t{reads}\t{writes}",
-        ));
+        written = written
+            .and(writeln!(held, "slot\t{displacement}\t{reads}\t{writes}",));
     }
     for key in wanted.split(',').filter(|key| !key.is_empty()) {
         let mut matched = 0_u64;
@@ -1648,10 +1647,8 @@ fn the_named_bodies_are_counted_row_by_row() {
                 function.name,
             ));
             for (opcode, count) in census.rows() {
-                written = written.and(writeln!(
-                    held,
-                    "row\t{key}\t{opcode:?}\t{count}",
-                ));
+                written = written
+                    .and(writeln!(held, "row\t{key}\t{opcode:?}\t{count}",));
             }
             for (pair, count) in census.transitions() {
                 written = written.and(writeln!(
@@ -1692,13 +1689,11 @@ fn the_named_bodies_are_counted_row_by_row() {
                     Roads::Straight => "straight",
                     Roads::Threaded => "threaded",
                 });
-                written =
-                    written.and(rendered(&walked, &named, &mut held));
+                written = written.and(rendered(&walked, &named, &mut held));
             }
         }
         written = written.and(writeln!(held, "matched\t{key}\t\t{matched}"));
     }
     written.expect("the reading renders");
-    fs::write(named("POLY_BODY_CENSUS_OUT"), held)
-        .expect("the reading writes");
+    fs::write(named("POLY_BODY_CENSUS_OUT"), held).expect("the reading writes");
 }

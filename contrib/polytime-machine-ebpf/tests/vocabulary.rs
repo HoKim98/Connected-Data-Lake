@@ -288,7 +288,7 @@ fn the_atomic_vocabulary_an_outside_decoder_names_holds_no_word_this_machine_ref
         if !matches!(shape.order, Some(ByteOrder::Little)) {
             continue;
         }
-        if holds(&vocabulary, operation, shape.width) {
+        if holds(&vocabulary, operation, shape.width.bytes()) {
             openable.push(opcode);
         }
     }

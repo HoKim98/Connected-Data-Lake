@@ -615,7 +615,8 @@ fn every_row_that_touches_memory_is_counted_against_what_is_asked() {
         held.registry_runs,
     );
     assert_eq!(
-        held.registry_access, held.asked_a_range_permission,
+        held.registry_access,
+        held.asked_a_range_permission,
         "a row the registry gives a fixed-width access reaches the walk with \
          no range permission asked, so a guard that bounds where a body may \
          write does not bound it: registry_access_steps {}, \
@@ -633,7 +634,8 @@ fn every_row_that_touches_memory_is_counted_against_what_is_asked() {
         held.read_modify_write_unasked,
     );
     assert_eq!(
-        held.asked_nothing, held.registry_runs,
+        held.asked_nothing,
+        held.registry_runs,
         "a row asked no range permission at all is something other than a \
          counted run, so the one hole left open here is not the one it is \
          named as: registry_access_steps {}, registry_counted_run_steps {}, \

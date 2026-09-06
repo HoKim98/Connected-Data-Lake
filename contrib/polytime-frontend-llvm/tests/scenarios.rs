@@ -48,6 +48,16 @@ const PIPELINE_BUILD: &str = include_str!("fixtures/pipeline-build.ll");
 
 const PIPELINE_RUN: &str = include_str!("fixtures/pipeline-run.ll");
 
+/// Every runtime role that owns a dedicated PolyASM instruction.
+const RUNTIME_WORK: &str = include_str!("fixtures/runtime-work.ll");
+
+/// A registered host operation that deliberately remains a raw syscall.
+const GENERIC_HOST_CALL: &str = include_str!("fixtures/generic-host-call.ll");
+
+/// The removed ePipe operation for which this ISA declares no opcode.
+const UNSPELLED_EPIPE_SPAWN: &str =
+    include_str!("fixtures/unspelled-epipe-spawn.ll");
+
 const GEP_SCALED: &str = include_str!("fixtures/gep-scaled.ll");
 
 const GEP_STRUCT: &str = include_str!("fixtures/gep-struct.ll");
@@ -363,18 +373,61 @@ fn two_scans_share_one_record_and_two_bound_calls() {
 }
 
 #[test]
-fn one_host_operation_is_imported_once_however_often_it_is_named() {
+fn epipe_host_runs_are_dedicated_rows_and_never_imports() {
     let once = lowered(PIPELINE_BUILD);
     let twice = lowered(PIPELINE_RUN);
     let first = record(&once, "pipeline_build");
     let second = record(&twice, "pipeline_run");
 
-    assert_eq!(once.imports.len(), 1, "{once:?}");
-    assert_eq!(twice.imports.len(), 1, "{twice:?} imports it once");
-    assert_eq!(first.host_calls, 1, "{first:?}");
-    assert_eq!(second.host_calls, 2, "{second:?} names it twice");
+    assert!(once.imports.is_empty(), "{once:?} imports no ePipe row");
+    assert!(twice.imports.is_empty(), "{twice:?} imports no ePipe row");
+    assert_eq!(first.host_calls, 0, "{first:?}");
+    assert_eq!(second.host_calls, 0, "{second:?}");
+    assert_eq!(first.epipe_run_host, 1, "{first:?}");
+    assert_eq!(second.epipe_run_host, 2, "{second:?} names it twice");
     assert_eq!(second.bound_calls, 0, "{second:?} binds no record");
-    assert_eq!(first.frame_pushes, 1, "{first:?} links one frame");
+    assert_eq!(first.frame_pushes, 0, "{first:?} enters no record");
+    assert_eq!(second.frame_pushes, 0, "{second:?} enters no record");
+    assert_eq!(first.moves, 1, "{first:?} moves only its returned answer");
+    assert_eq!(second.moves, 1, "{second:?} moves only its returned answer");
+}
+
+#[test]
+fn every_runtime_work_role_lowers_to_exactly_its_dedicated_row() {
+    let image = lowered(RUNTIME_WORK);
+    let work = record(&image, "runtime_work");
+
+    assert!(image.imports.is_empty(), "{image:?} imports no runtime row");
+    assert_eq!(work.host_calls, 0, "{work:?}");
+    assert_eq!(work.runtime_work_reads, 1, "{work:?}");
+    assert_eq!(work.runtime_work_aborts, 1, "{work:?}");
+    assert_eq!(work.runtime_work_wakes, 1, "{work:?}");
+    assert_eq!(work.runtime_work_wakes_current, 1, "{work:?}");
+    assert_eq!(work.epipe_run_host, 0, "{work:?}");
+    assert_eq!(work.frame_pushes, 0, "{work:?} enters no record");
+    assert_eq!(work.moves, 1, "{work:?} moves only its returned work ID");
+}
+
+#[test]
+fn an_unrelated_registered_host_operation_remains_a_raw_host_call() {
+    let image = lowered(GENERIC_HOST_CALL);
+    let caller = record(&image, "generic_host_call");
+
+    assert_eq!(image.imports, ["polyasm::edma::read"], "{image:?}");
+    assert_eq!(caller.host_calls, 1, "{caller:?}");
+    assert_eq!(caller.epipe_run_host, 0, "{caller:?}");
+    assert_eq!(caller.runtime_work_reads, 0, "{caller:?}");
+    assert_eq!(caller.runtime_work_aborts, 0, "{caller:?}");
+    assert_eq!(caller.runtime_work_wakes, 0, "{caller:?}");
+    assert_eq!(caller.runtime_work_wakes_current, 0, "{caller:?}");
+}
+
+#[test]
+fn an_epipe_spawn_with_no_dedicated_opcode_is_refused() {
+    assert!(
+        !lowers(UNSPELLED_EPIPE_SPAWN),
+        "an ePipe spawn cannot borrow the host-run row or a raw syscall"
+    );
 }
 
 #[test]

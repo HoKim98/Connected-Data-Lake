@@ -3,7 +3,11 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use polyasm_format::executable::Opcode;
+use polyasm_format::{
+    bank::IntegerFile,
+    operands,
+    register::{Banked, Register},
+};
 use polytime_machine_verilog::{
     Emitter, VerilogMachine, VerilogMachineOptions,
 };
@@ -27,6 +31,14 @@ const DIRECTIVES: u32 = 64;
 /// instruction image.
 const ONE_EMPTY_BODY: &[[u32; 3]] = &[[0, 0, 0]];
 
+/// Names an integer register operand without erasing its bank.
+fn integer(register: Register) -> Banked<IntegerFile> {
+    Banked {
+        register,
+        file: IntegerFile,
+    }
+}
+
 fn emit(criterion: &mut Criterion) {
     let mut linear = vec![0_u8; LINEAR_BYTES];
     let mut object = vec![0_u8; OBJECT_BYTES];
@@ -45,11 +57,12 @@ fn emit(criterion: &mut Criterion) {
         bencher.iter(|| {
             black_box(Emitter::open(&mut design, 0)).ok();
             for step in 0..DIRECTIVES {
-                black_box(Emitter::emit_const(
+                black_box(Emitter::emit_Xconst64(
                     &mut design,
-                    u32::from(Opcode::Xconst64.tag()),
-                    1,
-                    u128::from(step),
+                    &operands::Xconst64 {
+                        into: integer(Register::R1),
+                        immediate: i64::from(step),
+                    },
                 ))
                 .ok();
             }
@@ -59,12 +72,13 @@ fn emit(criterion: &mut Criterion) {
     group.bench_function("one-directive", |bencher| {
         Emitter::open(&mut design, 0).ok();
         bencher.iter(|| {
-            black_box(Emitter::emit_binary(
+            black_box(Emitter::emit_Xadd64(
                 &mut design,
-                black_box(u32::from(Opcode::Xadd64.tag())),
-                1,
-                2,
-                3,
+                black_box(&operands::Xadd64 {
+                    into: integer(Register::R1),
+                    lhs: integer(Register::R2),
+                    rhs: integer(Register::R3),
+                }),
             ))
         });
         Emitter::close(&mut design).ok();

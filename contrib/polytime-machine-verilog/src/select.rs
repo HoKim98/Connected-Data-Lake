@@ -25,14 +25,12 @@
 //! those steps and one that spells them as integer steps and says nothing.
 
 use ::polyasm_format::{
-    access::{Direction, access},
-    bank::Bank,
+    bank::{Bank, SCHEMA_SLOTS},
     executable::{Opcode, OperandLayout},
     frame::frames_by_schema,
     immediate::Immediate,
-    ir::STEP_REGISTERS,
+    operands::OpCode,
     place::{Placement, placement},
-    saved,
     transfer::{branches, calls},
 };
 use ::polytime_core::Result;
@@ -42,7 +40,8 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::REFUSED_KIND, emit, options::VerilogMachineOptions, sink::Sink,
+    consts::REFUSED_KIND, decode::access, emit, options::VerilogMachineOptions,
+    sink::Sink,
 };
 
 /// One arm this design has decided to write.
@@ -63,10 +62,10 @@ pub struct Selected {
 
     /// The guest registers the step's schema named, in schema order.
     ///
-    /// As wide as [`STEP_REGISTERS`], so a schema naming six is carried
+    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
     /// whole. A schema naming fewer leaves the rest zero, and the opcode's
     /// own banks say which of them are live.
-    pub registers: [u8; STEP_REGISTERS],
+    pub registers: [u8; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -110,6 +109,102 @@ impl Selected {
         Ok(opcode)
     }
 }
+
+/// Places one named operand into this design's flat selection.
+///
+/// This is the inverse of the format's operand signature: each source has one
+/// destination, and the row-specific struct has already fixed which source is
+/// present.  The selector therefore never receives a positional operand list.
+macro_rules! carried {
+    ($selected:ident, $value:expr, (register $slot:literal)) => {
+        $selected.registers[$slot] = $value.register.number();
+    };
+    ($selected:ident, $value:expr, (signed)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (unsigned)) => {
+        $selected.auxiliary = u32::from($value);
+    };
+    ($selected:ident, $value:expr, (wide)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (step)) => {
+        $selected.immediate = i64::from($value);
+    };
+    ($selected:ident, $value:expr, (extent)) => {
+        $selected.auxiliary =
+            $value.map(::core::num::NonZeroU32::get).unwrap_or(0);
+    };
+    ($selected:ident, $value:expr, (target)) => {
+        $selected.target = Some($value);
+    };
+    ($selected:ident, $value:expr, (record)) => {
+        $selected.target = Some($value);
+    };
+    ($selected:ident, $value:expr, (address)) => {
+        $selected.auxiliary = $value;
+    };
+    ($selected:ident, $value:expr, (target_index)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (target_offset)) => {
+        let _ = $value;
+    };
+    ($selected:ident, $value:expr, (pc)) => {
+        $selected.pc = $value;
+    };
+    ($selected:ident, $value:expr, (arms)) => {
+        let _ = $value;
+    };
+}
+
+/// Flattens one row-specific operand structure into the value this design
+/// selects before writing its `case` arm.
+macro_rules! flattened {
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
+        let ::polyasm_format::operands::$name { .. } = $row;
+        Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        }
+    }};
+
+    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
+        let mut selected = Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        };
+        $(carried!(selected, $row.$parameter, $source);)*
+        selected
+    }};
+}
+
+/// Derives the exhaustive `OpCode` distribution from the registry that owns
+/// every row and every named operand structure.
+macro_rules! flattened_rows {
+    (
+        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+            => [$($banks:tt)*] => $immediate:expr
+            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
+    ) => {
+        #[inline]
+        pub(crate) fn flattened(opcode: &OpCode<'_>) -> Selected {
+            match opcode {
+                $(
+                    OpCode::$name(row) => {
+                        ::polyasm_format::operand_signature! {
+                            [flattened] [row] [] $name $layout $(($named))?
+                            $([$family $($declared)*])?
+                        }
+                    }
+                )+
+            }
+        }
+    };
+}
+
+::polyasm_format::opcode_registry!(flattened_rows);
 
 /// Refuses a step whose operands name a register file this design has none of.
 ///
@@ -175,6 +270,27 @@ pub fn banked(opcode: Opcode) -> Result<()> {
 /// register as its landing is refused because an arm number is a constant in
 /// the emitted `case` and not a value.
 pub fn reached(opcode: Opcode) -> Result<()> {
+    match opcode {
+        Opcode::EpipeRunHost => {
+            bail!(
+                Unsupported,
+                "this design has no host-owned ePipe execution unit"
+            )
+        }
+        Opcode::RuntimeWorkRead => {
+            bail!(Unsupported, "this design has no runtime-work reader")
+        }
+        Opcode::RuntimeWorkAbort => {
+            bail!(Unsupported, "this design has no runtime-work abort unit")
+        }
+        Opcode::RuntimeWorkWake => {
+            bail!(Unsupported, "this design has no runtime-work wake unit")
+        }
+        Opcode::RuntimeWorkWakeCurrent => {
+            bail!(Unsupported, "this design has no current-work wake unit")
+        }
+        _ => {}
+    }
     if opcode == Opcode::CallIndirectHost {
         return Ok(());
     }
@@ -185,7 +301,7 @@ pub fn reached(opcode: Opcode) -> Result<()> {
              of its own with no call stack to return through"
         )
     }
-    if opcode == Opcode::XJump {
+    if opcode == Opcode::CallIndirect {
         bail!(
             Unsupported,
             "{opcode:?} transfers to whatever a register holds, and an arm \
@@ -342,9 +458,6 @@ pub(crate) fn framed(auxiliary: u32, opcode: Opcode) -> u32 {
     if !frames_by_schema(opcode) {
         return 0;
     }
-    if saved::halves(opcode) {
-        return saved::extent(auxiliary);
-    }
     auxiliary
 }
 
@@ -380,8 +493,8 @@ pub(crate) fn lower(
         )
     };
     if let Some(shape) = access(opcode) {
-        return match shape.direction {
-            Direction::Read => emit::load(
+        return if shape.load {
+            emit::load(
                 sink,
                 options,
                 position,
@@ -390,8 +503,9 @@ pub(crate) fn lower(
                 *first,
                 *second,
                 selected.immediate,
-            ),
-            Direction::Write => emit::store(
+            )
+        } else {
+            emit::store(
                 sink,
                 options,
                 position,
@@ -400,12 +514,7 @@ pub(crate) fn lower(
                 *first,
                 *second,
                 selected.immediate,
-            ),
-            Direction::ReadModifyWrite => bail!(
-                Unsupported,
-                "{opcode:?} is indivisible, and this design drives one memory \
-                 port with no way to hold it across two cycles"
-            ),
+            )
         };
     }
     if branches(opcode) {

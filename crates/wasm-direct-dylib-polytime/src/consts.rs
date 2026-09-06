@@ -16,10 +16,6 @@ use crate::emitter::Emitter;
 /// Transport calls use [`Host::syscall`] and are intentionally absent. A
 /// provider cannot make those calls appear as portable core calls.
 pub(crate) const CORE_IDS: &[Id] = &[
-    Id::RuntimeAbort,
-    Id::RuntimeWake,
-    Id::RuntimeCurrentWake,
-    Id::RuntimeCurrentId,
     Id::PipePreadRaw,
     Id::PipePwriteRaw,
     Id::PipeCopyPiped,
@@ -45,8 +41,6 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::ClockWallClockNowRaw,
     Id::TimeSleepRaw,
     Id::ClockFillRandomRaw,
-    Id::EpipeRunHostRaw,
-    Id::EpipeSpawnRaw,
 ];
 
 /// The emitter a build that is asked for nothing compiles a guest with.
@@ -85,6 +79,38 @@ pub(crate) const GUEST_RESULT: u8 = 0;
 /// constant. One `macro_rules!` answers both, so the name a library imports
 /// and the name this process defines cannot part.
 pub(crate) const HOST_CALL_SYMBOL_PREFIX: &str = host_call_symbol_prefix!();
+
+/// The host entry a dedicated `EpipeRunHost` instruction calls.
+///
+/// Its C ABI is `fn(*mut Return, *const u8, u64) -> WorkId`. The native
+/// emitter has already resolved both guest addresses before entering it, so
+/// this symbol receives no register file, numeric operation, or memory base.
+pub(crate) const EPIPE_RUN_HOST_SYMBOL: &str =
+    "wasm-direct::interface::e-pipe::run-host-raw";
+
+/// The host entry a dedicated `RuntimeWorkAbort` instruction calls.
+///
+/// Its C ABI is `fn(WorkId)`, exactly the one target the instruction carries.
+pub(crate) const RUNTIME_WORK_ABORT_SYMBOL: &str =
+    "wasm-direct::runtime::abort";
+
+/// The host entry a dedicated `RuntimeWorkRead` instruction calls.
+///
+/// Its C ABI is `fn() -> WorkId`, so the instruction supplies no operand and
+/// writes the returned identity to its own named answer register.
+pub(crate) const RUNTIME_WORK_READ_SYMBOL: &str =
+    "wasm-direct::runtime::current::id";
+
+/// The host entry a dedicated `RuntimeWorkWake` instruction calls.
+///
+/// Its C ABI is `fn(WorkId)`, exactly the one target the instruction carries.
+pub(crate) const RUNTIME_WORK_WAKE_SYMBOL: &str = "wasm-direct::runtime::wake";
+
+/// The host entry a dedicated `RuntimeWorkWakeCurrent` instruction calls.
+///
+/// Its C ABI is `fn()`, and therefore cannot borrow the targeted wake entry.
+pub(crate) const RUNTIME_WORK_WAKE_CURRENT_SYMBOL: &str =
+    "wasm-direct::runtime::current::wake";
 
 /// What the guest-counter-to-body index is named.
 ///
@@ -348,4 +374,3 @@ pub(crate) const TEST_MEMORY_BYTES: usize = 16;
 /// C library. It takes the descriptor a `R_X86_64_TLSGD` relocation named and
 /// answers the address that thread-local stands at in the calling thread.
 pub(crate) const TLS_RESOLVER_SYMBOL: &str = "__tls_get_addr";
-

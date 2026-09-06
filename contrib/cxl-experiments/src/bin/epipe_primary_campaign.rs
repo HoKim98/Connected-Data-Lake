@@ -233,10 +233,7 @@ impl PinnedTool {
     /// number written down beside it — a written-down hash names one
     /// installation and turns every toolchain update into a failure that says
     /// nothing about the measurement.
-    fn capture(
-        label: &'static str,
-        configured_path: &Path,
-    ) -> AppResult<Self> {
+    fn capture(label: &'static str, configured_path: &Path) -> AppResult<Self> {
         if !configured_path.is_absolute() {
             return Err(format!(
                 "transport-confirmatory {label} path must be absolute: {}",

@@ -518,11 +518,8 @@ fn loop_counts() -> Vec<Vec<DataValue>> {
 
 #[test]
 fn a_call_in_the_loop_promotes_both_cells_by_default() {
-    let (after, report) = same_answers_with(
-        CALL_IN_LOOP,
-        &loop_counts(),
-        &Options::default(),
-    );
+    let (after, report) =
+        same_answers_with(CALL_IN_LOOP, &loop_counts(), &Options::default());
 
     assert_eq!(
         traffic(after.first().expect("the driver")),

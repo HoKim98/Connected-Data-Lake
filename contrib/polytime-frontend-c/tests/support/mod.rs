@@ -21,7 +21,11 @@
               instead of staying hidden behind the same attribute"
 )]
 
-use ::polyasm_format::{executable::Opcode, ir::Program};
+use ::polyasm_format::{
+    ir::{Program, Site},
+    operands::OpCode,
+    register::Register,
+};
 use ::polytime_frontend_c::{CFrontend, CxxFrontend, Frontend, Options};
 use ::wasm_direct_core::primitive::{
     FloatPrimitive, Primitive, ShortPrimitive, SignedPrimitive,
@@ -179,8 +183,8 @@ pub const STACK: u64 = MEMORY - 4096;
 ///
 /// Read off the format and never written again. Which register carries the
 /// stack pointer is a statement of the calling convention, and a fixture
-/// carrying its own copy would agree with itself while the lowering it is the
-/// second opinion for read something else.
+/// carrying its own copy would agree with itself while the lowering it is
+/// the second opinion for read something else.
 pub use ::polyasm_format::executable::STACK_POINTER;
 
 /// One run of a program.
@@ -211,7 +215,7 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
         );
         memory[at..at + constants.len()].copy_from_slice(constants);
         let mut x = [0_u64; REGISTERS];
-        x[STACK_POINTER] = STACK;
+        x[register_index(STACK_POINTER)] = STACK;
         Self {
             program,
             x,
@@ -247,330 +251,652 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
 
     #[expect(clippy::too_many_lines, reason = "one arm per opcode")]
     fn run(&mut self, record: u32) {
-        let steps = self.program.steps(record);
+        let steps = self.program.length(record);
         let mut index = 0_u32;
         while index < steps {
             self.taken += 1;
             assert!(self.taken < self.budget, "the run did not terminate");
-            let step = self
+            let opcode = self
                 .program
-                .step(record, index)
+                .at(Site { record, index })
                 .expect("a step inside the record");
-            let r = step.registers;
-            let (a, b, c) = (
-                r[0].number().to_usize(),
-                r[1].number().to_usize(),
-                r[2].number().to_usize(),
-            );
             let mut next = index + 1;
-            match step.opcode {
-                Opcode::Nop => {}
-                Opcode::Ret => return,
-                Opcode::Jump => {
-                    next = step.target.expect("a jump names a step")
-                }
-                Opcode::BrIf => {
-                    if self.x[a] != 0 {
-                        next =
-                            step.target.expect("a taken transfer names a step");
+            match opcode {
+                OpCode::Nop(_) => {}
+                OpCode::Ret(_) => return,
+                OpCode::Jump(operands) => next = operands.target,
+                OpCode::BrIf(operands) => {
+                    let condition = register_index(operands.condition.register);
+                    if self.x[condition] != 0 {
+                        next = operands.target;
                     }
                 }
-                Opcode::BrIfNot => {
-                    if self.x[a] == 0 {
-                        next =
-                            step.target.expect("a taken transfer names a step");
+                OpCode::BrIfNot(operands) => {
+                    let condition = register_index(operands.condition.register);
+                    if self.x[condition] == 0 {
+                        next = operands.target;
                     }
                 }
-                Opcode::BrIfXeq64 => {
-                    if self.x[a] == self.x[b] {
-                        next =
-                            step.target.expect("a taken transfer names a step");
+                OpCode::BrIfXeq64(operands) => {
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    if self.x[lhs] == self.x[rhs] {
+                        next = operands.target;
                     }
                 }
-                Opcode::BrIfXeq64I32 => {
-                    if self.x[a].to_signed()
-                        == i64::from(step.auxiliary.to_signed())
+                OpCode::BrIfXeq64I32(operands) => {
+                    let lhs = register_index(operands.lhs.register);
+                    if self.x[lhs].to_signed()
+                        == i64::from(operands.rhs.to_signed())
                     {
-                        next =
-                            step.target.expect("a taken transfer names a step");
+                        next = operands.target;
                     }
                 }
-                Opcode::BrIfXugteq64U32 => {
-                    if self.x[a] >= u64::from(step.auxiliary) {
-                        next =
-                            step.target.expect("a taken transfer names a step");
+                OpCode::BrIfXugteq64U32(operands) => {
+                    let lhs = register_index(operands.lhs.register);
+                    if self.x[lhs] >= u64::from(operands.rhs) {
+                        next = operands.target;
                     }
                 }
-                Opcode::BrTable32 => {
-                    let mut arms = vec![None; step.auxiliary.to_usize()];
-                    let written = self.program.table(record, index, &mut arms);
-                    let slot = self.x[a].to_usize();
-                    if slot < written
-                        && let Some(arm) = arms[slot]
-                    {
-                        next = arm;
+                OpCode::BrTable32(operands) => {
+                    let selected = register_index(operands.index.register);
+                    let slot = self.x[selected].to_usize();
+                    if let Some(Some(arm)) = operands.arms.get(slot) {
+                        next = *arm;
                     }
                 }
-                Opcode::Xmov => self.x[a] = self.x[b],
-                Opcode::Fmov => self.f[a] = self.f[b],
-                Opcode::Xzero => self.x[a] = 0,
-                Opcode::Xone => self.x[a] = 1,
-                Opcode::Xconst8
-                | Opcode::Xconst16
-                | Opcode::Xconst32
-                | Opcode::Xconst64 => self.x[a] = step.immediate.to_unsigned(),
-                Opcode::FConst32 => self.f[a] = u64::from(step.auxiliary),
-                Opcode::FConst64 => self.f[a] = step.immediate.to_unsigned(),
-                Opcode::Xadd64 => self.x[a] = self.x[b].wrapping_add(self.x[c]),
-                Opcode::Xsub64 => self.x[a] = self.x[b].wrapping_sub(self.x[c]),
-                Opcode::XMul64 => self.x[a] = self.x[b].wrapping_mul(self.x[c]),
-                Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
-                    let operand = if step.opcode == Opcode::Xadd64U8 {
-                        step.immediate.to_unsigned()
-                    } else {
-                        u64::from(step.auxiliary)
-                    };
-                    self.x[a] = self.x[b].wrapping_add(operand);
+                OpCode::Xmov(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from];
                 }
-                Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
-                    let operand = if step.opcode == Opcode::Xsub64U8 {
-                        step.immediate.to_unsigned()
-                    } else {
-                        u64::from(step.auxiliary)
-                    };
-                    self.x[a] = self.x[b].wrapping_sub(operand);
+                OpCode::Fmov(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] = self.f[from];
                 }
-                Opcode::Xmul64S32 => {
-                    self.x[a] = self.x[b].wrapping_mul(
-                        i64::from(step.auxiliary.to_signed()).to_unsigned(),
+                OpCode::Xzero(operands) => {
+                    self.x[register_index(operands.into.register)] = 0;
+                }
+                OpCode::Xone(operands) => {
+                    self.x[register_index(operands.into.register)] = 1;
+                }
+                OpCode::Xconst8(operands) => {
+                    self.x[register_index(operands.into.register)] =
+                        i64::from(operands.immediate).to_unsigned();
+                }
+                OpCode::Xconst16(operands) => {
+                    self.x[register_index(operands.into.register)] =
+                        i64::from(operands.immediate).to_unsigned();
+                }
+                OpCode::Xconst32(operands) => {
+                    self.x[register_index(operands.into.register)] =
+                        i64::from(operands.immediate).to_unsigned();
+                }
+                OpCode::Xconst64(operands) => {
+                    self.x[register_index(operands.into.register)] =
+                        operands.immediate.to_unsigned();
+                }
+                OpCode::FConst32(operands) => {
+                    self.f[register_index(operands.into.register)] =
+                        u64::from(operands.value);
+                }
+                OpCode::FConst64(operands) => {
+                    self.f[register_index(operands.into.register)] =
+                        operands.immediate.to_unsigned();
+                }
+                OpCode::Xadd64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs].wrapping_add(self.x[rhs]);
+                }
+                OpCode::Xsub64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs].wrapping_sub(self.x[rhs]);
+                }
+                OpCode::XMul64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs].wrapping_mul(self.x[rhs]);
+                }
+                OpCode::Xadd64U8(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from]
+                        .wrapping_add(u64::from(operands.immediate));
+                }
+                OpCode::Xadd64U32(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from]
+                        .wrapping_add(u64::from(operands.immediate));
+                }
+                OpCode::Xsub64U8(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from]
+                        .wrapping_sub(u64::from(operands.immediate));
+                }
+                OpCode::Xsub64U32(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from]
+                        .wrapping_sub(u64::from(operands.immediate));
+                }
+                OpCode::Xmul64S32(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from].wrapping_mul(
+                        i64::from(operands.immediate.to_signed()).to_unsigned(),
                     );
                 }
-                Opcode::XDiv64S => {
-                    self.x[a] = (self.x[b].to_signed())
-                        .wrapping_div(self.x[c].to_signed())
+                OpCode::XDiv64S(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs]
+                        .to_signed()
+                        .wrapping_div(self.x[rhs].to_signed())
                         .to_unsigned();
                 }
-                Opcode::XDiv64U => self.x[a] = self.x[b] / self.x[c],
-                Opcode::XRem64S => {
-                    self.x[a] = (self.x[b].to_signed())
-                        .wrapping_rem(self.x[c].to_signed())
+                OpCode::XDiv64U(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs] / self.x[rhs];
+                }
+                OpCode::XRem64S(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs]
+                        .to_signed()
+                        .wrapping_rem(self.x[rhs].to_signed())
                         .to_unsigned();
                 }
-                Opcode::XRem64U => self.x[a] = self.x[b] % self.x[c],
-                Opcode::Xshl64 => self.x[a] = self.x[b] << (self.x[c] & 63),
-                Opcode::Xshr64U => self.x[a] = self.x[b] >> (self.x[c] & 63),
-                Opcode::Xshr64S => {
-                    self.x[a] = ((self.x[b].to_signed()) >> (self.x[c] & 63))
+                OpCode::XRem64U(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs] % self.x[rhs];
+                }
+                OpCode::Xshl64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs] << (self.x[rhs] & 63);
+                }
+                OpCode::Xshr64U(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs] >> (self.x[rhs] & 63);
+                }
+                OpCode::Xshr64S(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = (self.x[lhs].to_signed()
+                        >> (self.x[rhs] & 63))
                         .to_unsigned();
                 }
-                Opcode::Xshl64U6 => {
-                    self.x[a] = self.x[b] << (r[2].number() & 63)
+                OpCode::Xshl64U6(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from] << (operands.by & 63);
                 }
-                Opcode::Xshr64UU6 => {
-                    self.x[a] = self.x[b] >> (r[2].number() & 63)
+                OpCode::Xshr64UU6(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = self.x[from] >> (operands.by & 63);
                 }
-                Opcode::Xshr64SU6 => {
-                    self.x[a] = ((self.x[b].to_signed())
-                        >> (r[2].number() & 63))
+                OpCode::Xshr64SU6(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = (self.x[from].to_signed()
+                        >> (operands.by & 63))
                         .to_unsigned();
                 }
-                Opcode::XBand64 => self.x[a] = self.x[b] & self.x[c],
-                Opcode::XBor64 => self.x[a] = self.x[b] | self.x[c],
-                Opcode::XBxor64 => self.x[a] = self.x[b] ^ self.x[c],
-                Opcode::XBnot64 => self.x[a] = !self.x[b],
-                Opcode::Xneg64 => {
-                    self.x[a] =
-                        (self.x[b].to_signed()).wrapping_neg().to_unsigned()
+                OpCode::XBand64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs] & self.x[rhs];
                 }
-                Opcode::Xeq64 => self.x[a] = u64::from(self.x[b] == self.x[c]),
-                Opcode::Xneq64 => self.x[a] = u64::from(self.x[b] != self.x[c]),
-                Opcode::Xslt64 => {
-                    self.x[a] = u64::from(
-                        (self.x[b].to_signed()) < (self.x[c].to_signed()),
+                OpCode::XBor64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs] | self.x[rhs];
+                }
+                OpCode::XBxor64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = self.x[lhs] ^ self.x[rhs];
+                }
+                OpCode::XBnot64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = !self.x[from];
+                }
+                OpCode::Xneg64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] =
+                        self.x[from].to_signed().wrapping_neg().to_unsigned();
+                }
+                OpCode::Xeq64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = u64::from(self.x[lhs] == self.x[rhs]);
+                }
+                OpCode::Xneq64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = u64::from(self.x[lhs] != self.x[rhs]);
+                }
+                OpCode::Xslt64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = u64::from(
+                        self.x[lhs].to_signed() < self.x[rhs].to_signed(),
                     );
                 }
-                Opcode::Xslteq64 => {
-                    self.x[a] = u64::from(
-                        (self.x[b].to_signed()) <= (self.x[c].to_signed()),
+                OpCode::Xslteq64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = u64::from(
+                        self.x[lhs].to_signed() <= self.x[rhs].to_signed(),
                     );
                 }
-                Opcode::Xult64 => self.x[a] = u64::from(self.x[b] < self.x[c]),
-                Opcode::Xulteq64 => {
-                    self.x[a] = u64::from(self.x[b] <= self.x[c]);
+                OpCode::Xult64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = u64::from(self.x[lhs] < self.x[rhs]);
                 }
-                Opcode::Sext8 => {
-                    self.x[a] = i64::from(i8::narrowed(self.x[b])).to_unsigned()
+                OpCode::Xulteq64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let lhs = register_index(operands.lhs.register);
+                    let rhs = register_index(operands.rhs.register);
+                    self.x[into] = u64::from(self.x[lhs] <= self.x[rhs]);
                 }
-                Opcode::Sext16 => {
-                    self.x[a] =
-                        i64::from(i16::narrowed(self.x[b])).to_unsigned()
+                OpCode::Sext8(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] =
+                        i64::from(i8::narrowed(self.x[from])).to_unsigned();
                 }
-                Opcode::Sext32 => {
-                    self.x[a] =
-                        i64::from(i32::narrowed(self.x[b])).to_unsigned()
+                OpCode::Sext16(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] =
+                        i64::from(i16::narrowed(self.x[from])).to_unsigned();
                 }
-                Opcode::Zext8 => self.x[a] = u64::from(u8::narrowed(self.x[b])),
-                Opcode::Zext16 => {
-                    self.x[a] = u64::from(u16::narrowed(self.x[b]))
+                OpCode::Sext32(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] =
+                        i64::from(i32::narrowed(self.x[from])).to_unsigned();
                 }
-                Opcode::Zext32 => {
-                    self.x[a] = u64::from(u32::narrowed(self.x[b]))
+                OpCode::Zext8(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = u64::from(u8::narrowed(self.x[from]));
                 }
-                Opcode::XLoad8U32O32 => {
-                    self.x[a] = self.read(self.address(b, &step), 1);
+                OpCode::Zext16(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = u64::from(u16::narrowed(self.x[from]));
                 }
-                Opcode::XLoad8S32O32 => {
-                    let carried = self.read(self.address(b, &step), 1);
-                    self.x[a] = i64::from(i8::narrowed(carried)).to_unsigned();
+                OpCode::Zext32(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = u64::from(u32::narrowed(self.x[from]));
                 }
-                Opcode::XLoad16LeU32O32 => {
-                    self.x[a] = self.read(self.address(b, &step), 2);
+                OpCode::XLoad8U32O32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.x[value] = self.read(at, 1);
                 }
-                Opcode::XLoad16LeS32O32 => {
-                    let carried = self.read(self.address(b, &step), 2);
-                    self.x[a] = i64::from(i16::narrowed(carried)).to_unsigned();
+                OpCode::XLoad8S32O32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    let carried = self.read(at, 1);
+                    self.x[value] =
+                        i64::from(i8::narrowed(carried)).to_unsigned();
                 }
-                Opcode::XLoad32LeO32 => {
-                    self.x[a] = self.read(self.address(b, &step), 4);
+                OpCode::XLoad16LeU32O32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.x[value] = self.read(at, 2);
                 }
-                Opcode::XLoad64LeO32 => {
-                    self.x[a] = self.read(self.address(b, &step), 8);
+                OpCode::XLoad16LeS32O32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    let carried = self.read(at, 2);
+                    self.x[value] =
+                        i64::from(i16::narrowed(carried)).to_unsigned();
                 }
-                Opcode::XStore8O32 => {
-                    let at = self.address(b, &step);
-                    self.write(at, 1, self.x[a]);
+                OpCode::XLoad32LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.x[value] = self.read(at, 4);
                 }
-                Opcode::XStore16LeO32 => {
-                    let at = self.address(b, &step);
-                    self.write(at, 2, self.x[a]);
+                OpCode::XLoad64LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.x[value] = self.read(at, 8);
                 }
-                Opcode::XStore32LeO32 => {
-                    let at = self.address(b, &step);
-                    self.write(at, 4, self.x[a]);
+                OpCode::XStore8O32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.write(at, 1, self.x[value]);
                 }
-                Opcode::XStore64LeO32 => {
-                    let at = self.address(b, &step);
-                    self.write(at, 8, self.x[a]);
+                OpCode::XStore16LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.write(at, 2, self.x[value]);
                 }
-                Opcode::Fload32LeO32 => {
-                    self.f[a] = self.read(self.address(b, &step), 4);
+                OpCode::XStore32LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.write(at, 4, self.x[value]);
                 }
-                Opcode::Fload64LeO32 => {
-                    self.f[a] = self.read(self.address(b, &step), 8);
+                OpCode::XStore64LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.write(at, 8, self.x[value]);
                 }
-                Opcode::Fstore32LeO32 => {
-                    let at = self.address(b, &step);
-                    self.write(at, 4, self.f[a]);
+                OpCode::Fload32LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.f[value] = self.read(at, 4);
                 }
-                Opcode::Fstore64LeO32 => {
-                    let at = self.address(b, &step);
-                    self.write(at, 8, self.f[a]);
+                OpCode::Fload64LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.f[value] = self.read(at, 8);
                 }
-                Opcode::StackAlloc32 => {
-                    self.x[STACK_POINTER] -= u64::from(step.auxiliary);
+                OpCode::Fstore32LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.write(at, 4, self.f[value]);
                 }
-                Opcode::StackFree32 => {
-                    self.x[STACK_POINTER] += u64::from(step.auxiliary);
+                OpCode::Fstore64LeO32(operands) => {
+                    let value = register_index(operands.value.register);
+                    let base = register_index(operands.base.register);
+                    let at = self.x[base].wrapping_add(
+                        i64::from(operands.displacement).to_unsigned(),
+                    );
+                    self.write(at, 8, self.f[value]);
                 }
-                Opcode::PushFrame | Opcode::PopFrame => {}
-                Opcode::PushFrameSave => {
-                    self.saved.push((step.auxiliary, self.x));
+                OpCode::StackAlloc32(operands) => {
+                    self.x[register_index(STACK_POINTER)] -=
+                        u64::from(operands.word);
                 }
-                Opcode::PopFrameRestore => {
+                OpCode::StackFree32(operands) => {
+                    self.x[register_index(STACK_POINTER)] +=
+                        u64::from(operands.word);
+                }
+                OpCode::PushFrame(_) | OpCode::PopFrame(_) => {}
+                OpCode::PushFrameSave(operands) => {
+                    self.saved.push((operands.preserved, self.x));
+                }
+                OpCode::PopFrameRestore(operands) => {
                     let (mask, held) =
                         self.saved.pop().expect("a matching frame save");
-                    assert_eq!(mask, step.auxiliary, "mismatched frame masks");
-                    for bit in 0..16 {
-                        if mask & (1 << bit) != 0 {
-                            self.x[16 + bit] = held[16 + bit];
+                    assert_eq!(
+                        mask, operands.preserved,
+                        "mismatched frame masks"
+                    );
+                    for bit in 0..u32::BITS {
+                        let Some(flag) = 1_u32.checked_shl(bit) else {
+                            continue;
+                        };
+                        if mask & flag != 0 {
+                            let register = ::polyasm_format::saved::named(bit)
+                                .expect("a saved mask bit names one register");
+                            let saved = register_index(register);
+                            self.x[saved] = held[saved];
                         }
                     }
                 }
-                Opcode::Call
-                | Opcode::Call1
-                | Opcode::Call2
-                | Opcode::Call3
-                | Opcode::Call4 => {
-                    let callee = u32::narrowed(step.immediate.to_unsigned());
-                    self.run(callee);
+                OpCode::Call(operands) => self.run(operands.record),
+                OpCode::Call1(operands) => self.run(operands.record),
+                OpCode::Call2(operands) => self.run(operands.record),
+                OpCode::Call3(operands) => self.run(operands.record),
+                OpCode::Call4(operands) => self.run(operands.record),
+                OpCode::Fadd64(operands) => self.binary64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs + rhs,
+                ),
+                OpCode::Fsub64(operands) => self.binary64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs - rhs,
+                ),
+                OpCode::Fmul64(operands) => self.binary64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs * rhs,
+                ),
+                OpCode::Fdiv64(operands) => self.binary64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs / rhs,
+                ),
+                OpCode::Fadd32(operands) => self.binary32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs + rhs,
+                ),
+                OpCode::Fsub32(operands) => self.binary32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs - rhs,
+                ),
+                OpCode::Fmul32(operands) => self.binary32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs * rhs,
+                ),
+                OpCode::Fdiv32(operands) => self.binary32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs / rhs,
+                ),
+                OpCode::Fneg64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] = (-f64::from_bits(self.f[from])).to_bits();
                 }
-                Opcode::Fadd64 => self.binary64(a, b, c, |l, r| l + r),
-                Opcode::Fsub64 => self.binary64(a, b, c, |l, r| l - r),
-                Opcode::Fmul64 => self.binary64(a, b, c, |l, r| l * r),
-                Opcode::Fdiv64 => self.binary64(a, b, c, |l, r| l / r),
-                Opcode::Fadd32 => self.binary32(a, b, c, |l, r| l + r),
-                Opcode::Fsub32 => self.binary32(a, b, c, |l, r| l - r),
-                Opcode::Fmul32 => self.binary32(a, b, c, |l, r| l * r),
-                Opcode::Fdiv32 => self.binary32(a, b, c, |l, r| l / r),
-                Opcode::Fneg64 => {
-                    self.f[a] = (-f64::from_bits(self.f[b])).to_bits();
-                }
-                Opcode::Fneg32 => {
-                    self.f[a] = u64::from(
-                        (-f32::from_bits(u32::narrowed(self.f[b]))).to_bits(),
+                OpCode::Fneg32(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] = u64::from(
+                        (-f32::from_bits(u32::narrowed(self.f[from])))
+                            .to_bits(),
                     );
                 }
-                Opcode::Feq64 => self.compare64(a, b, c, |l, r| l == r),
-                Opcode::Fneq64 => self.compare64(a, b, c, |l, r| l != r),
-                Opcode::Flt64 => self.compare64(a, b, c, |l, r| l < r),
-                Opcode::Flteq64 => self.compare64(a, b, c, |l, r| l <= r),
-                Opcode::Feq32 => self.compare32(a, b, c, |l, r| l == r),
-                Opcode::Fneq32 => self.compare32(a, b, c, |l, r| l != r),
-                Opcode::Flt32 => self.compare32(a, b, c, |l, r| l < r),
-                Opcode::Flteq32 => self.compare32(a, b, c, |l, r| l <= r),
-                Opcode::F64FromX64S => {
-                    self.f[a] =
-                        self.x[b].to_signed().to_f64_rounded().to_bits();
+                OpCode::Feq64(operands) => self.compare64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs == rhs,
+                ),
+                OpCode::Fneq64(operands) => self.compare64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs != rhs,
+                ),
+                OpCode::Flt64(operands) => self.compare64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs < rhs,
+                ),
+                OpCode::Flteq64(operands) => self.compare64(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs <= rhs,
+                ),
+                OpCode::Feq32(operands) => self.compare32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs == rhs,
+                ),
+                OpCode::Fneq32(operands) => self.compare32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs != rhs,
+                ),
+                OpCode::Flt32(operands) => self.compare32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs < rhs,
+                ),
+                OpCode::Flteq32(operands) => self.compare32(
+                    register_index(operands.into.register),
+                    register_index(operands.lhs.register),
+                    register_index(operands.rhs.register),
+                    |lhs, rhs| lhs <= rhs,
+                ),
+                OpCode::F64FromX64S(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] =
+                        self.x[from].to_signed().to_f64_rounded().to_bits();
                 }
-                Opcode::F64FromX64U => {
-                    self.f[a] = self.x[b].to_f64_rounded().to_bits();
+                OpCode::F64FromX64U(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] = self.x[from].to_f64_rounded().to_bits();
                 }
-                Opcode::F32FromX64S => {
-                    self.f[a] = u64::from(
-                        self.x[b].to_signed().to_f32_rounded().to_bits(),
+                OpCode::F32FromX64S(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] = u64::from(
+                        self.x[from].to_signed().to_f32_rounded().to_bits(),
                     );
                 }
-                Opcode::F32FromX64U => {
-                    self.f[a] = u64::from(self.x[b].to_f32_rounded().to_bits());
+                OpCode::F32FromX64U(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] =
+                        u64::from(self.x[from].to_f32_rounded().to_bits());
                 }
-                Opcode::X64FromF64S => {
-                    self.x[a] =
-                        i64::clamped_from_f64(f64::from_bits(self.f[b]))
+                OpCode::X64FromF64S(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] =
+                        i64::clamped_from_f64(f64::from_bits(self.f[from]))
                             .to_unsigned();
                 }
-                Opcode::X64FromF64U => {
-                    self.x[a] =
-                        u64::clamped_from_f64(f64::from_bits(self.f[b]));
+                OpCode::X64FromF64U(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] =
+                        u64::clamped_from_f64(f64::from_bits(self.f[from]));
                 }
-                Opcode::X64FromF32S => {
-                    self.x[a] = i64::clamped_from_f32(f32::from_bits(
-                        u32::narrowed(self.f[b]),
+                OpCode::X64FromF32S(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = i64::clamped_from_f32(f32::from_bits(
+                        u32::narrowed(self.f[from]),
                     ))
                     .to_unsigned();
                 }
-                Opcode::X64FromF32U => {
-                    self.x[a] = u64::clamped_from_f32(f32::from_bits(
-                        u32::narrowed(self.f[b]),
+                OpCode::X64FromF32U(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.x[into] = u64::clamped_from_f32(f32::from_bits(
+                        u32::narrowed(self.f[from]),
                     ));
                 }
-                Opcode::F32FromF64 => {
-                    self.f[a] = u64::from(
-                        narrowed_to_single(f64::from_bits(self.f[b])).to_bits(),
+                OpCode::F32FromF64(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] = u64::from(
+                        narrowed_to_single(f64::from_bits(self.f[from]))
+                            .to_bits(),
                     );
                 }
-                Opcode::F64FromF32 => {
-                    self.f[a] =
-                        f64::from(f32::from_bits(u32::narrowed(self.f[b])))
+                OpCode::F64FromF32(operands) => {
+                    let into = register_index(operands.into.register);
+                    let from = register_index(operands.from.register);
+                    self.f[into] =
+                        f64::from(f32::from_bits(u32::narrowed(self.f[from])))
                             .to_bits();
                 }
-                other => panic!("the reference reads no `{other:?}`"),
+                other => {
+                    panic!("the reference reads no `{:?}`", other.opcode())
+                }
             }
             index = next;
         }
-    }
-
-    fn address(&self, base: usize, step: &::polyasm_format::ir::Step) -> u64 {
-        self.x[base].wrapping_add(step.immediate.to_unsigned())
     }
 
     fn binary64(
@@ -624,6 +950,11 @@ impl<'a, P: Program + ?Sized> Machine<'a, P> {
             f32::from_bits(u32::narrowed(self.f[c])),
         ));
     }
+}
+
+#[inline]
+fn register_index(register: Register) -> usize {
+    register.number().to_usize()
 }
 
 /// Lowers one C unit and runs one of its records.

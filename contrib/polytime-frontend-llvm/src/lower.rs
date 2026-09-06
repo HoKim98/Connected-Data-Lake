@@ -89,6 +89,11 @@ impl<'ctx> BasicOperand<'ctx> for InstructionValue<'ctx> {
 pub enum Callee {
     Record(u32),
     Host(u8),
+    EpipeRunHost,
+    RuntimeWorkRead,
+    RuntimeWorkAbort,
+    RuntimeWorkWake,
+    RuntimeWorkWakeCurrent,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -2843,7 +2848,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     order += 1;
                     continue;
                 }
-                if enters_another_body(instruction) {
+                if enters_another_body(instruction, self.environment) {
                     self.shape.calls = true;
                     entered.push(order);
                 }
@@ -2959,8 +2964,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     };
                     let value = self.resolved(value);
                     let key = key_basic(value);
-                    let held =
-                        self.read_in.entry(key).or_insert_with(Vec::new);
+                    let held = self.read_in.entry(key).or_insert_with(Vec::new);
                     held.push((index, reading));
                     let entry = self.last_use.entry(key).or_default();
                     *entry = (*entry).max(reading);
@@ -3004,7 +3008,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut overflow = 0_u32;
         for block in self.layout.clone() {
             for instruction in block.get_instructions() {
-                if !enters_another_body(instruction) {
+                if !enters_another_body(instruction, self.environment) {
                     continue;
                 }
                 let count = self.flattened(instruction);
@@ -3295,7 +3299,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         for block in self.layout.clone() {
             for instruction in block.get_instructions() {
-                if !enters_another_body(instruction) {
+                if !enters_another_body(instruction, self.environment) {
                     continue;
                 }
                 let passed = self.flattened(instruction);
@@ -5194,7 +5198,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::PushFrameSave(operands::PushFrameSave {
-                        extent: ::core::num::NonZeroU32::new(saved::extent(word)),
+                        extent: ::core::num::NonZeroU32::new(saved::extent(
+                            word,
+                        )),
                         preserved: saved::preserved(word),
                     }),
                 )?;
@@ -5404,18 +5410,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// * The value is defined in the very block the edge leaves, so the whole
     ///   path from the writing to the edge is that block's own straight line
     ///   and no other block can stand in it.
-    /// * Every reading of the phi stands in the phi's own block, and where
-    ///   that block is the one the edge leaves, above the writing. The
-    ///   survey writes an edge's own reading down at the leaving block's
-    ///   terminator, which is below every instruction of it, so a phi some
-    ///   other phi's edge carries is refused by this and needs no rule of its
-    ///   own.
+    /// * Every reading of the phi stands in the phi's own block, and where that
+    ///   block is the one the edge leaves, above the writing. The survey writes
+    ///   an edge's own reading down at the leaving block's terminator, which is
+    ///   below every instruction of it, so a phi some other phi's edge carries
+    ///   is refused by this and needs no rule of its own.
     /// * Every reading of the value stands in the block the edge leaves, so
     ///   nothing reads it once the edge has handed the register on.
     /// * One phi edge names the value and no other, so one seat is promised
     ///   once.
-    /// * Both are seats the plan handed out, of one register each, of the
-    ///   same width and the same file.
+    /// * Both are seats the plan handed out, of one register each, of the same
+    ///   width and the same file.
     ///
     /// The value is marked [`Lowering::edged`] where this answers, because a
     /// seat two values read is a seat eviction may not write to the frame:
@@ -5902,21 +5907,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The first is asked in two halves, because there are two kinds of
     /// writer and no one place sees both.
     ///
-    /// * **The registers a row names.** Every destination this lowering
-    ///   writes came out of [`Registers`], so a register the file has not
-    ///   given away since the store is a register no row has named — one
-    ///   question of one bit, and no walk of the rows at all. That is
-    ///   [`Registers::lent`], and the mark it reads is set by the one door
-    ///   every hand-out passes through. The argument window and the stack
-    ///   pointer stand outside the file and can never be a resident register,
-    ///   so what they write is not this question.
+    /// * **The registers a row names.** Every destination this lowering writes
+    ///   came out of [`Registers`], so a register the file has not given away
+    ///   since the store is a register no row has named — one question of one
+    ///   bit, and no walk of the rows at all. That is [`Registers::lent`], and
+    ///   the mark it reads is set by the one door every hand-out passes
+    ///   through. The argument window and the stack pointer stand outside the
+    ///   file and can never be a resident register, so what they write is not
+    ///   this question.
     /// * **The registers a row does not name.** A restore writes the bank it
     ///   preserved and a call writes whatever the convention lets a callee
     ///   destroy, and neither names a register in an operand, so no register
     ///   file can see either. [`::polyasm_format::written::written`] answers
-    ///   exactly those two — `Unnamed` and `Called` — off the row's own
-    ///   schema, and [`Body::writes_unnamed_registers`] asks it of every row
-    ///   pushed since the store.
+    ///   exactly those two — `Unnamed` and `Called` — off the row's own schema,
+    ///   and [`Body::writes_unnamed_registers`] asks it of every row pushed
+    ///   since the store.
     ///
     /// A branch between the store and here changes nothing: a path reaching
     /// this reading from anywhere but the store has to arrive at a bound
@@ -6329,8 +6334,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return false;
         }
         let arity = instruction.get_num_operands().saturating_sub(1);
-        let Some(BasicValueEnum::PointerValue(pointer)) =
-            instruction.basic_operand(arity).and_then(|held| held.value())
+        let Some(BasicValueEnum::PointerValue(pointer)) = instruction
+            .basic_operand(arity)
+            .and_then(|held| held.value())
         else {
             return false;
         };
@@ -10276,13 +10282,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if instruction.get_opcode() != InstructionOpcode::GetElementPtr {
             return None;
         }
-        let base = instruction.basic_operand(0).and_then(|held| held.value())?;
+        let base =
+            instruction.basic_operand(0).and_then(|held| held.value())?;
         let mut walked = instruction.get_gep_source_element_type().ok()?;
         let mut constant = 0_i64;
         let mut moving = None;
         for index in 1..instruction.get_num_operands() {
-            let Some(operand) =
-                instruction.basic_operand(index).and_then(|held| held.value())
+            let Some(operand) = instruction
+                .basic_operand(index)
+                .and_then(|held| held.value())
             else {
                 continue;
             };
@@ -10292,8 +10300,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let selected = integer.get_sign_extended_constant();
             if index == 1 {
                 let stride = self.stride(walked).ok()?;
-                self.scale(&mut constant, &mut moving, operand, selected, stride)
-                    .ok()?;
+                self.scale(
+                    &mut constant,
+                    &mut moving,
+                    operand,
+                    selected,
+                    stride,
+                )
+                .ok()?;
                 continue;
             }
             match walked {
@@ -10427,13 +10441,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Nought wherever the address is one this frontend built a row for,
     /// which is what every access spelled before any of them were folded.
     #[inline]
-    fn carried(
-        &self,
-        instruction: InstructionValue<'ctx>,
-        index: u32,
-    ) -> i32 {
-        let Some(value) =
-            instruction.basic_operand(index).and_then(|held| held.value())
+    fn carried(&self, instruction: InstructionValue<'ctx>, index: u32) -> i32 {
+        let Some(value) = instruction
+            .basic_operand(index)
+            .and_then(|held| held.value())
         else {
             return 0;
         };
@@ -27149,6 +27160,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 ),
             }
         }
+        match resolved.as_ref().map(|(callee, _)| *callee) {
+            Some(Callee::EpipeRunHost) => {
+                return self.epipe_run_host(instruction, order);
+            }
+            Some(Callee::RuntimeWorkRead) => {
+                return self.runtime_work_read(instruction, order);
+            }
+            Some(Callee::RuntimeWorkAbort) => {
+                return self.runtime_work_abort(instruction, order);
+            }
+            Some(Callee::RuntimeWorkWake) => {
+                return self.runtime_work_wake(instruction, order);
+            }
+            Some(Callee::RuntimeWorkWakeCurrent) => {
+                return self.runtime_work_wake_current(instruction, order);
+            }
+            Some(Callee::Record(_) | Callee::Host(_)) | None => {}
+        }
         let mut temporary = Vec::new();
         let through = match resolved {
             Some(_) => None,
@@ -27301,14 +27330,26 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Call(operands::Call { record }),
             )?,
-            (Some((Callee::Host(id), _)), _) => {
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::CallIndirectHost(operands::CallIndirectHost {
-                        syscall: id,
-                    }),
-                )?
-            }
+            (Some((Callee::Host(id), _)), _) => Emitter::emit(
+                &mut self.body,
+                &OpCode::CallIndirectHost(operands::CallIndirectHost {
+                    syscall: id,
+                }),
+            )?,
+            (
+                Some((
+                    Callee::EpipeRunHost
+                    | Callee::RuntimeWorkRead
+                    | Callee::RuntimeWorkAbort
+                    | Callee::RuntimeWorkWake
+                    | Callee::RuntimeWorkWakeCurrent,
+                    _,
+                )),
+                _,
+            ) => bail!(
+                InvalidData,
+                "a dedicated operation reached the generic call path"
+            ),
             (None, Some(register)) => Emitter::emit(
                 &mut self.body,
                 &OpCode::CallIndirect(operands::CallIndirect {
@@ -27349,6 +27390,299 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let destination = self.define(instruction, order)?;
         let float = answering.first().is_some_and(|(_, held)| *held);
         self.shift(destination, Register::R0, float)
+    }
+
+    /// Selects one host-owned ePipe command as its dedicated instruction.
+    #[inline]
+    fn epipe_run_host(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        if arity != 3 {
+            bail!(
+                InvalidData,
+                "an ePipe host run names {arity} operands rather than its \
+                 return slot, command pointer, and command length"
+            );
+        }
+        let Ok(answered) = BasicTypeEnum::try_from(instruction.get_type())
+        else {
+            bail!(
+                InvalidData,
+                "an ePipe host run must answer one integer work ID"
+            );
+        };
+        if !matches!(answered, BasicTypeEnum::IntType(_))
+            || !matches!(
+                self.spread_fields(answered).as_deref(),
+                Some([(_, false)])
+            )
+        {
+            bail!(
+                InvalidData,
+                "an ePipe host run must answer one integer work ID"
+            );
+        }
+        let mut temporary = Vec::new();
+        let Some(return_slot_value) = instruction
+            .basic_operand(0)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(InvalidData, "an ePipe host run names no return slot");
+        };
+        let Some(command_pointer_value) = instruction
+            .basic_operand(1)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(InvalidData, "an ePipe host run names no command pointer");
+        };
+        let Some(command_length_value) = instruction
+            .basic_operand(2)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(InvalidData, "an ePipe host run names no command length");
+        };
+        if !matches!(
+            self.spread_fields(return_slot_value.get_type()).as_deref(),
+            Some([(_, false)])
+        ) {
+            bail!(
+                InvalidData,
+                "an ePipe host run return slot must occupy one integer register"
+            );
+        }
+        if !matches!(
+            self.spread_fields(command_pointer_value.get_type())
+                .as_deref(),
+            Some([(_, false)])
+        ) {
+            bail!(
+                InvalidData,
+                "an ePipe host run command pointer must occupy one integer \
+                 register"
+            );
+        }
+        if !matches!(
+            self.spread_fields(command_length_value.get_type())
+                .as_deref(),
+            Some([(_, false)])
+        ) {
+            bail!(
+                InvalidData,
+                "an ePipe host run command length must occupy one integer \
+                 register"
+            );
+        }
+        let return_slot = self.value(return_slot_value, &mut temporary)?;
+        let command_pointer =
+            self.value(command_pointer_value, &mut temporary)?;
+        let command_length =
+            self.value(command_length_value, &mut temporary)?;
+        let guarded =
+            self.holding(&[return_slot, command_pointer, command_length]);
+        let answer = self.define(instruction, order)?;
+        self.unhold(guarded);
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::EpipeRunHost(operands::EpipeRunHost {
+                answer: Banked {
+                    register: answer,
+                    file: IntegerFile,
+                },
+                return_slot: Banked {
+                    register: return_slot,
+                    file: IntegerFile,
+                },
+                command_pointer: Banked {
+                    register: command_pointer,
+                    file: IntegerFile,
+                },
+                command_length: Banked {
+                    register: command_length,
+                    file: IntegerFile,
+                },
+            }),
+        )?;
+        self.discard(temporary);
+        Ok(())
+    }
+
+    /// Selects the current runtime work read as its dedicated instruction.
+    #[inline]
+    fn runtime_work_read(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        if arity != 0 {
+            bail!(
+                InvalidData,
+                "reading the current runtime work names {arity} operands \
+                 rather than none"
+            );
+        }
+        let Ok(answered) = BasicTypeEnum::try_from(instruction.get_type())
+        else {
+            bail!(
+                InvalidData,
+                "reading the current runtime work must answer one integer \
+                 work ID"
+            );
+        };
+        if !matches!(answered, BasicTypeEnum::IntType(_))
+            || !matches!(
+                self.spread_fields(answered).as_deref(),
+                Some([(_, false)])
+            )
+        {
+            bail!(
+                InvalidData,
+                "reading the current runtime work must answer one integer \
+                 work ID"
+            );
+        }
+        let answer = self.define(instruction, order)?;
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+                answer: Banked {
+                    register: answer,
+                    file: IntegerFile,
+                },
+            }),
+        )
+    }
+
+    /// Selects one runtime work abort as its dedicated instruction.
+    #[inline]
+    fn runtime_work_abort(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        if arity != 1 {
+            bail!(
+                InvalidData,
+                "aborting runtime work names {arity} operands rather than \
+                 one target"
+            );
+        }
+        if !instruction.get_type().is_void_type() {
+            bail!(InvalidData, "aborting runtime work must answer no value");
+        }
+        let mut temporary = Vec::new();
+        let Some(target_value) = instruction
+            .basic_operand(0)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(InvalidData, "an aborted runtime work names no target");
+        };
+        if !matches!(
+            self.spread_fields(target_value.get_type()).as_deref(),
+            Some([(_, false)])
+        ) {
+            bail!(
+                InvalidData,
+                "an aborted runtime target must occupy one integer register"
+            );
+        }
+        let target = self.value(target_value, &mut temporary)?;
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+                target: Banked {
+                    register: target,
+                    file: IntegerFile,
+                },
+            }),
+        )?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one runtime work wake as its dedicated instruction.
+    #[inline]
+    fn runtime_work_wake(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        if arity != 1 {
+            bail!(
+                InvalidData,
+                "waking runtime work names {arity} operands rather than one \
+                 target"
+            );
+        }
+        if !instruction.get_type().is_void_type() {
+            bail!(InvalidData, "waking runtime work must answer no value");
+        }
+        let mut temporary = Vec::new();
+        let Some(target_value) = instruction
+            .basic_operand(0)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(InvalidData, "a woken runtime work names no target");
+        };
+        if !matches!(
+            self.spread_fields(target_value.get_type()).as_deref(),
+            Some([(_, false)])
+        ) {
+            bail!(
+                InvalidData,
+                "a woken runtime target must occupy one integer register"
+            );
+        }
+        let target = self.value(target_value, &mut temporary)?;
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+                target: Banked {
+                    register: target,
+                    file: IntegerFile,
+                },
+            }),
+        )?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects a wake of the current runtime work as its dedicated instruction.
+    #[inline]
+    fn runtime_work_wake_current(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        if arity != 0 {
+            bail!(
+                InvalidData,
+                "waking the current runtime work names {arity} operands \
+                 rather than none"
+            );
+        }
+        if !instruction.get_type().is_void_type() {
+            bail!(
+                InvalidData,
+                "waking the current runtime work must answer no value"
+            );
+        }
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::RuntimeWorkWakeCurrent(
+                operands::RuntimeWorkWakeCurrent {},
+            ),
+        )?;
+        self.expire(instruction, order);
+        Ok(())
     }
 
     /// Selects [`Opcode::MemoryCopy`] where the call promises no overlap.
@@ -38852,7 +39186,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::PopFrameRestore(operands::PopFrameRestore {
-                        extent: ::core::num::NonZeroU32::new(saved::extent(word)),
+                        extent: ::core::num::NonZeroU32::new(saved::extent(
+                            word,
+                        )),
                         preserved: saved::preserved(word),
                     }),
                 )?;
@@ -39829,8 +40165,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if self.compared_uses.get(&key).copied().unwrap_or_default() != 0 {
             return true;
         }
-        if self.last_use.get(&key).copied().unwrap_or_default() >= self.staged
-        {
+        if self.last_use.get(&key).copied().unwrap_or_default() >= self.staged {
             return true;
         }
         match self.owing.get(&key).copied() {
@@ -40782,8 +41117,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Ok(register)
             }
             BasicValueEnum::IntValue(integer) if integer.is_const() => {
-                let Some(constant) = seated(integer)
-                else {
+                let Some(constant) = seated(integer) else {
                     let width = integer.get_type().get_bit_width();
                     if width > 64 {
                         bail!(
@@ -41094,9 +41428,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         .as_instruction_value()
                         .and_then(|held| held.get_parent())
                         .and_then(|block| {
-                            self.layout
-                                .iter()
-                                .position(|held| *held == block)
+                            self.layout.iter().position(|held| *held == block)
                         }),
                     self.held_through.contains(&key),
                     self.spilled.contains_key(&key),
@@ -41658,23 +41990,41 @@ fn spelled_type(ty: BasicTypeEnum<'_>) -> String {
 /// layout that a call changes has to count it. The argument window, the
 /// overflow area and the set of values still owed a reading afterwards all
 /// ask here, so none of them can hold a different opinion of what a call is.
-fn enters_another_body(instruction: InstructionValue<'_>) -> bool {
+fn enters_another_body(
+    instruction: InstructionValue<'_>,
+    environment: &Environment<'_>,
+) -> bool {
     if instruction.get_opcode() == InstructionOpcode::Call {
         let arity = instruction.get_num_operands().saturating_sub(1);
-        if instruction
+        let pointed = instruction
             .basic_operand(arity)
             .and_then(|operand| operand.value())
             .and_then(|callee| match callee {
-                BasicValueEnum::PointerValue(pointer) => {
-                    inline_assembly(pointer)
-                }
+                BasicValueEnum::PointerValue(pointer) => Some(pointer),
                 _ => None,
-            })
-            .is_some()
-        {
+            });
+        if pointed.and_then(inline_assembly).is_some() {
             return false;
         }
-        return !transparent(instruction) && !answered_by_rows(instruction);
+        let dedicated = pointed.is_some_and(|pointer| {
+            let name = pointer.get_name().to_string_lossy();
+            matches!(
+                environment
+                    .callees
+                    .get(name.as_ref())
+                    .map(|(callee, _)| *callee),
+                Some(
+                    Callee::EpipeRunHost
+                        | Callee::RuntimeWorkRead
+                        | Callee::RuntimeWorkAbort
+                        | Callee::RuntimeWorkWake
+                        | Callee::RuntimeWorkWakeCurrent
+                )
+            )
+        });
+        return !transparent(instruction)
+            && !answered_by_rows(instruction)
+            && !dedicated;
     }
     entered_as_operator(instruction)
 }

@@ -39,6 +39,7 @@ use ::polyasm_format::{
     operands::carried,
     register::Register as GuestRegister,
     saved,
+    syscall::Id,
 };
 use ::polytime_core::{
     Result,
@@ -56,25 +57,22 @@ use ::wasm_direct_core::{
 
 use crate::{
     arch::x86_64::{
-        Address, ArithmeticExtension, Assembler, Binary, Byte, Condition,
-        Conditioned, Ended, Ending, Escaped, Extended, FenceExtension,
-        FenceOperand, FloatPredicate, FloatingSlot, Folded, ImmediateByte,
-        ImmediateDoubleword, ImmediateQuadword, IndexedAddress, Memory, ModRm,
-        Mode, MoveExtension, OperandSize, PackedShiftExtension, Primary,
-        Register, Rex, RoundingImmediate, RoundingMode, Scale, Selector,
-        SetExtension, ShiftExtension, Slot, Ternary, TransferExtension,
-        UnaryExtension, Vector, VectorSlot, Vouching, address_scratch, answer,
-        counting, displacement_bytes, fetch_window, floating_slot,
-        guest_frame,
-        linear_memory, one_step,
-        operand_word, product_high, quotient, register_file, repeat, scratch,
-        Banking, Clearings, Folding, Narrowed, Narrowing, Paying, Reached,
-        Reaches, Recording, Residency, Seats, Settling, Topping,
-        Withdrawing, narrowed, residence,
-        second_scratch, shift_count, slot, string_count,
-        string_destination,
-        string_source, vector_bytes, vector_mask, vector_operand,
-        vector_scratch, vector_slot, word_bytes,
+        Address, ArithmeticExtension, Assembler, Banking, Binary, Byte,
+        Clearings, Condition, Conditioned, Ended, Ending, Escaped, Extended,
+        FenceExtension, FenceOperand, FloatPredicate, FloatingSlot, Folded,
+        Folding, ImmediateByte, ImmediateDoubleword, ImmediateQuadword,
+        IndexedAddress, Memory, ModRm, Mode, MoveExtension, Narrowed,
+        Narrowing, OperandSize, PackedShiftExtension, Paying, Primary, Reached,
+        Reaches, Recording, Register, Residency, Rex, RoundingImmediate,
+        RoundingMode, Scale, Seats, Selector, SetExtension, Settling,
+        ShiftExtension, Slot, Ternary, Topping, TransferExtension,
+        UnaryExtension, Vector, VectorSlot, Vouching, Withdrawing,
+        address_scratch, answer, counting, displacement_bytes, fetch_window,
+        floating_slot, guest_frame, linear_memory, narrowed, one_step,
+        operand_word, product_high, quotient, register_file, repeat, residence,
+        scratch, second_scratch, shift_count, slot, string_count,
+        string_destination, string_source, vector_bytes, vector_mask,
+        vector_operand, vector_scratch, vector_slot, word_bytes,
     },
     native::{
         Entered, NativeMachineInput, NativeMachineOutput, NativeStubAbi,
@@ -488,8 +486,10 @@ impl Emitter for Emission<'_> {
                 "record {record} opens while record {standing} stands open"
             )
         }
-        let Some(opening) =
-            self.assembler.written.checked_next_multiple_of(fetch_window())
+        let Some(opening) = self
+            .assembler
+            .written
+            .checked_next_multiple_of(fetch_window())
         else {
             bail!(
                 WriteZero,
@@ -4411,10 +4411,7 @@ impl Emitter for Emission<'_> {
                 self.transfers.len()
             )
         };
-        *cell = Some(Waiting {
-            landing,
-            transfer,
-        });
+        *cell = Some(Waiting { landing, transfer });
         Ok(())
     }
 
@@ -4515,10 +4512,7 @@ impl Emitter for Emission<'_> {
                 self.transfers.len()
             )
         };
-        *cell = Some(Waiting {
-            landing,
-            transfer,
-        });
+        *cell = Some(Waiting { landing, transfer });
         Ok(())
     }
 
@@ -12044,7 +12038,15 @@ impl Emitter for Emission<'_> {
         &mut self,
         operands: &carried::CallIndirectHost<'_>,
     ) -> Result<()> {
-        let carried::CallIndirectHost { syscall } = *operands;
+        let carried::CallIndirectHost {
+            syscall: encoded_syscall,
+        } = *operands;
+        let Some(syscall) = Id::from_byte(encoded_syscall) else {
+            bail!(
+                InvalidInput,
+                "no generic host operation is registered as {encoded_syscall}"
+            )
+        };
         self.assembler.forms(Settling {
             leaving: Leaving::Flow,
             reader: Reader::Whole,
@@ -12084,13 +12086,13 @@ impl Emitter for Emission<'_> {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and enters \
-                 host operation {syscall} as another",
+                 host operation {syscall:?} as another",
                 self.pendings.len()
             )
         };
         *cell = Some(Pending {
             transfer,
-            entered: Entered::Host(u32::from(syscall)),
+            entered: Entered::Host(syscall),
         });
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
@@ -27338,9 +27340,10 @@ impl Emitter for Emission<'_> {
     /// that may be nothing.
     ///
     /// The refusal is written before the address register is taken, so a row
-    /// that stops has formed nothing on the way there. After it, the row holds two things at once — where it is
-    /// writing and what it is writing — so the address moves into
-    /// [`address_scratch`] and the value has [`scratch`] to itself.
+    /// that stops has formed nothing on the way there. After it, the row holds
+    /// two things at once — where it is writing and what it is writing — so
+    /// the address moves into [`address_scratch`] and the value has
+    /// [`scratch`] to itself.
     #[inline]
     fn emit_XStore8Z(
         &mut self,
@@ -30402,8 +30405,9 @@ impl Emitter for Emission<'_> {
     /// held to a bound that is read from memory.
     ///
     /// The refusal is written before the address register is taken, so a row
-    /// that stops has formed nothing on the way there. The limit is read out of memory and the displacement is read as
-    /// two bytes, both for the reasons [`Self::emit_XLoad8U32G32Bne`] states.
+    /// that stops has formed nothing on the way there. The limit is read out of
+    /// memory and the displacement is read as two bytes, both for the
+    /// reasons [`Self::emit_XLoad8U32G32Bne`] states.
     #[inline]
     fn emit_XStore8G32Bne(
         &mut self,
@@ -31352,8 +31356,9 @@ impl Emitter for Emission<'_> {
                     guest: GuestRegister::R30,
                 })?,
             })?;
-            self.assembler
-                .immediate_doubleword(ImmediateDoubleword { value: reserved })?;
+            self.assembler.immediate_doubleword(ImmediateDoubleword {
+                value: reserved,
+            })?;
         }
         self.assembler.freshen()
     }
@@ -31401,8 +31406,9 @@ impl Emitter for Emission<'_> {
                     guest: GuestRegister::R30,
                 })?,
             })?;
-            self.assembler
-                .immediate_doubleword(ImmediateDoubleword { value: released })?;
+            self.assembler.immediate_doubleword(ImmediateDoubleword {
+                value: released,
+            })?;
         }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -53090,9 +53096,7 @@ impl Emitter for Emission<'_> {
             register: PackedShiftExtension::ShiftLeft.field(),
             memory: vector_scratch().field(),
         })?;
-        self.assembler.byte(Byte {
-            value: width,
-        })?;
+        self.assembler.byte(Byte { value: width })?;
         self.assembler.byte(Byte {
             value: Selector::PackedDouble.byte(),
         })?;
@@ -53111,9 +53115,7 @@ impl Emitter for Emission<'_> {
             register: PackedShiftExtension::ShiftRightLogical.field(),
             memory: vector_scratch().field(),
         })?;
-        self.assembler.byte(Byte {
-            value: width,
-        })?;
+        self.assembler.byte(Byte { value: width })?;
         self.assembler.byte(Byte {
             value: Selector::PackedDouble.byte(),
         })?;
@@ -53132,9 +53134,7 @@ impl Emitter for Emission<'_> {
             register: PackedShiftExtension::ShiftLeft.field(),
             memory: vector_operand().field(),
         })?;
-        self.assembler.byte(Byte {
-            value: width,
-        })?;
+        self.assembler.byte(Byte { value: width })?;
         self.assembler.byte(Byte {
             value: Selector::PackedDouble.byte(),
         })?;
@@ -53153,9 +53153,7 @@ impl Emitter for Emission<'_> {
             register: PackedShiftExtension::ShiftRightLogical.field(),
             memory: vector_operand().field(),
         })?;
-        self.assembler.byte(Byte {
-            value: width,
-        })?;
+        self.assembler.byte(Byte { value: width })?;
         self.assembler.byte(Byte {
             value: Selector::PackedDouble.byte(),
         })?;
@@ -60536,6 +60534,639 @@ impl Emitter for Emission<'_> {
                 guest: into.register,
             })?,
         })
+    }
+
+    /// Runs one host-owned ePipe command through its own native entry.
+    ///
+    /// The three inputs are taken from the cells their fields name and placed
+    /// directly in this platform's three C argument registers. The two guest
+    /// addresses become host pointers by adding the linear-memory base, and
+    /// the returned work identity is written to the answer cell the row
+    /// names. No numeric host-operation identity reaches the bytes or the
+    /// relocation: the unresolved call is [`Entered::EpipeRunHost`].
+    #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        let carried::EpipeRunHost {
+            answer: answered,
+            return_slot,
+            command_pointer,
+            command_length,
+        } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: return_slot.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: shift_count().field(),
+            memory: slot(Slot {
+                guest: command_pointer.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: second_scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: second_scratch().field(),
+            memory: slot(Slot {
+                guest: command_length.register,
+            })?,
+        })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Nothing,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: shift_count().extended(),
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::AddIntoRegister.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: shift_count().field(),
+            memory: linear_memory().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: register_file().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: register_file().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: linear_memory().extended(),
+            index: Extended::Low,
+            base: shift_count().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: linear_memory().field(),
+            memory: shift_count().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::CallRelative.byte(),
+        })?;
+        let transfer = self.assembler.pending()?;
+        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(
+                OutOfMemory,
+                "a record is lent room for {} unwritten entries and runs an \
+                 ePipe host command as another",
+                self.pendings.len()
+            )
+        };
+        *cell = Some(Pending {
+            transfer,
+            entered: Entered::EpipeRunHost,
+        });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.returns()?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: answered.register,
+            })?,
+        })
+    }
+
+    /// Reads the identity of the runtime work currently being polled.
+    ///
+    /// The dedicated native entry takes no argument and returns the identity
+    /// in this platform's C result register. This row writes that result only
+    /// to its named answer cell and leaves no numeric host operation behind.
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        let carried::RuntimeWorkRead { answer: answered } = *operands;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Nothing,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::CallRelative.byte(),
+        })?;
+        let transfer = self.assembler.pending()?;
+        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(
+                OutOfMemory,
+                "a record is lent room for {} unwritten entries and reads \
+                 the current runtime work as another",
+                self.pendings.len()
+            )
+        };
+        *cell = Some(Pending {
+            transfer,
+            entered: Entered::RuntimeWorkRead,
+        });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.returns()?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: answered.register,
+            })?,
+        })
+    }
+
+    /// Aborts exactly the runtime work its target operand names.
+    ///
+    /// The target is read before the call and placed directly in the first C
+    /// argument register. The relocation names only the abort operation, so
+    /// neither a numeric dispatcher nor another runtime role can be selected
+    /// at this site.
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        let carried::RuntimeWorkAbort { target } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: target.register,
+            })?,
+        })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Nothing,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: register_file().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: register_file().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::CallRelative.byte(),
+        })?;
+        let transfer = self.assembler.pending()?;
+        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(
+                OutOfMemory,
+                "a record is lent room for {} unwritten entries and aborts \
+                 one runtime work as another",
+                self.pendings.len()
+            )
+        };
+        *cell = Some(Pending {
+            transfer,
+            entered: Entered::RuntimeWorkAbort,
+        });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.returns()
+    }
+
+    /// Wakes exactly the runtime work its target operand names.
+    ///
+    /// This is an independent native entry and not an abort operation with a
+    /// mode. Its one target is placed directly in the first C argument
+    /// register, and its relocation can resolve only to the wake role.
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        let carried::RuntimeWorkWake { target } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: target.register,
+            })?,
+        })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Nothing,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: register_file().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: register_file().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::CallRelative.byte(),
+        })?;
+        let transfer = self.assembler.pending()?;
+        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(
+                OutOfMemory,
+                "a record is lent room for {} unwritten entries and wakes \
+                 one runtime work as another",
+                self.pendings.len()
+            )
+        };
+        *cell = Some(Pending {
+            transfer,
+            entered: Entered::RuntimeWorkWake,
+        });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.returns()
+    }
+
+    /// Wakes the runtime work currently being polled.
+    ///
+    /// The entry takes no target and the row carries none. Its relocation is
+    /// consequently distinct from [`Entered::RuntimeWorkWake`], so no binder
+    /// can make this zero-operand role borrow the targeted one's entry.
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &carried::RuntimeWorkWakeCurrent<'_>,
+    ) -> Result<()> {
+        let carried::RuntimeWorkWakeCurrent {} = *operands;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Nothing,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PushRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::CallRelative.byte(),
+        })?;
+        let transfer = self.assembler.pending()?;
+        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        else {
+            bail!(
+                OutOfMemory,
+                "a record is lent room for {} unwritten entries and wakes \
+                 the current runtime work as another",
+                self.pendings.len()
+            )
+        };
+        *cell = Some(Pending {
+            transfer,
+            entered: Entered::RuntimeWorkWakeCurrent,
+        });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: linear_memory().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: linear_memory(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::PopRegister.folded(Folded {
+                register: register_file(),
+            }),
+        })?;
+        self.assembler.returns()
     }
 }
 

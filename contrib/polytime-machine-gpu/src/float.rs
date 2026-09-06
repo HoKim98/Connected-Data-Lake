@@ -372,7 +372,7 @@ pub fn accessed(opcode: Opcode) -> Option<Width> {
     if !matches!(shape.value, Value::Float) {
         return None;
     }
-    match shape.width {
+    match shape.width.bytes() {
         4 => Some(Width::Single),
         8 => Some(Width::Double),
         _ => None,

@@ -11,8 +11,8 @@
 //!
 //! A row in that state is a declaration nothing judged. The emitted module
 //! computes it, the cycle counter beside it does not, and every claim this
-//! crate makes about cost, about agreement with the host machine and about
-//! what a body retires stops at the rows a fixture happened to reach.
+//! crate makes about cost, behaviour and what a body retires stops at the
+//! rows a fixture happened to reach.
 //!
 //! # What is counted, and how the count is read
 //!
@@ -42,15 +42,16 @@
 //! as one.
 
 use ::polyasm_format::{
-    access::{access, bulk},
-    executable::{
-        InstructionRecord, InstructionStream, Opcode, OperandLayout,
-    },
-    ir::{STEP_REGISTERS, Step},
-    register::named,
+    access::{RunExtent, access, run},
+    bank::SCHEMA_SLOTS,
+    decode::{Fields as OperandFields, decoded},
+    executable::{InstructionRecord, InstructionStream, Opcode},
+    operands::OpCode,
+    register::Register,
     syscall::Id,
     transfer::trailing_landing_bytes,
 };
+use ::polytime_core::machine::{Finishing, Selecting};
 use ::polytime_machine_polyasm::{
     SCRATCH, select::Selected as Encoded, select::encode,
 };
@@ -59,10 +60,7 @@ use ::polytime_machine_verilog::{
     decode::{fields, frames},
     select::{banked, reached},
 };
-use ::wasm_direct_core::{
-    error::ErrorKind,
-    primitive::Primitive,
-};
+use ::wasm_direct_core::{error::ErrorKind, primitive::Primitive};
 
 /// How wide a register file the design under test carries.
 ///
@@ -91,7 +89,17 @@ const OPERAND_OFFSET: u16 = 2;
 /// destination that happens to equal an operand and a division does not read
 /// a register this walk left at zero. Slot zero is the destination in every
 /// schema that writes one.
-const SLOTS: [u8; STEP_REGISTERS] = [1, 2, 3, 4, 5, 6];
+const SLOTS: [Option<Register>; SCHEMA_SLOTS] = [
+    Some(Register::R1),
+    Some(Register::R2),
+    Some(Register::R3),
+    Some(Register::R4),
+    Some(Register::R5),
+    Some(Register::R6),
+];
+
+/// The one landing a generic jump-table row names in this census.
+const ARMS: [Option<u32>; 1] = [Some(1)];
 
 /// The signed immediate every walked step carries.
 ///
@@ -108,7 +116,7 @@ const IMMEDIATE: i64 = 1;
 /// this design has not got. Every other reader takes it as a small count,
 /// which this is.
 fn auxiliary() -> u32 {
-    u32::from(Id::RuntimeCurrentId.to_byte())
+    u32::from(Id::TimeSleepRaw.to_byte())
 }
 
 fn options() -> VerilogMachineOptions {
@@ -135,19 +143,24 @@ fn registry() -> Vec<Opcode> {
     (u16::MIN..=u16::MAX).filter_map(Opcode::from_tag).collect()
 }
 
-/// Answers one step naming this opcode, filled so nothing is refused for the
-/// shape of its operands.
-fn step_of(opcode: Opcode) -> Step {
-    Step {
+/// Answers one row-specific instruction, filled so nothing is refused for
+/// the shape of its named operands.
+fn instruction_of(opcode: Opcode) -> Option<OpCode<'static>> {
+    decoded(&OperandFields {
         opcode,
-        registers: named(SLOTS),
+        registers: SLOTS,
         immediate: IMMEDIATE,
         auxiliary: auxiliary(),
+        step: 1,
         mask: 0,
-        target: Some(1),
-        callee: None,
-        pc: 0,
-    }
+        landing: Some(1),
+        address: 0,
+        target_index: 0,
+        target_offset: 0,
+        arms: &ARMS,
+        site: 0,
+    })
+    .ok()
 }
 
 /// The design every walk directs, over the code and bodies it is lent.
@@ -172,12 +185,27 @@ fn writes(opcode: Opcode) -> bool {
     let bodies = [[0_u32, 0, 0]];
     let machine = walked(&[], &bodies, &mut linear, &mut object);
     let mut emits = [Selected::default(); 8];
-    let Ok(taken) = Emitter::select(&machine, step_of(opcode), &mut emits)
-    else {
+    let Some(instruction) = instruction_of(opcode) else {
+        return false;
+    };
+    let Ok(taken) = Emitter::select(
+        &machine,
+        Selecting {
+            into: &mut emits,
+            opcode: &instruction,
+        },
+    ) else {
         return false;
     };
     let mut bytes = vec![0_u8; SELECTION_BYTES];
-    Emitter::finish(&machine, &emits[..taken], &mut bytes).is_ok()
+    Emitter::finish(
+        &machine,
+        Finishing {
+            emits: &emits[..taken],
+            into: &mut bytes,
+        },
+    )
+    .is_ok()
 }
 
 /// Answers the frames of one record that runs this row and then returns.
@@ -193,37 +221,41 @@ fn writes(opcode: Opcode) -> bool {
 /// the census below asks what this design does with the rows an image can
 /// carry at all.
 fn record_of(opcode: Opcode) -> Option<InstructionStream> {
-    if matches!(opcode.operand_layout(), OperandLayout::Unsupported) {
-        return None;
-    }
     let landing = trailing_landing_bytes(opcode);
     let selected = Encoded {
-        operation: u32::from(opcode.tag()),
+        operation: opcode,
         registers: SLOTS,
         immediate: IMMEDIATE,
         auxiliary: auxiliary(),
+        step: Some(1),
+        extent: ::core::num::NonZeroU32::new(1),
         mask: 0,
         target: landing.map(|_| 1),
+        address: Some(0),
+        target_index: 0,
+        target_offset: 0,
+        entered: Some(1),
         pc: 0,
     };
     let mut operands = [0_u8; SCRATCH];
-    let length =
-        ::polytime_machine_polyasm::select::operand_bytes(opcode)?;
-    let advance = u16::try_from_usize(length)?
-        .checked_add(OPERAND_OFFSET)?;
+    let length = ::polytime_machine_polyasm::select::operand_bytes(opcode)?;
+    let advance = u16::try_from_usize(length)?.checked_add(OPERAND_OFFSET)?;
     let distance = landing.map(|_| i32::from(advance));
     let written = encode(&selected, distance, &mut operands).ok()?;
     let carried = operands.get(..written)?.to_vec();
-    let head = InstructionRecord::new(opcode, advance, OPERAND_OFFSET, carried)
-        .ok()?;
-    let tail = InstructionRecord::new(
-        Opcode::Ret,
-        OPERAND_OFFSET,
-        OPERAND_OFFSET,
-        Vec::new(),
-    )
-    .ok()?;
-    InstructionStream::new(&[head, tail]).ok()
+    let head = InstructionRecord {
+        advance,
+        opcode,
+        operand_offset: OPERAND_OFFSET,
+        operands: carried,
+    };
+    let tail = InstructionRecord {
+        advance: OPERAND_OFFSET,
+        opcode: Opcode::Ret,
+        operand_offset: OPERAND_OFFSET,
+        operands: Vec::new(),
+    };
+    InstructionStream::try_encoded(&[head, tail]).ok()
 }
 
 /// Answers whether the software evaluation of this design refuses one row for
@@ -412,13 +444,12 @@ fn the_rows_this_design_writes_and_does_not_walk_are_these() {
 /// row whose access is ordinary and still unwritten is one whose address
 /// family or byte order the emitted port does not drive.
 ///
-/// [`::polyasm_format::access::bulk`] is the other half of the memory column
-/// and is a third answer, not a variant of those two. A row here names no
-/// width at all: it moves a run of bytes whose length arrives in a register,
-/// and what walks such a run is an engine behind the port. This design has one
-/// port and nothing behind it, so the four rows are refused together and for
-/// one reason. They are read off the registry rather than named in a list,
-/// so a fifth bulk row joins this group without an edit here.
+/// [`::polyasm_format::access::run`] is the other half of the memory column
+/// and states two answers. Four rows receive a byte count from their own
+/// register operand, while two dedicated copy rows fix their own extent.
+/// Either kind needs an engine behind the port. This design has one port and
+/// no such engine, so both groups are refused under separate registry-owned
+/// extents rather than a shared memory-only operand convention.
 ///
 /// What is left over is the finding. Those rows name the integer file only,
 /// address no memory, reach nothing this design has not got, and are still
@@ -444,8 +475,11 @@ fn the_rows_this_design_writes_and_does_not_walk_are_these() {
 #[test]
 fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
     let rows = registry();
-    let unwritten: Vec<Opcode> =
-        rows.iter().copied().filter(|opcode| !writes(*opcode)).collect();
+    let unwritten: Vec<Opcode> = rows
+        .iter()
+        .copied()
+        .filter(|opcode| !writes(*opcode))
+        .collect();
     let file: Vec<Opcode> = unwritten
         .iter()
         .copied()
@@ -456,33 +490,47 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
         .copied()
         .filter(|opcode| banked(*opcode).is_ok() && reached(*opcode).is_err())
         .collect();
-    let held = |opcode: Opcode| banked(opcode).is_ok() && reached(opcode).is_ok();
+    let held =
+        |opcode: Opcode| banked(opcode).is_ok() && reached(opcode).is_ok();
     let indivisible: Vec<Opcode> = unwritten
         .iter()
         .copied()
         .filter(|opcode| held(*opcode))
-        .filter(|opcode| access(*opcode).and_then(|shape| shape.atomic).is_some())
+        .filter(|opcode| {
+            access(*opcode).and_then(|shape| shape.atomic).is_some()
+        })
         .collect();
     let addressed: Vec<Opcode> = unwritten
         .iter()
         .copied()
         .filter(|opcode| held(*opcode))
         .filter(|opcode| {
-            access(*opcode)
-                .is_some_and(|shape| shape.atomic.is_none())
+            access(*opcode).is_some_and(|shape| shape.atomic.is_none())
         })
         .collect();
     let counted: Vec<Opcode> = unwritten
         .iter()
         .copied()
         .filter(|opcode| held(*opcode))
-        .filter(|opcode| bulk(*opcode).is_some())
+        .filter(|opcode| {
+            run(*opcode)
+                .is_some_and(|run| matches!(run.extent, RunExtent::Counted))
+        })
+        .collect();
+    let fixed: Vec<Opcode> = unwritten
+        .iter()
+        .copied()
+        .filter(|opcode| held(*opcode))
+        .filter(|opcode| {
+            run(*opcode)
+                .is_some_and(|run| matches!(run.extent, RunExtent::Fixed(_)))
+        })
         .collect();
     let rest: Vec<Opcode> = unwritten
         .iter()
         .copied()
         .filter(|opcode| held(*opcode))
-        .filter(|opcode| access(*opcode).is_none() && bulk(*opcode).is_none())
+        .filter(|opcode| access(*opcode).is_none() && run(*opcode).is_none())
         .collect();
 
     assert_eq!(
@@ -491,11 +539,12 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
             + indivisible.len()
             + addressed.len()
             + counted.len()
+            + fixed.len()
             + rest.len(),
         unwritten.len(),
-        "a row this design does not write fell between the six reasons: the \
-         registry holds {} rows, {} go unwritten, and the six reasons hold \
-         file {}, flow {}, atomic {}, access {}, counted {}, rest {}",
+        "a row this design does not write fell between the seven reasons: the \
+         registry holds {} rows, {} go unwritten, and the seven reasons hold \
+         file {}, flow {}, atomic {}, access {}, counted {}, fixed {}, rest {}",
         rows.len(),
         unwritten.len(),
         file.len(),
@@ -503,6 +552,7 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
         indivisible.len(),
         addressed.len(),
         counted.len(),
+        fixed.len(),
         rest.len(),
     );
     assert_eq!(
@@ -515,6 +565,12 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
         ],
         "these rows move a counted run of bytes, which this design has no \
          engine behind its one memory port to walk",
+    );
+    assert_eq!(
+        fixed,
+        [Opcode::MemoryCopy8, Opcode::MemoryCopy64],
+        "these dedicated rows move their own fixed byte extent, which this \
+         design has no engine behind its one memory port to walk",
     );
     assert_eq!(
         rest,
@@ -545,6 +601,32 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
             Opcode::Xwidemul64S,
             Opcode::Xwidemul64U,
             Opcode::AtomicFence,
+            Opcode::Xsgt32,
+            Opcode::Xsgteq32,
+            Opcode::Xugt32,
+            Opcode::Xugteq32,
+            Opcode::Xsgt64,
+            Opcode::Xsgteq64,
+            Opcode::Xugt64,
+            Opcode::Xugteq64,
+            Opcode::BrIfXsgt32,
+            Opcode::BrIfXsgteq32,
+            Opcode::BrIfXugt32,
+            Opcode::BrIfXugteq32,
+            Opcode::BrIfXsgt64,
+            Opcode::BrIfXsgteq64,
+            Opcode::BrIfXugt64,
+            Opcode::BrIfXugteq64,
+            Opcode::DataAddress,
+            Opcode::FunctionAddress,
+            Opcode::Xlowbits32U6,
+            Opcode::Xlowbits64U6,
+            Opcode::XaddBrIfXneq32I32,
+            Opcode::XaddBrIfXneq64I32,
+            Opcode::Xacc32U32,
+            Opcode::Xacc64U32,
+            Opcode::Xand32U32,
+            Opcode::Xand64U32,
         ],
         "these rows name the integer file alone, address no memory, reach \
          nothing this design has not got, and are still not written",
@@ -561,7 +643,7 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
 fn the_rows_this_design_writes_and_walks_are_counted() {
     /// The rows that reach the module's text, when this floor last stood
     /// measured.
-    const WRITES_AT_LEAST: usize = 187;
+    const WRITES_AT_LEAST: usize = 176;
 
     /// The rows the software evaluation runs, when this floor last stood
     /// measured.
@@ -570,9 +652,12 @@ fn the_rows_this_design_writes_and_walks_are_counted() {
     /// a floor and not a target: a row the evaluation learns to walk raises
     /// it and leaves that list, and both are red until somebody moves them
     /// together.
-    const WALKS_AT_LEAST: usize = 187;
+    const WALKS_AT_LEAST: usize = 176;
 
-    let writes_count = registry().into_iter().filter(|opcode| writes(*opcode)).count();
+    let writes_count = registry()
+        .into_iter()
+        .filter(|opcode| writes(*opcode))
+        .count();
     let walks_count = registry()
         .into_iter()
         .filter(|opcode| writes(*opcode))

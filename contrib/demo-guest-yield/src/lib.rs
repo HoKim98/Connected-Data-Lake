@@ -298,14 +298,14 @@ pub async fn regex_stage_2() -> Result<()> {
 
 #[export(namespace = "yield", name = "epipe-stage-1")]
 pub async fn epipe_stage_1() -> Result<()> {
-    let command = black_box(EPipeCommand::new())?;
+    let command = black_box(EPipeCommand::new());
     let _ = command;
     Ok(())
 }
 
 #[export(namespace = "yield", name = "epipe-stage-2")]
 pub async fn epipe_stage_2() -> Result<()> {
-    let command = black_box(EPipeCommand::new())?;
+    let command = black_box(EPipeCommand::new());
     #[cfg(epipe_fs_pair)]
     {
         command.eval(COMMAND).await

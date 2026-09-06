@@ -676,7 +676,9 @@ fn a_comparison_reading_its_forwarded_cell_second_is_directed_the_other_way() {
         .iter()
         .zip(standing.iter())
         .filter(|(turned, standing)| turned != standing)
-        .filter(|(turned, standing)| reversed_form(**standing) != Some(**turned))
+        .filter(|(turned, standing)| {
+            reversed_form(**standing) != Some(**turned)
+        })
         .count();
     assert_eq!(
         wrong, 0,

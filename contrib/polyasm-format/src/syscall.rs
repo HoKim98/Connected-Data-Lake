@@ -2,11 +2,11 @@
 
 use crate::{
     consts::{
-        EIGHT_EPIPE_SPAWN, EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, NONE,
-        ONE_I32, RET, RET_ADDR, RET_EPIPE_COMMAND, RET_FD, RET_FD_BACKLOG,
-        RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PIPE_COPY,
-        RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE, RET_RANDOM_FILL,
-        RET_SLEEP, RET_SOCKET_READ, RET_SOCKET_WRITE, THREE_I64,
+        EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, RET, RET_ADDR, RET_FD,
+        RET_FD_BACKLOG, RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS,
+        RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE,
+        RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ, RET_SOCKET_WRITE,
+        THREE_I64,
     },
     executable::{AbiParam, ScalarType},
 };
@@ -22,20 +22,16 @@ crate::stable_enum! {
     /// statements agree until one of them is edited alone.
     ///
     /// The ranges are deliberate. Zero names the eDMA and ePipe primitives,
-    /// sixteen the runtime, thirty-two the pipes, forty-eight the sockets,
-    /// sixty-four the filesystem, ninety-six the clock, and one hundred and
-    /// twelve the ePipe host. A gap inside a range is room the range keeps
-    /// for the operations it will name.
+    /// thirty-two the pipes, forty-eight the sockets, sixty-four the
+    /// filesystem, ninety-six the clock, and one hundred and twelve the
+    /// ePipe host. A gap inside a range is room the range keeps for the
+    /// operations it will name.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Id: u8 {
         EdmaRead = 0,
         EdmaWrite = 1,
         EpipeReceive = 2,
         EpipeSend = 3,
-        RuntimeAbort = 16,
-        RuntimeWake = 17,
-        RuntimeCurrentWake = 18,
-        RuntimeCurrentId = 19,
         PipePreadRaw = 32,
         PipePwriteRaw = 33,
         PipeCopyPiped = 34,
@@ -61,9 +57,7 @@ crate::stable_enum! {
         TimeSleepRaw = 98,
         ClockWallClockNowRaw = 96,
         ClockFillRandomRaw = 97,
-        EpipeRunHostRaw = 112,
         EpipeHostSubmit = 113,
-        EpipeSpawnRaw = 114,
     }
     from_byte(u8), "Decodes a registered numeric syscall ID.",
     to_byte() -> u8, "Encodes this identity back to its registered ID."
@@ -233,10 +227,6 @@ descriptors! {
     EdmaWrite, "polyasm::edma::write", FOUR_I64, I64_RESULT;
     EpipeReceive, "polyasm::epipe::receive", THREE_I64, I64_RESULT;
     EpipeSend, "polyasm::epipe::send", THREE_I64, I64_RESULT;
-    RuntimeAbort, "wasm-direct::runtime::abort", ONE_I32, NONE;
-    RuntimeWake, "wasm-direct::runtime::wake", ONE_I32, NONE;
-    RuntimeCurrentWake, "wasm-direct::runtime::current::wake", NONE, NONE;
-    RuntimeCurrentId, "wasm-direct::runtime::current::id", NONE, I32_RESULT;
     PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", RET_PIPE_READ, I32_RESULT;
     PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", RET_PIPE_WRITE, I32_RESULT;
     PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", RET_PIPE_COPY, I32_RESULT;
@@ -262,9 +252,7 @@ descriptors! {
     ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT;
     TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", RET_SLEEP, I32_RESULT;
     ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT;
-    EpipeRunHostRaw, "wasm-direct::interface::e-pipe::run-host-raw", RET_EPIPE_COMMAND, I32_RESULT;
     EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT;
-    EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw", EIGHT_EPIPE_SPAWN, I32_RESULT;
 }
 
 /// Returns a descriptor by execution-authoritative numeric ID.
@@ -431,6 +419,43 @@ mod tests {
     fn unknown_ids_and_names_fail_closed() {
         assert_eq!(by_id(255), None);
         assert_eq!(compiler_by_name("unknown"), None);
+    }
+
+    /// Operations with dedicated opcodes cannot be selected through a raw
+    /// syscall byte.
+    ///
+    /// These were once entries in this table and therefore operands of
+    /// `CallIndirectHost`. Keeping either their number or their compiler name
+    /// here would retain a second, untyped spelling of the dedicated row.
+    #[test]
+    fn dedicated_operations_are_not_raw_syscalls() {
+        for id in [16, 17, 18, 19, 112, 114] {
+            assert_eq!(
+                by_id(id),
+                None,
+                "dedicated operation {id} is a syscall"
+            );
+            assert_eq!(
+                arity(id),
+                None,
+                "dedicated operation {id} has an arity"
+            );
+        }
+
+        for name in [
+            "wasm-direct::runtime::abort",
+            "wasm-direct::runtime::wake",
+            "wasm-direct::runtime::current::wake",
+            "wasm-direct::runtime::current::id",
+            "wasm-direct::interface::e-pipe::run-host-raw",
+            "wasm-direct::interface::e-pipe::spawn-raw",
+        ] {
+            assert_eq!(
+                compiler_by_name(name),
+                None,
+                "dedicated operation {name} is a compiler syscall"
+            );
+        }
     }
 
     /// The compile-time arity answers exactly what the descriptor declares.

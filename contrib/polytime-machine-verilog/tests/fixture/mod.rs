@@ -12,8 +12,9 @@ use wasm_direct_core::primitive::Primitive;
 use polyasm_format::{
     container::{decode_sections, encode_sections},
     executable::{
-        AbiParam, CallingConvention, Function, Image, InstructionRecord,
-        InstructionStream, Linkage, Opcode, ScalarType, decode, encode,
+        AbiParam, CallingConvention, DefinedFunction, Function, Image,
+        InstructionRecord, InstructionStream, Linkage, Opcode, ScalarType,
+        decode, encode,
     },
     syscall::Id,
 };
@@ -166,12 +167,15 @@ pub fn framed(built: &[Built]) -> InstructionStream {
         let advance = *advances
             .get(position)
             .expect("the first pass measures every frame");
-        records.push(
-            InstructionRecord::new(opcode, advance, OPERAND_OFFSET, operands)
-                .expect("the frame is one the format names"),
-        );
+        records.push(InstructionRecord {
+            advance,
+            opcode,
+            operand_offset: OPERAND_OFFSET,
+            operands,
+        });
     }
-    InstructionStream::new(&records).expect("the record frames canonically")
+    InstructionStream::try_encoded(&records)
+        .expect("the record frames canonically")
 }
 
 /// The instructions one copying record carries.
@@ -230,7 +234,7 @@ pub fn takes(repeats: u64) -> Vec<Built> {
 pub fn crosses() -> Vec<Built> {
     let mut built = vec![Built::Plain(
         Opcode::CallIndirectHost,
-        vec![Id::RuntimeCurrentId.to_byte()],
+        vec![Id::TimeSleepRaw.to_byte()],
     )];
     built.extend(answers(1));
     built
@@ -301,7 +305,7 @@ impl Program {
 pub fn recipes() -> Vec<(&'static str, Vec<Built>, u64, u64)> {
     let mut recipes = vec![
         ("constant-return", answers(1), 0, 0),
-        ("host-current-id-call", crosses(), 0, 0),
+        ("time-sleep-raw-call", crosses(), 0, 0),
     ];
     for (name, words, repeats) in [
         ("copy-one-word", 1, 1),
@@ -350,7 +354,7 @@ pub fn recipes() -> Vec<(&'static str, Vec<Built>, u64, u64)> {
 /// this file that decides the frames are well formed.
 pub fn program() -> Program {
     let recipes = recipes();
-    let mut image = Image::new(Some(0));
+    let mut image = Image::empty(Some(0));
     for (name, built, _, _) in &recipes {
         image.push_function(Function::defined(DefinedFunction {
             alignment: 1,

@@ -4460,6 +4460,93 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     }
 
     #[inline]
+    fn emit_EpipeRunHost(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::EpipeRunHost,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkRead(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::RuntimeWorkRead,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkAbort(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::RuntimeWorkAbort,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWake(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::RuntimeWorkWake,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_RuntimeWorkWakeCurrent(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
+            '_,
+        >,
+    ) -> Result<()> {
+        let _ = operands;
+        if self.open.is_none() {
+            bail!(InvalidInput, "a directive arrived with no record open")
+        }
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::RuntimeWorkWakeCurrent,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Xpcadd(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,

@@ -29,6 +29,7 @@ macro_rules! linked_calls {
         /// only while an eDMA module is linked, and refuses the call
         /// otherwise, so a guest never reaches an absent operating-system
         /// provider through a symbol that resolved to nothing.
+        #[inline(always)]
         fn linked_call(id: Id, args: &[u64], window: Window) -> Option<i32> {
             let mut args = args.iter().copied();
             match id {
@@ -116,8 +117,6 @@ linked_calls! {
     TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", p w u;
     ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw",
         p p w;
-    EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw",
-        p p w p w p p p;
 }
 
 /// The fixed linear memory one guest offset is resolved against.
@@ -146,19 +145,6 @@ impl Window {
     }
 }
 
-/// Reads one work identity from the validated numeric argument list.
-#[inline]
-fn target(args: &[u64], index: usize) -> Result<i32> {
-    match args.get(index).and_then(|&value| {
-        u32::try_from_usize(value.to_usize()).map(UnsignedPrimitive::to_signed)
-    }) {
-        Some(value) => Ok(value),
-        None => Err(::polytime_core::portable::error::Error::in_module(
-            ::polytime_core::portable::error::ErrorKind::InvalidArgument,
-        )),
-    }
-}
-
 /// The link-stage core provider a `wasm-direct` process installs.
 ///
 /// Polytime owns its own scheduler, so a guest reaches the host only here:
@@ -182,10 +168,11 @@ impl LinkedCoreAbi {
 impl CoreAbi for LinkedCoreAbi {
     /// Answers one core call against the symbols this process links.
     ///
-    /// A work identity the guest holds is one this provider handed back from
-    /// a link-stage call, so aborting, waking and reading it all address the
-    /// same host work tree the operation is spawned onto. A nil identity is
-    /// the answer that says the result reached the guest's slot.
+    /// Dedicated ePipe and runtime-work instructions do not reach this
+    /// numeric provider. Their native call sites bind straight to their
+    /// role-specific C symbols, leaving this boundary solely for the closed
+    /// set of unrelated `CallIndirectHost` operations.
+    #[inline(always)]
     fn call(
         &mut self,
         id: Id,
@@ -199,44 +186,13 @@ impl CoreAbi for LinkedCoreAbi {
             args.len(),
         );
 
-        unsafe extern "C" {
-            #[link_name = "wasm-direct::runtime::abort"]
-            safe fn abort(target: i32);
-
-            #[link_name = "wasm-direct::runtime::current::id"]
-            safe fn current_id() -> i32;
-
-            #[link_name = "wasm-direct::runtime::current::wake"]
-            safe fn current_wake();
-
-            #[link_name = "wasm-direct::runtime::wake"]
-            safe fn wake(target: i32);
-        }
-
-        match id {
-            Id::RuntimeAbort => {
-                abort(target(args, 0)?);
-                Ok(0)
-            }
-            Id::RuntimeWake => {
-                wake(target(args, 0)?);
-                Ok(0)
-            }
-            Id::RuntimeCurrentWake => {
-                current_wake();
-                Ok(0)
-            }
-            Id::RuntimeCurrentId => Ok(u64::from(current_id().cast_unsigned())),
-            _ => {
-                let window = Window {
-                    base: memory.linear_base_mut_ptr(),
-                    len: memory.len(),
-                };
-                match self::linked_call(id, args, window) {
-                    Some(work_id) => Ok(u64::from(work_id.cast_unsigned())),
-                    None => self.inner.call(id, args, memory, site),
-                }
-            }
+        let window = Window {
+            base: memory.linear_base_mut_ptr(),
+            len: memory.len(),
+        };
+        match self::linked_call(id, args, window) {
+            Some(work_id) => Ok(u64::from(work_id.cast_unsigned())),
+            None => self.inner.call(id, args, memory, site),
         }
     }
 
@@ -245,39 +201,16 @@ impl CoreAbi for LinkedCoreAbi {
         #[cfg(feature = "tracing")]
         ::tracing::debug!("Polytime module asks for a core call: {id:?}");
 
-        matches!(
-            id,
-            Id::RuntimeAbort
-                | Id::RuntimeWake
-                | Id::RuntimeCurrentWake
-                | Id::RuntimeCurrentId
-        ) || self::is_linked(id)
-            || self.inner.supports(id)
+        self::is_linked(id) || self.inner.supports(id)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use ::polyasm_format::syscall::Id;
-
     use super::LinkedCoreAbi;
     use crate::{consts::CORE_IDS, core_host::CoreAbi};
 
-    /// Every core operation this provider knowingly does not serve.
-    ///
-    /// Written out by name rather than counted, for the reason
-    /// `polyasm_format`'s own import inventory is written out: a count beside
-    /// the table it describes is satisfied by raising the count, and a gap
-    /// that widens by one is exactly what has to be stated twice.
-    ///
-    /// `e-pipe::run-host-raw` is here because nothing in this process defines
-    /// the symbol it would be reached through. That is a gap and not a
-    /// decision, and it is written here so that closing it is one line in two
-    /// places rather than a discovery.
-    const UNSERVED: &[Id] = &[Id::EpipeRunHostRaw];
-
-    /// Nothing the core inventory declares is left unserved without being
-    /// named unserved.
+    /// Every operation in the core inventory is served.
     ///
     /// `time::sleep-raw` sat outside the link table with nothing saying so.
     /// The provider answered `UnsupportedSyscall`, the dispatch turned that
@@ -286,26 +219,13 @@ mod tests {
     /// waited on a handle nothing would ever complete. The run did not fail:
     /// it span in the host's poll loop until something killed it.
     #[test]
-    fn every_core_operation_is_served_or_named_unserved() {
+    fn every_core_operation_is_served() {
         let abi = LinkedCoreAbi::new();
         for &id in CORE_IDS {
-            assert_eq!(
-                abi.supports(id),
-                !UNSERVED.contains(&id),
-                "{id:?} is declared in the core inventory and this provider \
-                 neither serves it nor names it unserved",
-            );
-        }
-    }
-
-    /// Nothing is named unserved that the inventory never declared.
-    #[test]
-    fn nothing_named_unserved_is_outside_the_core_inventory() {
-        for &id in UNSERVED {
             assert!(
-                CORE_IDS.contains(&id),
-                "{id:?} is named unserved and the core inventory does not \
-                 declare it, so the name guards nothing",
+                abi.supports(id),
+                "{id:?} is declared in the core inventory but this provider \
+                 does not serve it",
             );
         }
     }

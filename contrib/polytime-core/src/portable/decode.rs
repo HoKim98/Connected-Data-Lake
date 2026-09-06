@@ -232,6 +232,11 @@ impl Program {
                 | OperandLayout::AddressIndexedStore
                 | OperandLayout::U32
                 | OperandLayout::TwoU16
+                | OperandLayout::EpipeRunHost
+                | OperandLayout::RuntimeWorkRead
+                | OperandLayout::RuntimeWorkAbort
+                | OperandLayout::RuntimeWorkWake
+                | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
                 | OperandLayout::RegisterU128
@@ -852,6 +857,22 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
             }
             instruction.aux = u32::from(id);
         }
+        OperandLayout::EpipeRunHost => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
+            instruction.regs[2] = Some(cursor.reg()?);
+            instruction.regs[3] = Some(cursor.reg()?);
+        }
+        OperandLayout::RuntimeWorkRead => {
+            instruction.regs[0] = Some(cursor.reg()?);
+        }
+        OperandLayout::RuntimeWorkAbort => {
+            instruction.regs[0] = Some(cursor.reg()?);
+        }
+        OperandLayout::RuntimeWorkWake => {
+            instruction.regs[0] = Some(cursor.reg()?);
+        }
+        OperandLayout::RuntimeWorkWakeCurrent => {}
         OperandLayout::AccumulateU32 | OperandLayout::RegisterU32 => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.aux = cursor.u32()?;
@@ -1038,6 +1059,11 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 | OperandLayout::U32
                 | OperandLayout::TwoU16
                 | OperandLayout::SyscallId
+                | OperandLayout::EpipeRunHost
+                | OperandLayout::RuntimeWorkRead
+                | OperandLayout::RuntimeWorkAbort
+                | OperandLayout::RuntimeWorkWake
+                | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
                 | OperandLayout::RegisterU128
@@ -1885,6 +1911,11 @@ mod tests {
             | OperandLayout::U32
             | OperandLayout::TwoU16
             | OperandLayout::SyscallId
+            | OperandLayout::EpipeRunHost
+            | OperandLayout::RuntimeWorkRead
+            | OperandLayout::RuntimeWorkAbort
+            | OperandLayout::RuntimeWorkWake
+            | OperandLayout::RuntimeWorkWakeCurrent
             | OperandLayout::AccumulateU32
             | OperandLayout::RegisterU32
             | OperandLayout::RegisterU128
@@ -2179,6 +2210,11 @@ mod tests {
                 | OperandLayout::U32
                 | OperandLayout::TwoU16
                 | OperandLayout::SyscallId
+                | OperandLayout::EpipeRunHost
+                | OperandLayout::RuntimeWorkRead
+                | OperandLayout::RuntimeWorkAbort
+                | OperandLayout::RuntimeWorkWake
+                | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
                 | OperandLayout::RegisterU128
@@ -2353,6 +2389,74 @@ mod tests {
 
         assert_eq!(instruction.opcode, Opcode::Xpcadd);
         assert_eq!(instruction.immediate, 0);
+    }
+
+    /// Dedicated ePipe and runtime rows preserve each named register slot and
+    /// carry no raw operation selector.
+    #[test]
+    fn decodes_dedicated_epipe_and_runtime_rows() {
+        struct Case {
+            opcode: Opcode,
+            operands: &'static [u8],
+            registers: [Option<Register>; SCHEMA_SLOTS],
+        }
+
+        let cases = [
+            Case {
+                opcode: Opcode::EpipeRunHost,
+                operands: &[0, 1, 2, 3],
+                registers: [
+                    Some(Register::R0),
+                    Some(Register::R1),
+                    Some(Register::R2),
+                    Some(Register::R3),
+                    None,
+                    None,
+                ],
+            },
+            Case {
+                opcode: Opcode::RuntimeWorkRead,
+                operands: &[4],
+                registers: [Some(Register::R4), None, None, None, None, None],
+            },
+            Case {
+                opcode: Opcode::RuntimeWorkAbort,
+                operands: &[5],
+                registers: [Some(Register::R5), None, None, None, None, None],
+            },
+            Case {
+                opcode: Opcode::RuntimeWorkWake,
+                operands: &[6],
+                registers: [Some(Register::R6), None, None, None, None, None],
+            },
+            Case {
+                opcode: Opcode::RuntimeWorkWakeCurrent,
+                operands: &[],
+                registers: [None; SCHEMA_SLOTS],
+            },
+        ];
+
+        for Case {
+            opcode,
+            operands,
+            registers,
+        } in cases
+        {
+            let encoded = 323_u16
+                .checked_add(opcode.tag() - Opcode::AtomicLoadI8.tag())
+                .expect("a dedicated opcode fits the extended encoding");
+            let mut code = vec![220];
+            code.extend_from_slice(&encoded.to_le_bytes());
+            code.extend_from_slice(operands);
+
+            let program = decode(&[function(&code)])
+                .unwrap_or_else(|_| panic!("{opcode:?} carries a schema"));
+            let instruction = &program.body(7)[0];
+
+            assert_eq!(instruction.opcode, opcode);
+            assert_eq!(instruction.regs, registers);
+            assert_eq!(instruction.aux, 0);
+        }
     }
 
     #[test]

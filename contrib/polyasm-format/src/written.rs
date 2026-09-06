@@ -206,7 +206,10 @@ pub const fn written(opcode: Opcode) -> Written {
         | OperandLayout::TwoRegistersTarget
         | OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target
-        | OperandLayout::JumpTable => Written::Nothing,
+        | OperandLayout::JumpTable
+        | OperandLayout::RuntimeWorkAbort
+        | OperandLayout::RuntimeWorkWake
+        | OperandLayout::RuntimeWorkWakeCurrent => Written::Nothing,
 
         OperandLayout::Record
         | OperandLayout::OneRegisterRecord
@@ -238,7 +241,9 @@ pub const fn written(opcode: Opcode) -> Written {
             Written::One(Field::Lhs)
         }
 
-        OperandLayout::CountedCompare => Written::One(Field::Answer),
+        OperandLayout::CountedCompare
+        | OperandLayout::EpipeRunHost
+        | OperandLayout::RuntimeWorkRead => Written::One(Field::Answer),
 
         OperandLayout::WideMultiply | OperandLayout::SixRegisters => {
             Written::Halves {
@@ -346,12 +351,12 @@ mod tests {
             stray, 0,
             "a row names one half of a wide result as its whole destination",
         );
-        assert_eq!(nothing, 68, "the rows that write nothing are sixty-eight");
+        assert_eq!(nothing, 71, "the rows that write nothing are seventy-one");
         assert_eq!(memory, 61, "the rows that write only memory are sixty-one");
         assert_eq!(into, 344, "the rows that write `into` are not the count");
         assert_eq!(value, 81, "the loads that write `value` are eighty-one");
         assert_eq!(lhs, 6, "the rows that write their own operand are six");
-        assert_eq!(answer, 1, "one row leaves a verdict in a register");
+        assert_eq!(answer, 3, "three rows leave an answer in a register");
         assert_eq!(halves, 4, "the rows that write two registers are four");
         assert_eq!(unnamed, 6, "the frame directives are six");
         assert_eq!(called, 7, "the rows that enter another body are seven");

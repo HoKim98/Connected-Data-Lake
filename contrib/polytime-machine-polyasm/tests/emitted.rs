@@ -1313,6 +1313,89 @@ fn writes_a_host_call_by_the_one_byte_polyasm_names_it_in() {
     assert_eq!(machine.bytes(), [3]);
 }
 
+/// Dedicated ePipe and work-lifecycle rows preserve every named register in
+/// schema order and carry no hidden syscall identifier.
+#[test]
+fn writes_dedicated_epipe_and_runtime_rows_without_a_syscall_operand() {
+    let mut machine = emitter();
+    Emitter::open(&mut machine, 0).expect("a record refused to open");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::EpipeRunHost(operands::EpipeRunHost {
+            answer: Banked {
+                register: Register::R0,
+                file: IntegerFile,
+            },
+            return_slot: Banked {
+                register: Register::R1,
+                file: IntegerFile,
+            },
+            command_pointer: Banked {
+                register: Register::R2,
+                file: IntegerFile,
+            },
+            command_length: Banked {
+                register: Register::R3,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("an ePipe host run is refused");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+            answer: Banked {
+                register: Register::R4,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work read is refused");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+            target: Banked {
+                register: Register::R5,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work abort is refused");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+            target: Banked {
+                register: Register::R6,
+                file: IntegerFile,
+            },
+        }),
+    )
+    .expect("a work wake is refused");
+    Emitter::emit(
+        &mut machine,
+        &OpCode::RuntimeWorkWakeCurrent(operands::RuntimeWorkWakeCurrent {}),
+    )
+    .expect("a current-work wake is refused");
+    Emitter::close(&mut machine).expect("a record refused to close");
+
+    assert_eq!(
+        opcodes(&machine),
+        [
+            Opcode::EpipeRunHost,
+            Opcode::RuntimeWorkRead,
+            Opcode::RuntimeWorkAbort,
+            Opcode::RuntimeWorkWake,
+            Opcode::RuntimeWorkWakeCurrent,
+        ]
+    );
+    assert_eq!(machine.bytes(), [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(operands(&machine, &machine.frames()[0]), [0, 1, 2, 3]);
+    assert_eq!(operands(&machine, &machine.frames()[1]), [4]);
+    assert_eq!(operands(&machine, &machine.frames()[2]), [5]);
+    assert_eq!(operands(&machine, &machine.frames()[3]), [6]);
+    assert_eq!(operands(&machine, &machine.frames()[4]), [] as [u8; 0]);
+}
+
 /// A refusal is written as the instruction that carries nothing.
 ///
 /// Two directives reach it: the row the guest itself spelled, whose one
@@ -1582,4 +1665,130 @@ fn a_selection_becomes_bytes_with_its_transfers_resolved() {
     assert_eq!(&bytes[..2], &ret);
     assert_eq!(&bytes[2..4], &jump);
     assert_eq!(&bytes[4..8], &back, "the jump reaches back over the return");
+}
+
+/// Selection preserves every dedicated ePipe/runtime operand and writes each
+/// row under its own opcode tag.
+#[test]
+fn dedicated_epipe_and_runtime_selections_keep_their_named_operands() {
+    let machine = Written::default();
+    let epipe = OpCode::EpipeRunHost(operands::EpipeRunHost {
+        answer: Banked {
+            register: Register::R0,
+            file: IntegerFile,
+        },
+        return_slot: Banked {
+            register: Register::R1,
+            file: IntegerFile,
+        },
+        command_pointer: Banked {
+            register: Register::R2,
+            file: IntegerFile,
+        },
+        command_length: Banked {
+            register: Register::R3,
+            file: IntegerFile,
+        },
+    });
+    let read = OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+        answer: Banked {
+            register: Register::R4,
+            file: IntegerFile,
+        },
+    });
+    let abort = OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+        target: Banked {
+            register: Register::R5,
+            file: IntegerFile,
+        },
+    });
+    let wake = OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+        target: Banked {
+            register: Register::R6,
+            file: IntegerFile,
+        },
+    });
+    let wake_current =
+        OpCode::RuntimeWorkWakeCurrent(operands::RuntimeWorkWakeCurrent {});
+    let mut emits = [Selected::default(); 5];
+
+    assert_eq!(
+        Emitter::select(
+            &machine,
+            Selecting {
+                into: &mut emits[0..1],
+                opcode: &epipe,
+            },
+        )
+        .expect("an ePipe host run is selected"),
+        1
+    );
+    assert_eq!(
+        Emitter::select(
+            &machine,
+            Selecting {
+                into: &mut emits[1..2],
+                opcode: &read,
+            },
+        )
+        .expect("a work read is selected"),
+        1
+    );
+    assert_eq!(
+        Emitter::select(
+            &machine,
+            Selecting {
+                into: &mut emits[2..3],
+                opcode: &abort,
+            },
+        )
+        .expect("a work abort is selected"),
+        1
+    );
+    assert_eq!(
+        Emitter::select(
+            &machine,
+            Selecting {
+                into: &mut emits[3..4],
+                opcode: &wake,
+            },
+        )
+        .expect("a work wake is selected"),
+        1
+    );
+    assert_eq!(
+        Emitter::select(
+            &machine,
+            Selecting {
+                into: &mut emits[4..5],
+                opcode: &wake_current,
+            },
+        )
+        .expect("a current-work wake is selected"),
+        1
+    );
+
+    let mut bytes = [0_u8; 32];
+    let written = Emitter::finish(
+        &machine,
+        Finishing {
+            emits: &emits,
+            into: &mut bytes,
+        },
+    )
+    .expect("the dedicated selections are written");
+    let mut expected = Vec::new();
+    expected.extend_from_slice(&Opcode::EpipeRunHost.tag().to_le_bytes());
+    expected.extend_from_slice(&[0, 1, 2, 3]);
+    expected.extend_from_slice(&Opcode::RuntimeWorkRead.tag().to_le_bytes());
+    expected.push(4);
+    expected.extend_from_slice(&Opcode::RuntimeWorkAbort.tag().to_le_bytes());
+    expected.push(5);
+    expected.extend_from_slice(&Opcode::RuntimeWorkWake.tag().to_le_bytes());
+    expected.push(6);
+    expected
+        .extend_from_slice(&Opcode::RuntimeWorkWakeCurrent.tag().to_le_bytes());
+
+    assert_eq!(written, expected.len());
+    assert_eq!(&bytes[..written], expected);
 }

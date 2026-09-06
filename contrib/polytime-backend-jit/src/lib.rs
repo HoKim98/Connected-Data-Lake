@@ -349,10 +349,7 @@ impl<M, L> Reacher for JitBackend<M, L> {
         skip(self, directing),
         err(Display),
     ))]
-    fn reach<G, D>(
-        &self,
-        directing: Directing<'_, [u8], G, D>,
-    ) -> Result<usize>
+    fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,
@@ -475,10 +472,7 @@ where
         err(Display),
     ))]
     #[inline]
-    fn reach_ir<G, D>(
-        &self,
-        directing: Directing<'_, P, G, D>,
-    ) -> Result<usize>
+    fn reach_ir<G, D>(&self, directing: Directing<'_, P, G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
         D: Machine + ?Sized,
