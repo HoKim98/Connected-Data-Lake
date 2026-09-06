@@ -45,8 +45,8 @@ use ::polytime_core::{
     capability::Capabilities,
     environment::{Calling, Environment},
     machine::{
-        Bounding, Called, Emitter, Finishing, Forwarding, Labeled, Machine,
-        Selecting, Trapped,
+        Bounding, Called, Emitter, Finishing, Forwarding, Labeled, Leaving,
+        Machine, Reader, Selecting, Trapped,
     },
 };
 use ::wasm_direct_core::{
@@ -68,7 +68,9 @@ use crate::{
         guest_frame,
         linear_memory, one_step,
         operand_word, product_high, quotient, register_file, repeat, scratch,
-        Clearings, Reaches, Seats, Withdrawing,
+        Banking, Clearings, Folding, Narrowed, Narrowing, Paying, Reached,
+        Reaches, Recording, Residency, Seats, Settling, Topping,
+        Withdrawing, narrowed, residence,
         second_scratch, shift_count, slot, string_count,
         string_destination,
         string_source, vector_bytes, vector_mask, vector_operand,
@@ -227,6 +229,7 @@ impl<'lent> Emission<'lent> {
                 written: 0,
                 prefixed: None,
                 held: None,
+                loaded: None,
                 forwarded: None,
                 stepped: usize::default(),
                 vouching: match options.vouch_by_reading_back {
@@ -244,7 +247,38 @@ impl<'lent> Emission<'lent> {
                     true => Withdrawing::Settled,
                     false => Withdrawing::Nothing,
                 },
+                recording: match options.record_loaded_cells {
+                    true => Recording::Loaded,
+                    false => Recording::Stored,
+                },
                 ended: None,
+                row: usize::default(),
+                topping: match options.clear_upper_half_round_trips {
+                    true => Topping::Cleared,
+                    false => Topping::Nothing,
+                },
+                residency: match options.resident_bank {
+                    true => Residency::Offered,
+                    false => Residency::Refused,
+                },
+                narrowing: match options.narrow_call_readers {
+                    true => Narrowing::Named,
+                    false => Narrowing::Whole,
+                },
+                paying: match options.settle_once_a_call {
+                    true => Paying::Once,
+                    false => Paying::Twice,
+                },
+                banking: match options.even_resident_bank {
+                    true => Banking::Evened,
+                    false => Banking::Whole,
+                },
+                folding: match options.index_linear_accesses {
+                    true => Folding::Indexed,
+                    false => Folding::Added,
+                },
+                settling: None,
+                housed: [None; residence()],
             },
             options,
             capabilities,
@@ -403,6 +437,7 @@ impl Emitter for Emission<'_> {
         self.assembler.stepped =
             self.assembler.stepped.saturating_add(one_step());
         self.assembler.forwarded = forwarding;
+        self.assembler.row = self.assembler.written;
     }
 
     /// Refuses, for the reason [`Self::select`] refuses.
@@ -470,11 +505,39 @@ impl Emitter for Emission<'_> {
         self.assembler.end(Ended {
             ending: Ending::Record,
         });
+        self.assembler.vacate();
         self.opened = Some(Opened {
             record,
             code: self.assembler.written,
         });
         Ok(())
+    }
+
+    /// Seats each guest register this record offers in a host register of its
+    /// own, and reads its cell into it once.
+    ///
+    /// The whole of the reasoning is [`Assembler::house`]'s, because seating
+    /// a register is writing bytes and bytes are written in the alphabet.
+    /// What stands here is the directive, which arrives once between
+    /// [`Self::open`] and the first step of the body — the one point every
+    /// road through the record passes.
+    ///
+    /// [`Assembler::house`]: super::Assembler::house
+    ///
+    /// The offer arrives as a list, worth first, and each entry says whether
+    /// the record ever writes the register. Both facts are the walk's and
+    /// neither can be recovered from a bit set: reading bits in register
+    /// order seats the register with the higher *number* rather than the one
+    /// with the higher count, and nothing in a set says which cells never
+    /// change. The seating below still reads the set, so the two are folded
+    /// here and the list stands ready for the reading that takes them from
+    /// the front.
+    #[inline]
+    fn resident(
+        &mut self,
+        named: ::polytime_core::machine::Residence<'_>,
+    ) -> Result<()> {
+        self.assembler.house(named)
     }
 
     /// Closes the open record, fills in every jump inside it, and answers how
@@ -504,6 +567,7 @@ impl Emitter for Emission<'_> {
         self.assembler.end(Ended {
             ending: Ending::Record,
         });
+        self.assembler.vacate();
         for cell in self.transfers.iter_mut() {
             let Some(waiting) = cell.take() else {
                 continue;
@@ -573,6 +637,7 @@ impl Emitter for Emission<'_> {
             )
         };
         *cell = Some(self.assembler.written);
+        self.assembler.lands();
         Ok(())
     }
 
@@ -628,6 +693,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
         let Trapped { refusal, .. } = trapped;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         let reason = refusal.code();
         let status = i32::try_from(reason).map_err(|_| {
             error!(
@@ -685,6 +754,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Ret(&mut self, operands: &carried::Ret<'_>) -> Result<()> {
         let carried::Ret {} = *operands;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         let status =
             i32::try_from(self.options.status_returned).map_err(|_| {
                 error!(
@@ -706,6 +779,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler
             .immediate_doubleword(ImmediateDoubleword { value: status })?;
+        self.assembler.restores()?;
         self.assembler.byte(Byte {
             value: Primary::Return.byte(),
         })
@@ -726,6 +800,13 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Call(&mut self, operands: &carried::Call<'_>) -> Result<()> {
         let carried::Call { record } = *operands;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: narrowed(Narrowed {
+                narrowing: self.assembler.narrowing,
+                upto: None,
+            }),
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -743,7 +824,7 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
-        Ok(())
+        self.assembler.returns()
     }
 
     /// Enters another record of the same image, which reads one argument.
@@ -759,6 +840,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Call1(&mut self, operands: &carried::Call1<'_>) -> Result<()> {
         let carried::Call1 { argument0, record } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -789,6 +874,13 @@ impl Emitter for Emission<'_> {
                 guest: GuestRegister::R0,
             })?,
         })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: narrowed(Narrowed {
+                narrowing: self.assembler.narrowing,
+                upto: Some(GuestRegister::R0),
+            }),
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -806,7 +898,7 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
-        Ok(())
+        self.assembler.returns()
     }
 
     /// Enters another record of the same image, which reads two arguments.
@@ -820,6 +912,10 @@ impl Emitter for Emission<'_> {
             argument1,
             record,
         } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -880,6 +976,13 @@ impl Emitter for Emission<'_> {
                 guest: GuestRegister::R1,
             })?,
         })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: narrowed(Narrowed {
+                narrowing: self.assembler.narrowing,
+                upto: Some(GuestRegister::R1),
+            }),
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -897,7 +1000,7 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
-        Ok(())
+        self.assembler.returns()
     }
 
     /// Enters another record of the same image, which reads three arguments.
@@ -912,6 +1015,10 @@ impl Emitter for Emission<'_> {
             argument2,
             record,
         } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -1002,6 +1109,13 @@ impl Emitter for Emission<'_> {
                 guest: GuestRegister::R2,
             })?,
         })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: narrowed(Narrowed {
+                narrowing: self.assembler.narrowing,
+                upto: Some(GuestRegister::R2),
+            }),
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -1019,7 +1133,7 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
-        Ok(())
+        self.assembler.returns()
     }
 
     /// Leaves for another step of this same record, whatever stands between.
@@ -1032,6 +1146,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Jump(&mut self, operands: &carried::Jump<'_>) -> Result<()> {
         let carried::Jump { target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.byte(Byte {
             value: Primary::JumpRelative.byte(),
         })?;
@@ -1065,6 +1183,10 @@ impl Emitter for Emission<'_> {
             argument3,
             record,
         } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -1185,6 +1307,13 @@ impl Emitter for Emission<'_> {
                 guest: GuestRegister::R3,
             })?,
         })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: narrowed(Narrowed {
+                narrowing: self.assembler.narrowing,
+                upto: Some(GuestRegister::R3),
+            }),
+        })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
         })?;
@@ -1202,7 +1331,7 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
-        Ok(())
+        self.assembler.returns()
     }
 
     /// Copies a counted run of the guest's memory the row promises does not
@@ -2435,6 +2564,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::CallIndirect<'_>,
     ) -> Result<()> {
         let carried::CallIndirect { target } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         let Some(displacement) = self
             .options
             .indirect_dispatch_slot
@@ -2466,6 +2599,10 @@ impl Emitter for Emission<'_> {
                 guest: target.register,
             })?,
         })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         self.assembler.byte(Byte {
             value: Primary::Transfer.byte(),
         })?;
@@ -2476,7 +2613,7 @@ impl Emitter for Emission<'_> {
                 displacement,
             },
         })?;
-        Ok(())
+        self.assembler.returns()
     }
 
     /// Leaves for another step of this record where a guest register holds
@@ -2493,6 +2630,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_BrIf(&mut self, operands: &carried::BrIf<'_>) -> Result<()> {
         let carried::BrIf { condition, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -2554,6 +2695,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_BrIfNot(&mut self, operands: &carried::BrIfNot<'_>) -> Result<()> {
         let carried::BrIfNot { condition, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -2619,6 +2764,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXeq32<'_>,
     ) -> Result<()> {
         let carried::BrIfXeq32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -2680,6 +2829,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXneq32<'_>,
     ) -> Result<()> {
         let carried::BrIfXneq32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -2741,6 +2894,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslt32<'_>,
     ) -> Result<()> {
         let carried::BrIfXslt32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -2802,6 +2959,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslteq32<'_>,
     ) -> Result<()> {
         let carried::BrIfXslteq32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -2863,6 +3024,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXult32<'_>,
     ) -> Result<()> {
         let carried::BrIfXult32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -2924,6 +3089,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXulteq32<'_>,
     ) -> Result<()> {
         let carried::BrIfXulteq32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -2990,6 +3159,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgt32<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgt32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -3053,6 +3226,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgteq32<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgteq32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -3116,6 +3293,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugt32<'_>,
     ) -> Result<()> {
         let carried::BrIfXugt32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -3179,6 +3360,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugteq32<'_>,
     ) -> Result<()> {
         let carried::BrIfXugteq32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -3242,6 +3427,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgt64<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgt64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3305,6 +3494,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgteq64<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgteq64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3368,6 +3561,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugt64<'_>,
     ) -> Result<()> {
         let carried::BrIfXugt64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3431,6 +3628,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugteq64<'_>,
     ) -> Result<()> {
         let carried::BrIfXugteq64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3495,6 +3696,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXeq64<'_>,
     ) -> Result<()> {
         let carried::BrIfXeq64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3555,6 +3760,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXneq64<'_>,
     ) -> Result<()> {
         let carried::BrIfXneq64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3616,6 +3825,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslt64<'_>,
     ) -> Result<()> {
         let carried::BrIfXslt64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3677,6 +3890,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslteq64<'_>,
     ) -> Result<()> {
         let carried::BrIfXslteq64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3738,6 +3955,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXult64<'_>,
     ) -> Result<()> {
         let carried::BrIfXult64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3799,6 +4020,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXulteq64<'_>,
     ) -> Result<()> {
         let carried::BrIfXulteq64 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -3869,6 +4094,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXeq32I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXeq32I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -3923,6 +4152,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXeq32I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXeq32I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -3972,6 +4205,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXneq32I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXneq32I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4021,6 +4258,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXneq32I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXneq32I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4289,6 +4530,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslt32I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXslt32I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4338,6 +4583,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslt32I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXslt32I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4387,6 +4636,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgt32I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgt32I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4436,6 +4689,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgt32I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgt32I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4485,6 +4742,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslteq32I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXslteq32I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4534,6 +4795,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslteq32I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXslteq32I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4583,6 +4848,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgteq32I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgteq32I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4632,6 +4901,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgteq32I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgteq32I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4687,6 +4960,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXult32U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXult32U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4736,6 +5013,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXult32U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXult32U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4785,6 +5066,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXulteq32U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXulteq32U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4834,6 +5119,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXulteq32U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXulteq32U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4883,6 +5172,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugt32U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXugt32U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4932,6 +5225,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugt32U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXugt32U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -4981,6 +5278,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugteq32U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXugteq32U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -5030,6 +5331,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugteq32U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXugteq32U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -5085,6 +5390,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXeq64I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXeq64I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5134,6 +5443,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXeq64I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXeq64I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5183,6 +5496,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXneq64I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXneq64I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5232,6 +5549,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXneq64I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXneq64I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5281,6 +5602,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslt64I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXslt64I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5330,6 +5655,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslt64I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXslt64I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5379,6 +5708,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgt64I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgt64I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5428,6 +5761,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgt64I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgt64I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5477,6 +5814,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslteq64I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXslteq64I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5526,6 +5867,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXslteq64I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXslteq64I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5575,6 +5920,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgteq64I8<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgteq64I8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5624,6 +5973,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXsgteq64I32<'_>,
     ) -> Result<()> {
         let carried::BrIfXsgteq64I32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5678,6 +6031,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXult64U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXult64U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5736,6 +6093,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXult64U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXult64U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -5796,6 +6157,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXulteq64U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXulteq64U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5845,6 +6210,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXulteq64U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXulteq64U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -5905,6 +6274,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugt64U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXugt64U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -5954,6 +6327,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugt64U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXugt64U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -6014,6 +6391,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugteq64U8<'_>,
     ) -> Result<()> {
         let carried::BrIfXugteq64U8 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -6063,6 +6444,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrIfXugteq64U32<'_>,
     ) -> Result<()> {
         let carried::BrIfXugteq64U32 { lhs, rhs, target } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -6141,6 +6526,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::BrTable32<'_>,
     ) -> Result<()> {
         let carried::BrTable32 { index, arms } = *operands;
+        self.assembler.settles(Settling {
+            leaving: Leaving::Landing,
+            reader: Reader::Whole,
+        })?;
         for (at, arm) in arms.iter().enumerate() {
             let Some(landing) = *arm else {
                 continue;
@@ -11599,6 +11988,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Trap(&mut self, operands: &carried::Trap<'_>) -> Result<()> {
         let carried::Trap { .. } = *operands;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         let Some(declared) = fault(Opcode::Trap) else {
             bail!(
                 InvalidData,
@@ -11652,6 +12045,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::CallIndirectHost<'_>,
     ) -> Result<()> {
         let carried::CallIndirectHost { syscall } = *operands;
+        self.assembler.forms(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -11673,6 +12070,10 @@ impl Emitter for Emission<'_> {
             value: Primary::PushRegister.folded(Folded {
                 register: linear_memory(),
             }),
+        })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
         })?;
         self.assembler.byte(Byte {
             value: Primary::CallRelative.byte(),
@@ -11712,7 +12113,8 @@ impl Emitter for Emission<'_> {
             value: Primary::PopRegister.folded(Folded {
                 register: register_file(),
             }),
-        })
+        })?;
+        self.assembler.returns()
     }
 
     /// Writes into one guest register the address a relocation resolved.
@@ -25790,35 +26192,12 @@ impl Emitter for Emission<'_> {
                 guest: base.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: linear_memory().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::AddIntoRegister.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: scratch().field(),
-            memory: linear_memory().field(),
-        })?;
-        self.assembler.rex(Rex {
+        self.assembler.reaches(Reached {
+            primary: Primary::Load,
             size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: Memory {
-                base: scratch(),
-                displacement,
-            },
+            value: scratch(),
+            address: scratch(),
+            displacement,
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -26117,37 +26496,13 @@ impl Emitter for Emission<'_> {
                 guest: value.register,
             })?,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: address_scratch().extended(),
-            index: Extended::Low,
-            base: linear_memory().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::AddIntoRegister.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: address_scratch().field(),
-            memory: linear_memory().field(),
-        })?;
-        self.assembler.rex(Rex {
+        self.assembler.reaches(Reached {
+            primary: Primary::Store,
             size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: address_scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: Memory {
-                base: address_scratch(),
-                displacement,
-            },
-        })?;
-        Ok(())
+            value: scratch(),
+            address: address_scratch(),
+            displacement,
+        })
     }
 
     /// Writes eight bytes into the guest's memory, low byte first, at a
@@ -30849,7 +31204,8 @@ impl Emitter for Emission<'_> {
             value: Primary::PopRegister.folded(Folded {
                 register: guest_frame(),
             }),
-        })
+        })?;
+        self.assembler.freshen()
     }
 
     /// Opens a frame for the guest and reserves the bytes the row names.
@@ -30999,7 +31355,7 @@ impl Emitter for Emission<'_> {
             self.assembler
                 .immediate_doubleword(ImmediateDoubleword { value: reserved })?;
         }
-        Ok(())
+        self.assembler.freshen()
     }
 
     /// Closes the guest's frame, releasing the bytes the row names.
@@ -31125,7 +31481,8 @@ impl Emitter for Emission<'_> {
             value: Primary::PopRegister.folded(Folded {
                 register: guest_frame(),
             }),
-        })
+        })?;
+        self.assembler.freshen()
     }
 
     #[inline]
@@ -31157,7 +31514,8 @@ impl Emitter for Emission<'_> {
             })?,
         })?;
         self.assembler
-            .immediate_doubleword(ImmediateDoubleword { value: extent })
+            .immediate_doubleword(ImmediateDoubleword { value: extent })?;
+        self.assembler.freshen()
     }
 
     /// Gives back room on the machine's stack.
@@ -31190,7 +31548,8 @@ impl Emitter for Emission<'_> {
             })?,
         })?;
         self.assembler
-            .immediate_doubleword(ImmediateDoubleword { value: extent })
+            .immediate_doubleword(ImmediateDoubleword { value: extent })?;
+        self.assembler.freshen()
     }
 
     /// Keeps the low byte of a guest register and fills the rest with

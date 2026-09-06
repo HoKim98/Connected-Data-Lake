@@ -105,6 +105,36 @@ impl PointerWidth {
             Self::Bits64 => AbiParam::normal(ScalarType::I64),
         }
     }
+
+    /// Returns how many bytes one guest address occupies at this width.
+    ///
+    /// The absence this closes is the one [`crate::executable::ScalarType`]
+    /// was in: a tag whose width a consumer could read only out of the
+    /// *number in its name*. Two of them read it that way.
+    /// `polytime_core::consts::guest_layout_field_bytes` matched the two
+    /// variants and wrote `size_of::<u32>()` and `size_of::<u64>()`, and the
+    /// x86-64 host stub matched them again a few lines from where it called
+    /// that very function — so the width of a guest address stood written
+    /// down three times, and the guest-work layout block the two sides pass
+    /// through the guest's own allocator could be written at one of them and
+    /// read at another.
+    ///
+    /// The discriminants spell the same two numbers and are not what answers:
+    /// reaching one is a cast, and a cast is the reading that goes on
+    /// compiling once the variant it names has been renumbered.
+    ///
+    /// `usize` because every caller of it is placing or striding host memory,
+    /// which is what [`crate::executable::AtomicSpelling::bytes`] answers in
+    /// too. It is held against [`PointerWidth::address`] in this module's own
+    /// tests, so the scalar an address is spelled as and the bytes it takes
+    /// cannot come apart.
+    #[inline]
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::Bits32 => ::core::mem::size_of::<u32>(),
+            Self::Bits64 => ::core::mem::size_of::<u64>(),
+        }
+    }
 }
 
 /// One argument or result slot of a registered syscall.
@@ -374,6 +404,27 @@ mod tests {
         }
 
         carried::<PointerWidth>();
+    }
+
+    /// A pointer width states its bytes and its scalar as one fact.
+    ///
+    /// [`PointerWidth::bytes`] is a table of its own and this is what holds
+    /// it to [`PointerWidth::address`]: the bytes a width takes are the bytes
+    /// the scalar it spells an address as takes, so a width that answered the
+    /// two apart would hand the guest-work layout block a stride one side
+    /// writes and the other does not read.
+    #[test]
+    fn every_pointer_width_states_the_bytes_its_scalar_takes() {
+        for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+            assert_eq!(
+                Some(width.bytes()),
+                usize::try_from(crate::answer::scalar_bytes(
+                    width.address().ty
+                ))
+                .ok(),
+                "{width:?} states two widths and not one"
+            );
+        }
     }
 
     #[test]

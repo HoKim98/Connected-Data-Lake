@@ -64,6 +64,16 @@ pub enum Constant {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Schema {
     /// One register read and another written, with no immediate beside them.
+    ///
+    /// The schema alone does not answer it. Seventy-seven rows carry two
+    /// registers and seventy-five of them write the first; `MemoryCopy8` and
+    /// `MemoryCopy64` hold two addresses and write the guest's memory, so
+    /// stating the whole schema unary states something false of those two.
+    /// It stood as `true` for all seventy-seven and survived only because
+    /// [`crate::walk`] asks the registry's run column first, which is a fact
+    /// about one caller's order and not about the schema.
+    /// [`::polyasm_format::written::writes_a_register`] is the registry's own
+    /// answer and is what parts them here.
     pub unary: bool,
     /// Three registers and nothing else, which is what a vector step takes.
     pub three_registers: bool,
@@ -181,7 +191,7 @@ const NOTHING: Schema = Schema {
 pub const fn schema(opcode: Opcode) -> Schema {
     match opcode.operand_layout() {
         OperandLayout::TwoRegisters => Schema {
-            unary: true,
+            unary: ::polyasm_format::written::writes_a_register(opcode),
             ..NOTHING
         },
         OperandLayout::ThreeRegisters => Schema {

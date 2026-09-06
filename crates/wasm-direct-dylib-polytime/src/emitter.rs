@@ -109,6 +109,7 @@ fn widest_record(
                 forwarding: shape.forward_register_cells,
                 widening: shape.widen_forwarded_cells,
                 turning: shape.turn_forwarded_comparisons,
+                ending: shape.spread_at_an_ending,
             },
         )
         .is_err()
@@ -401,6 +402,7 @@ pub(crate) fn compile_shared_object(
     let forwarding = options.shape.forward_register_cells;
     let widening = options.shape.widen_forwarded_cells;
     let turning = options.shape.turn_forwarded_comparisons;
+    let ending = options.shape.spread_at_an_ending;
     let mut scratch = Vec::new();
     #[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
     let mut compiled = 0_usize;
@@ -422,6 +424,7 @@ pub(crate) fn compile_shared_object(
             forwarding,
             widening,
             turning,
+            ending,
         });
         for landing in &mut trial_landings {
             *landing = None;
@@ -454,6 +457,7 @@ pub(crate) fn compile_shared_object(
                 forwarding,
                 widening,
                 turning,
+                ending,
             }),
             Err(refusal) => Err(refusal),
         };
@@ -498,6 +502,7 @@ pub(crate) fn compile_shared_object(
             forwarding,
             widening,
             turning,
+            ending,
         })?;
         let closed = machine.output().current_offset;
         // The machine may spend bytes reaching the boundary it opens a record

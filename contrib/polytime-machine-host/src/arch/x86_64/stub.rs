@@ -981,10 +981,8 @@ impl Emission<'_> {
                 "the guest layout alignment exceeds its address width"
             )
         })?;
-        let guest_field_bytes = match pointer_width {
-            PointerWidth::Bits32 => mem::size_of::<u32>(),
-            PointerWidth::Bits64 => mem::size_of::<u64>(),
-        };
+        let guest_field_bytes =
+            ::polytime_core::consts::guest_layout_field_bytes(pointer_width);
         let field_size = match pointer_width {
             PointerWidth::Bits32 => OperandSize::Doubleword,
             PointerWidth::Bits64 => OperandSize::Quadword,

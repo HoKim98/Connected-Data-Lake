@@ -162,6 +162,21 @@ impl ScalarType {
         }
     }
 
+    /// Answers how many bytes one value of this scalar occupies.
+    ///
+    /// [`ScalarType::bits`] over the bits one byte holds, so the two are one
+    /// statement and a scalar added at a new width is written down once.
+    ///
+    /// [`crate::answer::scalar_bytes`] was the first statement of these
+    /// widths and stood alone until `bits` arrived beside it; from that
+    /// moment the format carried the same table twice, in two modules, free
+    /// to be edited apart. It reads this now.
+    #[inline]
+    #[must_use]
+    pub const fn bytes(self) -> u32 {
+        self.bits() / u8::BITS
+    }
+
     /// Answers one value cut to this scalar's width, where it names one
     /// register.
     ///

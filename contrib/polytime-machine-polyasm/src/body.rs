@@ -45,6 +45,7 @@ use ::polyasm_format::{
         RelocationKind, RelocationTarget,
     },
     saved::{FrameSave, carried},
+    written::{Written, written},
 };
 use ::polytime_core::{
     Result,
@@ -226,6 +227,38 @@ impl Body {
     #[must_use]
     pub fn position(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Whether any row pushed since one position writes a register that no
+    /// operand of it names.
+    ///
+    /// # What a frontend asks this for
+    ///
+    /// A lowering that holds a value in a register and wants to read it back
+    /// there rather than out of the frame owes one proof: that nothing
+    /// between the writing and the reading wrote that register. Every
+    /// destination this body is handed comes out of the frontend's own
+    /// register file, so the file answers for all of them — except the rows
+    /// that write registers they do not name, which no file can see.
+    ///
+    /// [`::polyasm_format::written::Written`] names exactly those two:
+    /// `Unnamed` is the six frame directives, whose bank a restore writes
+    /// whole, and `Called` is the seven rows that enter another body, where
+    /// what is destroyed belongs to the convention. The registry answers both
+    /// off the row's own schema, so a row added under either schema is
+    /// answered by carrying it and a reader here goes short of nothing.
+    ///
+    /// A retracted row is counted with the rest. It contributes no byte and
+    /// therefore writes nothing, so passing over it would answer `false`
+    /// where this answers `true` — the safe direction is the one that keeps
+    /// the reading, and a retraction that happened after a reader asked
+    /// cannot un-ask it.
+    #[inline]
+    #[must_use]
+    pub fn writes_unnamed_registers(&self, since: usize) -> bool {
+        self.pending.iter().skip(since).any(|pending| {
+            matches!(written(pending.opcode), Written::Unnamed | Written::Called)
+        })
     }
 
     /// Writes one already-pushed row's four-byte word again.

@@ -94,6 +94,7 @@ fn walked(bodies: &Bodies) -> Vec<(u32, Result<Recorder, ()>)> {
                 forwarding: true,
                 widening: true,
                 turning: true,
+                ending: true,
             });
             (
                 body.record,
@@ -260,8 +261,9 @@ fn the_counter_and_the_recorder_agree_on_every_body() {
             placed: &[],
             here: 0,
             forwarding: true,
-                widening: true,
-                turning: true,
+            widening: true,
+            turning: true,
+            ending: true,
         });
         let mut counter = Counting {
             capabilities: Capabilities::NATIVE,
@@ -276,8 +278,9 @@ fn the_counter_and_the_recorder_agree_on_every_body() {
             placed: &[],
             here: 0,
             forwarding: true,
-                widening: true,
-                turning: true,
+            widening: true,
+            turning: true,
+            ending: true,
         });
         let (Ok(_), Ok(_)) = (recorded, counted) else {
             continue;

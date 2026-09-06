@@ -186,6 +186,83 @@ pub struct LlvmFrontendOptions {
     )]
     pub fold_immediates: bool,
 
+    /// Whether a constant address computation is folded into the accesses
+    /// that read it.
+    ///
+    /// A GEP with none but constant indices is one addition of a constant to
+    /// a pointer, and every access carries a signed displacement of its own
+    /// which this frontend filled with nought. With this on the accesses
+    /// spell the constant and the addition is never emitted. Turning it off
+    /// is how what the row cost is read.
+    #[arg(
+        long = "llvm-fold-addresses",
+        env = "POLYTIME_LLVM_FOLD_ADDRESSES",
+        action = ArgAction::Set,
+        default_value_t = crate::consts::FOLD_ADDRESSES
+    )]
+    pub fold_addresses: bool,
+
+    /// Whether a frame slot read back by the very next row is read out of the
+    /// register that row would load it into.
+    ///
+    /// A value with no seat is written to its slot at its definition and
+    /// loaded back at every reading, and the reading that stands immediately
+    /// below the writing loads a slot the register beside it still holds. The
+    /// load is emitted for no other reason than that this frontend keeps its
+    /// values in memory. Turning this off is how what that row costs is read.
+    #[arg(
+        long = "llvm-resident-reloads",
+        env = "POLYTIME_LLVM_RESIDENT_RELOADS",
+        action = ArgAction::Set,
+        default_value_t = crate::consts::RESIDENT_RELOADS
+    )]
+    pub resident_reloads: bool,
+
+    /// Whether a frame slot standing in a register is read out of it for as
+    /// long as nothing writes that register.
+    ///
+    /// The same reading as `--llvm-resident-reloads` with the row count taken
+    /// out of it, so a slot read again further down the block is answered out
+    /// of the register it is still standing in. Turning it on leaves the
+    /// narrow rule behind, and that is how the two are measured against each
+    /// other from one source.
+    ///
+    /// **It stands on.** The third writer that faulted `regex-stage-1` on the
+    /// two refused arms was the reading answering a register the file no
+    /// longer held — a phi's edge store writes a live value's own register
+    /// into the phi's slot — and [`crate::consts::RESIDENT_WINDOW`] says what
+    /// parts that from the register a flush withheld. Turning it off leaves
+    /// the narrow rule, which is how the two are measured against each other
+    /// from one source.
+    #[arg(
+        long = "llvm-resident-window",
+        env = "POLYTIME_LLVM_RESIDENT_WINDOW",
+        action = ArgAction::Set,
+        default_value_t = crate::consts::RESIDENT_WINDOW
+    )]
+    pub resident_window: bool,
+
+    /// Whether the register a reading stands on is held out of the file until
+    /// the reading is dropped.
+    ///
+    /// The half of the widened reading that changes what the allocator does.
+    /// Turning it off leaves the widened rule asking every question it asks
+    /// and forwarding only where the file kept the register free of its own
+    /// accord, which is how an arm that faults is told apart from an arm that
+    /// holds wrongly.
+    ///
+    /// **It stands on.** Neither arm faults, and it is the half that pays:
+    /// without it the guest goes 1,320,386 steps to 1,319,710, with it to
+    /// 1,313,475.
+    #[arg(
+        long = "llvm-resident-hold",
+        env = "POLYTIME_LLVM_RESIDENT_HOLD",
+        action = ArgAction::Set,
+        default_value_t = crate::consts::RESIDENT_HOLD
+    )]
+    pub resident_hold: bool,
+
+
     /// Whether a counter's step is folded into the branch that reads it.
     ///
     /// One row where an addition, a comparison and a branch were three. It is

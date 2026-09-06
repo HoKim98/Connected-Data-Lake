@@ -19,7 +19,7 @@ use crate::analysis::{
     steps::{self, Body, Step, Window},
 };
 use ::polyasm_format::{
-    access::{Direction, RunExtent},
+    access::{AddressFamily, Direction, RunExtent},
     bank::{Bank, Banks, SCHEMA_SLOTS},
     compose::{self, Fused},
     executable::{Opcode, OperandLayout, REGISTER_SET_WIDTH},
@@ -31,13 +31,27 @@ use ::polyasm_format::{
     register::Register,
     saved,
 };
+/// The width a whole low half of a cell is, read only where a census reads it.
+///
+/// The census that names it is compiled under `tracing` alone, so the import
+/// is too. Standing in the block above it is an unused name in every build
+/// that does not trace, which is the build this backend ships.
+#[cfg(feature = "tracing")]
+use ::polyasm_format::width::Width;
+/// How many bytes an access moves, read only where a census reads it.
+///
+/// The census that names it is compiled under `tracing` alone, so the import
+/// is too: what the walk *decides* holds for an access of any width, and only
+/// the count held against the two hot bodies' word-wide rows names this.
+#[cfg(feature = "tracing")]
+use ::polyasm_format::access::Span;
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
     environment::Environment,
     machine::{
         Called, Emitter, Forwarded, Forwarding, Labeled, Machine, Promoted,
-        Standing, Trapped,
+        Residence, Seat, Standing, Trapped,
     },
     placement::{Demands, Needs, Placed},
     plugin::{
@@ -1489,19 +1503,23 @@ where
         walking,
         at_cell: &mut at_cell,
     })?;
-    let resident = self::residents(&walking)?;
+    let mut loaded = Vec::new();
+    let resident = self::residents(Residing {
+        walking,
+        loaded: &mut loaded,
+    })?;
     #[cfg(feature = "tracing")]
     self::counted(&Censusing {
         bodies,
         body,
         plan: walking.plan,
         forwarded: &forwarded,
-        resident,
+        resident: &resident,
         touched,
         promoted: promoted.is_some(),
     });
     machine.promote(promoted);
-    machine.resident(resident)?;
+    machine.resident(Residence { seats: &resident })?;
     let mut directives = 0_u32;
     for (position, (index, shape)) in scratch.iter().enumerate() {
         let Some(step) = bodies.steps().get(index.to_usize()) else {
@@ -1520,6 +1538,7 @@ where
             narrow: &narrow,
             at_cell: &at_cell,
             chained: &chained,
+            loaded: &loaded,
             forwarded: &forwarded,
             turned: &turned,
             position,
@@ -1554,6 +1573,10 @@ where
         match read.chained {
             true => machine.on_chain(),
             false => machine.off_chain(),
+        }
+        match read.loaded {
+            true => machine.on_loaded_base(),
+            false => machine.off_loaded_base(),
         }
         let (spelling, sourced) = match read.turned {
             None => (step.opcode, step.regs),
@@ -2378,12 +2401,58 @@ struct Censusing<'a> {
     plan: &'a [(u32, Shape)],
     /// The permission named at each planned position, where one was.
     forwarded: &'a [Option<Forwarding>],
-    /// The guest registers this record offered a machine to keep resident.
-    resident: u32,
+    /// What this record offered a machine to keep resident, worth first.
+    resident: &'a [Seat],
     /// How many host registers the record's steps demand at once.
     touched: u32,
     /// Whether one cell of this record's frame may be held in a register.
     promoted: bool,
+}
+
+/// The step that wrote one register last, and the row it spells.
+///
+/// # Why the last writer and not the first
+///
+/// [`residents`] already carries the *first* writer of every register, and
+/// that is the answer to a different question: whether a landing or a call
+/// stands after a register is first written is what says whether a seat
+/// crosses a road. Folding an address needs the other end of the same walk.
+///
+/// A machine folding the address arithmetic of a linear-memory access into
+/// one instruction's index removes an addition and adds nothing — unless the
+/// register it indexes by was itself read out of memory by the row just
+/// before, in which case the fold puts that load in the address's dependency
+/// chain and the fold that pays on a standing register loses on a freshly
+/// loaded one. That is not a fact about the access, about its opcode or
+/// about its width; it is a fact about the row that last wrote its base, and
+/// only a walk that has passed that row can state it.
+///
+/// The position travels beside the opcode because the two answer different
+/// halves. The opcode says whether the value was loaded; the position says
+/// how far back, which is what a machine widening the fold from two rows to
+/// all of them has to hold the count against.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Written {
+    /// Which position of the plan wrote it.
+    position: usize,
+    /// The row that position spells.
+    opcode: Opcode,
+}
+
+/// One record's walk, and where the answer it fills per position goes.
+///
+/// The plan and the file width travel as [`Walking`] does everywhere else,
+/// and the vector is the one thing [`residents`] fills that is not a seat:
+/// whether each planned step forms its address out of a register a load
+/// wrote. It is filled by the very walk that offers the seats rather than by
+/// a pass of its own, because the answer is a reading of the writer the walk
+/// has already passed, and a second walk would be a second description of the
+/// same order.
+struct Residing<'a, 'p> {
+    /// The plan the seats are computed over, and the file they name.
+    walking: Walking<'a>,
+    /// Filled with whether each step's base was last written by a load.
+    loaded: &'p mut Vec<bool>,
 }
 
 /// The plan [`promotable`] runs over, and what it fills.
@@ -3799,6 +3868,8 @@ struct Parallel<'a> {
     at_cell: &'a [bool],
     /// Whether each step sits on a chain a loop carries round.
     chained: &'a [bool],
+    /// Whether each step's address is formed from a register a load wrote.
+    loaded: &'a [bool],
     /// The cell each step may read out of a host register, where one forwards.
     forwarded: &'a [Option<Forwarding>],
     /// The row each step is directed as instead of its own, where one is.
@@ -3827,6 +3898,8 @@ struct Beside {
     at_cell: bool,
     /// Whether this step sits on a chain a loop carries round.
     chained: bool,
+    /// Whether this step's address is formed from a register a load wrote.
+    loaded: bool,
     /// The cell this step may read out of a host register, where one forwards.
     forwarded: Option<Forwarding>,
     /// The row this step is directed as instead of its own, where one is.
@@ -3844,6 +3917,7 @@ impl Beside {
             narrow,
             at_cell,
             chained,
+            loaded,
             forwarded,
             turned,
             position,
@@ -3855,6 +3929,7 @@ impl Beside {
             narrow: narrow.get(position).copied()?,
             at_cell: at_cell.get(position).copied()?,
             chained: chained.get(position).copied()?,
+            loaded: loaded.get(position).copied()?,
             forwarded: *forwarded.get(position)?,
             turned: *turned.get(position)?,
         })
@@ -10538,6 +10613,77 @@ const fn foreign(shape: &Shape) -> bool {
     )
 }
 
+/// One directed step of a plan, held against every body the program carries.
+///
+/// The two halves a divergence question needs, and neither is derivable from
+/// the other: the step names a record and only the arena knows which body
+/// that record is and which of its steps survived. They are a `&Bodies` and a
+/// [`Directed`] and so cannot be handed over the wrong way round, and they
+/// stand named because the shape has to travel with the step — the answer is
+/// about a *direct* call and nothing else, and a step alone does not say what
+/// the walk directed it as.
+#[derive(Copy, Clone, Debug)]
+struct Entering<'a> {
+    /// Every body of the program, and the arenas they name.
+    bodies: &'a Bodies,
+    /// The step and what it is directed as.
+    directed: Directed<'a>,
+}
+
+/// Answers whether the body one step enters can arrive back after it.
+///
+/// A call that never comes back cannot hand this record's frame address to
+/// anything this record goes on to do, because this record goes on to do
+/// nothing: every step below the call is unreachable through it, and the cell
+/// a register stands for is written back before the call is entered, so the
+/// callee reads what the body last wrote and whatever it does with the
+/// address afterwards is written into memory nobody here reads again. So a
+/// divergent call is not an escape, and counting it as one is what refused
+/// two thirds of every record this walk was asked about.
+///
+/// Divergence is read off the callee's own steps and **not** off
+/// [`Body::answers`], which is the count of registers a return occupies and
+/// is `None` wherever the image declared none — a body that returns nothing
+/// and a body that never returns answer that field the same way. What tells
+/// them apart is whether the body spells a return at all, and
+/// [`Opcode::Ret`] is the one row that does: [`::polyasm_format::transfer::onward`]
+/// answers `Leaves` for it by name, every other row that leaves reaches a
+/// target inside its own body, and a body with no return in it therefore has
+/// no road back to its caller.
+///
+/// Every answer this cannot reach is `true`, which is the reading that
+/// escapes: a shape that is not a direct call, a call whose record no body
+/// claims, and a body that kept no live step at all are all answered as
+/// coming back. Only a body that stands there with steps in it and no return
+/// among them is answered as leaving for good.
+fn comes_back(named: &Entering<'_>) -> bool {
+    let &Entering {
+        bodies,
+        directed: Directed { shape, step },
+    } = named;
+    if !matches!(shape, Shape::Call(_)) {
+        return true;
+    }
+    let Ok(record) = bodies.entered(step) else {
+        return true;
+    };
+    let Some(body) = bodies.bodies().iter().find(|body| body.record == record)
+    else {
+        return true;
+    };
+    let mut stands = false;
+    for step in bodies.window(body) {
+        if !step.live {
+            continue;
+        }
+        stands = true;
+        if matches!(step.opcode, Opcode::Ret) {
+            return true;
+        }
+    }
+    !stands
+}
+
 /// Answers the integer registers one step reads, for the escape question.
 ///
 /// Apart from [`traffic`] because that answers `EVERY_REGISTER` wherever it
@@ -10611,6 +10757,105 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
             width,
         })
         .reads,
+    }
+}
+
+/// Answers the integer registers one step can hand an address through.
+///
+/// [`escapes_through`] answers what a step *reads*, which is the question a
+/// value leaking into arithmetic asks. This one asks something else: which
+/// registers a body entered from here can still see. The two part company at
+/// every call, because `Call1` through `Call4` are a call *and* the moves
+/// before it — the registers they name are the **sources** of those moves,
+/// and what the entered body reads are the destinations, which the
+/// convention fixes at the first
+/// [`::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS`] of the file.
+/// A plain `Call` names no register and moves nothing, which is what a caller
+/// that already placed its arguments in those same registers writes. So the
+/// answer at a call is that window together with whatever the step names
+/// beside it, and it is never the whole file.
+///
+/// [`INTEGER_ARGUMENT_REGISTERS`] is the bytecode specification's own number
+/// and not this crate's reading of one: a caller and a callee compiled by
+/// different engines place the same argument in the same register, so a body
+/// this walk never sees still reads its arguments there. An argument past the
+/// window arrives as an address in the last register of it, which is inside
+/// the window and answered by it.
+///
+/// What this takes out is the stack pointer. It carries `Known::Stack(0)`
+/// from the frame opening to the end of the body, so an answer that counted
+/// every register holding a frame address counted the stack pointer at every
+/// call in every record that opens a frame. An entered body moves the stack
+/// pointer down before it touches anything and its own frame stands below
+/// where this one ends, so the address it is handed there reaches nothing
+/// this record owns.
+///
+/// [`Shape::Atomic`] and [`Shape::Fence`] enter no body and hand nothing to
+/// anybody, but neither is placed as an access and both reach memory this
+/// walk has no model of, so every register they could form an address out of
+/// is answered as one they may reach. Every shape that stays inside the body
+/// hands nothing over at all, and the escape a value makes through one of
+/// those is [`escapes_through`]'s answer and not this one's.
+fn hands_an_address(named: &Moving<'_>) -> u32 {
+    let &Moving {
+        directed: Directed { shape, step },
+        width,
+    } = named;
+    let bit = |slot: usize| {
+        integer_bit(&Slot {
+            naming: Naming { step, file: width },
+            slot,
+        })
+    };
+    let mut window = 0_u32;
+    for register in
+        0..::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS.min(width)
+    {
+        window |= match u32::try_from_usize(register) {
+            Some(slot) => 1_u32 << slot,
+            None => 0,
+        };
+    }
+    match shape {
+        Shape::Call(carried) => {
+            let mut handed = window;
+            for slot in 0..*carried {
+                handed |= bit(slot);
+            }
+            handed
+        }
+        Shape::CallIndirect => window | bit(0),
+        Shape::HostCall => window,
+        Shape::Atomic | Shape::Fence => EVERY_REGISTER,
+        Shape::Accumulate(_)
+        | Shape::AddWide
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::BinaryMaterialised(_)
+        | Shape::Branch
+        | Shape::Constant
+        | Shape::Folded
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::FramePointer
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyAdd(_)
+        | Shape::MultiplyWide
+        | Shape::Refused
+        | Shape::Return
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Table(_)
+        | Shape::Trap
+        | Shape::Unary
+        | Shape::Vector => 0,
     }
 }
 
@@ -11421,12 +11666,185 @@ fn counted(named: &Censusing<'_>) {
         carrier,
         arrived,
         bare,
-        resident = resident.count_ones(),
-        offered = resident,
+        resident = resident.len(),
+        offered = ?resident,
         touched,
         promoted,
         "walked one record",
     );
+}
+
+/// Answers whether one row writes an integer register at less than a word of
+/// the low half.
+///
+/// # Why the line is drawn under thirty-two and not under sixty-four
+///
+/// A cell of the file is eight bytes and a host register is eight bytes, and
+/// the two disagree about what a *partial* write leaves above it. A cell
+/// written at four bytes keeps whatever the earlier write put in the four
+/// above; a host register written at four bytes has them cleared. That
+/// difference is not a fault here, because
+/// [`::polyasm_format::width::Width::Low`] states that a low row's answer is
+/// **filled from a zero above bit thirty-one** — the guest's own meaning of a
+/// thirty-two bit write is that the half above becomes zero, which is exactly
+/// what the register does. A machine spelling such a row against a seated
+/// register is spelling the guest's meaning, not losing it.
+///
+/// Below thirty-two the two part company for real. A row that defines eight
+/// or sixteen bits leaves the rest of the cell holding what was there, and no
+/// register can hold that, so a cell any row writes at those widths is a cell
+/// no register may stand for. This is the whole of the disqualification, and
+/// the seven cells this used to close over — `0x10`, `0x18`, `0x20`, `0x28`,
+/// `0x30`, `0x38` and `0xe8`, together a third of the two hot bodies'
+/// instructions — are written at thirty-two and open.
+///
+/// [`::polyasm_format::width::seated`] states how many bits a row defines,
+/// folding an extension row, a narrow load, a narrow constant and a low row
+/// of the scalar table into one answer, and the width it carries is compared
+/// against the low half's own. No count of bits is written here.
+/// # What this asked and could not answer
+///
+/// It stood in front of the seat filter and no longer does, because the
+/// question it asks is not the question a seat needs answered.
+/// [`::polyasm_format::width::seated`] says how a row **seats the value** it
+/// leaves in a register — the fill it lays above the bits it read — and every
+/// [`::polyasm_format::width::Extension`] it can answer carries a fill, zero
+/// or sign, because `Extension::narrower` is the only constructor and it
+/// takes the signedness as a parameter. There is no reading of that type
+/// meaning *"the bits above hold what was there"*, which is the only thing
+/// that ever disqualified a seat.
+///
+/// `Dlmalloc::malloc` is where the difference is worth counting. Its
+/// `narrowed` was `56` — R3, R4 and R5 — and the four steps behind it are
+/// `328804`, `328808`, `328812` and `329376`, every one of them
+/// `XLoad8U32O32`: a byte read from memory, zero filled into a thirty-two bit
+/// answer, which on this host is `movzbl` and clears every bit above the byte
+/// including the half above thirty-two. Not one eight or sixteen bit write
+/// into R4 or R5 stands anywhere in that body. R4 is touched 762 times and R5
+/// 680, the second and third hottest registers the record has, and they were
+/// held out of the seats by a row that defines them completely.
+///
+/// It stays, and it stays a census: the mask it builds is carried to the
+/// trace beside the steps that built it, so the day a row does write a strict
+/// sub-register the number says so before anything reads it as a permission.
+#[cfg(feature = "tracing")]
+fn writes_narrowly(opcode: Opcode) -> bool {
+    ::polyasm_format::width::seated(opcode)
+        .is_some_and(|carried| carried.bits() < Width::Low.bits())
+}
+
+/// Answers whether any row one directed step issues writes narrowly.
+///
+/// The step's own opcode is not always the row the machine is handed. Four
+/// shapes carry a *different* row in the shape itself — the narrow form an
+/// accumulate is spelled as, the widened form a materialised constant is
+/// spelled as, and the two halves a fused multiply-add becomes — and the
+/// carried row is the one emitted. Asking the step's opcode alone therefore
+/// answers about a row nobody writes: an accumulate spelled wide in the
+/// guest and issued as its thirty-two bit narrow form reads whole here and
+/// clears the half above the cell there. Every row the shape can issue is
+/// asked, and one narrow row among them is enough.
+#[cfg(feature = "tracing")]
+fn issues_a_narrow_write(named: &Directed<'_>) -> bool {
+    let &Directed { shape, step } = named;
+    if self::writes_narrowly(step.opcode) {
+        return true;
+    }
+    match shape {
+        Shape::Accumulate(issued) | Shape::BinaryMaterialised(issued) => {
+            self::writes_narrowly(*issued)
+        }
+        Shape::MultiplyAdd(pair) => {
+            self::writes_narrowly(pair.computes)
+                || self::writes_narrowly(pair.accumulates)
+        }
+        Shape::AddWide
+        | Shape::Atomic
+        | Shape::Binary
+        | Shape::BinaryConstant
+        | Shape::Branch
+        | Shape::Call(_)
+        | Shape::CallIndirect
+        | Shape::Constant
+        | Shape::Fence
+        | Shape::Folded
+        | Shape::FrameClose(_)
+        | Shape::FrameOpen(_)
+        | Shape::FramePointer
+        | Shape::HostCall
+        | Shape::Jump
+        | Shape::Lane
+        | Shape::Load
+        | Shape::MemoryRun
+        | Shape::Move
+        | Shape::MultiplyAccumulate
+        | Shape::MultiplyWide
+        | Shape::Refused
+        | Shape::Return
+        | Shape::ReturnAddress
+        | Shape::Select
+        | Shape::Shuffle
+        | Shape::Store
+        | Shape::Table(_)
+        | Shape::Trap
+        | Shape::Unary
+        | Shape::Vector => false,
+    }
+}
+
+/// Answers whether one shape is the record's own opening or its own ending.
+///
+/// The two rows that take the frame and give it back, and they are the whole
+/// of the exception a residence makes. Every other write of a cell stands
+/// somewhere a road can arrive at, so a seat has to be dropped at it and read
+/// back after it. These two do not: the opening is the first thing the record
+/// does and the ending the last, so a write at either lies outside every
+/// landing and every call the body carries between them. A machine that reads
+/// its seats where the record opens and writes them back where it ends spells
+/// both of these against the register it already holds, and no road through
+/// the body can see a stale copy — there is no road before the first row or
+/// after the last one.
+///
+/// It is not a nicety. `Dlmalloc::free` writes cell `0xf0` exactly twice and
+/// both writes are these two rows, so counting them made the one cell that
+/// body reads two hundred and thirty-four times look like a cell that
+/// changes, and the body took no seat at all.
+const fn opens_or_ends_the_record(shape: &Shape) -> bool {
+    matches!(shape, Shape::FrameOpen(_) | Shape::FrameClose(_))
+}
+
+/// Answers the register one step forms the address of its access from.
+///
+/// Nothing for every step that is not an access, and nothing for an access
+/// whose address is a constant: [`passes::access`] directs an offset access
+/// and a zero-based one as the same shape, so the family has to be asked
+/// rather than read off the shape, and a zero-based access has no register
+/// for anything here to be a statement about.
+///
+/// The slot is the one [`promotable`] reads for the same purpose, and the
+/// registry's own [`::polyasm_format::cell::touching`] reads the same pair in
+/// the same order for both directions of the offset schemas.
+#[inline]
+fn addressed(named: &Directed<'_>) -> Option<Register> {
+    let &Directed { shape, step } = named;
+    matches!(shape, Shape::Load | Shape::Store).then_some(())?;
+    let AddressFamily::Offset =
+        ::polyasm_format::access::access(step.opcode)?.family
+    else {
+        return None;
+    };
+    step.regs.get(1).copied().flatten()
+}
+
+/// Answers whether one row's answer came out of the guest's linear memory.
+///
+/// The registry's own reading and no list of opcodes: a row that carries an
+/// access reading memory is a load whatever it is spelled, and a row that
+/// carries none is not one however much its name looks like one.
+#[inline]
+fn reads_memory(opcode: Opcode) -> bool {
+    ::polyasm_format::access::access(opcode)
+        .is_some_and(|access| matches!(access.direction, Direction::Read))
 }
 
 /// Answers the guest registers a machine may keep in host ones for the whole
@@ -11465,29 +11883,90 @@ fn counted(named: &Censusing<'_>) {
 /// than it took out, against 40,831 fewer writes, and grew it by 191,666
 /// bytes: the reads a bank owes at an entry are the whole cost and the count
 /// has to clear them.
-fn residents(named: &Walking<'_>) -> Result<u32> {
-    let &Walking {
-        bodies,
-        plan,
-        width,
+///
+/// # A register written narrowly is never offered
+///
+/// A cell of the file is one machine word and a register is one machine
+/// register, and the two disagree about exactly one thing: a write of fewer
+/// than sixty-four bits leaves the bits above it holding whatever an earlier
+/// write put in the cell, while the same write into a host register clears
+/// them. So a machine that holds the register authoritative cannot spell a
+/// narrow write of a seated cell at all, and a machine that holds the *cell*
+/// authoritative and the register a copy can — but then every read still
+/// spells the cell and the residence buys nothing. Offering such a register
+/// is therefore offering a machine a choice between refusing the bake and
+/// paying for a copy it cannot use, and this crate is where that offer is
+/// withdrawn.
+///
+/// Which rows those are is [`::polyasm_format::width::seated`]'s answer and
+/// no reading of an opcode's name here. That call is the format's one
+/// statement of the four it used to spell separately — an extension row, a
+/// narrow load, a low row of the scalar table and a narrow constant — and it
+/// answers `Some` for every row that leaves fewer than sixty-four defined
+/// bits in an integer register and `None` for every row that defines the
+/// whole of one. A judgement written here instead would be a fifth spelling
+/// of a notion the registry already carries, and it would be the spelling
+/// that goes stale.
+fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
+    let Residing {
+        walking:
+            Walking {
+                bodies,
+                plan,
+                width,
+            },
+        loaded,
     } = named;
+    loaded.clear();
+    loaded.resize(plan.len(), false);
     if width == 0 || width > u32::BITS.to_usize() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let mut landings = 0_usize;
     let mut entries = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut narrowed = 0_u32;
+    let mut written = 0_u32;
+    #[cfg(feature = "tracing")]
+    let mut framed = 0_u32;
+    let mut broken: Option<usize> = None;
     let mut counts = Vec::new();
+    let mut changes = Vec::new();
+    let mut opening: Vec<Option<usize>> = Vec::new();
+    let mut latest: Vec<Option<Written>> = Vec::new();
+    #[cfg(feature = "tracing")]
+    let mut word = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut standing = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut plainly = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut chased = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut adjacent = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut writers: Vec<(u32, Opcode)> = Vec::new();
+    #[cfg(feature = "tracing")]
+    let mut narrowers: Vec<(u32, Opcode, u32)> = Vec::new();
     counts.resize(width, 0_usize);
-    for (index, shape) in plan.iter() {
+    changes.resize(width, 0_usize);
+    opening.resize(width, None);
+    latest.resize(width, None);
+    for (position, (index, shape)) in plan.iter().enumerate() {
         let Some(step) = bodies.steps().get(index.to_usize()) else {
             bail!(InvalidData, "a planned step names nothing in the arena")
         };
         if step.landed {
             landings += 1;
         }
-        if self::foreign(shape) {
-            entries += 1;
-            continue;
+        #[cfg(feature = "tracing")]
+        if self::writes_narrowly(step.opcode) {
+            let named = integer_bit(&Slot {
+                naming: Naming { step, file: width },
+                slot: 0,
+            });
+            narrowed |= named;
+            narrowers.push((*index, step.opcode, named));
         }
         if self::surrenders(shape) {
             continue;
@@ -11496,6 +11975,81 @@ fn residents(named: &Walking<'_>) -> Result<u32> {
             directed: Directed { shape, step },
             width,
         });
+        let base = self::addressed(&Directed { shape, step });
+        let wrote = base.and_then(|base| {
+            latest.get(usize::from(base.number())).copied().flatten()
+        });
+        if let Some(slot) = loaded.get_mut(position) {
+            *slot = wrote.is_some_and(|last| self::reads_memory(last.opcode));
+        }
+        #[cfg(feature = "tracing")]
+        {
+            let four = ::polyasm_format::access::access(step.opcode)
+                .is_some_and(|access| matches!(access.width, Span::Four));
+            let counted = base.is_some() && four;
+            let carried =
+                wrote.is_some_and(|last| self::reads_memory(last.opcode));
+            word += usize::from(counted);
+            standing += usize::from(counted && wrote.is_none());
+            plainly += usize::from(counted && wrote.is_some() && !carried);
+            chased += usize::from(counted && carried);
+            adjacent += usize::from(
+                counted
+                    && carried
+                    && wrote.is_some_and(|last| {
+                        last.position.checked_add(1) == Some(position)
+                    }),
+            );
+        }
+        #[cfg(feature = "tracing")]
+        if self::issues_a_narrow_write(&Directed { shape, step }) {
+            narrowed |= moved.writes;
+            narrowers.push((*index, step.opcode, moved.writes));
+        }
+        #[cfg(feature = "tracing")]
+        if moved.writes
+            & (1_u32
+                << u32::from(
+                    ::polyasm_format::executable::STACK_POINTER.number(),
+                ))
+            != 0
+        {
+            writers.push((*index, step.opcode));
+        }
+        if self::opens_or_ends_the_record(shape) {
+            #[cfg(feature = "tracing")]
+            {
+                framed |= moved.writes;
+            }
+        } else {
+            written |= moved.writes;
+            for register in 0..width {
+                let names = u32::try_from_usize(register)
+                    .is_some_and(|slot| moved.writes & (1_u32 << slot) != 0);
+                if let (true, Some(seen)) =
+                    (names, opening.get_mut(register))
+                {
+                    *seen = seen.or(Some(position));
+                }
+                if let (true, Some(count)) = (names, changes.get_mut(register))
+                {
+                    *count += 1;
+                }
+                if let (true, Some(last)) = (names, latest.get_mut(register)) {
+                    *last = Some(Written {
+                        position,
+                        opcode: step.opcode,
+                    });
+                }
+            }
+        }
+        if step.landed || self::foreign(shape) {
+            broken = Some(position);
+        }
+        if self::foreign(shape) {
+            entries += 1;
+            continue;
+        }
         for register in 0..width {
             let named = u32::try_from_usize(register).is_some_and(|slot| {
                 (moved.reads | moved.writes) & (1_u32 << slot) != 0
@@ -11506,14 +12060,15 @@ fn residents(named: &Walking<'_>) -> Result<u32> {
         }
     }
     if landings == 0 {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let Some(floor) =
         entries.checked_mul(4).and_then(|paid| paid.checked_add(2))
     else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
 
+    let mut seats = Vec::new();
     let mut offered = 0_u32;
     for _ in 0..RESIDENT_BANK {
         let best = counts
@@ -11524,14 +12079,68 @@ fn residents(named: &Walking<'_>) -> Result<u32> {
                     && u32::try_from_usize(*register)
                         .is_some_and(|slot| offered & (1_u32 << slot) == 0)
             })
-            .max_by_key(|(_, count)| **count)
+            .max_by_key(|(register, count)| {
+                let unwritten = u32::try_from_usize(*register)
+                    .is_some_and(|slot| written & (1_u32 << slot) == 0);
+                (unwritten, **count)
+            })
             .map(|(register, _)| register);
-        let Some(register) = best.and_then(u32::try_from_usize) else {
+        let Some(slot) = best else {
             break;
         };
+        let Some(register) = u32::try_from_usize(slot) else {
+            break;
+        };
+        let Some(named) = Register::EVERY.get(slot).copied() else {
+            break;
+        };
+        let Some(touches) =
+            counts.get(slot).copied().and_then(u32::try_from_usize)
+        else {
+            break;
+        };
+        let Some(writes) =
+            changes.get(slot).copied().and_then(u32::try_from_usize)
+        else {
+            break;
+        };
+        seats.push(Seat {
+            register: named,
+            touches,
+            writes,
+            unwritten: written & (1_u32 << register) == 0,
+            crosses: opening
+                .get(slot)
+                .copied()
+                .flatten()
+                .is_some_and(|first| broken.is_some_and(|last| first < last)),
+        });
         offered |= 1_u32 << register;
     }
-    Ok(offered)
+    #[cfg(feature = "tracing")]
+    ::tracing::debug!(
+        positions = plan.len(),
+        landings,
+        entries,
+        floor,
+        offered,
+        narrowed,
+        written,
+        framed,
+        broken = ?broken,
+        writers = ?writers,
+        narrowers = ?narrowers,
+        seats = ?seats,
+        changes = ?changes,
+        counts = ?counts,
+        word,
+        standing,
+        plainly,
+        chased,
+        adjacent,
+        "offered a machine what to seat",
+    );
+    Ok(seats)
 }
 
 /// Answers the one cell of this record's frame a host register may stand for.
@@ -11561,14 +12170,18 @@ fn residents(named: &Walking<'_>) -> Result<u32> {
 /// frame this record opened is younger than every pointer that arrived in it,
 /// so no access this walk cannot name can reach it.
 ///
-/// A call counts every frame address standing anywhere at all, and not the
-/// registers a convention would name. Which registers a callee reads is the
-/// convention's answer and this walk does not read conventions:
-/// [`Shape::Call`] carries how many arguments a step spells out and a call
-/// that spells none would otherwise let every address through. Counting all
-/// of them is the answer that is right without knowing the convention, and
-/// the cost of it is a body that hands its own frame to a callee and then
-/// makes an access this walk cannot place.
+/// A call counts the frame addresses the body it enters can still see, which
+/// is [`hands_an_address`]'s answer and not the whole file. Counting every
+/// register that held one was right without reading a convention and cost
+/// the stack pointer at every call: it carries `Known::Stack(0)` from the
+/// frame opening onward, so every record that opened a frame and called
+/// anything at all answered that its frame had escaped. What replaces it
+/// reads one number the bytecode specification states —
+/// [`::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS`], which a
+/// caller and a callee compiled by different engines both have to place
+/// arguments by — so a call that spells no register at all still answers the
+/// window those arguments stand in, and the registers a step names beside it
+/// are added rather than substituted.
 ///
 /// What is *not* asked is whether a promoted access is reachable from a call.
 /// The machine writes the cell back before entering one and reads it again
@@ -11621,6 +12234,12 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         }
     }
     if opened != 1 || frame_bytes <= 0 {
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            opened,
+            frame_bytes,
+            "no cell promoted: the record opens other than one frame",
+        );
         return Ok(None);
     }
 
@@ -11637,6 +12256,22 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
     let mut escaped = false;
     let mut reached: Vec<Reached> = Vec::new();
     let mut alien = false;
+    #[cfg(feature = "tracing")]
+    let mut called = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut computed = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut hosted = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut indivisible = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut fenced = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut valued = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut kept = 0_usize;
+    #[cfg(feature = "tracing")]
+    let mut diverged = 0_usize;
     for (position, (index, shape)) in plan.iter().enumerate() {
         let Some(was_visited) = visited.get(position).copied() else {
             bail!(InvalidData, "a planned position carries no visit answer")
@@ -11695,12 +12330,41 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
             }
         }
 
+        let hands_it_over = self::foreign(shape)
+            && self::comes_back(&Entering { bodies, directed });
+        let handed = self::hands_an_address(&Moving { directed, width });
         for register in 0..width {
             if !matches!(known.get(register), Some(Known::Stack(_))) {
                 continue;
             }
             if self::foreign(shape) {
-                escaped = true;
+                let seen = u32::try_from_usize(register)
+                    .is_some_and(|slot| handed & (1_u32 << slot) != 0);
+                escaped |= hands_it_over && seen;
+                #[cfg(feature = "tracing")]
+                {
+                    called += usize::from(
+                        hands_it_over && seen && matches!(shape, Shape::Call(_)),
+                    );
+                    computed += usize::from(
+                        hands_it_over
+                            && seen
+                            && matches!(shape, Shape::CallIndirect),
+                    );
+                    hosted += usize::from(
+                        hands_it_over
+                            && seen
+                            && matches!(shape, Shape::HostCall),
+                    );
+                    indivisible += usize::from(
+                        hands_it_over && seen && matches!(shape, Shape::Atomic),
+                    );
+                    fenced += usize::from(
+                        hands_it_over && seen && matches!(shape, Shape::Fence),
+                    );
+                    kept += usize::from(hands_it_over && !seen);
+                    diverged += usize::from(!hands_it_over);
+                }
                 continue;
             }
             let named = u32::try_from_usize(register)
@@ -11714,10 +12378,28 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
                 });
             if !base && !matches!(answer, Known::Stack(_)) {
                 escaped = true;
+                #[cfg(feature = "tracing")]
+                {
+                    valued += 1;
+                }
             }
         }
     }
     if escaped && alien {
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            reached = reached.len(),
+            called,
+            computed,
+            hosted,
+            indivisible,
+            fenced,
+            valued,
+            kept,
+            diverged,
+            "no cell promoted: a frame address escaped and an access could \
+             not be placed",
+        );
         return Ok(None);
     }
 
@@ -11742,6 +12424,29 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         })
         .copied()
     else {
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            reached = reached.len(),
+            frame_bytes,
+            escaped,
+            alien,
+            diverged,
+            writing = reached.iter().filter(|access| access.writes).count(),
+            integral = reached.iter().filter(|access| access.integer).count(),
+            housed = reached
+                .iter()
+                .filter(|access| access.offset >= 0
+                    && access
+                        .offset
+                        .checked_add(i64::from(access.bytes))
+                        .is_some_and(|ends| ends <= frame_bytes))
+                .count(),
+            whole = reached
+                .iter()
+                .filter(|access| matches!(access.bytes, 4 | 8))
+                .count(),
+            "no cell promoted: no whole integer write stands inside the frame",
+        );
         return Ok(None);
     };
 
@@ -11761,9 +12466,21 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
             || access.displacement != candidate.displacement
             || !access.integer
         {
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!(
+                offset = access.offset,
+                bytes = access.bytes,
+                "no cell promoted: an overlapping access reads the cell \
+                 another way",
+            );
             return Ok(None);
         }
         if access.signed && !access.writes && access.bytes != 8 {
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!(
+                bytes = access.bytes,
+                "no cell promoted: the cell is read back signed and narrow",
+            );
             return Ok(None);
         }
         let Some(_within) = u32::try_from(access.base.number())
@@ -11780,6 +12497,12 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
         positions.push(access.position);
     }
     if touches < 2 || writes == 0 {
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            touches,
+            writes,
+            "no cell promoted: the cell is touched fewer than twice",
+        );
         return Ok(None);
     }
 
@@ -11819,6 +12542,12 @@ fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
                                     from")
             };
             if reachable {
+                #[cfg(feature = "tracing")]
+                ::tracing::debug!(
+                    position = *position,
+                    "no cell promoted: the cell is reached after the frame \
+                     is closed",
+                );
                 return Ok(None);
             }
         }

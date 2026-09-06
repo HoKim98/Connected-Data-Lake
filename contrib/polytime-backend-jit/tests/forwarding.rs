@@ -168,6 +168,7 @@ fn walked(named: &Running<'_>) -> Walked {
             forwarding,
             widening,
             turning,
+            ending: true,
         })
         .is_err()
         {
@@ -606,6 +607,7 @@ fn directed(named: &Running<'_>) -> Vec<Opcode> {
             forwarding,
             widening,
             turning,
+            ending: true,
         })
         .is_err()
         {

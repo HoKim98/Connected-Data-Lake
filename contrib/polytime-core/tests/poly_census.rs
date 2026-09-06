@@ -32,6 +32,7 @@
 use std::{env, fmt::Write as _, fs};
 
 use ::polyasm_format::{
+    Spanned,
     census::{Census, Compared, compared},
     decode_container, decode_sections,
 };
@@ -72,8 +73,14 @@ fn heap_end() -> Option<u64> {
 fn census(path: &str) -> Census {
     let bytes = fs::read(path).expect("the image reads");
     let view = decode_container(&bytes).expect("the image is a container");
-    let sections =
-        decode_sections(view.payload()).expect("the image has sections");
+    let sections = match view.spanned() {
+        Spanned::Table { sections } => {
+            decode_sections(sections).expect("the image has sections")
+        }
+        Spanned::Domained { .. } => {
+            ::polyasm::decode(&bytes).expect("the image is a module").sections
+        }
+    };
     let linked = link(Linkable {
         sections: &sections,
         header: view.header(),

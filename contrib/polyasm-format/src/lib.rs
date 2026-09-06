@@ -342,6 +342,7 @@ pub mod transfer;
 pub mod width;
 pub mod wire;
 pub mod work;
+pub mod written;
 
 /// Results produced by canonical wire-format codecs.
 pub mod result {

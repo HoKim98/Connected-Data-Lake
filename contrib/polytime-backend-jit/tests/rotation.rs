@@ -153,6 +153,7 @@ fn declined(declining: Declined<'_>) -> Vec<Refused> {
             forwarding: true,
             widening: true,
             turning: true,
+            ending: true,
         });
     }
     guard.refused.borrow().clone()
@@ -253,6 +254,7 @@ fn refusals(bodies: &Bodies) -> Vec<(u32, String)> {
             forwarding: true,
             widening: true,
             turning: true,
+            ending: true,
         }) {
             answer.push((body.record, format!("{error}")));
         }

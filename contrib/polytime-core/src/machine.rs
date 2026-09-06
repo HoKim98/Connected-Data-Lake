@@ -98,6 +98,85 @@ pub struct Labeled {
     pub step: u32,
 }
 
+/// One guest register a record offers a machine to hold, and what the record
+/// does with it.
+///
+/// # Why a seat and not a bit
+///
+/// The offer used to travel as a bit set, and a bit set states membership and
+/// nothing else. Two things were lost in it and a machine paid for both.
+///
+/// The first is worth. A machine with fewer seats than the offer names has to
+/// drop some, and a set gives it no way to drop the cheap ones: reading the
+/// bits in register order seated `0xf8`, touched a hundred and twenty-six
+/// times, in front of `0xf0`, touched nine hundred and fifteen, because
+/// thirty-one comes after thirty. So the offer is a list, worth first, and a
+/// machine that can take three takes the first three.
+///
+/// Worth is [`Seat::unwritten`] before it is [`Seat::touches`], and that
+/// order is the second lesson and not the first guess. A cell nothing writes
+/// costs one load at the record's opening and nothing else ever; a cell the
+/// record writes owes a write-back at every landing and every call it
+/// crosses, and a body carries far more of those than it carries reads of any
+/// one cell. So a read-only cell touched two hundred and thirty-four times is
+/// worth more than a written one touched three hundred and thirty-eight, and
+/// sorting by the count alone put `Dlmalloc::free`'s two most-written cells
+/// in front of the one cell it never writes.
+///
+/// The second is whether the record ever writes the register. A machine
+/// cannot see forward, so a seat whose cell may be written has to be dropped
+/// at every landing and read back at the next reader, which is one load a
+/// landing. A register no step of the record writes owes none of that: it is
+/// read once where the record opens and stands to the end. That is a fact
+/// about the whole record and only a walk over the whole record can state it,
+/// which is why it travels here rather than being guessed at the point of
+/// use.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Seat {
+    /// The guest register offered.
+    pub register: Register,
+    /// How many steps of the record read or write it.
+    pub touches: u32,
+    /// How many steps of the record write it, the opening and the ending
+    /// aside.
+    ///
+    /// What a machine owes if it takes the seat and holds the register
+    /// authoritative: one write-back per write, or one at the record's ending
+    /// where [`Seat::crosses`] says no road can observe the difference.
+    pub writes: u32,
+    /// Whether no step of the record writes it, the opening and the ending
+    /// aside.
+    ///
+    /// Where this holds, the value read at the record's opening is the value
+    /// every reader of it wants, on every road, to the end: no landing has to
+    /// drop the seat and no reader has to read it back.
+    ///
+    /// The record's own frame rows are not counted. The one takes the frame
+    /// before anything else runs and the other gives it back after everything
+    /// has, so neither stands on a road between two readers, and a machine
+    /// that seats the register spells both against the register it already
+    /// holds.
+    pub unwritten: bool,
+    /// Whether a landing or a call stands after the first write of it.
+    ///
+    /// Where this is false every write happens after the last point another
+    /// road can arrive at, so the whole debt is one write-back at the
+    /// record's ending. Where it is true a machine that holds the register
+    /// authoritative owes the cell at each of those points instead.
+    pub crosses: bool,
+}
+
+/// What one record offers a machine to hold, worth first.
+///
+/// A slice and not an array, because how many a record offers is the walk's
+/// answer and how many a machine can take is the machine's, and neither is a
+/// number the other should carry.
+#[derive(Copy, Clone, Debug)]
+pub struct Residence<'a> {
+    /// The registers offered, most touched first.
+    pub seats: &'a [Seat],
+}
+
 /// One cell of a record's own frame that a host register may stand for.
 ///
 /// A frame cell is the one piece of a guest's linear memory whose every
@@ -733,8 +812,38 @@ pub enum Home {
 /// machine's back**.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Leaving {
-    /// Control leaves: a call, a return, a stop, a landing arrived at from
-    /// elsewhere.
+    /// Control moves to another step of **this same record**.
+    ///
+    /// **The arm that was missing, and the one that costs nothing.** A jump,
+    /// a branch or a table arm that lands inside the record it left does not
+    /// take the seat away: the same allocation stands on both paths, so the
+    /// register still holds the cell on the other side and there is no debt
+    /// to pay. This is the only [`Leaving`] arm [`housed`] answers
+    /// [`Settled::Stands`] for.
+    ///
+    /// Without it, sixty-four transfer rows — `Jump`, `BrTable32` and the
+    /// sixty-two `BrIf*` — were read as [`Leaving::Flow`] and every one of
+    /// them was paid for. Seating seven cells was measured at two thousand
+    /// three hundred and fifty fewer file touches and **one thousand one
+    /// hundred and forty more instructions**, with the object grown past the
+    /// unseated arm, because `malloc`'s three hundred and eighteen `Jump`s
+    /// and hundred and thirty `BrIf`s each wrote back every seat standing at
+    /// them.
+    ///
+    /// It is a [`Leaving`] arm and not an absence because the question is
+    /// still asked here — a machine must know it reached a transfer — and
+    /// answering [`None`] would say *nothing happened*, which is what a step
+    /// that is not a transfer says.
+    Landing,
+
+    /// Control leaves the record: a call, a return, a stop, a landing
+    /// arrived at from somewhere else.
+    ///
+    /// Distinct from [`Leaving::Landing`] because the seat does not survive
+    /// it: a callee may write any cell the caller's allocation stands on,
+    /// and a landing reached from outside carries an allocation this walk
+    /// never chose. Both were one name once, and the whole cost of seating
+    /// was paid at the transfers that never needed it.
     Flow,
 
     /// The file is reached at a name this walk cannot resolve, so the machine
@@ -766,6 +875,21 @@ pub enum Settled {
     /// machine that answered [`Settled::Ended`] here would emit nothing and
     /// let the next reader read a number nobody wrote.
     EndedOwing,
+
+    /// The arrangement ended, the cell does **not** hold the value, and no
+    /// reader the leaving hands the file to can name the cell.
+    ///
+    /// Nothing is emitted, which is [`Settled::Ended`]'s instruction count
+    /// and not its fact: there the cell is right and here it is wrong and
+    /// unread. They are two arms for the reason the three above are three —
+    /// a machine holding one answer for both cannot be asked which it meant,
+    /// and the difference is exactly what a later reader of the file, a
+    /// debugger or a handoff to an interpreter, would see.
+    ///
+    /// [`owed`] is the only call that answers this, and it answers it where
+    /// [`housed`] answers [`Settled::EndedOwing`] over a cell the reader
+    /// cannot reach.
+    EndedUnread,
 }
 
 /// One housed cell, and what reached it.
@@ -791,8 +915,138 @@ pub const fn housed(housing: Housing) -> Settled {
         (Home::CellAlone | Home::CellMirrored | Home::Register, None) => {
             Settled::Stands
         }
-        (Home::CellAlone | Home::CellMirrored, Some(_)) => Settled::Ended,
-        (Home::Register, Some(_)) => Settled::EndedOwing,
+        (
+            Home::CellAlone | Home::CellMirrored | Home::Register,
+            Some(Leaving::Landing),
+        ) => Settled::Stands,
+        (
+            Home::CellAlone | Home::CellMirrored,
+            Some(Leaving::Flow | Leaving::Indirect | Leaving::Body),
+        ) => Settled::Ended,
+        (
+            Home::Register,
+            Some(Leaving::Flow | Leaving::Indirect | Leaving::Body),
+        ) => Settled::EndedOwing,
+    }
+}
+
+/// How far into the guest register file the reader one leaving hands the file
+/// to reaches.
+///
+/// **What [`Leaving`] states about a departure and cannot state about what
+/// receives it.** [`Leaving::Flow`] is one name over two readers: a call,
+/// where the reader is the callee and reads the registers its own
+/// declaration occupies, and a return, where the reader is the caller and
+/// reads the registers the record's answer occupies. Neither reader names the
+/// whole file, and [`housed`] pays as though both did — one write-back per
+/// housed seat at every one of them.
+///
+/// The format already answers both bounds and neither is guessed here. A
+/// call's is what [`::polyasm_format::answer::declared`] and
+/// [`::polyasm_format::answer::occupied`] count over the callee's parameters,
+/// inside the [`INTEGER_ARGUMENT_REGISTERS`] a call places arguments in; a
+/// return's is what [`::polyasm_format::answer::answered`] counts over the
+/// record's returns, which already answers `Some(0)` for a body that returns
+/// nothing and `None` where the declaration is one this format states no
+/// count for. That `None` is [`Reader::Whole`] and not a zero.
+///
+/// # The cells this was written for
+///
+/// Seven cells of the standing bench image are read at `(%rdi)` and each is
+/// [`Seat::crosses`]: `0x10`, `0x18`, `0x20`, `0x28`, `0x30`, `0x38` and
+/// `0xe8`. A file cell's displacement is its register's number times
+/// [`::polyasm_format::consts::STACK_SLOT_BYTES`], which the stack pointer
+/// fixes — [`::polyasm_format::consts::STACK_POINTER`] is `R30` and the four
+/// hot bodies read it at `0xf0`. So the six low ones are `R2` through `R7`,
+/// every one of them inside the [`INTEGER_ARGUMENT_REGISTERS`] a call places
+/// arguments in, and the seventh is `R29`, inside the bank
+/// [`::polyasm_format::saved::naming`] carves out of the file's upper half,
+/// where the promise a caller collects is the callee's own frame-save word
+/// and never the caller's write-back.
+///
+/// A call of two arguments therefore names `R0` and `R1` and no more, and a
+/// seat holding `R5` across it owes a write-back to a reader the format says
+/// does not exist.
+///
+/// [`INTEGER_ARGUMENT_REGISTERS`]:
+///     ::polyasm_format::consts::INTEGER_ARGUMENT_REGISTERS
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Reader {
+    /// The reader names no register of the file at all.
+    ///
+    /// A call that takes no argument and a return that carries no answer. It
+    /// is a presence and not an absence, for [`Home::CellAlone`]'s reason:
+    /// *this reader reads nothing* and *this walk could not say what it
+    /// reads* are different facts and a machine acting on the second as
+    /// though it were the first reads a stale cell.
+    Nothing,
+
+    /// The reader names the file up to and including this register.
+    ///
+    /// The last register the reader's own declaration occupies. A cell above
+    /// it is one no road out of this leaving can name.
+    Upto(Register),
+
+    /// The reader is one this walk cannot bound.
+    ///
+    /// Every [`Leaving::Indirect`], and every declaration the format states
+    /// no register count for. The debt stands whole here, which is what it
+    /// stands at today for all three.
+    Whole,
+}
+
+/// One housed cell, what reached it, and how far that reader reaches.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Owed {
+    /// The guest register whose cell the question is about.
+    pub cell: Register,
+
+    /// Where the value lives, and what reached it.
+    pub housing: Housing,
+
+    /// How far the reader the leaving hands the file to reaches.
+    pub reader: Reader,
+}
+
+/// Answers what a machine owes once something reaches a housed cell, given
+/// what the thing that reached it can read.
+///
+/// **[`housed`] narrowed by the one fact it is not told.** Every answer but
+/// [`Settled::EndedOwing`] is [`housed`]'s unchanged: a residence that stands
+/// stands, and a cell that already holds its value already holds it whoever
+/// is reading. The debt is the only answer a bound can take away, and it
+/// takes it away exactly where the reader's own declaration stops below the
+/// cell.
+///
+/// It is a call beside [`housed`] and not a wider [`Housing`], because a
+/// machine that cannot name the reader must keep paying: reaching this with
+/// [`Reader::Whole`] answers [`housed`] arm for arm, so adopting it is never
+/// a step that costs something, and a machine adopts it one leaving at a
+/// time.
+///
+/// Written as one walk over the closed product of the two, so an arm added to
+/// either [`Settled`] or [`Reader`] is named here by the compiler rather than
+/// falling to a wildcard that would have granted or forgiven a debt.
+#[inline]
+#[must_use]
+pub const fn owed(owed: Owed) -> Settled {
+    let Owed {
+        cell,
+        housing,
+        reader,
+    } = owed;
+    match (housed(housing), reader) {
+        (Settled::Stands, _) => Settled::Stands,
+        (Settled::Ended, _) => Settled::Ended,
+        (Settled::EndedUnread, _) => Settled::EndedUnread,
+        (Settled::EndedOwing, Reader::Whole) => Settled::EndedOwing,
+        (Settled::EndedOwing, Reader::Nothing) => Settled::EndedUnread,
+        (Settled::EndedOwing, Reader::Upto(last)) => {
+            match cell.number() <= last.number() {
+                true => Settled::EndedOwing,
+                false => Settled::EndedUnread,
+            }
+        }
     }
 }
 
@@ -1247,9 +1501,14 @@ pub trait Emitter: Environment {
     /// The default takes nothing and emits nothing. A machine that holds a
     /// guest register only within a step run is correct whatever this says,
     /// so this is a permission and never an instruction, and a walk that
-    /// answers an empty set gives the permission to nothing.
+    /// answers an empty list gives the permission to nothing.
+    ///
+    /// The list arrives worth first and each entry says whether the record
+    /// writes the register at all, which is [`Seat`]'s reason for standing.
+    /// A machine with room for fewer seats than are offered takes them from
+    /// the front.
     #[inline]
-    fn resident(&mut self, _registers: u32) -> Result<()> {
+    fn resident(&mut self, _named: Residence<'_>) -> Result<()> {
         Ok(())
     }
 
@@ -1395,6 +1654,51 @@ pub trait Emitter: Environment {
     /// belongs here.
     #[inline]
     fn off_chain(&mut self) {}
+
+    /// Names the step directed next as one whose address is formed out of a
+    /// register the record loaded from memory.
+    ///
+    /// Directed before every step of the record, the way [`Self::at_cell`] is.
+    /// What it separates is the one case in which folding an access's address
+    /// arithmetic into a single instruction costs more than it saves.
+    ///
+    /// A machine folding a linear-memory access's addition into one
+    /// instruction's index removes an addition and adds nothing — as long as
+    /// the register it indexes by is already standing. Where the last thing
+    /// that wrote that register was itself a load, the fold puts that load in
+    /// the dependency chain of this access's address, and the two are then
+    /// serialised where the unfolded spelling had the addition to hide the
+    /// latency in. A fold measured as a win over rows whose base stands and
+    /// as a loss over rows whose base was just read is the same fold; the
+    /// difference is entirely this.
+    ///
+    /// Which rows those are is not a question a machine can answer one step
+    /// at a time. It is a reading of the row that *last wrote* the base, and
+    /// only a walk that has already passed that row holds it, which is why it
+    /// is directed rather than derived.
+    ///
+    /// [`Self::off_loaded_base`] is the step whose base no load wrote, and
+    /// the two are two directives for the reason [`Self::at_cell`] and
+    /// [`Self::off_cell`] are.
+    ///
+    /// The default accepts it and does nothing, for the reason [`Self::live`]
+    /// has one: a machine that folds nothing, or folds everything, is correct
+    /// whatever this says.
+    #[inline]
+    fn on_loaded_base(&mut self) {}
+
+    /// Names the step directed next as one whose address is formed out of a
+    /// register no load of this record wrote.
+    ///
+    /// The other of the pair [`Self::on_loaded_base`] opens, and it covers
+    /// three cases a machine treats alike: a step that addresses nothing, a
+    /// step whose base no row of this record writes at all — the frame
+    /// pointer is the whole of that case — and a step whose base was last
+    /// written by something other than a load. In every one of them the value
+    /// the address is formed from is standing where the access is reached,
+    /// so a fold pays.
+    #[inline]
+    fn off_loaded_base(&mut self) {}
 
     /// Names the guest program counter of the step directed next.
     ///
@@ -11066,8 +11370,8 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn resident(&mut self, registers: u32) -> Result<()> {
-        (**self).resident(registers)
+    fn resident(&mut self, named: Residence<'_>) -> Result<()> {
+        (**self).resident(named)
     }
 
     /// Forwards to the value borrowed.
@@ -11122,6 +11426,18 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     #[inline]
     fn off_chain(&mut self) {
         (**self).off_chain()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn on_loaded_base(&mut self) {
+        (**self).on_loaded_base()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn off_loaded_base(&mut self) {
+        (**self).off_loaded_base()
     }
 
     /// Forwards to the value borrowed.
@@ -15936,8 +16252,8 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
 
     /// Forwards to the value borrowed.
     #[inline]
-    fn resident(&mut self, registers: u32) -> Result<()> {
-        (**self).resident(registers)
+    fn resident(&mut self, named: Residence<'_>) -> Result<()> {
+        (**self).resident(named)
     }
 
     /// Forwards to the value borrowed.
@@ -15992,6 +16308,18 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn off_chain(&mut self) {
         (**self).off_chain()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn on_loaded_base(&mut self) {
+        (**self).on_loaded_base()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn off_loaded_base(&mut self) {
+        (**self).off_loaded_base()
     }
 
     /// Forwards to the value borrowed.
@@ -16232,9 +16560,9 @@ mod tests {
 
     use super::{
         Asked, Called, Emitter, Finishing, Forwarded, Forwarding, Home,
-        Housing, Kept, Labeled, Leaving, Opened, Overwritten, Reaching,
-        Seated, Seating, Selecting, Serving, Settled, Sharing, Standing,
-        Taking, Trapped, Worth, housed, kept, shares, taken,
+        Housing, Kept, Labeled, Leaving, Opened, Overwritten, Owed, Reaching,
+        Reader, Seated, Seating, Selecting, Serving, Settled, Sharing,
+        Standing, Taking, Trapped, Worth, housed, kept, owed, shares, taken,
     };
     use crate::{
         Result,
@@ -35384,6 +35712,76 @@ mod tests {
         );
     }
 
+    /// The positive canary of the landing arm: a transfer that stays inside
+    /// the record costs nothing, under every home.
+    ///
+    /// **The arm the seating was losing on.** Sixty-four transfer rows —
+    /// `Jump`, `BrTable32` and the sixty-two `BrIf*` — land inside the record
+    /// they left, and the allocation stands on both paths, so the seat still
+    /// holds the cell on the other side. Read as [`Leaving::Flow`] they were
+    /// each paid for, and seating seven cells came out at two thousand three
+    /// hundred and fifty fewer file touches against one thousand one hundred
+    /// and forty **more** instructions, with the object grown past the
+    /// unseated arm.
+    ///
+    /// Held under every home, because a landing takes nothing away from any
+    /// of the three and a rule that spared only the housed one would still
+    /// spill a mirror that never moved.
+    #[test]
+    fn a_transfer_that_stays_in_the_record_costs_nothing() {
+        let mut spared = 0_usize;
+        for home in [Home::CellAlone, Home::CellMirrored, Home::Register] {
+            assert_eq!(
+                housed(Housing {
+                    home,
+                    leaving: Some(Leaving::Landing),
+                }),
+                Settled::Stands,
+                "{home:?} was made to pay at a transfer that lands inside \
+                 the record it left, where the seat stands on both paths",
+            );
+            spared += 1;
+        }
+        assert_eq!(spared, 3, "the homes a landing spares are three");
+    }
+
+    /// The negative canary of the landing arm: a landing is not a flow
+    /// ending, and the three that really end a residence still do.
+    ///
+    /// Both halves are load-bearing. Sparing the landing is only right while
+    /// the other three still cost: a rule that spared all four would let a
+    /// callee write the cell behind a seat nobody wrote back. And the two
+    /// names must stay two — they were one once, and that is what made every
+    /// `Jump` of `malloc`'s three hundred and eighteen pay a debt it did not
+    /// owe.
+    #[test]
+    fn a_landing_is_not_a_flow_ending_and_the_other_three_still_end() {
+        let mut owing = 0_usize;
+        for leaving in [Leaving::Flow, Leaving::Indirect, Leaving::Body] {
+            assert_eq!(
+                housed(Housing {
+                    home: Home::Register,
+                    leaving: Some(leaving),
+                }),
+                Settled::EndedOwing,
+                "a housed cell was let go at {leaving:?} without the write \
+                 back, so the next reader reads a number nobody wrote",
+            );
+            owing += 1;
+        }
+        assert_eq!(
+            owing, 3,
+            "three of the four ways out of a residence owe a write back, \
+             and sparing a fourth would let a cell be read stale",
+        );
+        assert_ne!(
+            Leaving::Landing,
+            Leaving::Flow,
+            "a landing inside the record and a departure from it are one \
+             name again, which is the collapse that paid for every transfer",
+        );
+    }
+
     /// The positive canary of housing: a cell whose register is the
     /// authoritative one owes a write-back at every way out.
     ///
@@ -35449,6 +35847,132 @@ mod tests {
             Home::CellMirrored,
             "a row that names no carrier and a row that names one are one \
              answer, which is the collapse this value exists to end",
+        );
+    }
+
+    /// The positive canary of the reader bound: a leaving whose reader stops
+    /// below the cell forgives the write-back.
+    ///
+    /// **The debt that is owed to nobody.** The six low cells the standing
+    /// image houses are `0x10`, `0x18`, `0x20`, `0x28`, `0x30` and `0x38`,
+    /// which at the file's own stride are `R2` through `R7`, and every one of
+    /// them is written back at every call a seat crosses. A call of two
+    /// arguments names `R0` and `R1` and reads no register above them, so
+    /// each of those six write-backs hands a value to a reader the callee's
+    /// own declaration says is not there.
+    ///
+    /// Held at [`Leaving::Flow`], which is the leaving a call is.
+    #[test]
+    fn a_reader_that_stops_below_the_cell_forgives_the_write_back() {
+        let mut spared = 0_usize;
+        for number in 2..=7_u8 {
+            let (Some(cell), Some(last)) =
+                (Register::named(number), Register::named(1))
+            else {
+                continue;
+            };
+            assert_eq!(
+                owed(Owed {
+                    cell,
+                    housing: Housing {
+                        home: Home::Register,
+                        leaving: Some(Leaving::Flow),
+                    },
+                    reader: Reader::Upto(last),
+                }),
+                Settled::EndedUnread,
+                "the cell of register {number} was written back at a call \
+                 that names no register above the first, so a seat pays a \
+                 debt the callee's declaration says is owed to nobody",
+            );
+            spared += 1;
+        }
+        assert_eq!(
+            spared, 6,
+            "the low cells the standing image houses across a call are six",
+        );
+    }
+
+    /// The negative canary of the reader bound: a reader that names the cell
+    /// still owes, an unbounded one owes everywhere [`housed`] owes, and the
+    /// two endings that emit nothing stay two.
+    ///
+    /// All three halves are load-bearing. The first is what keeps the bound
+    /// from forgiving a debt a callee really collects — a call of two
+    /// arguments reads `R0` and `R1` and a seat holding either owes them.
+    /// The second is what makes adopting the bound free: reached with
+    /// [`Reader::Whole`] this answers [`housed`] arm for arm over the closed
+    /// product, so a machine that cannot name its reader is never made worse
+    /// by asking. The third is the collapse the arm exists against, because
+    /// *the cell is right* and *the cell is wrong and unread* are one
+    /// instruction count and two facts.
+    #[test]
+    fn a_named_cell_still_owes_and_an_unbounded_reader_owes_whole() {
+        let mut owing = 0_usize;
+        for number in 0..=1_u8 {
+            let (Some(cell), Some(last)) =
+                (Register::named(number), Register::named(1))
+            else {
+                continue;
+            };
+            assert_eq!(
+                owed(Owed {
+                    cell,
+                    housing: Housing {
+                        home: Home::Register,
+                        leaving: Some(Leaving::Flow),
+                    },
+                    reader: Reader::Upto(last),
+                }),
+                Settled::EndedOwing,
+                "the cell of register {number} was let go at a call that \
+                 reads it, so the callee takes an argument nobody wrote",
+            );
+            owing += 1;
+        }
+        assert_eq!(
+            owing, 2,
+            "a call bounded at the first register names two of the file",
+        );
+
+        let mut walked = 0_usize;
+        for home in [Home::CellAlone, Home::CellMirrored, Home::Register] {
+            for leaving in [
+                None,
+                Some(Leaving::Landing),
+                Some(Leaving::Flow),
+                Some(Leaving::Indirect),
+                Some(Leaving::Body),
+            ] {
+                let Some(cell) = Register::named(0) else {
+                    continue;
+                };
+                let housing = Housing { home, leaving };
+                assert_eq!(
+                    owed(Owed {
+                        cell,
+                        housing,
+                        reader: Reader::Whole,
+                    }),
+                    housed(housing),
+                    "a machine that cannot name its reader was answered \
+                     differently at {home:?} and {leaving:?}, so asking the \
+                     bound costs it something",
+                );
+                walked += 1;
+            }
+        }
+        assert_eq!(
+            walked, 15,
+            "the judge walked a different closed product than there is",
+        );
+
+        assert_ne!(
+            Settled::Ended,
+            Settled::EndedUnread,
+            "a cell that already holds its value and a cell that holds a \
+             stale one nobody may read are one answer, which is the collapse \
+             this arm exists against",
         );
     }
 

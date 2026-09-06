@@ -51,23 +51,19 @@ use crate::{
 
 /// How many bytes one scalar of the public ABI occupies.
 ///
-/// The first statement of these widths anywhere in this tree. Nothing
-/// restated them because nothing had them: every reader of a
-/// [`crate::executable::AbiParam`] until now passed it along without asking
-/// how large it was.
+/// A delegation, because the answer is declared on the scalar itself. This
+/// was the first statement of these widths anywhere in this tree and it held
+/// them as its own table of ten arms; [`ScalarType::bits`] then arrived one
+/// module over and stated the same ten, and from then on the format carried
+/// the table twice with nothing holding the two together. A scalar added at
+/// a new width had two places to be written down, and the half that was
+/// forgotten answered a number nobody chose.
 ///
-/// The numbers are the names' own. `I8` is one byte and `F128` is sixteen,
-/// and the two halves of the enum are read the same way, so a scalar added at
-/// one width has one place to be written down.
+/// It stands here so a consumer reaches for this beside [`declared`] and
+/// [`answered`] the way it reaches for [`crate::immediate::immediate`].
 #[inline]
-pub const fn scalar_bytes(scalar: ScalarType) -> u8 {
-    match scalar {
-        ScalarType::I8 => 1,
-        ScalarType::I16 | ScalarType::F16 => 2,
-        ScalarType::I32 | ScalarType::F32 => 4,
-        ScalarType::I64 | ScalarType::F64 => 8,
-        ScalarType::I128 | ScalarType::F128 => 16,
-    }
+pub const fn scalar_bytes(scalar: ScalarType) -> u32 {
+    scalar.bytes()
 }
 
 /// How many bytes one whole register of either scalar bank holds.
@@ -95,7 +91,7 @@ pub fn declared(param: AbiParam) -> Option<u32> {
     let Purpose::Normal = param.purpose else {
         return None;
     };
-    self::occupied(u32::from(scalar_bytes(param.ty)))
+    self::occupied(scalar_bytes(param.ty))
 }
 
 /// How many whole registers a value of `bytes` bytes occupies, absent where
@@ -172,6 +168,13 @@ mod tests {
         ];
         assert_eq!(scalar_bytes(ScalarType::I8), 1);
         assert_eq!(scalar_bytes(ScalarType::I128), 16);
+        for scalar in integers.into_iter().chain(floats) {
+            assert_eq!(
+                scalar_bytes(scalar) * u8::BITS,
+                scalar.bits(),
+                "{scalar:?} is two widths and not one"
+            );
+        }
         for scalar in integers {
             assert!(scalar_bytes(scalar) > 0, "{scalar:?} states no width");
         }

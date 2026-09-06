@@ -623,6 +623,67 @@ pub struct NativeMachineOptions {
     )]
     pub withdraw_settled_round_trips: bool,
 
+    /// Whether a round trip whose cell comes out cleared is spelled as one
+    /// write of nothing into the half above the value.
+    ///
+    /// # What it is for
+    ///
+    /// The narrow read put straight back at the whole width, which this tree
+    /// plants eleven thousand two hundred and seventy-four of. Winding the
+    /// pair back to *nothing* asks what stood above the value before it, and
+    /// that is answerable at 8,853 of them while this machine reaches 2,238:
+    /// a landing, a call and a record boundary each drop the whole bank to
+    /// [`::polytime_core::machine::Seated::Kept`], and the first round trip
+    /// of a cell after any of those is refused on an answer nobody has.
+    ///
+    /// A replacement row that clears the half itself needs no such answer.
+    /// [`::polytime_core::machine::kept`] is asked twice over the same three
+    /// statements and the second ask carries
+    /// [`::polytime_core::machine::Seated::Cleared`] as the folded row, which
+    /// is whole for every value of `before`. Two instructions and thirteen
+    /// bytes become one and ten, and the load of the cell goes with them.
+    #[arg(
+        long = "machine-native-clear-upper-half-round-trips",
+        env = "POLYTIME_MACHINE_NATIVE_CLEAR_UPPER_HALF_ROUND_TRIPS",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub clear_upper_half_round_trips: bool,
+
+    /// Whether a load of a cell is written down beside a store of one.
+    ///
+    /// **A slot of its own, and that is the whole of the change.** This
+    /// machine was told once to record a carrier at every load as well, and
+    /// it was measured a loss: `Dlmalloc::free` gained a hundred and fourteen
+    /// file reads, `malloc` four hundred and four, and the object grew five
+    /// hundred and forty-eight thousand eight hundred and sixty-four bytes.
+    /// The cause was not the idea but one `Option`, which every load
+    /// overwrote a still-standing store's window in.
+    ///
+    /// [`::polytime_core::machine::Sharing`] now states that the two may not
+    /// share a slot, and [`::polytime_core::machine::Standing`] says which of
+    /// the two a permission was opened by: one resting on the cell alone was
+    /// opened by a load and is answered out of the second slot, and every
+    /// other permission is answered out of the first exactly as before.
+    ///
+    /// # What it is for
+    ///
+    /// A value that arrives in the file rather than being computed. The guest
+    /// stack pointer is the whole of the case: `free` reads the cell at
+    /// `0xf0` two hundred and sixty-five times more than it writes it and
+    /// `malloc` nine hundred and forty-five, both bodies write it with
+    /// `subq $imm,disp(%rdi)` — straight into memory, choosing no host
+    /// register — and so the store slot stood empty at every one of those
+    /// reads and this machine had nothing to offer. The count of windows
+    /// closed over those twelve hundred cells was nought.
+    #[arg(
+        long = "machine-native-record-loaded-cells",
+        env = "POLYTIME_MACHINE_NATIVE_RECORD_LOADED_CELLS",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub record_loaded_cells: bool,
+
     /// The window of instruction bytes a landing is seated at the head of.
     ///
     /// A landing is where a loop turns, so it is the address the front end
@@ -966,6 +1027,51 @@ pub struct NativeMachineOptions {
     /// What the names say is that the average is not the shape of any loop in
     /// the image: a loop with no call in its body pays none of the loads and
     /// keeps all of the stores it saved.
+    /// # What the six names answered
+    ///
+    /// It stood at nothing until the six names it was written for read
+    /// faster with it than without, and until this the sixth and third of
+    /// them could not read at all: `malloc-4-kib-uninit-1000-x` and
+    /// `malloc-4-kib-zeroed-1000-x` stopped on an invalid opcode six times
+    /// out of six, because the frame `Dlmalloc::malloc` opens writes the
+    /// seated cell and the read-back stood at the next reader rather than at
+    /// the write, so the request-size test three instructions later carried
+    /// the elder stack pointer down the large-request road. That is
+    /// [`crate::arch::x86_64::Assembler::freshen`]'s and it is closed.
+    ///
+    /// Measured after it, three alternations a name, one `.poly` and one
+    /// host serving both arms, `noop` carried as the control at 13.2 ns on
+    /// both: `malloc-4-kib-uninit-1000-x` 143.26 against 141.59 µs,
+    /// `malloc-64-uninit-1000-x` 145.58 against 144.45, `malloc-8-uninit-
+    /// 1000-x` 143.08 against 142.06 and `malloc-4-kib-zeroed-1000-x` 310.92
+    /// against 310.12, no band of an arm crossing a band of the other in any
+    /// of the four. `malloc-64-zeroed-1000-x` is 154.39 against 154.44,
+    /// which is a tie inside every band, and `malloc-8-zeroed-1000-x` is
+    /// 153.55 against 153.87, which is the one name it does not win and the
+    /// bands cross there.
+    ///
+    /// Both hot bodies take the seat once the offer is ordered by
+    /// [`::polytime_core::machine::Seat::unwritten`] before touches:
+    /// `Dlmalloc::malloc` goes from 9,017 instructions and 4,448 file
+    /// touches to 9,020 and 3,505, and `Dlmalloc::free` from 2,799 and 1,334
+    /// to 2,804 and 1,073 — eight instructions bought one thousand two
+    /// hundred and four reads of the file, and guest register thirty is
+    /// reached 949 and 269 times against 6 and 8.
+    ///
+    /// So it is on. Three alternations a name, one `.poly` and one host
+    /// serving both arms, `noop` carried as the control and flat at 13.26 ns
+    /// on both: `malloc-64-uninit-1000-x` 145.62 against 141.02 µs,
+    /// `malloc-8-uninit-1000-x` 143.36 against 138.12, `malloc-4-kib-uninit-
+    /// 1000-x` 143.33 against 138.37, `malloc-64-zeroed-1000-x` 155.42
+    /// against 151.35, `malloc-8-zeroed-1000-x` 153.42 against 148.88 and
+    /// `malloc-4-kib-zeroed-1000-x` 311.03 against 306.79. Six of six
+    /// faster, and no band of either arm crosses a band of the other in any
+    /// of the eighteen rounds.
+    ///
+    /// Instructions per iteration go the other way by a tenth to nine tenths
+    /// of a percent, which is what the arrangement is: the two bodies spell
+    /// the same count and read the file a quarter less, and the time is the
+    /// reads.
     #[arg(
         long = "machine-native-resident-bank",
         env = "POLYTIME_MACHINE_NATIVE_RESIDENT_BANK",
@@ -973,6 +1079,424 @@ pub struct NativeMachineOptions {
         action = ::clap::ArgAction::Set
     )]
     pub resident_bank: bool,
+
+    /// Whether a call site names how far into the guest file the body it
+    /// enters reaches, so a seat holding a cell past that owes it nothing.
+    ///
+    /// # What is paid without it
+    ///
+    /// A seated cell the record writes is written back at every leaving and
+    /// read back at every return, and both counts are per seat and not per
+    /// reader. That is [`::polytime_core::machine::housed`]'s answer and it
+    /// is the widest one there is: it holds a call to be a body that reads
+    /// the whole register file, so a seat holding guest register five is
+    /// written out and read back around a call of two arguments that names
+    /// register zero and register one and nothing above them.
+    ///
+    /// The bound is not guessed here. Every direct entry this machine writes
+    /// moves the caller's arguments into the file itself, one row a register,
+    /// so the number of registers the callee reads is the number of arguments
+    /// the row carries and the rows spelled beside the call say it. An
+    /// indirect entry and an entry into the host name nothing and are
+    /// answered [`::polytime_core::machine::Reader::Whole`], which is what
+    /// [`::polytime_core::machine::owed`] answers
+    /// [`::polytime_core::machine::housed`] arm for arm.
+    ///
+    /// # The two holes a narrowing falls into
+    ///
+    /// The first is paying narrowly and reading back widely. A cell left
+    /// unwritten because the callee could not name it is a cell holding the
+    /// elder value, and a return that read it back would load that elder
+    /// value over the register holding the true one —
+    /// `malloc-4-kib-uninit-1000-x` and `malloc-4-kib-zeroed-1000-x` both
+    /// answered 139 that way. It is closed by the shape and not by care:
+    /// [`crate::arch::x86_64::Assembler::settling`] carries the reader from
+    /// the leaving to the return, and no site names it twice.
+    ///
+    /// The second is forgiving a debt over a register the leaving destroys.
+    /// A forgiven debt leaves the true value in the register alone, which is
+    /// only a place where the platform makes the body entered give the
+    /// register back. [`crate::arch::x86_64::RESIDENCE`] holds five such and
+    /// one that is not, and the one that is not keeps paying whatever the
+    /// reader reads — [`crate::arch::x86_64::narrowable`].
+    ///
+    /// # The two cells no bound may forgive
+    ///
+    /// A bound counts the registers the callee's *arguments* occupy, and two
+    /// kinds of cell stand above that count and are read by every body there
+    /// is: [`::polyasm_format::executable::STACK_POINTER`], which a body reads to
+    /// open its own frame and which is the cell both hot bodies of this image
+    /// read most, and the bank
+    /// [`::polyasm_format::saved::naming`] carves out of the file's upper
+    /// half, where a callee that promises to preserve a register reads the
+    /// cell to save it. Both keep paying —
+    /// [`crate::arch::x86_64::forgiving`] — and what a bound reaches is the
+    /// working half below the bank and above the arguments, which is where
+    /// the five write-backs a call of this image spells actually stand.
+    ///
+    /// # What it answered, and why it stands at nothing
+    ///
+    /// It works, and the image it builds does not run. One host and one
+    /// `.poly` serving both arms, the arm with this off building bit for bit
+    /// the image the default builds: the object goes 18,898,928 to
+    /// **18,145,264** bytes, instructions 4,565,437 to **4,370,615**, file
+    /// touches 965,307 to **773,483** — a fifth of every one the image has —
+    /// and the six seats are written back 215,425 against **126,868** times
+    /// and read back 202,460 against **113,903**. The two counts fall by
+    /// **exactly** 88,557 each, which is
+    /// [`crate::arch::x86_64::Assembler::settling`] holding: a payment
+    /// forgiven is a reading forgiven, one for one, with no site able to name
+    /// the reader twice.
+    ///
+    /// And **every** name answers 139 with it on — `noop` included, which
+    /// enters nothing of its own — where every one of them answers with it
+    /// off what it answers today. So the two guards above are not the whole
+    /// of what a bound may not forgive.
+    ///
+    /// The third is one they were the wrong shape to catch. A bound counts
+    /// what the callee **reads**, and a call is two crossings: the arguments
+    /// going in and the answer coming back. The answer comes back in the
+    /// file's lowest registers, `R0` first, which are below the bank, are not
+    /// the stack pointer, and stand *above* the argument count of every call
+    /// taking fewer arguments than it answers values. A seat holding `R0`
+    /// across a call of no arguments is therefore forgiven its write-back and
+    /// its read-back both, and what the record reads after the call is the
+    /// value it held *before* it rather than the one the callee answered.
+    ///
+    /// [`::polyasm_format::answer::answered`] is the count of that, and it is
+    /// the one [`::polytime_core::machine::Reader`] is documented against for
+    /// the return direction and that this never asked for. A narrowing that
+    /// does not ask it hands every caller in the image its own elder answer,
+    /// which is what the sixteen names read.
+    ///
+    /// So this stands at nothing, and what it needs is named rather than
+    /// guessed: the reader a call site hands
+    /// [`crate::arch::x86_64::Assembler::leaves`] has to be the wider of what
+    /// the callee's arguments occupy and what its answer occupies, and never
+    /// the first alone.
+    ///
+    /// # Why the widening cannot be written here
+    ///
+    /// [`::polyasm_format::answer::answered`] is asked over the *callee's*
+    /// returns, and this machine is never handed them. It holds bytes, a
+    /// linear memory and a register file; the entry directive
+    /// [`::polytime_core::machine::Called`] carries a record number and where
+    /// the placement put it and nothing about what that record answers, and
+    /// the rows themselves carry the arguments alone. A machine that invented
+    /// a ceiling for the answer would be spelling a fourth statement of a
+    /// width the format already answers, which is the guess this tree keeps
+    /// refusing.
+    ///
+    /// The bound therefore has to arrive from the walk, which holds the image
+    /// and can ask [`::polyasm_format::answer::answered`] of the callee — one
+    /// more field beside [`::polytime_core::machine::Called::record`], or a
+    /// [`::polytime_core::machine::Reader`] handed down whole. Until it
+    /// arrives every call site here answers
+    /// [`::polytime_core::machine::Reader::Whole`], which is what
+    /// [`::polytime_core::machine::owed`] answers
+    /// [`::polytime_core::machine::housed`] arm for arm, and the three guards
+    /// that are already right — the caller-saved seat, the stack pointer and
+    /// the saved bank — stand ready for it.
+    #[arg(
+        long = "machine-native-narrow-call-readers",
+        env = "POLYTIME_MACHINE_NATIVE_NARROW_CALL_READERS",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub narrow_call_readers: bool,
+
+    /// Whether a call site pays what its seats owe the file once, at the
+    /// transfer, rather than once before it forms the callee's arguments and
+    /// once again there.
+    ///
+    /// # What the second payment is
+    ///
+    /// A row that enters another record with arguments is two leavings in
+    /// this emitter: one written where the row opens and one written at the
+    /// transfer. Only the second is a leaving. What stands between them is a
+    /// load and a store a register, both written by this machine, both into
+    /// the file both sides read, and no road out of them reaches a body that
+    /// could read a cell.
+    ///
+    /// [`crate::arch::x86_64::Assembler::settles`] is not asked whether it
+    /// has already paid, so both write out every seat holding a value its
+    /// cell does not. Counted over the standing image, the six registers of
+    /// [`crate::arch::x86_64::RESIDENCE`] are written back two hundred and
+    /// thirty-five thousand nine hundred and ninety-four times against
+    /// thirty-one thousand and sixty-nine calls — seven and a half a call,
+    /// where six is the whole bank and one call is one leaving.
+    ///
+    /// # What the first payment bought
+    ///
+    /// Staleness, and staleness is a cost here rather than a gain. The
+    /// leaving marks every seat stale, so the argument rows behind it read
+    /// the file instead of the register they could have been served from.
+    /// With it gone [`crate::arch::x86_64::Assembler::residing`] answers the
+    /// argument rows the same way it answers every other row: a seat holding
+    /// a value the cell does not is named in the operand byte and paid once
+    /// at the transfer, and a seat that mirrors its cell is dropped at a
+    /// write and the store goes to the file, which is where the callee reads
+    /// its argument from.
+    ///
+    /// # What the two arms answered
+    ///
+    /// One host and one `.poly` serving both, the arm that pays twice built
+    /// bit for bit the image the default builds today. The image goes from
+    /// 19,005,424 bytes to 18,898,928 and from 4,582,276 instructions to
+    /// 4,565,437; the six registers of [`crate::arch::x86_64::RESIDENCE`] are
+    /// written back 235,994 times against 215,425, and read back 202,460
+    /// times on **both** — the payment falls and nothing is read in its
+    /// place. One thousand and thirty-three bodies of five thousand five
+    /// hundred and eight change, and `Dlmalloc::malloc` and `Dlmalloc::free`
+    /// are byte for byte the same size on the two arms, because one calls
+    /// nothing and the other calls once.
+    ///
+    /// Every name answers the same on both arms: `noop`,
+    /// `yield-now-by-host`, `yield-now-by-guest`, `copy-8`, `copy-64`,
+    /// `copy-4-kib`, `epipe-stage-1`, `malloc-0-uninit` and the six
+    /// `malloc-*-1000-x` all answer nothing, and `regex-stage-1` and
+    /// `regex-stage-2` answer 139 on both, which is what they answer with
+    /// this off. `epipe-stage-2` does not come back on either arm.
+    ///
+    /// # Why the six say nothing about it
+    ///
+    /// Because none of them has anything for it to win. `Dlmalloc::malloc`
+    /// calls nothing at all and `Dlmalloc::free` calls once, so the two
+    /// bodies the six names spend their time in are byte for byte the same
+    /// on both arms and all the six can read is where the image put them.
+    /// Three alternations of `malloc-64-uninit-1000-x` read 108.90, 109.00
+    /// and 108.98 µs paying twice against 109.05, 109.17 and 109.06 paying
+    /// once, and `malloc-8-uninit-1000-x` reads 109.26, 109.34 and 109.32
+    /// against 107.11, 106.78 and 106.75. A name cannot be two and a third
+    /// per cent faster and a tenth slower for the same bytes, so both
+    /// figures are the placement and neither is this option's.
+    ///
+    /// # What the name that calls answered
+    ///
+    /// `epipe-stage-1`, three alternations, one host and one `.poly` serving
+    /// both, the arm that pays twice building bit for bit the image the
+    /// default builds today:
+    ///
+    /// | | twice | once |
+    /// |---|---|---|
+    /// | 1 | 629.93 ns | 623.03 ns |
+    /// | 2 | 637.30 ns | 622.92 ns |
+    /// | 3 | 629.56 ns | 622.71 ns |
+    ///
+    /// The lowest bound any arm of the first reached is 629.48 and the
+    /// highest any arm of the second reached is 623.07, so no band of either
+    /// crosses a band of the other in any of the three, and the means are
+    /// 632.26 against 622.89 — one and a half per cent. The arm that pays
+    /// once is also the steadier of the two by a factor of twenty: it spans
+    /// 622.71 to 623.03 where the other spans 629.56 to 637.30.
+    ///
+    /// The `noop` control moved with it and has to be said: 12.603 against
+    /// 12.447 ns, one and two tenths per cent the same way. That is a tenth
+    /// of a nanosecond on a body that makes no call at all, so it is the
+    /// placement moving, and what it says is that of the one and a half per
+    /// cent here some part is placement and the rest is the payment. What is
+    /// not placement is that every reading of one arm stands below every
+    /// reading of the other over three alternations, which is the judgement
+    /// this tree makes, and that the removed instructions are stores no
+    /// reader of the file could ever have read.
+    #[arg(
+        long = "machine-native-settle-once-a-call",
+        env = "POLYTIME_MACHINE_NATIVE_SETTLE_ONCE_A_CALL",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub settle_once_a_call: bool,
+
+    /// Whether a record leaves the last seat of an odd bank empty, so the
+    /// registers it pushes leave the host stack on the boundary without a
+    /// word spent to put it there.
+    ///
+    /// # What the last seat of an odd bank costs
+    ///
+    /// Three instructions become five. A seat of
+    /// [`crate::arch::x86_64::RESIDENCE`] the platform makes the callee give
+    /// back costs a load at the record's head, a push where it opens and a
+    /// pop where it returns; and a record that pushed an odd number of them
+    /// stands eight bytes off the boundary the platform requires at a call,
+    /// so [`crate::arch::x86_64::Assembler::aligns`] pushes a word carrying
+    /// nothing and [`crate::arch::x86_64::Assembler::restores`] pops it back.
+    ///
+    /// Both hot bodies of this image are that record, and they are entered
+    /// two thousand times by every one of the six names. Each opens with one
+    /// load into the caller-saved seat, then five pushes and five loads into
+    /// the bank, then `push %r11` — eighteen instructions of residence at
+    /// every entry and exit, of which five are the last seat's.
+    ///
+    /// # Why the last one and not some other
+    ///
+    /// Because the walk already ranked them. The offer arrives worth first,
+    /// [`::polytime_core::machine::Seat::unwritten`] before
+    /// [`::polytime_core::machine::Seat::touches`], so the seat left empty
+    /// here is the cheapest one the record offered. Nothing is weighed and no
+    /// threshold is invented: what is asked is the parity of the bank, which
+    /// [`crate::arch::x86_64::owing`] answers off the pool itself.
+    ///
+    /// # What it answered, and why it stands at nothing
+    ///
+    /// It spends what it was written to spend and buys the wrong thing. One
+    /// host and one `.poly` serving both arms, the arm with this off building
+    /// bit for bit the image the default builds: the object goes 18,898,928
+    /// to 18,620,400 bytes, `Dlmalloc::malloc` 9,227 to **9,165**
+    /// instructions and `Dlmalloc::free` 2,937 to **2,914**, the push and pop
+    /// count of each falls by four and the padding word disappears from both.
+    /// Every name answers on the even arm exactly what it answers on the odd
+    /// one.
+    ///
+    /// And the file traffic of the two bodies goes **up**: `Dlmalloc::malloc`
+    /// from 978 touches to **1,397** and `Dlmalloc::free` from 225 to
+    /// **350** — three sevenths and five ninths more. The seat left empty was
+    /// carrying four hundred and nineteen reads of the file in `malloc`
+    /// alone, and the six names enter it a thousand times each, so what the
+    /// parity saves in five instructions an entry it spends four hundred
+    /// times over in accesses. Both bodies also grow rather than shrink —
+    /// `malloc` by a hundred and thirteen bytes and `free` by four hundred
+    /// and seven — because a row against memory is longer than the same row
+    /// against a register.
+    ///
+    /// It is the arrangement's own rule read backwards. **Fewer instructions
+    /// with more loads is slower**, and the last seat of six is last only in
+    /// the walk's ordering: last of six is still worth far more than the five
+    /// instructions the parity charges it. It was not timed, because a
+    /// counted loss of that size in both hot bodies is the answer.
+    #[arg(
+        long = "machine-native-even-resident-bank",
+        env = "POLYTIME_MACHINE_NATIVE_EVEN_RESIDENT_BANK",
+        default_value_t = false,
+        action = ::clap::ArgAction::Set
+    )]
+    pub even_resident_bank: bool,
+
+    /// Whether an access through the guest's linear memory names the memory's
+    /// base and the guest's own address together in one operand byte, rather
+    /// than adding the first into the second and then reaching through it.
+    ///
+    /// # What is spelled without it
+    ///
+    /// A guest's address is an offset into the memory this host lent it, so
+    /// every access is that offset plus the base the memory stands at, and
+    /// this machine spells the plus:
+    ///
+    /// ```text
+    /// mov <base cell>(%rdi),%eax   ; the guest's address, narrow
+    /// add %rsi,%rax                ; plus the base of the linear memory
+    /// mov ...(%rax),%eax           ; the access
+    /// ```
+    ///
+    /// The processor forms that address in one operand byte — a base, an
+    /// index and a displacement — and
+    /// [`crate::arch::x86_64::Assembler::indexed_address`] already spells it,
+    /// which is what the frame rows use.
+    ///
+    /// # What the fold takes away, and why nothing needs it
+    ///
+    /// The addition leaves two things behind: the sum, in the register that
+    /// held the offset, and the flags. Neither is read — the register is
+    /// overwritten by the access one instruction later where the row loads,
+    /// and dead at the row's end where it stores. So this asks nothing of the
+    /// walk and vouches for nothing; the offset is loaded narrow into a whole
+    /// register either way, and an index the processor reads whole is the
+    /// same number the addition added. It is the half of the indexed spelling
+    /// that needs no fact — the other half, dropping the narrowing move as
+    /// well, needs the guest's own width for the cell and that is the walk's
+    /// to state.
+    ///
+    /// Counted over the standing image, `add %rsi,%rax` and `add %rsi,%r11`
+    /// stand 1,354 times in `Dlmalloc::malloc` and 402 in `Dlmalloc::free`,
+    /// which is 14.7% and 13.7% of the two bodies. Of `malloc`'s, 764 are
+    /// followed by the four-byte load and 580 by the four-byte store this
+    /// reaches from today.
+    ///
+    /// **Not the general fold.** Folding every load and store into a
+    /// base-index pair was measured at three and an eighth times the burden
+    /// and is a defeated arm. This is two rows of a hundred and forty-five,
+    /// picked because the standing image spells them and not because the
+    /// shape is general.
+    ///
+    /// # What it answered
+    ///
+    /// One host and one `.poly` serving both arms, the arm with this off
+    /// building bit for bit the image the default built before it. The two
+    /// hot bodies lose instructions and pay nothing for them:
+    ///
+    /// | | added | indexed |
+    /// |---|---|---|
+    /// | `Dlmalloc::malloc` | 9,227 | **7,885** |
+    /// | `Dlmalloc::free` | 2,937 | **2,536** |
+    /// | `malloc` file touches | 978 | 979 |
+    /// | `free` file touches | 225 | 225 |
+    /// | `malloc` bytes | 35,326 | **32,644** |
+    /// | `free` bytes | 11,053 | **10,251** |
+    /// | object | 18,898,928 | **18,178,032** |
+    ///
+    /// Fourteen and a half per cent of one body and thirteen and seven tenths
+    /// of the other, with the file read exactly as often as before — one
+    /// touch more in `malloc` and none in `free`. Every arrangement before
+    /// this one traded the two against each other; this one does not, because
+    /// what it removes is an addition that reached no memory at all.
+    ///
+    /// And the time follows the count. `malloc-64-uninit-1000-x`, three
+    /// alternations:
+    ///
+    /// | | added | indexed |
+    /// |---|---|---|
+    /// | 1 | 109.06 µs | 95.074 µs |
+    /// | 2 | 109.63 µs | 95.072 µs |
+    /// | 3 | 109.17 µs | 95.118 µs |
+    ///
+    /// The lowest bound any arm of the first reached is 109.03 and the
+    /// highest any arm of the second reached is 95.308, so no band of either
+    /// crosses a band of the other in any of the three, and the means are
+    /// 109.29 against 95.088 — **thirteen per cent**.
+    ///
+    /// `malloc-8-uninit-1000-x` answers the same, three alternations: 106.79,
+    /// 106.70 and 106.72 µs against 94.583, 94.982 and 95.228, lowest bound
+    /// 106.65 against highest 95.499, no band crossing — **eleven per cent**.
+    ///
+    /// The `noop` control moved the **other** way, 12.434 against 12.692 ns,
+    /// two and a tenth per cent against this arm. A control that moves
+    /// against the change is what says the change is not the placement: the
+    /// placement favours the arm that pays the addition, and the arm that
+    /// folds it wins by thirteen per cent regardless.
+    ///
+    /// Every name answers on both arms what it answers today, `regex-stage-1`
+    /// and `regex-stage-2` at 139 on both and the other fourteen at nothing.
+    ///
+    /// # The arm this reopens, and the reading that settled it
+    ///
+    /// This fold had been emitted and measured before, and it lost: the
+    /// canary that held the addition carried
+    /// `malloc-0-uninit-1000-x` at 348 ns folded against 224 added, and the
+    /// reason given was that a load whose address comes out of another load
+    /// is reached one cycle sooner when the address is one register and a
+    /// displacement.
+    ///
+    /// That reason is about a **dependent load**, and it was true of a
+    /// machine with no residence, where the index folded was a register
+    /// loaded out of the file one instruction earlier. The index folded here
+    /// is a seat: [`crate::arch::x86_64::RESIDENCE`] holds the guest's hot
+    /// cells in host registers from the record's opening, so there is no load
+    /// for the fold to depend on. A dependent load and a live register are
+    /// not the same address.
+    ///
+    /// So the name that judged it was read again on **this** machine, one
+    /// host and one `.so` a side with no re-bake between arms:
+    /// `malloc-0-uninit-1000-x` answers **105.16 and 105.14 ns adding against
+    /// 105.10 and 105.13 folding**, bands overlapping — a tie, and 348
+    /// against 224 does not reproduce. `noop` is flat, 12.435 against 12.441.
+    /// The earlier figure was that machine's fact and does not stand on this
+    /// one; the canary now holds the fold and carries this reading.
+    #[arg(
+        long = "machine-native-index-linear-accesses",
+        env = "POLYTIME_MACHINE_NATIVE_INDEX_LINEAR_ACCESSES",
+        default_value_t = true,
+        action = ::clap::ArgAction::Set
+    )]
+    pub index_linear_accesses: bool,
 }
 
 impl Default for NativeMachineOptions {

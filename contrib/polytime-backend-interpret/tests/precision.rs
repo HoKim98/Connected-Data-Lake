@@ -739,6 +739,8 @@ impl Room {
                 vouch_by_reading_back: false,
                 seat_beyond_first_read: false,
                 withdraw_settled_round_trips: false,
+                clear_upper_half_round_trips: false,
+                record_loaded_cells: false,
                 indirect_dispatch_slot: 65,
                 status_returned: 0,
                 status_trapped: 1,

@@ -11,9 +11,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
-use ::polyasm_format::executable::{ByteOrder, Opcode, OperandLayout};
+use ::polyasm_format::executable::{ByteOrder, Opcode};
 use ::polyasm_format::frame::Frame;
 use ::polyasm_format::register::Register;
+use ::polyasm_format::written::{Written, writes_a_register, written};
 use ::polytime_core::machine::Forwarded;
 use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
 
@@ -156,121 +157,74 @@ pub fn vector_access(opcode: Opcode) -> Option<Access> {
     })
 }
 
-/// What one step writes into the register file.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Written {
-    /// Nothing in the file changed.
-    None,
-    /// Exactly this register of this file changed.
-    One(Filed),
-    /// Something changed that this pass cannot name.
-    Unknown,
+/// Answers whether one step leaves guest memory changed where no cell of
+/// this pass names it.
+///
+/// [`::polyasm_format::written`] answers what a row writes **into the
+/// register file**, and that is one of the two questions [`forward_memory`]
+/// asks of a step it could not place: an atomic add writes the register its
+/// first slot names *and* the bytes its address names, so a reader that took
+/// the register answer for the whole of it would keep a cell across a write
+/// to the very bytes the cell holds.
+///
+/// The memory half is the registry's two memory columns read together —
+/// [`::polyasm_format::access::access`] for the rows that touch one address
+/// and [`runs_over_memory`] for the rows that touch a run of them. The
+/// filtered [`access`] above is deliberately not what is asked: that one
+/// answers only the addresses this pass's cells can be keyed on, and every
+/// row it turns away is exactly a row whose writes this cannot see.
+fn writes_memory(opcode: Opcode) -> bool {
+    ::polyasm_format::access::access(opcode).is_some_and(|shape| {
+        matches!(
+            shape.direction,
+            Direction::Write | Direction::ReadModifyWrite
+        )
+    }) || self::runs_over_memory(opcode)
 }
 
-/// Answers what one step leaves in the register file.
+/// Answers the cell one step leaves its result in, where the registry says
+/// it writes exactly one register.
 ///
-/// # A row may transfer and still write
+/// # The table that stood here
 ///
-/// This asked `Step::transfers` first and answered `None` for everything it
-/// said yes to, on the reading that a branch tests registers and changes
-/// none. `SteppedTarget` breaks that reading: it adds its step into `lhs`
-/// **and then** branches on the sum, so it is a transfer and a write at once.
-/// Left under the transfer arm it would report that it writes nothing, and
-/// every reader of this would then hold a value in a register the row had
-/// just overwritten — [`forward_memory`] would answer a load out of a stale
-/// cell and [`coalesce_carried_copies`] would find one definition of a
-/// counter where there are two. So the layout is asked before the transfer
-/// question and never after it.
+/// This crate answered the question itself: forty operand schemas listed by
+/// hand, twenty-five of them answering *something changed that this pass
+/// cannot name*. Every one of those twenty-five was a row the registry can
+/// answer for — an atomic load writes the register its first slot names, a
+/// guarded load does, a counted compare leaves a verdict in one, a
+/// hundred-and-twenty-eight-bit constant materialises into one — and every
+/// one of them was read by [`writes_cell`] as a cell to give up on and by
+/// [`coalesce_carried_copies`] as a step whose write forbids a rename.
 ///
-/// The schema match below names **every** operand schema and carries no `_`
-/// arm. A catch-all here reads as caution and is the opposite: a schema split
-/// in two upstream keeps compiling and every row that moved lands silently on
-/// `Unknown`, which this pass reads as "give up on that register". Three rows
-/// had already moved that way — a refusal, a wide float constant and a
-/// counter-relative address each left a schema this named and arrived at one
-/// it did not — and nothing said so. Exhaustive, the next split is a compile
-/// error naming this line.
-fn written(step: &Step) -> Written {
-    if ::polyasm_format::transfer::calls(step.opcode) {
-        return Written::Unknown;
-    }
-    if matches!(step.opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore) {
-        return Written::Unknown;
-    }
-    if ::polyasm_format::transfer::steps_and_branches(step.opcode) {
-        return names_first(step).map_or(Written::Unknown, Written::One);
-    }
-    if step.transfers() {
-        return Written::None;
-    }
-    if let Some(access) = access(step.opcode) {
-        return match access.direction {
-            Direction::Read | Direction::ReadModifyWrite => {
-                names_first(step).map_or(Written::Unknown, Written::One)
-            }
-            Direction::Write => Written::None,
-        };
-    }
-    if ::polyasm_format::access::run(step.opcode).is_some() {
-        return Written::Unknown;
-    }
-    match step.opcode.operand_layout() {
-        OperandLayout::None
-        | OperandLayout::Site
-        | OperandLayout::U32
-        | OperandLayout::TwoU16
-        | OperandLayout::SyscallId
-        | OperandLayout::Target
-        | OperandLayout::Record
-        | OperandLayout::RegisterIndirect
-        | OperandLayout::JumpTable => Written::None,
-        OperandLayout::Register
-        | OperandLayout::RegisterTarget
-        | OperandLayout::RegisterDisplacement
-        | OperandLayout::RegisterRelocation
-        | OperandLayout::TwoRegisters
-        | OperandLayout::RegisterI8
-        | OperandLayout::RegisterI16
-        | OperandLayout::RegisterI32
-        | OperandLayout::RegisterI64
-        | OperandLayout::RegisterF64
-        | OperandLayout::PackedRegisters
-        | OperandLayout::PackedU6
-        | OperandLayout::TwoRegistersU8
-        | OperandLayout::TwoRegistersI8
-        | OperandLayout::TwoRegistersU32
-        | OperandLayout::SelectRegisters
-        | OperandLayout::AccumulateRegisters
-        | OperandLayout::AccumulateU32
-        | OperandLayout::SteppedTarget
-        | OperandLayout::ThreeRegisters => {
-            names_first(step).map_or(Written::Unknown, Written::One)
-        }
-        OperandLayout::OneRegisterRecord
-        | OperandLayout::TwoRegistersRecord
-        | OperandLayout::ThreeRegistersRecord
-        | OperandLayout::FourRegistersRecord
-        | OperandLayout::TwoRegistersTarget
-        | OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target
-        | OperandLayout::WideMultiply
-        | OperandLayout::CountedCopy
-        | OperandLayout::CountedFill
-        | OperandLayout::CountedCompare
-        | OperandLayout::AddressOffsetLoad
-        | OperandLayout::AddressOffsetStore
-        | OperandLayout::AddressGuardedLoad
-        | OperandLayout::AddressGuardedStore
-        | OperandLayout::AddressIndexedLoad
-        | OperandLayout::AddressIndexedStore
-        | OperandLayout::RegisterU32
-        | OperandLayout::RegisterU128
-        | OperandLayout::ThreeRegistersU8
-        | OperandLayout::ThreeRegistersU128
-        | OperandLayout::SixRegisters
-        | OperandLayout::AtomicLoad
-        | OperandLayout::AtomicStore
-        | OperandLayout::Atomic => Written::Unknown,
+/// [`::polyasm_format::written::written`] is that answer, stated once by the
+/// format that owns the registry and held there against the registry's own
+/// size. Two readings this crate stated by hand were wrong in it: the schema
+/// list called `TwoRegisters` a write of its first slot, which
+/// `MemoryCopy8` and `MemoryCopy64` are not, and it called a counted
+/// compare unnameable, which it is not.
+///
+/// # Why slot zero, and where that is checked
+///
+/// [`::polyasm_format::written::Written::One`] names an operand **field**,
+/// and every field it can name — `into`, `value`, `lhs` and `answer` — is
+/// the field the signature binds at slot zero. [`names_first`] is that slot
+/// read together with the file the registry seats it in, which is the half
+/// the field name cannot carry.
+///
+/// A row that writes two registers, one that writes registers no operand of
+/// it names, and one that hands the file to a callee all answer nothing
+/// here. They are not a shrug: each has a case of its own at every caller
+/// below, because *writes a pair*, *writes the frame's own cell* and
+/// *destroys whatever the convention lets a callee destroy* are three
+/// different facts and a single `Unknown` made them one.
+fn names_written(step: &Step) -> Option<Filed> {
+    match written(step.opcode) {
+        Written::One(_) => self::names_first(step),
+        Written::Nothing
+        | Written::Memory
+        | Written::Halves { .. }
+        | Written::Unnamed
+        | Written::Called => None,
     }
 }
 
@@ -828,12 +782,13 @@ struct Carried {
 ///
 /// The two of them are the reason [`coalesce_carried_copies`] reached two
 /// turns out of the two thousand one hundred and thirty-one the image carries
-/// the shape of. [`written`] answers `Unknown` for both — correctly, because
-/// a restore writes registers no operand of it names — and the pass read that
-/// as "this body cannot be reasoned about" and left every body with a frame
-/// alone. That is every body that is not a leaf, which is most of them.
+/// the shape of. The registry answers *writes registers no operand names* for
+/// both — correctly, because a restore writes the bank back — and the pass
+/// read that as "this body cannot be reasoned about" and left every body with
+/// a frame alone. That is every body that is not a leaf, which is most of
+/// them.
 ///
-/// What the two actually do is narrower than `Unknown` says, and it is what
+/// What the two actually do is narrower than that answer says, and it is what
 /// lets them back in:
 ///
 /// * `PushFrameSave` **writes no register at all**. It stores the bank into
@@ -860,10 +815,10 @@ const fn frames(opcode: Opcode) -> bool {
 /// all. So a run that writes is a run whose whole effect is on guest memory,
 /// and every register it names is an address, a count or a fill it reads.
 ///
-/// [`written`] answers [`Written::Unknown`] for all of them together, and it
-/// is right to: that arm is read by [`forward_memory`] as *memory changed
-/// somewhere this pass cannot key*, which a copy of a run does. The two
-/// questions are not one, and this is the register-file half asked alone.
+/// [`writes_memory`] reads this beside the registry's single-address column,
+/// and [`forward_memory`] asks that one as *memory changed somewhere this
+/// pass cannot key*, which a copy of a run does. The two questions are not
+/// one, and this is the run half of the memory question asked alone.
 ///
 /// It is why the eight-byte copy of a turn no longer takes the whole body
 /// with it. `MemoryCopy8` is the row a fixed eight-byte copy lowers to, it
@@ -899,28 +854,34 @@ fn names_integer(step: &Step, register: Register) -> bool {
 /// search for the definitions of an integer register that counted it would
 /// find two definitions where there is one and refuse a rewrite that is safe.
 fn writes_integer(step: &Step) -> Option<Register> {
-    match written(step) {
-        Written::One(filed) if matches!(filed.bank, Bank::Integer) => {
-            Some(filed.register)
-        }
-        Written::One(_) | Written::None | Written::Unknown => None,
-    }
+    self::names_written(step)
+        .filter(|filed| matches!(filed.bank, Bank::Integer))
+        .map(|filed| filed.register)
 }
 
 /// Answers the cell one step leaves its value in, where it leaves exactly one.
 ///
-/// [`Written::One`] restated as the type the trait carries. The bank travels
+/// [`names_written`] restated as the type the trait carries. The bank travels
 /// with the number for the reason [`Forwarded`] states and [`Filed`] states
 /// again: the same number names one cell of the integer file and a different
 /// one of the floating file, and a permission that named the number alone
 /// would answer *equal* across the two and hand a machine an integer host
 /// register where the guest asked for a float.
 ///
-/// [`Written::Unknown`] answers nothing rather than guessing. That arm is
-/// every call, every counted run and every atomic — each of them writes cells
-/// no operand of theirs names — and a permission built on a guess about one
-/// of those is a load out of a register somebody else's code has since
+/// A row that writes a pair of registers, and a call, answer nothing rather
+/// than a guess. Each of them leaves values in cells no single operand of
+/// theirs names — the upper half of a wide product, and whatever the calling
+/// convention lets a callee destroy — and a permission built on a guess about
+/// one of those is a load out of a register somebody else's code has since
 /// written.
+///
+/// The vector file is refused here and not left to the machine. A forwarded
+/// cell is a value a host register already holds, and a vector value is wider
+/// than one — the same reason [`vector_access`] stands apart from [`access`]
+/// rather than inside it. A machine handed this bank would be told one
+/// register holds what several of its own do, and the one that takes the
+/// permission today happens to read the file for everything but integers,
+/// which is a machine's choice and not a guarantee this may lean on.
 ///
 /// # The frame rows, which are the one arm that stopped being a guess
 ///
@@ -933,14 +894,14 @@ fn writes_integer(step: &Step) -> Option<Register> {
 /// seventh frame row is answered here the day it lands and no register number
 /// is spelled in this crate.
 ///
-/// **It is asked here and not at [`written`]**, and the difference is not a
-/// matter of taste. [`written`] is what [`overwrites_integer`] and [`spare`]
-/// read: the first would take `One` as *the old value is gone* at a row that
-/// reads the cell to adjust it, and the second would take it as *this step
-/// exists only to write that register* and drop a frame close whose cell
-/// nothing reads afterwards — a body left running on its caller's frame. Both
-/// of those read [`written`] and neither reads this, so the statement lands
-/// where the seed is taken and nowhere else.
+/// **It is asked here and not at [`names_written`]**, and the difference is
+/// not a matter of taste. [`names_written`] is what [`overwrites_integer`]
+/// and [`spare`] read: the first would take a named write as *the old value
+/// is gone* at a row that reads the cell to adjust it, and the second would
+/// take it as *this step exists only to write that register* and drop a frame
+/// close whose cell nothing reads afterwards — a body left running on its
+/// caller's frame. Both of those read [`names_written`] and neither reads
+/// this, so the statement lands where the seed is taken and nowhere else.
 ///
 /// A row that also moves the callee-saved bank answers nothing, because such
 /// a row leaves values in every register of that bank and this says *exactly
@@ -960,53 +921,41 @@ pub fn writes_cell(step: &Step) -> Option<Forwarded> {
             register,
         });
     }
-    match written(step) {
-        // The vector file is refused here and not left to the machine. A
-        // forwarded cell is a value a host register already holds, and a
-        // vector value is wider than one — the same reason [`vector_access`]
-        // stands apart from [`access`] rather than inside it. A machine
-        // handed this bank would be told one register holds what several of
-        // its own do, and the one that takes the permission today happens to
-        // read the file for everything but integers, which is a machine's
-        // choice and not a guarantee this may lean on.
-        Written::One(Filed {
+    match self::names_written(step) {
+        Some(Filed {
             bank: Bank::Vector, ..
-        }) => None,
-        Written::One(Filed { bank, register }) => {
-            Some(Forwarded { bank, register })
-        }
-        Written::None | Written::Unknown => None,
+        })
+        | None => None,
+        Some(Filed { bank, register }) => Some(Forwarded { bank, register }),
     }
 }
 
 /// Answers whether one step leaves the whole register file as it found it.
 ///
-/// This is a question of its own and not `writes_cell(step).is_none()`, for
-/// the reason that reading would answer wrongly at [`Written::Unknown`]: that
-/// arm answers no cell *and* leaves the file changed in a way [`written`]
-/// cannot name, so a reader asking whether the file stood still would take a
-/// shrug for a promise.
+/// This is a question of its own and not `writes_cell(step).is_none()`. That
+/// reading would answer *the file stood still* for a call, for a wide
+/// multiply and for a frame directive alike — three rows that write cells
+/// [`writes_cell`] declines to name and one that writes none at all — so a
+/// reader asking whether the file stood still would take a refusal to name
+/// for a promise.
 ///
-/// **A counted run that writes memory is the one shrug that is not one, and
-/// it is settled here rather than at [`written`].** The two are different
-/// questions asked of the same row. [`written`] answers what a *memory*
-/// forwarding pass may keep across the row, and a run that copies changes
-/// guest memory at addresses no operand of it names, so `Unknown` is the only
-/// honest answer there. This asks about the *register file*, and the registry
-/// already states that a copy and a fill declare a `destination` run while a
-/// compare declares none — which is to say every register a copy or a fill
-/// names is an address, a count or a fill value it **reads**, and the file is
-/// exactly as it was. [`runs_over_memory`] is that column, and asking it is
-/// what keeps `MemoryCopy8` from cutting every run of a body it stands in.
+/// [`::polyasm_format::written::writes_a_register`] is the one-bit reading of
+/// the registry's own answer, and it is derived from
+/// [`::polyasm_format::written::written`] rather than listed beside it, so
+/// this cannot come apart from what [`names_written`] reads.
 ///
-/// A compare answers `false` through the same column, because it names no
-/// destination run and does write the register its answer lands in.
+/// **A row that writes only guest memory answers `true` here**, and that is
+/// the register-file half asked alone. A store, a counted copy and a counted
+/// fill each change bytes at addresses no cell of this pass need hold, and
+/// every register they name is an address, a count or a value they **read**.
+/// It is what keeps `MemoryCopy8` from cutting every run of a body it stands
+/// in. The memory half of the same row is [`writes_memory`], and
+/// [`forward_memory`] is where it is asked.
+///
+/// A counted compare answers `false`: the registry gives it no destination
+/// run and one register slot for its verdict, which is a write of the file.
 pub fn writes_no_cell(step: &Step) -> bool {
-    match written(step) {
-        Written::None => true,
-        Written::One(_) => false,
-        Written::Unknown => runs_over_memory(step.opcode),
-    }
+    !writes_a_register(step.opcode)
 }
 
 /// Answers whether one step reads `cell` out of the register file.
@@ -1018,17 +967,19 @@ pub fn writes_no_cell(step: &Step) -> bool {
 /// `add x1, x1, x2` is `[dst lhs rhs]` and `x1` stands in slot one — so
 /// skipping slot zero loses no read that a row actually performs.
 ///
-/// Where the step writes nothing this pass can name, every slot is a read.
-/// A store is the case that matters: its first slot is the value it reads,
-/// [`written`] answers [`Written::None`] for it, and a rule that skipped slot
-/// zero unconditionally would never forward a value into the store that
-/// consumes it.
+/// Where the step names no destination, every slot is a read. A store is the
+/// case that matters: its first slot is the value it reads, the registry
+/// answers *this row writes memory* for it, and a rule that skipped slot zero
+/// unconditionally would never forward a value into the store that consumes
+/// it. A row that writes a pair, a frame directive and a call are read the
+/// same way, and reading a destination as though it were also a source
+/// refuses a rewrite that was safe rather than permitting one that is not.
 ///
 /// The bank is compared beside the number at every slot, for the reason
 /// [`names_integer`] compares it: a search over numbers alone finds a float
 /// operand where an integer cell was named.
 pub fn reads_cell(step: &Step, cell: Forwarded) -> bool {
-    let skip = usize::from(matches!(written(step), Written::One(_)));
+    let skip = usize::from(self::names_written(step).is_some());
     step.opcode
         .banks()
         .slots()
@@ -1076,11 +1027,17 @@ pub fn reads_cell(step: &Step, cell: Forwarded) -> bool {
 /// against the body left the loop carrying its counter through two cells for
 /// all thousand iterations.
 ///
-/// A frame directive and a run that writes memory are named apart again.
-/// [`frames`] answers the first and [`runs_over_memory`] the second, both off
-/// the registry: a run that writes declares its destination run and changes
-/// guest memory there, and a rename of one register cell into another says
-/// nothing about memory.
+/// A frame directive and a run that writes memory are named apart again, and
+/// the registry is what parts them now rather than two conditions written
+/// here. A run that writes declares its destination run and changes guest
+/// memory there, and a rename of one register cell into another says nothing
+/// about memory; a frame directive writes the one cell
+/// [`::polyasm_format::frame::frames_cell`] names and no operand of it. So
+/// the step this refuses a turn over is the step that writes **registers**
+/// this pass cannot enumerate — a wide result's pair and a call's clobber
+/// set — and those are two arms of the format's own answer, not a list.
+/// [`frames`] is still asked where a save or a restore straddles a candidate,
+/// which is the reading below and not this one.
 ///
 /// Then, for one copy:
 ///
@@ -1138,9 +1095,10 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
             .enumerate()
             .filter(|(_, step)| {
                 step.live
-                    && !frames(step.opcode)
-                    && !runs_over_memory(step.opcode)
-                    && matches!(written(step), Written::Unknown)
+                    && matches!(
+                        written(step.opcode),
+                        Written::Halves { .. } | Written::Called
+                    )
             })
             .map(|(at, _)| at)
             .next_back()
@@ -1226,6 +1184,19 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                 ::tracing::debug!(
                     record = body.record,
                     again,
+                    within = range
+                        .clone()
+                        .filter(|at| {
+                            let Some(other) = bodies.steps().get(*at) else {
+                                return false;
+                            };
+                            other.live
+                                && *at != copy
+                                && *at >= header
+                                && *at <= copy
+                                && writes_integer(other) == Some(from)
+                        })
+                        .count(),
                     "carried copy refused: the source is written by other \
                      than one live step",
                 );
@@ -1457,9 +1428,15 @@ fn abi() -> u32 {
 ///
 /// `SteppedTarget` is the second such row and the one with no access to be
 /// asked about: it adds its step **into** `lhs` and branches on the sum, so
-/// `lhs` is read and written by the one step. [`written`] answers `One` for
-/// it, correctly, and a walk that read that answer as "the old value is gone"
-/// would end a counter's life at the very step that carries it round.
+/// `lhs` is read and written by the one step. The registry answers *writes
+/// `lhs`* for it, correctly, and a walk that read that answer as "the old
+/// value is gone" would end a counter's life at the very step that carries it
+/// round.
+///
+/// An atomic is not a third such row, though its access reads and writes the
+/// same bytes. What it reads and writes is **memory**: its first slot is the
+/// register the old value lands in and its operand stands in a later slot, so
+/// the register it names first is written and not read, and this answers it.
 fn overwrites_integer(step: &Step) -> Option<Register> {
     let modified = matches!(
         self::access(step.opcode).map(|shape| shape.direction),
@@ -2502,8 +2479,14 @@ impl Cell {
 ///
 /// Every cell of the table names two registers: the one it is held in and
 /// the one its address is formed from. A step that writes either of them
-/// destroys the cell, and that is what the [`Written::One`] arm and the arm
+/// destroys the cell, and that is what the [`names_written`] arm and the arm
 /// that opens a fresh cell both ask.
+///
+/// The register answer is not the whole of what a step does, so the memory
+/// question is asked first: [`writes_memory`] names every row that leaves
+/// bytes changed where no cell here is keyed — an atomic among them, which
+/// writes a register *and* the bytes at its address — and the table is
+/// dropped whole for those.
 ///
 /// A load answered out of a cell is a load all the same, and it writes its
 /// destination all the same. That arm asked nothing: it repointed the cell it
@@ -2687,14 +2670,21 @@ pub fn forward_memory(named: Passing<'_>) {
                         },
                     });
                 }
-                None => match written(step) {
-                    Written::None => {}
-                    Written::One(named) => cells.retain(|cell| {
+                None if writes_memory(step.opcode) => cells.clear(),
+                None => match self::names_written(step) {
+                    Some(named) => cells.retain(|cell| {
                         cell.held != named
                             && !(named.bank == Bank::Integer
                                 && cell.base == named.register)
                     }),
-                    Written::Unknown => cells.clear(),
+                    None => match written(step.opcode) {
+                        Written::Nothing => {}
+                        Written::Memory
+                        | Written::One(_)
+                        | Written::Halves { .. }
+                        | Written::Unnamed
+                        | Written::Called => cells.clear(),
+                    },
                 },
             }
         }

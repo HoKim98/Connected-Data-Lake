@@ -356,6 +356,185 @@ pub(crate) const SINGLE_FUSED: &str = "fmaf";
 /// nothing and not folding costs a register and an instruction per use.
 pub(crate) const FOLD_IMMEDIATES: bool = true;
 
+/// Whether a constant address computation is folded into the accesses that
+/// read it.
+///
+/// Every access PolyASM spells carries a signed byte displacement beside its
+/// base, and this frontend filled that field with nought and built the sum in
+/// a row of its own. Folding gives the field the constant the row would have
+/// added and emits no row at all.
+pub(crate) const FOLD_ADDRESSES: bool = true;
+
+/// How many sweeps the address fold is allowed before it folds nothing.
+///
+/// A GEP standing on a GEP folds exactly when the one above it folds, so the
+/// set is settled by asking again over what is left until a sweep drops
+/// nothing. The set only shrinks, so the walk ends on its own and this is a
+/// bound and never the answer: a module that reached it is one whose last
+/// sweep's sums do not match its last sweep's set, and nothing is folded
+/// there at all rather than folded by a number nothing checked.
+pub(crate) const FOLD_SWEEP_CEILING: usize = 64;
+
+/// Whether a frame slot read back by the very next row is read out of the
+/// register that row would load it into.
+///
+/// Every value this frontend does not seat lives in a frame slot: its
+/// definition writes the slot and every reading of it loads the slot back.
+/// Where a reading stands immediately below the writing, with no row of any
+/// kind between them, the register the writing stored out of still holds
+/// exactly the bytes the load would answer — nothing has been emitted that
+/// could write a register or a slot — and the load is a row that moves a
+/// value onto itself.
+///
+/// The condition is read off the body's own row count and not off a guess:
+/// one row pushed between the two ends it, a label bound between them ends
+/// it, and a register handed to anything else ends it. So this never reaches
+/// a reading that a branch could arrive at from anywhere but the writing
+/// above it.
+///
+/// Measured static, one lowering of the standing guest: 21,555 of 1,316,520
+/// image steps, and 160 of the 3,763 steps of the two `dlmalloc` bodies the
+/// thousandfold mallocs retire three quarters of their time in.
+///
+/// # The reading further down, and what it took to answer it
+///
+/// What is left after this rule is the slot read again later in the same
+/// block: 150 of the 3,603 steps the two hot bodies stand at with this on,
+/// 118 of them into and out of registers the machine already seats in a host
+/// register and still reloads from the frame. Keeping the register for the
+/// block instead was built, baked and refused twice, and the image says why.
+///
+/// `XLoad32LeO32 R10 R10` and `Xband32S8 R6 R6` are rows of the standing
+/// image that write the register they read, because [`Lowering::define`]
+/// hands a result the register of an operand it has just retired — its own
+/// paragraph says so. A register a reading is answered with is therefore not
+/// read-only, and both refused arms invalidated by *slot* and were blind to
+/// it: the regex builder read four bytes below nought and the guest faulted.
+///
+/// The invalidation a row that writes what it reads answers to is by
+/// **register**, and what that needed was a statement of which register each
+/// row writes. [`::polyasm_format::written::written`] is that statement, and
+/// [`RESIDENT_WINDOW`] is the rule it lets stand.
+pub(crate) const RESIDENT_RELOADS: bool = true;
+
+/// Whether a frame slot standing in a register is read out of it for as long
+/// as nothing writes that register.
+///
+/// [`RESIDENT_RELOADS`] answers the reading that stands with no row at all
+/// between it and the writing. This is the same rule with the row count taken
+/// out of it: the register answers until something writes it, however many
+/// rows stand in between.
+///
+/// # What replaces the row count
+///
+/// Two questions, because there are two kinds of writer.
+///
+/// * Every destination this frontend names came out of its own register file,
+///   so *did any row write this register* is *did the file give this register
+///   away*, which the file records at the one door every hand-out passes
+///   through. The argument window and the stack pointer stand outside the
+///   file and are never a resident register, so what they write is not this
+///   question.
+/// * A restore writes the bank it preserved and a call writes what the
+///   convention lets a callee destroy, and neither names a register in an
+///   operand. [`::polyasm_format::written::written`] answers those two —
+///   `Unnamed` and `Called` — off the row's own schema, and the body is asked
+///   it for every row pushed since the writing.
+///
+/// A branch between the two ends nothing, because a path arriving from
+/// anywhere but the writing arrives at a bound label and every site that
+/// binds one drops the reading.
+///
+/// # The third writer, and what it was
+///
+/// Two were found and closed before it — the rows that write registers they
+/// do not name, which [`::polyasm_format::written::written`] answers, and the
+/// file's own floor, which [`Registers::reserve`] moves per body to that
+/// body's widest call and which was being read as the ABI's floor. The third
+/// faulted `regex-stage-1` on both refused arms and it was not a writer of
+/// rows at all: **the reading answered a register the file no longer held**.
+///
+/// Three kinds of site write a value into a frame slot. A flush is done with
+/// the register and hands it back; the prologue's parameter store hands it
+/// back on the next line; a phi's edge store writes a **live** value's own
+/// register into the phi's slot and that value goes on standing in it. The
+/// widened arm answered all three as if the reading owned the register, so
+/// the reader wrote a live value's register and gave it back to the file as
+/// its own, and the next value served was served a register something was
+/// standing in. The narrow arm never met it because
+/// [`Registers::claimed`] refused exactly those and the slot was loaded.
+///
+/// [`Resident::held`] parts them: the answer is the file's wherever the file
+/// still has the register, the reading's own only where
+/// [`Lowering::flushed`] withheld it, and nothing otherwise.
+///
+/// # What it is worth
+///
+/// Measured over `demo-guest-yield`, one emitter binary, two bakes one handle
+/// apart, all arms `stubbed 0 of 5363`, `regex-stage-1` and
+/// `malloc-64-uninit-1000-x` entered on every arm and answering `0`. With
+/// [`RESIDENT_HOLD`] the image goes 1,320,386 steps to 1,313,475 and the
+/// `8dlmalloc` bodies 7,189 to 7,134; without it, to 1,319,710 and 7,188,
+/// which is what says the holding is the half that pays.
+///
+/// Timed on one pinned core against the narrow image built from the same
+/// emitter, three alternating rounds, `noop` beside every arm, one host
+/// binary copied into the run's own directory and its digest equal before and
+/// after. The six thousandfold mallocs answer, at the median of three rounds,
+/// **−1.35%, −1.19%, −4.05%, −1.41%, −1.71% and −0.11%**.
+///
+/// **Sixteen of eighteen measurements are wins with no band crossing, one is
+/// a loss and one crosses**, and both are the two names this is worth least
+/// on: `malloc-4-kib-zeroed-1000-x` reads −0.21%, −0.31% and **+0.27%**, and
+/// `malloc-8-zeroed-1000-x`'s third round is `[114.41 115.43 118.05]` against
+/// `[116.82 116.86 116.94]`. That name spends its time in the fill and not in
+/// the allocator, which is the same reading its 1.24 standing against
+/// wasmtime already gives.
+///
+/// The control is what keeps the rest honest. `noop` crosses in two rounds of
+/// three and in the other is 2.1% *against* the widened arm, so a band under
+/// two per cent is not a band this claims. One name stands clear of that by
+/// itself: `malloc-4-kib-uninit-1000-x` reads −4.13%, −4.05% and −4.02% with
+/// `[96.921 97.028 97.246]` never reaching `[101.04 101.12 101.24]`.
+pub(crate) const RESIDENT_WINDOW: bool = true;
+
+/// Whether the register a reading stands on is held out of the file until the
+/// reading is dropped.
+///
+/// # Why the widened rule wants it
+///
+/// The file hands out the end of its list and a released register goes to
+/// that end, so the register a value was just stored out of is the very next
+/// one a working value takes. Released, a reading standing on it is destroyed
+/// by the first load of the next operand, and [`RESIDENT_WINDOW`] would then
+/// answer almost nothing the row count did not already answer.
+///
+/// # Why it is its own handle
+///
+/// It is the half of the widened rule that changes what the *allocator* does,
+/// where the rest only changes what a reading is allowed to answer. Two
+/// handles make that a question a bake can settle: with this off, the widened
+/// rule still asks every question it asks and forwards only where the file
+/// has kept the register free of its own accord, so an arm that faults with
+/// this off is an arm whose invalidation is wrong, and an arm that faults
+/// only with it on is an arm whose holding is.
+///
+/// It costs a register for as long as a reading stands, which is until the
+/// next store or the next label. Measured over `demo-guest-yield` that showed
+/// as a shared object 163,840 bytes larger, and as two more steps over the
+/// fixture set.
+///
+/// # What the two handles answered
+///
+/// Neither arm faults. With this off the image goes 1,320,386 steps to
+/// 1,319,710 and the `8dlmalloc` bodies 7,189 to 7,188 — the widened rule
+/// asking every question and forwarding almost nothing, which is what the
+/// first section says it would do. With it on they go to 1,313,475 and 7,134.
+/// So the reading is what makes the answer sound and this is what makes it
+/// worth anything, and both stand on.
+pub(crate) const RESIDENT_HOLD: bool = true;
+
+
 /// Whether a counter's step is folded into the branch that reads it.
 ///
 /// The fused row steps a register in place and branches on what it wrote,

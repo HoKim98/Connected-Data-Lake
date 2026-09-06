@@ -51,11 +51,13 @@ pub const GUEST_LAYOUT_FIELDS: usize = 6;
 /// of the guest's words, which passes the size of one field off as the
 /// alignment of the next and leaves an alignment of zero where the guest
 /// wrote a whole number.
+///
+/// How wide a guest address is, is the format's fact and not this crate's, so
+/// [`PointerWidth::bytes`] answers it and this names what the block does with
+/// the answer. It matched the two variants itself until that call existed,
+/// and so did the x86-64 host stub a few lines from where it calls this.
 pub const fn guest_layout_field_bytes(width: PointerWidth) -> usize {
-    match width {
-        PointerWidth::Bits32 => ::core::mem::size_of::<u32>(),
-        PointerWidth::Bits64 => ::core::mem::size_of::<u64>(),
-    }
+    width.bytes()
 }
 
 /// The alignment the guest-work layout descriptor block is allocated at.

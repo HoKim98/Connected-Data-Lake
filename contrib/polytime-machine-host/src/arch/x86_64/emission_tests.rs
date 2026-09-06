@@ -254,6 +254,18 @@ fn until_carrier_written(cell: Forwarded) -> Option<Forwarding> {
     })
 }
 
+/// The permission that rests on the cell alone, because no step wrote it.
+///
+/// The arm a value that arrives by being *loaded* stands under, held here for
+/// the reason the two beside it are: a canary that meant this arm cannot
+/// drift into meaning one of the others.
+fn until_cell_written(cell: Forwarded) -> Option<Forwarding> {
+    Some(Forwarding {
+        cell,
+        standing: Standing::UntilCellWritten,
+    })
+}
+
 /// The guest register one canary names, in the file every row below reads.
 ///
 /// Written as the struct literal and never as a number: the file is named at
@@ -1026,6 +1038,68 @@ fn a_register_move_moves_the_whole_register() {
     );
 }
 
+/// A cell nobody wrote is answered out of the register that fetched it.
+///
+/// **The whole of the second slot.** Both rows here read the same cell, and
+/// no step of either wrote it: it arrived in the file and the first row
+/// fetched it. A machine holding one slot has nothing in it at the second
+/// read — the slot records stores and no store happened — so the second row
+/// reads the file again. With a slot of its own the fetch is written down,
+/// the second read is answered out of the register at the whole width, and
+/// the reload is wound back rather than spelled.
+///
+/// The other arm is held beside it, because the bytes alone cannot say
+/// whether a reload was refused or never offered.
+#[test]
+fn a_cell_nobody_wrote_is_answered_out_of_the_register_that_fetched_it() {
+    let first = carried::Xmov {
+        into: guest(Guest::R2),
+        from: guest(Guest::R1),
+    };
+    let second = carried::Xmov {
+        into: guest(Guest::R3),
+        from: guest(Guest::R1),
+    };
+    assert_eq!(
+        spelled(|emission| {
+            emission.emit_Xmov(&first)?;
+            emission.forwarded(until_cell_written(Forwarded {
+                bank: Bank::Integer,
+                register: Guest::R1,
+            }));
+            emission.emit_Xmov(&second)
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x89, 0x47, 0x10, 0x48, 0x89, 0x47,
+            0x18,
+        ]),
+        "movq 8(%rdi), %rax; movq %rax, 16(%rdi); movq %rax, 24(%rdi) — the \
+         second fetch of a cell nobody wrote is wound back",
+    );
+    assert_eq!(
+        emitted(Emitting {
+            options: NativeMachineOptions {
+                record_loaded_cells: false,
+                ..NativeMachineOptions::default()
+            },
+            row: |emission: &mut NativeEmitter<'_>| {
+                emission.emit_Xmov(&first)?;
+                emission.forwarded(until_cell_written(Forwarded {
+                    bank: Bank::Integer,
+                    register: Guest::R1,
+                }));
+                emission.emit_Xmov(&second)
+            },
+        }),
+        Some(vec![
+            0x48, 0x8b, 0x47, 0x08, 0x48, 0x89, 0x47, 0x10, 0x48, 0x8b, 0x47,
+            0x08, 0x48, 0x89, 0x47, 0x18,
+        ]),
+        "the same two rows with the fetch not written down, which reads the \
+         file a second time",
+    );
+}
+
 /// A whole register copied onto itself is spelled as nothing at all.
 ///
 /// **The unconditional half of the fold.** A whole machine word read out of a
@@ -1756,27 +1830,44 @@ fn a_saved_frame_hands_the_guest_its_own_frame_address() {
     assert_eq!(file[usize::from(Guest::R1.number())], FRAME);
 }
 
-/// A narrow read of the guest's memory adds the memory's base into the
-/// address register before it reads, and spells the read from that register
-/// alone.
+/// A narrow read of the guest's memory names the memory's base and the
+/// guest's address together in one operand byte.
 ///
-/// The four instructions are the guest address read out of its slot, the
-/// memory base added into it, the read at that register plus the row's
-/// displacement, and the store of what was read into the value's slot.
+/// The three instructions are the guest address read out of its slot, the
+/// read at base plus that address plus the row's displacement, and the store
+/// of what was read into the value's slot.
 ///
-/// # Why the base is added and not folded
+/// # The fold this canary used to refuse
 ///
-/// The base fits inside the address a scaled index byte spells, and a
-/// spelling that folded it there is one instruction shorter. It was emitted
-/// and measured: the shorter image ran `malloc-0-uninit-1000-x` at 348 ns
-/// against 224 ns for this one, over three alternations on a pinned core
-/// with the record windows aligned in both arms. A load whose address comes
-/// out of another load is what an allocator is made of, and this processor
-/// reaches such a load one cycle sooner when the address is one register and
-/// a displacement. So the addition stands, and the fold is the thing the
-/// value refused.
+/// It held the addition, and the value it held it on was this: the folded
+/// image ran `malloc-0-uninit-1000-x` at 348 ns against 224 for the
+/// addition, over three alternations, and the reason given was that a load
+/// whose address comes out of another load is reached one cycle sooner when
+/// the address is one register and a displacement.
+///
+/// That was a fact about a machine that had no residence. The index it
+/// folded then was a register loaded out of the file one instruction
+/// earlier — a dependent load, and the reason holds for one. The index
+/// folded now is a seat: [`super::RESIDENCE`] holds the guest's hot cells in
+/// host registers from the record's opening, so the address is already in a
+/// register and there is no load for the fold to depend on.
+///
+/// Read again on this machine, one host and one `.poly` serving both arms
+/// and the arm that adds building bit for bit the image the default built:
+/// `malloc-0-uninit-1000-x` answers **105.16 and 105.14 ns adding against
+/// 105.10 and 105.13 folding**, two alternations whose bands overlap — a tie,
+/// and the 348 against 224 does not reproduce. `noop` is flat at 12.435
+/// against 12.441. And the two names that spend their time in bodies the
+/// fold reaches win outright: `malloc-64-uninit-1000-x` 109.06, 109.63 and
+/// 109.17 µs against 95.074, 95.072 and 95.118, and
+/// `malloc-8-uninit-1000-x` 106.79, 106.70 and 106.72 against 94.583, 94.982
+/// and 95.228 — thirteen and eleven per cent, no band of either arm crossing
+/// a band of the other in any of the six rounds.
+///
+/// So the addition is what the value now refuses, and this canary holds the
+/// fold.
 #[test]
-fn a_narrow_guest_read_adds_the_memory_base_into_its_address() {
+fn a_narrow_guest_read_folds_the_memory_base_into_its_address() {
     assert_eq!(
         spelled(|emission| {
             emission.emit_XLoad32LeO32(&carried::XLoad32LeO32 {
@@ -1786,21 +1877,22 @@ fn a_narrow_guest_read_adds_the_memory_base_into_its_address() {
             })
         }),
         Some(vec![
-            0x8b, 0x47, 0x10, 0x48, 0x03, 0xc6, 0x8b, 0x40, 0x30, 0x48, 0x89,
-            0x47, 0x08,
+            0x8b, 0x47, 0x10, 0x8b, 0x44, 0x06, 0x30, 0x48, 0x89, 0x47, 0x08,
         ]),
     );
 }
 
-/// A narrow write of the guest's memory adds the memory's base into the
-/// address register before it writes.
+/// A narrow write of the guest's memory names the memory's base and the
+/// guest's address together in one operand byte.
 ///
-/// The address register named here is the extended one, so the addition and
-/// the write both carry the prefix bit that reaches it; a spelling that lost
-/// that bit would name the low register of the same three and write
-/// somewhere else entirely.
+/// The address register named here is the extended one, so the write carries
+/// the prefix bit that reaches it — and it carries it in the *index* field of
+/// the prefix rather than the base field, because the folded spelling puts
+/// the guest's address in the index and the memory's base in the base. A
+/// spelling that set the wrong one of those two bits would name the low
+/// register of the same three and write somewhere else entirely.
 #[test]
-fn a_narrow_guest_write_adds_the_memory_base_into_its_address() {
+fn a_narrow_guest_write_folds_the_memory_base_into_its_address() {
     assert_eq!(
         spelled(|emission| {
             emission.emit_XStore32LeO32(&carried::XStore32LeO32 {
@@ -1810,8 +1902,8 @@ fn a_narrow_guest_write_adds_the_memory_base_into_its_address() {
             })
         }),
         Some(vec![
-            0x44, 0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x08, 0x4c, 0x03, 0xde,
-            0x41, 0x89, 0x43, 0x30,
+            0x44, 0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x08, 0x42, 0x89, 0x44,
+            0x1e, 0x30,
         ]),
     );
 }
@@ -2813,18 +2905,18 @@ fn a_forwarded_cell_a_row_reads_second_is_reached_where_the_first_read_spares_it
     };
     let reloaded = Some(vec![
         0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x44,
-        0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x20, 0x4c, 0x03, 0xde, 0x41,
-        0x89, 0x43, 0x30,
+        0x8b, 0x5f, 0x10, 0x48, 0x8b, 0x47, 0x20, 0x42, 0x89, 0x44, 0x1e,
+        0x30,
     ]);
 
     assert_eq!(
         seated(row(through_next_step(cell))),
         Some(vec![
             0x8b, 0x47, 0x08, 0x03, 0x47, 0x10, 0x48, 0x89, 0x47, 0x20, 0x44,
-            0x8b, 0x5f, 0x10, 0x4c, 0x03, 0xde, 0x41, 0x89, 0x43, 0x30,
+            0x8b, 0x5f, 0x10, 0x42, 0x89, 0x44, 0x1e, 0x30,
         ]),
         "movl 8(%rdi), %eax; addl 16(%rdi), %eax; movq %rax, 32(%rdi); movl \
-         16(%rdi), %r11d; addq %rsi, %r11; movl %eax, 0x30(%r11)",
+         16(%rdi), %r11d; movl %eax, 0x30(%rsi,%r11,1)",
     );
     assert_eq!(
         seated(row(None)),

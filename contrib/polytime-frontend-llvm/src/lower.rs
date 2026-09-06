@@ -16,7 +16,7 @@ use ::polyasm_format::{
     bank::{Bank, FloatFile, IntegerFile, VectorFile},
     executable::Opcode,
     operands::{self, OpCode},
-    register::{Banked, Register},
+    register::{Banked, Register, RegisterSet},
     saved,
 };
 use ::polytime_core::{Result, machine::Labeled, portable::abi::STACK_POINTER};
@@ -402,6 +402,55 @@ struct Registers {
     assigned: HashMap<usize, Register>,
     free: Vec<Register>,
     handed: u32,
+
+    /// Which registers this file has given to a step since each was last
+    /// cleared.
+    ///
+    /// # Why the file is where a write is recorded
+    ///
+    /// A lowering cannot ask its own emitted body what a register holds, and
+    /// asking every row what it wrote means holding a register beside every
+    /// one of a thousand five hundred and seventy-six emissions. It does not
+    /// have to: **a register this file still holds is a register no step can
+    /// name as a destination**, because every destination a body writes came
+    /// out of one of the doors below. So the question *did anything write
+    /// this register* is answered by *did this file give it away*, and the
+    /// file is the one place that knows.
+    ///
+    /// [`Registers::hand`] is not that place and cannot become it: it records
+    /// only the bank registers [`saved::naming`] answers for, because what it
+    /// exists to say is what a body owes its caller. A volatile register
+    /// handed to a step leaves no mark there at all.
+    ///
+    /// The two writers no file sees are the rows that write registers they do
+    /// not name — the frame directives and the calls — and those are asked of
+    /// [`Body::writes_unnamed_registers`], which reads the registry rather
+    /// than a list kept here.
+    ///
+    /// It is cleared one register at a time, where a value is written to its
+    /// frame slot, and never wholesale: a mark this body set for some other
+    /// register is a fact about that register and dropping it would answer
+    /// that nothing had been given away.
+    lending: RegisterSet,
+
+    /// The lowest register this file allocates out of.
+    ///
+    /// What stands below it is the argument window, which no door here ever
+    /// hands out and which a call's own operand placement writes without
+    /// asking anything. So a register below this is one the file's marks say
+    /// nothing about, and [`Registers::lending`] must never be read as
+    /// answering for one.
+    ///
+    /// It is the body's own window and not the ABI's floor.
+    /// [`Registers::reserve`] opens the file above the widest call one body
+    /// actually makes, which stands *above* the floor wherever a body calls
+    /// anything with more arguments than the floor names. Read as the floor,
+    /// this answered that every register of that gap was one the file speaks
+    /// for — and a reading answered out of one of them is answered out of a
+    /// register the next call's own argument had been written into. The
+    /// regex builder faulted on exactly that.
+    first: u8,
+
     integer_filed: u32,
     elsewhere_filed: u32,
     preserved: u32,
@@ -440,6 +489,8 @@ impl Registers {
             assigned: HashMap::new(),
             free,
             handed: 0,
+            lending: RegisterSet::EMPTY,
+            first: options.first_allocatable(),
             integer_filed: 0,
             elsewhere_filed: 0,
             preserved: 0,
@@ -603,6 +654,8 @@ impl Registers {
         } = opening;
         self.free.clear();
         self.handed = 0;
+        self.first = window;
+        self.lending = RegisterSet::EMPTY;
         self.integer_filed = 0;
         self.elsewhere_filed = 0;
         self.preserved = 0;
@@ -723,7 +776,7 @@ impl Registers {
             .free
             .iter()
             .rposition(|register| !beside.contains(register))?;
-        let register = self.free.remove(position);
+        let register = self.given(position);
         self.hand(register);
         Some(register)
     }
@@ -744,7 +797,7 @@ impl Registers {
             .free
             .iter()
             .rposition(|register| !beside.contains(register))?;
-        Some(self.free.remove(position))
+        Some(self.given(position))
     }
 
     /// Answers a free register a call writes over, held for a seat.
@@ -766,7 +819,7 @@ impl Registers {
         let position = self.free.iter().rposition(|register| {
             saved::naming(*register).is_none() && !beside.contains(register)
         })?;
-        Some(self.free.remove(position))
+        Some(self.given(position))
     }
 
     /// Records that one register has been given to a value of this body.
@@ -877,9 +930,96 @@ impl Registers {
         let position = self.free.iter().rposition(|register| {
             saved::naming(*register).is_some() && !beside.contains(register)
         })?;
-        let register = self.free.remove(position);
+        let register = self.given(position);
         self.hand(register);
         Some(register)
+    }
+
+    /// Answers one named register where the file still has it free, and
+    /// nothing where anything else has been given it.
+    ///
+    /// Every other door here asks for *a* register and this one asks for a
+    /// named one, because its caller is not looking for room to write in: it
+    /// is looking for the register a value is already standing in, and any
+    /// other register is not an answer to that question. Absence is the whole
+    /// point of the answer — a register that has been handed to something
+    /// else since is one whose bytes belong to that something, and the caller
+    /// then loads the slot the way it always did.
+    ///
+    /// It hands the register the same way [`Self::take`] does, so a body that
+    /// reaches a bank register through this door promises it exactly as it
+    /// would have through any other.
+    #[inline]
+    fn claimed(&mut self, register: Register) -> Option<Register> {
+        let position = self.free.iter().position(|held| *held == register)?;
+        let held = self.given(position);
+        self.hand(held);
+        Some(held)
+    }
+
+    /// Takes one register out of the free list and records that the file gave
+    /// it away.
+    ///
+    /// Every door above answers a register by removing it from this list, and
+    /// each removed it itself. Held here, the mark cannot be one door's
+    /// opinion: a door added beside these that took a register without this
+    /// would hand a step a register the file still calls its own, and the one
+    /// reading that rests on the mark would answer out of a register that
+    /// step had written.
+    #[inline]
+    fn given(&mut self, position: usize) -> Register {
+        let register = self.free.remove(position);
+        self.lend(register);
+        register
+    }
+
+    /// Records that one named register has been given to a step.
+    ///
+    /// The door [`Lowering::surrender`] uses, which answers a register the
+    /// file was never holding: an eviction takes back what a seated value
+    /// stood in and hands it straight on, so the register never passes
+    /// through the free list and [`Registers::given`] never sees it.
+    #[inline]
+    fn lend(&mut self, register: Register) {
+        self.lending = self.lending.with(register);
+    }
+
+    /// Records that one register holds what a frame slot holds, from here.
+    ///
+    /// The mark is dropped for that register alone. What the file gave away
+    /// before this moment is not a fact about what happens after it, and a
+    /// reading taken from here is asking only about the register it names.
+    #[inline]
+    fn keep(&mut self, register: Register) {
+        self.lending = self.lending.without(register);
+    }
+
+    /// Whether the file has given one register away since it was last kept.
+    ///
+    /// `true` is the refusal every caller of this acts on, and it is the
+    /// answer for a register that was handed out and given back: a register
+    /// returned to the list is a register something wrote while it held it.
+    ///
+    /// A register below the file answers `true` and not what the marks hold.
+    /// The window is written by a call's own operand placement, which asks no
+    /// door here, so a mark for one of those registers is a mark nothing
+    /// maintains — and the reading that rests on it would answer out of a
+    /// register the next call had filled with an argument.
+    #[inline]
+    fn lent(&self, register: Register) -> bool {
+        !self.allocatable(register) || self.lending.contains(register)
+    }
+
+    /// Whether one register is one this file allocates out of.
+    ///
+    /// The floor is the argument window's ceiling, and it is read here rather
+    /// than compared against at each caller: a register below it is neither
+    /// marked when something writes it nor free to be given back, so both the
+    /// reading that rests on the marks and the site that returns a register to
+    /// the list ask this first.
+    #[inline]
+    fn allocatable(&self, register: Register) -> bool {
+        register.number() >= self.first
     }
 
     /// Hands one register back, ignoring a free register.
@@ -1024,6 +1164,28 @@ struct Spilling {
     register: Register,
 }
 
+/// One reading of a frame slot, asked of the register the slot was last
+/// stored out of.
+///
+/// The width and the file travel beside the offset because a slot is not an
+/// identity: a frame lays out one offset per value and a reading that named
+/// only the offset would answer a register holding another width's bytes if
+/// the layout ever gave two values one place.
+#[derive(Copy, Clone, Debug)]
+struct Residing {
+    /// Which register file the reading is answered in.
+    bank: Bank,
+
+    /// Where in the frame the slot stands.
+    offset: u32,
+
+    /// The row the reading would otherwise be emitted as.
+    opcode: Opcode,
+
+    /// How many bits the reading answers.
+    width: u32,
+}
+
 /// One value copied from one register to another, in the file its class
 /// names.
 ///
@@ -1074,6 +1236,32 @@ struct Displacing {
     constant: i64,
 }
 
+/// One address computation the accesses that read it spell for themselves.
+#[derive(Copy, Clone, Debug)]
+struct Addressing<'ctx> {
+    /// The value the address stands on, where the whole of the computation
+    /// folds away.
+    ///
+    /// Nothing where an index of the address is a register: the scaling and
+    /// the addition still have to stand, and what folds is the constant they
+    /// carry on top.
+    base: Option<BasicValueEnum<'ctx>>,
+
+    /// The byte distance every reader carries in its own row.
+    displacement: i32,
+}
+
+/// What reads one address computation, counted by whether the reader could
+/// spell the distance for itself.
+#[derive(Copy, Clone, Debug)]
+struct Reading {
+    /// Readers whose own row carries a displacement.
+    accesses: usize,
+
+    /// Readers that want the address in a register.
+    others: usize,
+}
+
 /// One narrow float made into the integer its ordering is read from.
 #[derive(Copy, Clone, Debug)]
 struct Keying {
@@ -1089,6 +1277,64 @@ struct PendingValue {
     offset: u32,
     width: u32,
     bank: Bank,
+}
+
+/// The frame slot the row last pushed left standing in a register.
+///
+/// # Why a row count says a register still holds a slot
+///
+/// The one thing a lowering cannot ask its own emitted body is what a
+/// register holds: the rows are pushed and never read back, and a hundred
+/// and eighty-one call sites write one. So the question is asked the other
+/// way round — not *what* has happened since the store, but *whether
+/// anything has*. A body counts its own rows, and a count that has not moved
+/// since the store is a body in which no register was written, no slot was
+/// written, and no branch was taken, because every one of those is a row.
+///
+/// That is why this carries a position and not a validity flag. A flag would
+/// have to be cleared by every site that emits anything, and the site that
+/// forgot would be a reading answered out of a register something else wrote
+/// — a fault that links, runs, and reads the wrong number.
+///
+/// A label binds no row, so a label bound between the store and the reading
+/// would leave the count standing while a branch arrives from somewhere the
+/// store never ran. Every site that binds one clears this for that reason.
+#[derive(Copy, Clone, Debug)]
+struct Resident {
+    /// Which register file the value stands in.
+    bank: Bank,
+
+    /// Whether this reading is what holds the register out of the file.
+    ///
+    /// # Why the store alone does not say
+    ///
+    /// Three kinds of site write a value to a frame slot and they leave the
+    /// register in three different states. [`Lowering::flush`] stores the
+    /// value a definition was given a slot for and the register is spent, so
+    /// under the widened rule [`Lowering::flushed`] withholds it and this is
+    /// the reading that owns it. The prologue stores a parameter and gives
+    /// the register straight back to the file on the next line. A phi's edge
+    /// stores write a **live** value's own register into the phi's slot, and
+    /// that register goes on standing for the value that is still in it.
+    ///
+    /// A reading that could not tell the three apart answered the third one
+    /// out of a register another value owns, and the reader then gives that
+    /// register back to the file as if it were its own — the next value
+    /// served is served a register a live value is standing in. So this is
+    /// set at the one site that withholds, and nowhere else.
+    held: bool,
+
+    /// Where in the frame the slot the register mirrors stands.
+    offset: u32,
+
+    /// The row count the body stood at when the register was stored out.
+    position: usize,
+
+    /// The register the value is still in.
+    register: Register,
+
+    /// How many bits of it the slot holds.
+    width: u32,
 }
 
 struct PendingSpread {
@@ -1331,6 +1577,18 @@ pub struct Lowering<'a, 'ctx> {
     aggregates: HashMap<usize, Vec<Register>>,
     aggregates_held: HashSet<usize>,
     aliases: HashMap<usize, BasicValueEnum<'ctx>>,
+
+    /// The byte displacement each folded address computation hands to the
+    /// accesses that read it.
+    ///
+    /// An address computation whose every reader is an access is an addition
+    /// nothing has to stand for: the row the access is already spelled as
+    /// carries a signed displacement of its own, and every access this
+    /// frontend emits filled that field with nought. So the computation is
+    /// aliased to its base, which is what the readers then ask the file for,
+    /// and the constant it would have added is recorded here for the access
+    /// to spell instead.
+    displaced: HashMap<usize, i32>,
     branch_comparisons: HashSet<usize>,
 
     /// Additions a branch of the same block steps its counter by.
@@ -1492,6 +1750,15 @@ pub struct Lowering<'a, 'ctx> {
     /// first.
     pending_spread: Option<PendingSpread>,
     pinned: HashMap<usize, Register>,
+
+    /// The frame slot the row last pushed left standing in a register.
+    ///
+    /// Nothing here decides what is emitted anywhere but at a reading of the
+    /// slot it names, and it is right only while the body's row count stands
+    /// where [`Resident::position`] says. See [`Resident`] for why that count
+    /// is the whole condition.
+    resident: Option<Resident>,
+
     /// Every frame row whose promise is written again once the body is
     /// selected, in the order they were emitted.
     ///
@@ -1618,6 +1885,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             aggregates: HashMap::new(),
             aggregates_held: HashSet::new(),
             aliases: HashMap::new(),
+            displaced: HashMap::new(),
             branch_comparisons: HashSet::new(),
             stepped_branches: HashSet::new(),
             stepped: HashMap::new(),
@@ -1656,6 +1924,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             pending: None,
             pending_spread: None,
             pinned: HashMap::new(),
+            resident: None,
             promises: Vec::new(),
             registers: Registers::new(environment.options),
             saved_bytes: 0,
@@ -2527,6 +2796,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.copy8_destinations.insert(load_key, destination);
                 self.copy8_stores.insert(key_value(store));
             }
+        }
+        if self.environment.options.fold_addresses {
+            self.folding(&layout)?;
         }
         for block in &layout {
             for instruction in block.get_instructions() {
@@ -4399,6 +4671,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
         }?;
         self.witness(offset, Touch::Written);
+        self.registers.lend(register);
         self.registers.assigned.remove(&key);
         self.pinned.remove(&key);
         self.spilled.insert(key, (offset, width, bank));
@@ -5285,6 +5558,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(Unsupported, "a block is never given a label");
             };
             self.witnessing = Some(index);
+            self.unresident();
             Emitter::emit_label(
                 &mut self.body,
                 Labeled {
@@ -5337,7 +5611,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     bank,
                     register,
                 })?;
-                self.registers.release(register);
+                self.flushed(register);
             }
         }
         let Some(PendingValue {
@@ -5355,8 +5629,104 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bank,
             register,
         })?;
-        self.registers.release(register);
+        self.flushed(register);
         Ok(())
+    }
+
+    /// Gives back the register a value was written to its slot out of, unless
+    /// the standing reading is the one held in it.
+    ///
+    /// # Why the register cannot simply go back
+    ///
+    /// The file hands out the end of its list first and a released register
+    /// goes to that end, so the register a value was just stored out of is
+    /// the very next one a working value takes. Released, a reading standing
+    /// on it is a reading the first load of the next operand destroys, and
+    /// the widened rule would answer nothing it did not already answer with
+    /// the row count alone.
+    ///
+    /// So the reading holds the register, and [`Lowering::unresident`] is
+    /// where it goes back. The narrow rule releases it here as it always did,
+    /// because that rule reaches only the reading with no row between it and
+    /// the store, and no row means no chance for anything to have taken it.
+    ///
+    /// # Why the withholding is written down on the reading
+    ///
+    /// This is the one site that withholds, and two others have to know
+    /// whether it did: [`Lowering::unresident`] gives the register back only
+    /// where it was kept, and [`Lowering::claimed_resident`] answers a
+    /// register the file no longer holds only where this reading is what
+    /// holds it. Every other store into a frame slot leaves the register
+    /// somewhere else — the prologue hands it back to the file, a phi's edge
+    /// store never had it to give — and [`Resident::held`] is how those are
+    /// told from this one.
+    #[inline]
+    fn flushed(&mut self, register: Register) {
+        if self.withholding()
+            && let Some(resident) = self.resident
+            && resident.register == register
+        {
+            self.resident = Some(Resident {
+                held: true,
+                ..resident
+            });
+            return;
+        }
+        self.registers.release(register);
+    }
+
+    /// Whether a reading holds its register out of the file while it stands.
+    ///
+    /// Both handles, read in one place, because three of this lowering's
+    /// sites turn on the same conjunction and a site that read one of the two
+    /// would release a register another site is still holding — or hold one
+    /// nothing ever gives back.
+    #[inline]
+    const fn withholding(&self) -> bool {
+        self.environment.options.resident_window
+            && self.environment.options.resident_hold
+    }
+
+    /// Drops the reading one register is standing for and gives the register
+    /// back to the file.
+    ///
+    /// The two cannot part. A site that cleared the reading alone would leave
+    /// the body a register short for the rest of its selection, and a site
+    /// that released alone would hand out a register a reading still answers
+    /// with.
+    ///
+    /// Nothing is released under the narrow rule, where
+    /// [`Lowering::flushed`] gave the register back at the store: releasing
+    /// again there would push a register the file may since have handed to a
+    /// live value.
+    ///
+    /// # Why the widened rule asks the same question rather than assuming it
+    ///
+    /// [`Lowering::flushed`] is not the only door a spilled register goes
+    /// back through, and the widened rule's hold reaches only that one. The
+    /// prologue spills a parameter and releases the register it spilled out
+    /// of on the next line, and a phi's edge stores spill and then discard
+    /// their scratch the same way. Both leave a reading standing on a
+    /// register the file is holding in its free list, and the file may hand
+    /// it to any working value that comes after.
+    ///
+    /// Releasing it again there is not a second entry — [`Registers::release`]
+    /// passes over a register the list already holds — it is a **live**
+    /// register handed back: the value the file gave it to in the meantime is
+    /// still standing in it, and the next value served is served the same
+    /// register. So this releases exactly what [`Lowering::flushed`]
+    /// withheld, which is the one thing [`Resident::held`] records, and a
+    /// reading standing on a register that site never kept is dropped without
+    /// touching the file at all.
+    #[inline]
+    fn unresident(&mut self) {
+        let Some(resident) = self.resident.take() else {
+            return;
+        };
+        if !resident.held {
+            return;
+        }
+        self.registers.release(resident.register);
     }
 
     /// Writes one register into the frame slot a value is given.
@@ -5505,7 +5875,182 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
         }?;
         self.witness(offset, Touch::Written);
+        self.unresident();
+        self.registers.keep(register);
+        self.resident =
+            self.registers.allocatable(register).then_some(Resident {
+                bank,
+                held: false,
+                offset,
+                position: self.body.position(),
+                register,
+                width,
+            });
         Ok(())
+    }
+
+    /// Answers the register one frame slot is still standing in, and nothing
+    /// where the slot has to be loaded.
+    ///
+    /// # What the answer rests on
+    ///
+    /// That **nothing has written the register since the slot was stored out
+    /// of it**, and that the slot, its width and its file are the ones that
+    /// were stored, and that the reading is one of the two integer widths a
+    /// register holds whole.
+    ///
+    /// The first is asked in two halves, because there are two kinds of
+    /// writer and no one place sees both.
+    ///
+    /// * **The registers a row names.** Every destination this lowering
+    ///   writes came out of [`Registers`], so a register the file has not
+    ///   given away since the store is a register no row has named — one
+    ///   question of one bit, and no walk of the rows at all. That is
+    ///   [`Registers::lent`], and the mark it reads is set by the one door
+    ///   every hand-out passes through. The argument window and the stack
+    ///   pointer stand outside the file and can never be a resident register,
+    ///   so what they write is not this question.
+    /// * **The registers a row does not name.** A restore writes the bank it
+    ///   preserved and a call writes whatever the convention lets a callee
+    ///   destroy, and neither names a register in an operand, so no register
+    ///   file can see either. [`::polyasm_format::written::written`] answers
+    ///   exactly those two — `Unnamed` and `Called` — off the row's own
+    ///   schema, and [`Body::writes_unnamed_registers`] asks it of every row
+    ///   pushed since the store.
+    ///
+    /// A branch between the store and here changes nothing: a path reaching
+    /// this reading from anywhere but the store has to arrive at a bound
+    /// label, and every site that binds one clears the reading outright.
+    ///
+    /// # Why the row count is no longer the whole of it
+    ///
+    /// It was, and it cost every reading but one: a value stored at the end
+    /// of one selection and read as the *second* operand of the next is
+    /// separated by whatever rows the first operand's own reading emitted, so
+    /// the count had moved and the slot was loaded back out of the frame it
+    /// was still standing in a register beside. The count is kept as the
+    /// narrow reading, under `--llvm-resident-window`, so the two can be
+    /// measured against each other from one source.
+    ///
+    /// **A slot is written by nothing but its own spill.** The slots this
+    /// reads are [`Lowering::spilled`]'s, which are this lowering's own, one
+    /// per value, and no address of one is ever taken — so no store of the
+    /// guest's and no counted copy reaches them, and the one thing that
+    /// writes a slot is the spill that replaces this reading with its own.
+    ///
+    /// # Why the two widths and not every width
+    ///
+    /// A load of fewer bits than a register holds answers the bits it read
+    /// and nothing above them, so a byte spilled out of a register whose
+    /// upper half carried something else and loaded back is a register that
+    /// has been narrowed. Answering out of the register instead would leave
+    /// the upper half standing where the load would have cleared it. The word
+    /// and the whole register are the two readings this cannot happen to on a
+    /// machine whose thirty-two bit rows write the register whole, so they are
+    /// the two this answers for, and every other width loads.
+    ///
+    /// # Why the register is taken and not merely named
+    ///
+    /// The reading's caller holds what it is answered until its own row is
+    /// written, exactly as it holds the register a load would have been
+    /// emitted into, and it hands it back the same way. A register named but
+    /// left in the free list would be handed to the very next working value
+    /// and written before the row that reads it exists.
+    #[inline]
+    fn residing(&mut self, residing: Residing) -> Option<Register> {
+        let Residing {
+            bank,
+            offset,
+            opcode,
+            width,
+        } = residing;
+        if !self.environment.options.resident_reloads {
+            return None;
+        }
+        if !matches!(opcode, Opcode::XLoad32LeO32 | Opcode::XLoad64LeO32) {
+            return None;
+        }
+        let resident = self.resident?;
+        if !self.environment.options.resident_window
+            && resident.position != self.body.position()
+        {
+            return None;
+        }
+        if self.registers.lent(resident.register) {
+            return None;
+        }
+        if self.body.writes_unnamed_registers(resident.position) {
+            return None;
+        }
+        if resident.offset != offset
+            || resident.width != width
+            || resident.bank != bank
+        {
+            return None;
+        }
+        let register = self.claimed_resident(resident)?;
+        self.resident = None;
+        Some(register)
+    }
+
+    /// Answers the register a standing reading holds, taking it back out of
+    /// the file where the file still has it.
+    ///
+    /// Under the narrow rule the register went back to the file at the store,
+    /// and taking it out again is what makes the answer a register the reader
+    /// owns. Under the widened rule [`Lowering::flushed`] withheld it, so
+    /// there is usually nothing in the file to take — but not always, and the
+    /// difference cannot be assumed from which rule stands.
+    ///
+    /// # Why the file is asked on both arms
+    ///
+    /// The hold in [`Lowering::flushed`] covers the store that goes through
+    /// it and no other. The prologue spills a parameter and releases the
+    /// register on the next line, and a phi's edge stores spill and then
+    /// discard their scratch, so under the widened rule too a reading can
+    /// stand on a register the free list is holding.
+    ///
+    /// Answered as it stands, that register is named to the reader and left
+    /// in the list at the same time. The reader holds it while the rest of
+    /// its own operands are selected, and the first of those to ask the file
+    /// for room is handed the very register the reading is standing in —
+    /// which is the whole of what "the register is taken and not merely
+    /// named" above exists to prevent. So the register is taken out of the
+    /// file wherever the file still has it, and answered as it stands only
+    /// where it does not.
+    ///
+    /// # Why a register the file does not hold is not simply answered
+    ///
+    /// It was, and that is the third writer the widened rule was refused
+    /// for. A register missing from the free list is missing for one of two
+    /// unlike reasons: [`Lowering::flushed`] withheld it for this reading, or
+    /// **something else owns it**. A phi's edge store writes a live value's
+    /// own register into the phi's slot and the value goes on standing in it;
+    /// answering that register hands one value's register to another value's
+    /// reader, which writes it, reads it and gives it back to the file at the
+    /// end of its own step.
+    ///
+    /// Under the narrow rule [`Registers::claimed`] refused exactly those and
+    /// the slot was loaded. So the answer is the file's wherever the file has
+    /// it, and the reading's own register only where the reading is what
+    /// holds it — which is [`Resident::held`], set at the one site that
+    /// withholds and nowhere else.
+    ///
+    /// Nothing changes on the narrow arm, where nothing is ever withheld:
+    /// `held` is false at every reading and this is [`Registers::claimed`]
+    /// and nothing more.
+    ///
+    /// The reading is dropped by its caller without a release either way: the
+    /// register is handed on to the reader, which holds it exactly as it
+    /// holds a register a load was emitted into and gives it back the same
+    /// way. Releasing here would put a live register back in the file.
+    #[inline]
+    fn claimed_resident(&mut self, resident: Resident) -> Option<Register> {
+        let Resident { held, register, .. } = resident;
+        if let Some(claimed) = self.registers.claimed(register) {
+            return Some(claimed);
+        }
+        held.then_some(register)
     }
 
     /// Records one frame slot's writing or reading where it stands.
@@ -8419,6 +8964,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let mut temporary = Vec::new();
         let address = self.operand(instruction, 0, &mut temporary)?;
+        let displacement = self.carried(instruction, 0);
         if let Ok(ty) = BasicTypeEnum::try_from(instruction.get_type())
             && let Some(width) = whole_register(ty)
         {
@@ -8435,7 +8981,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::Fload64LeO32 => Emitter::emit(
@@ -8449,7 +8995,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::VectorLoadX128 => Emitter::emit(
@@ -8463,7 +9009,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::VectorLoadX256 => Emitter::emit(
@@ -8477,7 +9023,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::VectorLoadX512 => Emitter::emit(
@@ -8491,7 +9037,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XLoad16LeU32O32 => Emitter::emit(
@@ -8505,7 +9051,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XLoad32LeO32 => Emitter::emit(
@@ -8519,7 +9065,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XLoad64LeO32 => Emitter::emit(
@@ -8533,7 +9079,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XLoad8U32O32 => Emitter::emit(
@@ -8547,7 +9093,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 other => bail!(
@@ -8567,6 +9113,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             temporary.push(byte);
             for step in 0..bytes {
                 let (source, window) = self.lane_pair(at, step)?;
+                let source = self.placed(source, displacement)?;
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
@@ -8663,6 +9210,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 } else {
                     load_opcode(*width)?
                 };
+                let placed = self.placed(*offset, displacement)?;
                 match opcode {
                     Opcode::Fload32LeO32 => Emitter::emit(
                         &mut self.body,
@@ -8675,7 +9223,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::Fload64LeO32 => Emitter::emit(
@@ -8689,7 +9237,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::VectorLoadX128 => Emitter::emit(
@@ -8703,7 +9251,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::VectorLoadX256 => Emitter::emit(
@@ -8717,7 +9265,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::VectorLoadX512 => Emitter::emit(
@@ -8731,7 +9279,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XLoad16LeU32O32 => Emitter::emit(
@@ -8745,7 +9293,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XLoad32LeO32 => Emitter::emit(
@@ -8759,7 +9307,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XLoad64LeO32 => Emitter::emit(
@@ -8773,7 +9321,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XLoad8U32O32 => Emitter::emit(
@@ -8787,7 +9335,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     other => bail!(
@@ -8824,7 +9372,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::Fload64LeO32 => Emitter::emit(
@@ -8838,7 +9386,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::VectorLoadX128 => Emitter::emit(
@@ -8852,7 +9400,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::VectorLoadX256 => Emitter::emit(
@@ -8866,7 +9414,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::VectorLoadX512 => Emitter::emit(
@@ -8880,7 +9428,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XLoad16LeU32O32 => Emitter::emit(
@@ -8894,7 +9442,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XLoad32LeO32 => Emitter::emit(
@@ -8908,7 +9456,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XLoad64LeO32 => Emitter::emit(
@@ -8922,7 +9470,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XLoad8U32O32 => Emitter::emit(
@@ -8936,7 +9484,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             other => bail!(
@@ -8970,6 +9518,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if let Some(width) = whole_register(kept.get_type()) {
             let value = self.operand(instruction, 0, &mut temporary)?;
             let address = self.operand(instruction, 1, &mut temporary)?;
+            let displacement = self.carried(instruction, 1);
             match width.store() {
                 Opcode::Fstore32LeO32 => Emitter::emit(
                     &mut self.body,
@@ -8982,7 +9531,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::Fstore64LeO32 => Emitter::emit(
@@ -8996,7 +9545,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::VectorStoreX128 => Emitter::emit(
@@ -9010,7 +9559,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::VectorStoreX256 => Emitter::emit(
@@ -9024,7 +9573,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::VectorStoreX512 => Emitter::emit(
@@ -9038,7 +9587,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XStore16LeO32 => Emitter::emit(
@@ -9052,7 +9601,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XStore32LeO32 => Emitter::emit(
@@ -9066,7 +9615,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XStore64LeO32 => Emitter::emit(
@@ -9080,7 +9629,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 Opcode::XStore8O32 => Emitter::emit(
@@ -9094,7 +9643,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: 0,
+                        displacement: displacement,
                     }),
                 ),
                 other => bail!(
@@ -9110,6 +9659,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let at = self.lane_seat(held)?;
             let value = self.operand(instruction, 0, &mut temporary)?;
             let address = self.operand(instruction, 1, &mut temporary)?;
+            let displacement = self.carried(instruction, 1);
             match held.store() {
                 Opcode::VectorStoreX128 => Emitter::emit(
                     &mut self.body,
@@ -9162,6 +9712,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             temporary.push(byte);
             for step in 0..bytes {
                 let (target, window) = self.lane_pair(at, step)?;
+                let target = self.placed(target, displacement)?;
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
@@ -9200,6 +9751,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         {
             let held = self.spread_value(kept, &mut temporary)?;
             let address = self.operand(instruction, 1, &mut temporary)?;
+            let displacement = self.carried(instruction, 1);
             for (index, (width, float, offset)) in fields.iter().enumerate() {
                 let Some(register) = held.get(index).copied() else {
                     bail!(Unsupported, "an aggregate carries no field {index}");
@@ -9209,6 +9761,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 } else {
                     store_opcode(*width)?
                 };
+                let placed = self.placed(*offset, displacement)?;
                 match opcode {
                     Opcode::Fstore32LeO32 => Emitter::emit(
                         &mut self.body,
@@ -9221,7 +9774,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::Fstore64LeO32 => Emitter::emit(
@@ -9235,7 +9788,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::VectorStoreX128 => Emitter::emit(
@@ -9249,7 +9802,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::VectorStoreX256 => Emitter::emit(
@@ -9263,7 +9816,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::VectorStoreX512 => Emitter::emit(
@@ -9277,7 +9830,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XStore16LeO32 => Emitter::emit(
@@ -9291,7 +9844,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XStore32LeO32 => Emitter::emit(
@@ -9305,7 +9858,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XStore64LeO32 => Emitter::emit(
@@ -9319,7 +9872,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     Opcode::XStore8O32 => Emitter::emit(
@@ -9333,7 +9886,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: *offset,
+                            displacement: placed,
                         }),
                     ),
                     other => bail!(
@@ -9348,6 +9901,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let value = self.operand(instruction, 0, &mut temporary)?;
         let address = self.operand(instruction, 1, &mut temporary)?;
+        let displacement = self.carried(instruction, 1);
         let stored = Some(kept.get_type());
         let width = self.width(stored)?;
         let opcode = match (floating(kept), width) {
@@ -9371,7 +9925,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::Fstore64LeO32 => Emitter::emit(
@@ -9385,7 +9939,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::VectorStoreX128 => Emitter::emit(
@@ -9399,7 +9953,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::VectorStoreX256 => Emitter::emit(
@@ -9413,7 +9967,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::VectorStoreX512 => Emitter::emit(
@@ -9427,7 +9981,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XStore16LeO32 => Emitter::emit(
@@ -9441,7 +9995,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XStore32LeO32 => Emitter::emit(
@@ -9455,7 +10009,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XStore64LeO32 => Emitter::emit(
@@ -9469,7 +10023,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             Opcode::XStore8O32 => Emitter::emit(
@@ -9483,7 +10037,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: 0,
+                    displacement: displacement,
                 }),
             ),
             other => bail!(
@@ -9494,6 +10048,411 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.discard(temporary);
         self.expire(instruction, order);
         Ok(())
+    }
+
+    /// Answers the base and the distance one address computation folds into
+    /// every access that reads it.
+    ///
+    /// A GEP whose indices are all constants is one addition of a constant to
+    /// a pointer, and the rows every access is spelled as — the `…O32` layer
+    /// of the format — carry a signed byte displacement beside their base
+    /// already. So the addition is a step nothing needs: the accesses read
+    /// the base and spell the constant themselves, and the row that built the
+    /// sum is never emitted. Cranelift emits none of them and this frontend
+    /// emitted one per GEP.
+    ///
+    /// # What is refused
+    ///
+    /// A reader that is not an access is refused whole, because the register
+    /// the alias hands back holds the base and not the address, and anything
+    /// but an access would read the base as though it were the address. A
+    /// marker call is no reader: nothing is emitted where it stands.
+    ///
+    /// A store reading the GEP as the value it writes is refused for the same
+    /// reason, and so is one reading it on both sides.
+    ///
+    /// A fused eight-byte copy is refused because the row it becomes carries
+    /// no displacement at all, and a wide access is refused because its
+    /// halves are spelled somewhere this does not reach.
+    ///
+    /// The base itself is never a question. Aliasing the GEP to it is what
+    /// makes the survey record the base's last reading at the access rather
+    /// than at the GEP, so the file holds the base exactly as long as the
+    /// address would have been held.
+    ///
+    /// # What this answers and what it does not
+    ///
+    /// This answers the shape alone: what the GEP stands on and how far from
+    /// it, whether or not anything may fold. Who reads it is
+    /// [`Lowering::readable`]'s question, and the two are separate because a
+    /// GEP read by a GEP folds exactly when the reader folds, which is not
+    /// known until the sweep that settles them together has settled.
+    ///
+    /// # Why one sweep is not enough
+    ///
+    /// A GEP standing on a GEP is a chain, and the whole chain's distance is
+    /// one sum the reader at the end carries. So the one at the head folds
+    /// exactly when every one above it folds, and asking that of each in a
+    /// single walk answers it against a set that has not settled: a reader
+    /// dropped after its own base was already accepted leaves that base
+    /// aliased to something no row adds the distance to, which is an address
+    /// short by the chain's own constant.
+    ///
+    /// So the question is asked again over what is left, and again, until a
+    /// sweep drops nothing. The set only shrinks — a drop can drop the one
+    /// below it and can never seat one back — so the walk ends, and it ends
+    /// where the sums it carries are the sums the rows will spell.
+    ///
+    /// [`FOLD_SWEEP_CEILING`] is the standing bound and not the answer. A
+    /// module that reached it is one where the last sweep's sums do not match
+    /// the last sweep's set, and folding any of it would be folding by a
+    /// number nothing checked, so nothing is folded at all.
+    ///
+    /// [`FOLD_SWEEP_CEILING`]: crate::consts::FOLD_SWEEP_CEILING
+    fn folding(&mut self, layout: &[BasicBlock<'ctx>]) -> Result<()> {
+        let mut shape = HashMap::new();
+        let mut walked = Vec::new();
+        for block in layout {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != InstructionOpcode::GetElementPtr
+                {
+                    continue;
+                }
+                walked.push(instruction);
+                let Some(addressing) = self.addressing(instruction) else {
+                    continue;
+                };
+                shape.insert(key_value(instruction), addressing);
+            }
+        }
+        let mut candidates: HashSet<usize> = shape.keys().copied().collect();
+        let mut totals: HashMap<usize, i32> = HashMap::new();
+        let mut sweeps = 0_usize;
+        let mut settled = false;
+        while sweeps < crate::consts::FOLD_SWEEP_CEILING {
+            sweeps = sweeps.saturating_add(1);
+            let mut dropped = Vec::new();
+            totals.clear();
+            for instruction in &walked {
+                let key = key_value(*instruction);
+                if !candidates.contains(&key) {
+                    continue;
+                }
+                let Some(addressing) = shape.get(&key).copied() else {
+                    continue;
+                };
+                if !self.readable(*instruction, &candidates) {
+                    dropped.push(key);
+                    continue;
+                }
+                let carried = instruction
+                    .basic_operand(0)
+                    .and_then(|held| held.value())
+                    .and_then(|stood| totals.get(&key_basic(stood)).copied())
+                    .unwrap_or_default();
+                match carried.checked_add(addressing.displacement) {
+                    None => dropped.push(key),
+                    Some(total) => {
+                        totals.insert(key, total);
+                    }
+                }
+            }
+            if dropped.is_empty() {
+                settled = true;
+                break;
+            }
+            for key in dropped {
+                candidates.remove(&key);
+            }
+        }
+        if !settled {
+            candidates.clear();
+            totals.clear();
+        }
+        let mut mixed = 0_usize;
+        let mut mixed_accesses = 0_usize;
+        let mut mixed_others = 0_usize;
+        for instruction in &walked {
+            let key = key_value(*instruction);
+            if candidates.contains(&key) {
+                let Some(total) = totals.get(&key).copied() else {
+                    continue;
+                };
+                self.displaced.insert(key, total);
+                let Some(base) =
+                    shape.get(&key).copied().and_then(|held| held.base)
+                else {
+                    continue;
+                };
+                self.aliases.insert(key, base);
+                continue;
+            }
+            let counted = self.readers(*instruction);
+            if counted.accesses == 0 {
+                continue;
+            }
+            mixed = mixed.saturating_add(1);
+            mixed_accesses = mixed_accesses.saturating_add(counted.accesses);
+            mixed_others = mixed_others.saturating_add(counted.others);
+        }
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            "foldcensus\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.function.get_name().to_string_lossy(),
+            walked.len(),
+            shape.len(),
+            candidates.len(),
+            sweeps,
+            settled,
+            mixed,
+            mixed_accesses,
+            mixed_others,
+        );
+        Ok(())
+    }
+
+    /// Counts what reads one address computation, accesses apart from the
+    /// rest.
+    ///
+    /// The count a partial fold would be worth, asked of the GEPs no whole
+    /// fold reached. An access reading such a GEP could still spell the
+    /// distance itself and leave the row standing for whatever else reads it,
+    /// so what the row would still be carrying is the second count and what
+    /// would come off the accesses is the first.
+    fn readers(&self, instruction: InstructionValue<'ctx>) -> Reading {
+        let named = key_value(instruction);
+        let mut counted = Reading {
+            accesses: 0,
+            others: 0,
+        };
+        let mut reading = instruction.get_first_use();
+        while let Some(read) = reading {
+            reading = read.get_next_use();
+            let ::inkwell::values::AnyValueEnum::InstructionValue(user) =
+                read.get_user()
+            else {
+                counted.others = counted.others.saturating_add(1);
+                continue;
+            };
+            let opcode = user.get_opcode();
+            if opcode == InstructionOpcode::Call && transparent(user) {
+                continue;
+            }
+            let carries = match opcode {
+                InstructionOpcode::Load => {
+                    !self.touches_broad(user)
+                        && !self.copy8_sources.contains_key(&key_value(user))
+                }
+                InstructionOpcode::Store => {
+                    !self.touches_broad(user)
+                        && !self.copy8_stores.contains(&key_value(user))
+                        && user
+                            .basic_operand(1)
+                            .and_then(|held| held.value())
+                            .is_some_and(|pointer| key_basic(pointer) == named)
+                        && user
+                            .basic_operand(0)
+                            .and_then(|held| held.value())
+                            .is_some_and(|kept| key_basic(kept) != named)
+                }
+                _ => false,
+            };
+            match carries {
+                true => {
+                    counted.accesses = counted.accesses.saturating_add(1);
+                }
+                false => {
+                    counted.others = counted.others.saturating_add(1);
+                }
+            }
+        }
+        counted
+    }
+
+    fn addressing(
+        &self,
+        instruction: InstructionValue<'ctx>,
+    ) -> Option<Addressing<'ctx>> {
+        if instruction.get_opcode() != InstructionOpcode::GetElementPtr {
+            return None;
+        }
+        let base = instruction.basic_operand(0).and_then(|held| held.value())?;
+        let mut walked = instruction.get_gep_source_element_type().ok()?;
+        let mut constant = 0_i64;
+        let mut moving = None;
+        for index in 1..instruction.get_num_operands() {
+            let Some(operand) =
+                instruction.basic_operand(index).and_then(|held| held.value())
+            else {
+                continue;
+            };
+            let BasicValueEnum::IntValue(integer) = operand else {
+                return None;
+            };
+            let selected = integer.get_sign_extended_constant();
+            if index == 1 {
+                let stride = self.stride(walked).ok()?;
+                self.scale(&mut constant, &mut moving, operand, selected, stride)
+                    .ok()?;
+                continue;
+            }
+            match walked {
+                BasicTypeEnum::ArrayType(array) => {
+                    let element = array.get_element_type();
+                    let stride = self.stride(element).ok()?;
+                    self.scale(
+                        &mut constant,
+                        &mut moving,
+                        operand,
+                        selected,
+                        stride,
+                    )
+                    .ok()?;
+                    walked = element;
+                }
+                BasicTypeEnum::VectorType(vector) => {
+                    let element = vector.get_element_type();
+                    let stride = self.stride(element).ok()?;
+                    self.scale(
+                        &mut constant,
+                        &mut moving,
+                        operand,
+                        selected,
+                        stride,
+                    )
+                    .ok()?;
+                    walked = element;
+                }
+                BasicTypeEnum::StructType(structure) => {
+                    let field = u32::try_from(selected?).ok()?;
+                    let offset = self
+                        .environment
+                        .layout
+                        .offset_of_element(&structure, field)?;
+                    constant =
+                        constant.checked_add(i64::try_from(offset).ok()?)?;
+                    walked = structure.get_field_type_at_index(field)?;
+                }
+                _ => return None,
+            }
+        }
+        let displacement = i32::try_from(constant).ok()?;
+        Some(Addressing {
+            base: match moving {
+                None => Some(base),
+                Some(_) => None,
+            },
+            displacement,
+        })
+    }
+
+    /// Whether nothing reads one address computation but the rows that can
+    /// spell its distance for themselves.
+    ///
+    /// An access can. A marker call reads nothing at all: no row stands where
+    /// it does. And a second address computation can, wherever that one folds
+    /// too — the chain's distance is one sum and the reader carries it — so a
+    /// GEP reading a GEP is answered against the set still standing rather
+    /// than refused outright. That set only ever shrinks, so the sweep that
+    /// asks this of every candidate until an answer changes nothing is the
+    /// whole of the question: a candidate dropped can drop the one above it
+    /// and never seat one back.
+    ///
+    /// Everything else is refused, because the register the alias hands back
+    /// holds the base and not the address, and anything but a row carrying
+    /// the distance would read the base as though it were the address.
+    fn readable(
+        &self,
+        instruction: InstructionValue<'ctx>,
+        candidates: &HashSet<usize>,
+    ) -> bool {
+        let named = key_value(instruction);
+        let mut reading = instruction.get_first_use();
+        while let Some(read) = reading {
+            let ::inkwell::values::AnyValueEnum::InstructionValue(user) =
+                read.get_user()
+            else {
+                return false;
+            };
+            let opcode = user.get_opcode();
+            if opcode == InstructionOpcode::Call && transparent(user) {
+                reading = read.get_next_use();
+                continue;
+            }
+            if self.touches_broad(user) {
+                return false;
+            }
+            match opcode {
+                InstructionOpcode::Load => {
+                    if self.copy8_sources.contains_key(&key_value(user)) {
+                        return false;
+                    }
+                }
+                InstructionOpcode::Store => {
+                    if self.copy8_stores.contains(&key_value(user)) {
+                        return false;
+                    }
+                    let (Some(kept), Some(pointer)) = (
+                        user.basic_operand(0).and_then(|held| held.value()),
+                        user.basic_operand(1).and_then(|held| held.value()),
+                    ) else {
+                        return false;
+                    };
+                    if key_basic(kept) == named || key_basic(pointer) != named {
+                        return false;
+                    }
+                }
+                InstructionOpcode::GetElementPtr => {
+                    if !candidates.contains(&key_value(user)) {
+                        return false;
+                    }
+                    let Some(stood) =
+                        user.basic_operand(0).and_then(|held| held.value())
+                    else {
+                        return false;
+                    };
+                    if key_basic(stood) != named {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+            reading = read.get_next_use();
+        }
+        true
+    }
+
+    /// Answers the displacement one access carries for the address it read.
+    ///
+    /// Nought wherever the address is one this frontend built a row for,
+    /// which is what every access spelled before any of them were folded.
+    #[inline]
+    fn carried(
+        &self,
+        instruction: InstructionValue<'ctx>,
+        index: u32,
+    ) -> i32 {
+        let Some(value) =
+            instruction.basic_operand(index).and_then(|held| held.value())
+        else {
+            return 0;
+        };
+        self.displaced
+            .get(&key_basic(value))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Adds what an access folded to the offset its own row already carries.
+    #[inline]
+    fn placed(&self, offset: i32, displacement: i32) -> Result<i32> {
+        match offset.checked_add(displacement) {
+            None => bail!(
+                OutOfMemory,
+                "an address folded past the displacement one access carries"
+            ),
+            Some(placed) => Ok(placed),
+        }
     }
 
     /// Selects one address computation, scaled the way LLVM means it.
@@ -9759,11 +10718,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     }),
                 )?;
                 self.registers.release(scaled);
-                self.displace(Displacing {
-                    destination,
-                    base: destination,
-                    constant,
-                })?;
+                if !self.displaced.contains_key(&key_value(instruction)) {
+                    self.displace(Displacing {
+                        destination,
+                        base: destination,
+                        constant,
+                    })?;
+                }
             }
         }
         self.unhold(owed);
@@ -19933,6 +20894,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         )?;
         let again = self.body.label();
         let done = self.body.label();
+        self.unresident();
         Emitter::emit_label(
             &mut self.body,
             Labeled {
@@ -22372,6 +23334,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 })?,
             }),
         )?;
+        self.unresident();
         Emitter::emit_label(
             &mut self.body,
             Labeled {
@@ -37944,6 +38907,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if !landing.binding {
             return Ok(());
         }
+        self.unresident();
         Emitter::emit_label(
             &mut self.body,
             Labeled {
@@ -38510,6 +39474,24 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// opcode decides which file a number means, so there is no move that is
     /// right for all three: one spelled for the integer file copies the
     /// integer register whatever file the value it names lives in.
+    ///
+    /// The integer file spells two of them and this reaches only one. `Xmov`
+    /// states no width and copies the whole register; `Zext32` states
+    /// thirty-two and clears the half above it, and the two are the same
+    /// value for a value that is thirty-two bits wide.
+    ///
+    /// Spelling the second wherever the mover's own width says thirty-two was
+    /// built and baked, and it is one row for one row: 29,907 of the standing
+    /// guest's moves are classed at that width, the image is the same
+    /// 1,342,078 steps before and after, and nothing is stubbed either way.
+    /// What it is not is free — the shared object grows 16,384 bytes and both
+    /// hot bodies move — and what it was reached for it does not buy: the
+    /// cells a body writes at mixed widths stay mixed, because all but
+    /// fourteen of those wide writings are genuine sixty-four-bit definitions
+    /// and no respelling of a move touches them. A step count that did not
+    /// move against an image that grew is not a trade this takes, so every
+    /// integer move here is the whole register until some reading asks for
+    /// the other row by name.
     ///
     /// The vector file's move is its own disjunction with both sources the
     /// same register. Every bit of a value with itself is that value, so the
@@ -39633,6 +40615,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Ok(displacement) = i32::try_from(offset) else {
                 bail!(OutOfMemory, "a frame slot sits past the end of a frame");
             };
+            if let Some(register) = self.residing(Residing {
+                bank,
+                offset,
+                opcode,
+                width,
+            }) {
+                temporary.push(register);
+                self.witness(offset, Touch::Read);
+                return Ok(register);
+            }
             let register = self.take()?;
             temporary.push(register);
             match opcode {

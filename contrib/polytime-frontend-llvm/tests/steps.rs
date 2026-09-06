@@ -439,6 +439,22 @@ const BODIES: usize = 652;
 /// same, and a body naming one record twice was given a seat, an address
 /// step at entry and a third function relocation for a value neither of its
 /// calls looks at. Thirty-three such steps stood in the set.
+///
+/// It went down by four when an address computation whose every reader is an
+/// access stopped being spelled as a step of its own. Every load and store
+/// PolyASM spells carries a signed byte displacement beside its base and this
+/// frontend filled that field with nought, so the addition the fixtures made
+/// is one the accesses now make for themselves. Four is what this set holds
+/// and it is not what the standing guest holds: the fixtures are written to
+/// name one shape each and the guest walks structs.
+///
+/// It went **up** by four when the resident reading widened past the row
+/// count and began holding its register out of the file. The reading itself
+/// takes steps out — 6,911 of them over the standing guest — and what it puts
+/// back here is the register it withholds: a body one register tighter spills
+/// where it would have kept a value, and this fixture set is small enough
+/// that the second outweighs the first. The guest is the other way round,
+/// 1,320,386 steps to 1,313,475, which is the count this handle is judged on.
 const STEPS: usize = 21_378;
 
 /// How many frame words they write between them.
