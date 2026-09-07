@@ -28,10 +28,12 @@ default = ["std"]
 # refusal that names what is missing is not a knob a measurement may turn off.
 std = [
     "dep:libc",
+    "dep:tempfile",
     "polyasm/std",
     "polyasm-format/std",
     "polytime-core/std",
     "polytime-machine-host/std",
+    "polytime-machine-wasm/std",
     "polytime/std",
     "serde-json/std",
     "serde/std",
@@ -52,6 +54,7 @@ tracing = [
     "polytime-backend-jit/tracing",
     "polytime-core/tracing",
     "polytime-machine-host/tracing",
+    "polytime-machine-wasm/tracing",
     "polytime/tracing",
     "std",
     "wasm-direct-core/tracing",
@@ -78,7 +81,11 @@ wasm-direct-core = { workspace = true, features = [
 ] }
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc"] }
+# `dylib-native` is what opens an emitted image. The lane that emits one loads
+# it here rather than handing the path back to a host: which object a
+# measurement entered is this crate's answer, and a host that opened it would
+# be free to open another.
+wasm-direct-core = { workspace = true, features = ["alloc", "dylib-native"] }
 
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
 libc = { workspace = true, optional = true }
@@ -89,7 +96,9 @@ polytime-backend-aot = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-host = { workspace = true }
+polytime-machine-wasm = { workspace = true }
 polytime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }
+tempfile = { workspace = true, optional = true }
 tracing = { workspace = true, features = ["attributes", "std"], optional = true }

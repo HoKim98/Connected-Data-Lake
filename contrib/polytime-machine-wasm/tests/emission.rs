@@ -287,6 +287,153 @@ fn one_record_calls_another_and_one_calls_through_the_table() {
     validated(&machine, "calls");
 }
 
+/// Numbered calls move their operands into the conventional argument cells
+/// before entering the named record.
+///
+/// Every source deliberately overlaps one of those cells. The whole source
+/// tuple therefore has to be read before any destination is written: copying
+/// left to right changes the later source and makes the callees answer `22`,
+/// `232` and `4334` instead of the values below. All four arities run in one
+/// module so none can be an unexercised spelling that merely validates.
+#[test]
+fn numbered_calls_preserve_parallel_argument_copies() {
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("an entry record opened");
+    place(&mut machine, BASE, 0);
+
+    place(&mut machine, R3, 11);
+    Emitter::emit_Call1(
+        &mut machine,
+        &carried::Call1 {
+            argument0: I3,
+            record: 1,
+        },
+    )
+    .expect("a one-argument call is written");
+    store(&mut machine, R0, 0);
+
+    place(&mut machine, R0, 1);
+    place(&mut machine, R1, 2);
+    Emitter::emit_Call2(
+        &mut machine,
+        &carried::Call2 {
+            argument0: I1,
+            argument1: I0,
+            record: 2,
+        },
+    )
+    .expect("a two-argument call is written");
+    store(&mut machine, R0, 1);
+
+    place(&mut machine, R0, 1);
+    place(&mut machine, R1, 2);
+    place(&mut machine, R2, 3);
+    Emitter::emit_Call3(
+        &mut machine,
+        &carried::Call3 {
+            argument0: I1,
+            argument1: I2,
+            argument2: I0,
+            record: 3,
+        },
+    )
+    .expect("a three-argument call is written");
+    store(&mut machine, R0, 2);
+
+    place(&mut machine, R0, 1);
+    place(&mut machine, R1, 2);
+    place(&mut machine, R2, 3);
+    place(&mut machine, R3, 4);
+    Emitter::emit_Call4(
+        &mut machine,
+        &carried::Call4 {
+            argument0: I3,
+            argument1: I2,
+            argument2: I1,
+            argument3: I0,
+            record: 4,
+        },
+    )
+    .expect("a four-argument call is written");
+    store(&mut machine, R0, 3);
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the entry returns");
+    Emitter::close(&mut machine).expect("the entry record closed");
+
+    Emitter::open(&mut machine, 1).expect("the first callee opened");
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the first callee returns");
+    Emitter::close(&mut machine).expect("the first callee closed");
+
+    for record in 2..=4 {
+        Emitter::open(&mut machine, record).expect("a numbered callee opened");
+        let arguments = record - 1;
+        for argument in 0..arguments {
+            common::binary_constant(&mut machine, Opcode::Xmul64S8, R0, R0, 10)
+                .expect("an argument place is shifted");
+            common::binary(
+                &mut machine,
+                Opcode::Xadd64,
+                R0,
+                R0,
+                Register::named(u8::try_from(argument + 1).unwrap()).unwrap(),
+            )
+            .expect("an argument digit is accumulated");
+        }
+        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+            .expect("a numbered callee returns");
+        Emitter::close(&mut machine).expect("a numbered callee closed");
+    }
+
+    let module = validated(&machine, "numbered-calls");
+    assert_eq!(ran_words(&module, "numbered-calls", 4), [11, 21, 231, 4321]);
+}
+
+/// Every linked address row materializes the unsigned address already placed
+/// in its operand by the portable linker.
+///
+/// The target offsets are deliberately different from the values. They are
+/// relocation provenance after linking, while `target_index` is the resolved
+/// address itself; adding either offset a second time would change the words
+/// observed here. Values above `i32::MAX` also prove a wasm32 address is kept
+/// zero-extended in the `i64` register file.
+#[test]
+fn linked_address_rows_materialize_their_resolved_values() {
+    let mut machine = opened();
+    Emitter::emit_Xpcadd(
+        &mut machine,
+        &carried::Xpcadd {
+            into: I0,
+            address: 0xfedc_ba98,
+        },
+    )
+    .expect("a relocated program counter is written");
+    store(&mut machine, R0, 0);
+    Emitter::emit_DataAddress(
+        &mut machine,
+        &carried::DataAddress {
+            into: I1,
+            target_index: 0xdead_beef,
+            target_offset: 29,
+        },
+    )
+    .expect("a linked data address is written");
+    store(&mut machine, R1, 1);
+    Emitter::emit_FunctionAddress(
+        &mut machine,
+        &carried::FunctionAddress {
+            into: I2,
+            target_index: 0x8765_4321,
+            target_offset: 43,
+        },
+    )
+    .expect("a linked function address is written");
+    store(&mut machine, R2, 2);
+
+    let held = finished(machine, "linked-addresses", 3);
+    assert_eq!(held, [0xfedc_ba98, 0xdead_beef, 0x8765_4321]);
+}
+
 /// A record placed elsewhere reaches the standalone module's closed seam.
 #[test]
 fn a_record_on_another_machine_reaches_a_closed_seam() {
@@ -344,6 +491,38 @@ fn a_frame_opens_and_closes_around_its_pointer() {
         .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "frame");
+}
+
+/// Mutually exclusive exit segments may each release one shared frame.
+#[test]
+fn alternative_exit_segments_release_the_same_frame() {
+    let mut machine = machine(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    Emitter::emit_StackAlloc32(
+        &mut machine,
+        &carried::StackAlloc32 { word: FRAME_BYTES },
+    )
+    .expect("a frame opened");
+    common::branch(&mut machine, Opcode::BrIf, R0, R0, 0, 4)
+        .expect("an alternative exit is selected");
+    Emitter::emit_StackFree32(
+        &mut machine,
+        &carried::StackFree32 { word: FRAME_BYTES },
+    )
+    .expect("the fallthrough exit released its frame");
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the fallthrough exit returned");
+    Emitter::emit_label(&mut machine, Labeled { step: 4 })
+        .expect("the alternative exit landed");
+    Emitter::emit_StackFree32(
+        &mut machine,
+        &carried::StackFree32 { word: FRAME_BYTES },
+    )
+    .expect("the alternative exit released its frame");
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the alternative exit returned");
+    Emitter::close(&mut machine).expect("the record closed");
+    validated(&machine, "alternative-frame-exits");
 }
 
 /// A float step reads the float bank and answers into it.

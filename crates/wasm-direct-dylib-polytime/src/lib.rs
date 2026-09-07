@@ -108,9 +108,14 @@ mod core_host;
 mod dispatch;
 mod emitter;
 mod global;
+#[cfg(feature = "std")]
+mod lane;
 mod object;
 mod publish;
+#[cfg(feature = "std")]
 mod work;
+#[cfg(feature = "std")]
+mod wasm;
 
 /// `String` is named by nothing *this module* writes and by everything
 /// `clap` derives here: a `default_value_t` expands to one in this scope,
@@ -123,6 +128,7 @@ mod work;
               so the import is read under that feature and idle without it"
 )]
 use alloc::{string::String, vec::Vec};
+#[cfg(feature = "std")]
 use core::fmt;
 use std::{fs, path::Path};
 
@@ -145,10 +151,11 @@ pub use self::{
     core_host::{CoreAbi, CorePortableHost, UnavailableCoreAbi, map_result},
     dispatch::host_call,
     emitter::Emitter,
-    work::{
-        PolytimeWork, PolytimeWorkInstance, PolytimeWorkModule,
-        PolytimeWorkTemplate,
-    },
+};
+#[cfg(feature = "std")]
+pub use self::lane::{
+    PolytimeLane, PolytimeLaneBuilder, PolytimeMode, PolytimeModule,
+    PolytimeTemplate, PolytimeWork, open_native,
 };
 
 /// Answers what one host operation is named in an emitted object.
@@ -196,6 +203,21 @@ pub fn compile_shared_object(
             self::emitter::compile_shared_object(poly, out, shape)
         }
     }
+}
+
+/// Compiles one `.poly` container into a standalone WebAssembly module.
+///
+/// The container remains the authority for its initialized data, pointer
+/// width, work names and lifecycle records. The target machine only spells
+/// those linked records as WebAssembly instructions; it does not synthesize a
+/// second work table from whichever bodies happened to lower.
+#[cfg(feature = "std")]
+pub fn compile_wasm_module(
+    poly: &Path,
+    out: &Path,
+    shape: &::polytime_backend_jit::analysis::ShapeOptions,
+) -> Result<()> {
+    self::wasm::compile(poly, out, shape)
 }
 
 /// Reserves the fixed guest address space one AOT image runs in.
@@ -363,16 +385,7 @@ fn keep_read_only(
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
 pub struct PolytimeEngineBuilder {
-    /// Whether a guest may retire its instructions on the switch loop.
-    ///
-    /// A run that quietly drops from the Cranelift lane to the interpreter
-    /// reports interpreted time under the compiled lane's name, so the lane is
-    /// declared rather than discovered. Turning this off refuses the
-    /// interpreter outright: a guest the compiled lane cannot take fails with
-    /// `LaneUnavailable` instead of being answered by the other lane. The
-    /// `interpreter` cargo feature decides whether the switch loop's machine
-    /// code exists at all; this decides whether a build that has it may use
-    /// it.
+    /// Allow a guest to retire its steps on the interpreted lane
     #[cfg_attr(
         feature = "clap",
         arg(
@@ -383,14 +396,7 @@ pub struct PolytimeEngineBuilder {
     )]
     interpreter: bool,
 
-    /// Which lowering a guest of this engine is emitted by.
-    ///
-    /// One lowering answers this: the route through `polytime-jit` went
-    /// with that crate, and `polytime-machine-host` carries the emission that
-    /// is left. The flag stays because the question it asks is a run-time one,
-    /// a second lowering is linked in beside the first and selected without
-    /// rebuilding anything, so two measurements differ in the route taken and
-    /// in nothing else.
+    /// Which lowering emits a guest of this engine
     #[cfg_attr(
         feature = "clap",
         arg(
@@ -402,15 +408,7 @@ pub struct PolytimeEngineBuilder {
     )]
     emitter: Emitter,
 
-    /// What the shape passes are asked to decide about every body.
-    ///
-    /// Flattened from the crate that owns the passes, so a run and a build
-    /// name the same decision by the same flag and neither restates it. Both
-    /// lanes read it: the emission this crate drives shapes a body before it
-    /// writes an instruction, and the switch loop shapes the same body before
-    /// it steps one. A policy that reached only one lane would make the two
-    /// measurements differ in what they were asked as well as in how they
-    /// answered.
+    /// What the shape passes decide about every body
     #[cfg_attr(feature = "clap", command(flatten))]
     shape: ::polytime_backend_jit::analysis::ShapeOptions,
 }
@@ -522,23 +520,33 @@ impl PolytimeEngine {
         &self.shape
     }
 
-    /// Creates a new [`PolytimeWorkModule`] with given file.
+    /// Decodes one container onto this process's own runtime.
+    ///
+    /// Reached through [`PolytimeLane::open`] and by nothing else. What a
+    /// caller holds is a container opened on the lane it declared, and a door
+    /// that answered one lane's type directly would be a second way in that
+    /// names a lane rather than declaring it.
+    #[cfg(feature = "std")]
     #[inline]
-    pub fn load(
+    pub(crate) fn load(
         &self,
         filename: impl AsRef<Path> + fmt::Debug,
-    ) -> Result<PolytimeWorkModule> {
+    ) -> Result<self::work::JitModule> {
         let bytes = fs::read(filename)?;
         self.load_bytes(&bytes)
     }
 
-    /// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
+    /// Decodes one container from exact loaded bytes.
     ///
     /// The policy is handed over only where a lane reads it. A build with no
     /// switch loop shapes nothing on this path, so it hands nothing over
     /// rather than handing over a decision that would be dropped.
+    #[cfg(feature = "std")]
     #[inline]
-    pub fn load_bytes(&self, bytes: &[u8]) -> Result<PolytimeWorkModule> {
+    pub(crate) fn load_bytes(
+        &self,
+        bytes: &[u8],
+    ) -> Result<self::work::JitModule> {
         #[cfg(feature = "runtime-interpreter")]
         let module = self::work::load(bytes, self.shape);
         #[cfg(not(feature = "runtime-interpreter"))]
@@ -551,6 +559,7 @@ impl PolytimeEngine {
 ///
 /// PolyASM deleted `export` and `import`, so a work carries neither a
 /// namespace nor a name: the artifact addresses its table by number alone.
+#[cfg(feature = "std")]
 #[inline]
 pub(crate) fn collect(ids: impl Iterator<Item = u32>) -> Vec<u32> {
     ids.collect()

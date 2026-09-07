@@ -181,7 +181,9 @@ const SHAPES: &[Shaped] = &[
         source: PAIR_THROUGH_A_RECORD,
         entry: "placed_low",
         body: "pair_placed",
-        steps: steps(103),
+        // The loop latch compares its counter to zero. Folding the zero and
+        // equality into `BrIfXeq64I8` takes that three-step ending to one.
+        steps: steps(101),
     },
     Shaped {
         source: LANE_GATHER,
@@ -371,7 +373,15 @@ struct Counted {
 /// would fall with it — which is why the two are held apart: a census that
 /// summed a refusal as a body of no steps would get cheaper as the frontend
 /// got worse.
-const LOWERED_FIXTURES: usize = 116;
+///
+/// Five more fixtures now stand here: the runtime-work and generic-host
+/// boundaries, an immediate switch, a wide-pointer relative table and a
+/// wide-pointer clock call. The separate unspelled ePipe fixture remains a
+/// named refusal and therefore does not enter this count.
+///
+/// One more is `rust-entry.ll`, whose two records prove that the Rust crate
+/// entry selector wins over lexical record order.
+const LOWERED_FIXTURES: usize = 122;
 
 /// Every body of every lowered fixture.
 ///
@@ -386,7 +396,13 @@ const LOWERED_FIXTURES: usize = 116;
 /// with its index cut down before it is read, and the same gather with a
 /// half of it read a second time. The first folds into one step and the
 /// other two are the shapes that must not.
-const BODIES: usize = 652;
+///
+/// The same five fixtures and the branch-immediate folding leave eight more
+/// records in the complete set than the preceding census held.
+///
+/// `rust-entry.ll` adds its deliberately earlier decoy and its selected Rust
+/// entry, so both records belong to the complete census.
+const BODIES: usize = 662;
 
 /// What those bodies are spelled as, all together.
 ///
@@ -455,7 +471,13 @@ const BODIES: usize = 652;
 /// where it would have kept a value, and this fixture set is small enough
 /// that the second outweighs the first. The guest is the other way round,
 /// 1,320,386 steps to 1,313,475, which is the count this handle is judged on.
-const STEPS: usize = 21_378;
+///
+/// The complete fixture additions and the immediate branch folding leave a
+/// net forty-two more steps than the preceding census held.
+///
+/// The two constant-return records in `rust-entry.ll` add three steps apiece
+/// and need neither a frame word nor a promised register.
+const STEPS: usize = 21_426;
 
 /// How many frame words they write between them.
 ///
@@ -493,7 +515,10 @@ const FRAME_WORDS: usize = 372;
 /// it. Nothing about what a body computes moves, which is what the three
 /// unmoved numbers beside this say — what moves is that four bank registers
 /// this set used to promise are registers no body of it is handed any more.
-const PROMISED: usize = 2_831;
+///
+/// The newly covered boundaries leave three more promised registers in the
+/// complete set, while the frame-word count beside this remains unchanged.
+const PROMISED: usize = 2_834;
 
 /// How many of those bodies promise every register the file can hand out.
 ///

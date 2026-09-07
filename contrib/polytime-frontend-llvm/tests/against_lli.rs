@@ -1435,7 +1435,7 @@ const CALL_ARGUMENT_ORDER: &str =
 
 /// The shape a guest's allocation shim is called in.
 ///
-/// Taken from what `demo-guest-yield` compiles to: two `i32` arguments, the
+/// Taken from what `polyasm-bench-guest` compiles to: two `i32` arguments, the
 /// second carrying `allocalign`, reached by a `tail call` and often standing
 /// behind a void call. The arguments are constants at most call sites, which
 /// is what separates this from every aggregate the fixtures beside it pass.

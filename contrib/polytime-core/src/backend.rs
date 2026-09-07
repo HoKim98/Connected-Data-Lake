@@ -267,7 +267,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
     /// to [`Self::reach`] unchanged, so a backend that has not been rewritten
     /// against the trait still serves every IR that came from a file. One
     /// that is built from an AST and never encoded is refused here rather
-    /// than being silently mis-walked.
+    /// than being silently miswalked.
     #[inline]
     fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
     where

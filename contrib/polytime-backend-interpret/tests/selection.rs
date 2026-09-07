@@ -641,7 +641,7 @@ struct Room {
     file: Vec<u64>,
     landings: Vec<Option<usize>>,
     transfers: Vec<Option<Waiting>>,
-    pendings: Vec<Option<Pending>>,
+    pending: Vec<Option<Pending>>,
 }
 
 impl Room {
@@ -652,7 +652,7 @@ impl Room {
             file: vec![0; REGISTERS],
             landings: vec![None; 64],
             transfers: vec![None; 64],
-            pendings: vec![None; 64],
+            pending: vec![None; 64],
         }
     }
 
@@ -663,7 +663,7 @@ impl Room {
             landings: &mut self.landings,
             linear_memory: &mut self.linear,
             options: NativeMachineOptions::default(),
-            pending_relocations: &mut self.pendings,
+            pending_relocations: &mut self.pending,
             register_file: &mut self.file,
             waiting_transfers: &mut self.transfers,
         })

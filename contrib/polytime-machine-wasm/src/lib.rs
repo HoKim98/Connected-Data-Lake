@@ -95,6 +95,7 @@ pub use self::{
         STACK_BYTES, WIDE_ADDRESS_BITS,
     },
     emit::{Assembler, Fixup, Opened, WasmMachine},
+    module::LinkedModule,
     options::WasmMachineOptions,
     select::Selected,
 };

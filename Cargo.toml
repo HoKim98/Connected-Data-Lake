@@ -15,39 +15,25 @@ exclude = [
     # built by `cargo build --target bpfel-unknown-none` from inside its own
     # directory.
     "ebpf",
-    "services/python/__pycache__",
-    "services/python/*",
-    "services/python-s3/__pycache__",
-    # TODO: To be removed!
-    "services/python-s3/*",
     "samples",
     "services/apache-iceberg",
     "services/example",
     "services/gstreamer",
     "services/lambda",
+    "services/python/__pycache__",
+    "services/python/*",
+    "services/python-s3/__pycache__",
+    # TODO: To be removed!
+    "services/python-s3/*",
 ]
 members = [
     "contrib/cxl-experiments",
-    "contrib/demo-cxl-guest",
-    "contrib/demo-cxl-guest-runner",
-    "contrib/demo-epipe-guest",
-    "contrib/demo-guest-cpu-equal",
-    "contrib/demo-guest-cpu-only",
-    "contrib/demo-guest-cpu-scale",
-    "contrib/demo-guest-edma-bulk",
-    "contrib/demo-guest-epipe-fs",
-    "contrib/demo-guest-io-race",
-    "contrib/demo-guest-sleep",
-    "contrib/demo-guest-yield",
-    "contrib/epipe-state-model",
-    "contrib/epipe-wasm-guest",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
     "contrib/gstreamer-derive",
     "contrib/gstreamer-plugins",
     "contrib/indis26-lakehouse-q6/guest",
     "contrib/indis26-lakehouse-q6/runner",
-    "contrib/jit",
     "contrib/polyasm",
     "contrib/polyasm-demo-guest",
     "contrib/polyasm-format",
@@ -76,6 +62,8 @@ members = [
     "contrib/staging-mem2reg",
     "contrib/transcriber-rt",
     "crates/*",
+    "examples/*/guest",
+    "examples/*/runner",
     "scenarios/*",
     "services/*/*",
 ]
@@ -162,6 +150,7 @@ polytime-machine-gpu = { path = "contrib/polytime-machine-gpu" }
 polytime-machine-host = { path = "contrib/polytime-machine-host" }
 polytime-machine-polyasm = { path = "contrib/polytime-machine-polyasm" }
 polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
+polytime-machine-wasm = { path = "contrib/polytime-machine-wasm" }
 polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }
 polytime-plugin-fuel = { path = "contrib/polytime-plugin-fuel" }

@@ -69,7 +69,7 @@ impl EngineSetBuilder {
 
         Ok(EngineSet {
             #[cfg(feature = "dylib-polytime")]
-            polytime: polytime.build()?,
+            polytime: polytime::PolytimeLane::hosted(polytime.build()?),
             #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime: wasmtime.build()?,
         })
@@ -78,7 +78,7 @@ impl EngineSetBuilder {
 
 struct EngineSet {
     #[cfg(feature = "dylib-polytime")]
-    polytime: polytime::PolytimeEngine,
+    polytime: polytime::PolytimeLane,
 
     #[cfg(feature = "dylib-wasm-wasmtime")]
     wasmtime: dylib::wasmtime::WasmtimeEngine,
@@ -91,8 +91,11 @@ impl EngineSet {
         filename: PathBuf,
     ) -> Result<()> {
         // load
-        let module =
-            unsafe { dylib::native::NativeWorkModule::new(&filename)? };
+        //
+        // SAFETY: the library is one the watcher saw appear in the directory
+        // this gateway was pointed at, and what it may refuse to open is
+        // answered before it is mapped.
+        let module = unsafe { crate::guest::open_native(filename.to_std()) }?;
 
         // get a module
         let namespace = NAMESPACE.into(); // static
@@ -136,6 +139,19 @@ impl EngineSet {
         Ok(())
     }
 
+    /// Serves one PolyASM container, on the lane this gateway declared.
+    ///
+    /// Both lanes reach the same published works through
+    /// [`polytime::PolytimeLane`], so a gateway that emits an image and
+    /// one that enters the container in this process serve the same routes
+    /// from the same manifests. Before this the emitted lane was reachable
+    /// from no gateway at all: this door called the engine's in-process loader
+    /// whatever the run had declared.
+    ///
+    /// The work to serve is the one whose manifest is an HTTP route, published
+    /// data the container carries, and not a symbol named here. A container
+    /// publishes one work per offloadable graph unit, so a served module
+    /// carries more than one and the route is what picks between them.
     #[cfg(feature = "dylib-polytime")]
     async fn build_http_handle_polytime(
         &self,
@@ -145,17 +161,12 @@ impl EngineSet {
         type Arch = u32;
 
         // load
-        let module = self.polytime.load(filename.to_std())?;
+        let module = self.polytime.open(filename.to_std())?;
 
-        // get a module
-        //
-        // A PolyASM artifact publishes one work per offloadable graph unit, so
-        // a served module carries more than one. The work to serve is the one
-        // whose manifest is an HTTP route, published data the artifact
-        // carries, not a symbol resolved here.
+        // get a work
         let mut served = None;
-        for id in module.ids() {
-            let template = module.get(id)?;
+        for symbol in module.symbols() {
+            let template = module.get(&symbol)?;
             if let Ok(route) = template.manifest::<HttpRoutePatternOwned>() {
                 served = Some((template, route));
                 break;
@@ -170,6 +181,11 @@ impl EngineSet {
         let key = filename.to_string();
         let handler = move || {
             // cast
+            //
+            // The work is cut here, on the thread that will serve with it,
+            // because the lane that emits reserves this thread's guest memory
+            // as it instantiates and a guest runs against the mapping its own
+            // thread made.
             let mut work: TypedGuestWork<(Arch,), (), _> =
                 template.instantiate().ok()?.typed().ok()?;
 
@@ -309,7 +325,7 @@ async fn handle_event(
     }
 }
 
-/// Execute a standalone HTTP gateway service.
+/// Execute a standalone HTTP gateway service
 #[derive(Debug, Parser)]
 #[group(skip)]
 pub(super) struct Builder {

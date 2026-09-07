@@ -97,7 +97,7 @@ impl<'a> View<'a> {
     /// payload and says the table's offset is not this crate's to answer,
     /// because the domain is a record format the layer above defines. What
     /// changes is that a consumer is now told so instead of being handed a
-    /// slice that mis-parses.
+    /// slice that misparses.
     #[inline]
     #[must_use]
     pub const fn spanned(self) -> Spanned<'a> {
@@ -134,7 +134,7 @@ pub enum Spanned<'a> {
     /// is answered is that there are records in front, and how many sources
     /// the header counted, so a caller holding the layer that defines those
     /// records can decode them and a caller that does not can refuse rather
-    /// than mis-parse.
+    /// than misparse.
     Domained {
         /// Every payload byte, domain records first.
         payload: &'a [u8],

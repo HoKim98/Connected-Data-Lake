@@ -21,17 +21,21 @@ use wasm_direct_core::{
 /// through the link stage: this provider installs no host scheduler.
 type WorkHost = CorePortableHost<super::LinkedCoreAbi>;
 
-/// A global Polytime work module.
+/// One decoded container, as the in-process lane holds it.
 ///
 /// Placement is priced against one environment this module owns, so a lane
-/// measured by [`PolytimeWorkModule::measure`] stays priced for every later
-/// work rather than being solved again from an unmeasured default.
+/// priced here stays priced for every later work rather than being solved
+/// again from an unmeasured default.
+///
+/// Held behind [`crate::PolytimeModule`], which is the one type a host names.
+/// A caller that reached this directly would be naming one of the two lanes
+/// and would have to write the other one out beside it.
 #[derive(Clone)]
-pub struct PolytimeWorkModule {
+pub(crate) struct JitModule {
     module: RawWorkModule<UnsupportedPortableHost>,
 }
 
-/// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
+/// Creates a new [`JitModule`] from exact loaded bytes.
 ///
 /// Which lane a guest retires on is the combination `polytime` is
 /// named with, so an engine that is refused its lane at build time never
@@ -46,7 +50,7 @@ pub struct PolytimeWorkModule {
 pub(super) fn load(
     bytes: &[u8],
     shape: ::polytime_backend_jit::analysis::ShapeOptions,
-) -> Result<PolytimeWorkModule> {
+) -> Result<JitModule> {
     let module = map_result(RawWorkModule::decode_shaped(bytes, shape))?;
 
     #[cfg(feature = "tracing")]
@@ -56,16 +60,16 @@ pub(super) fn load(
         super::collect(module.ids()),
         module.imports(),
     );
-    Ok(PolytimeWorkModule { module })
+    Ok(JitModule { module })
 }
 
-/// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
+/// Creates a new [`JitModule`] from exact loaded bytes.
 ///
 /// The build with no switch loop, which shapes no body on this path: what a
 /// pass would decide is decided by nothing here, so nothing is taken.
 #[cfg(not(feature = "runtime-interpreter"))]
 #[inline]
-pub(super) fn load(bytes: &[u8]) -> Result<PolytimeWorkModule> {
+pub(super) fn load(bytes: &[u8]) -> Result<JitModule> {
     let module = map_result(RawWorkModule::decode(bytes))?;
 
     #[cfg(feature = "tracing")]
@@ -75,16 +79,16 @@ pub(super) fn load(bytes: &[u8]) -> Result<PolytimeWorkModule> {
         super::collect(module.ids()),
         module.imports(),
     );
-    Ok(PolytimeWorkModule { module })
+    Ok(JitModule { module })
 }
 
-impl PolytimeWorkModule {
+impl JitModule {
     /// Returns every execution-authoritative numeric work identity.
     ///
     /// PolyASM deleted `export` and `import`, so a work carries neither a
     /// namespace nor a name: the artifact addresses its table by number.
     #[inline]
-    pub fn ids(&self) -> Vec<u32> {
+    pub(crate) fn ids(&self) -> Vec<u32> {
         super::collect(self.module.ids())
     }
 
@@ -99,9 +103,9 @@ impl PolytimeWorkModule {
         map_result(module.get(id))
     }
 
-    /// Creates a new [`PolytimeWorkTemplate`] with its own host provider.
+    /// Creates a new [`JitTemplate`] with its own host provider.
     #[inline]
-    pub fn get(&self, id: u32) -> Result<PolytimeWorkTemplate> {
+    pub(crate) fn get(&self, id: u32) -> Result<JitTemplate> {
         #[cfg(feature = "tracing")]
         ::tracing::debug!("Solving a Polytime placement: id={id:#010x}");
 
@@ -109,16 +113,16 @@ impl PolytimeWorkModule {
 
         #[cfg(feature = "tracing")]
         ::tracing::debug!("Resolved a Polytime work: {id:#010x}");
-        Ok(PolytimeWorkTemplate { template })
+        Ok(JitTemplate { template })
     }
 }
 
-/// A reusable Polytime guest-work template.
-pub struct PolytimeWorkTemplate {
+/// One work of a decoded container, on the in-process lane.
+pub(crate) struct JitTemplate {
     template: ::polytime::RuntimeWorkTemplate<WorkHost>,
 }
 
-impl PolytimeWorkTemplate {
+impl JitTemplate {
     /// Reads the work's published manifest without instantiating it.
     ///
     /// A module publishes one work per offloadable graph unit, so a caller
@@ -126,7 +130,7 @@ impl PolytimeWorkTemplate {
     /// memory for each candidate only to discard it is a cost the reader does
     /// not owe, and the manifest is a property of the work, not of a work
     /// instance.
-    pub fn manifest<T>(&self) -> Result<T>
+    pub(crate) fn manifest<T>(&self) -> Result<T>
     where
         T: ::serde::de::DeserializeOwned,
     {
@@ -153,7 +157,7 @@ impl PolytimeWorkTemplate {
     /// one work per offloadable graph unit and a caller asking for a name is
     /// asking which of them, not whether all of them are named.
     #[must_use]
-    pub fn named(
+    pub(crate) fn named(
         &self,
     ) -> Option<(alloc::string::String, alloc::string::String)> {
         let carried = self.template.manifest_str()?;
@@ -170,9 +174,9 @@ impl PolytimeWorkTemplate {
 
     /// Creates one work over a newly allocated, permanently fixed memory.
     #[inline]
-    pub fn instantiate(&self) -> Result<PolytimeWork> {
+    pub(crate) fn instantiate(&self) -> Result<JitWork> {
         match self.template.instantiate() {
-            Ok(work) => Ok(PolytimeWork(work)),
+            Ok(work) => Ok(JitWork(work)),
             Err(error) => {
                 #[cfg(feature = "tracing")]
                 ::tracing::error!("Polytime refused a placement: {error}");
@@ -182,14 +186,14 @@ impl PolytimeWorkTemplate {
     }
 }
 
-/// A running Polytime guest work.
+/// One running work of a decoded container, on the in-process lane.
 ///
 /// The generic guest bridge reports only a category, so a trap would reach a
 /// caller as a bare panic. This wrapper is where the exact PolyASM failure,
 /// with its function and instruction, is published before that happens.
-pub struct PolytimeWork(::polytime::RuntimeWork<WorkHost>);
+pub(crate) struct JitWork(::polytime::RuntimeWork<WorkHost>);
 
-impl ops::Deref for PolytimeWork {
+impl ops::Deref for JitWork {
     type Target = ::polytime::RuntimeWork<WorkHost>;
 
     #[inline]
@@ -198,14 +202,14 @@ impl ops::Deref for PolytimeWork {
     }
 }
 
-impl ops::DerefMut for PolytimeWork {
+impl ops::DerefMut for JitWork {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl PolytimeWork {
+impl JitWork {
     /// Reports the exact failure behind a trapped poll, then forwards it.
     #[inline]
     fn report(&self, poll: GuestPoll) -> GuestPoll {
@@ -219,7 +223,7 @@ impl PolytimeWork {
     }
 }
 
-impl GuestWorkHandle for PolytimeWork {
+impl GuestWorkHandle for JitWork {
     #[inline]
     fn layout(&self) -> &GuestFutureLayout {
         self.0.layout()
@@ -257,6 +261,3 @@ impl GuestWorkHandle for PolytimeWork {
         self.0.manifest_len()
     }
 }
-
-/// One instantiated Polytime guest work.
-pub type PolytimeWorkInstance = PolytimeWork;

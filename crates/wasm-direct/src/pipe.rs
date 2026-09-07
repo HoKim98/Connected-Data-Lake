@@ -4,7 +4,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-/// Execute a standalone `ePipe`.
+/// Execute a standalone ePipe
 #[derive(Debug, Parser)]
 #[group(skip)]
 pub(super) struct Builder {

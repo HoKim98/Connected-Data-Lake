@@ -48,7 +48,7 @@ struct ThreadHandle<T> {
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
 pub struct PoolBuilder {
-    /// Whether to bind CPU affinity.
+    /// Whether to bind CPU affinity
     #[cfg_attr(
         feature = "clap",
         arg(
@@ -59,7 +59,7 @@ pub struct PoolBuilder {
     )]
     pub cpu_affinity: bool,
 
-    /// Maximal local worker threads.
+    /// Maximal local worker threads
     #[cfg_attr(
         feature = "clap",
         arg(

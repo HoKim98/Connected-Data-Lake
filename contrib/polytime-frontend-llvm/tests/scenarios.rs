@@ -10,7 +10,10 @@ use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use ::polyasm_format::{
     decode_container, decode_sections,
-    executable::{Opcode, decode as decode_executable, instructions},
+    executable::{
+        AbiParam, Opcode, RelocationKind, ScalarType,
+        decode as decode_executable, instructions,
+    },
     ir::Program,
 };
 use ::polytime_core::portable::{
@@ -40,6 +43,47 @@ const ALLOCATE_ONE_WORD: &str = include_str!("fixtures/allocate-one-word.ll");
 const ALLOCATE_ONE_WORD_IN_LOOP: &str =
     include_str!("fixtures/allocate-one-word-in-loop.ll");
 
+/// One direct call at each arity the entry opcode can name.
+const NUMBERED_CALLS: &str = r#"
+define i64 @take1(i64 %a) {
+entry:
+  ret i64 %a
+}
+
+define i64 @take2(i64 %a, i64 %b) {
+entry:
+  %r = xor i64 %a, %b
+  ret i64 %r
+}
+
+define i64 @take3(i64 %a, i64 %b, i64 %c) {
+entry:
+  %ab = xor i64 %a, %b
+  %r = xor i64 %ab, %c
+  ret i64 %r
+}
+
+define i64 @take4(i64 %a, i64 %b, i64 %c, i64 %d) {
+entry:
+  %ab = xor i64 %a, %b
+  %cd = xor i64 %c, %d
+  %r = xor i64 %ab, %cd
+  ret i64 %r
+}
+
+define i64 @numbered_calls(i64 %a, i64 %b, i64 %c, i64 %d) {
+entry:
+  %one = call i64 @take1(i64 %a)
+  %two = call i64 @take2(i64 %a, i64 %b)
+  %three = call i64 @take3(i64 %a, i64 %b, i64 %c)
+  %four = call i64 @take4(i64 %a, i64 %b, i64 %c, i64 %d)
+  %first = xor i64 %one, %two
+  %second = xor i64 %three, %four
+  %answer = xor i64 %first, %second
+  ret i64 %answer
+}
+"#;
+
 const PATTERN_BUILD: &str = include_str!("fixtures/pattern-build.ll");
 
 const PATTERN_MATCH: &str = include_str!("fixtures/pattern-match.ll");
@@ -66,6 +110,9 @@ const DATA_STRUCT: &str = include_str!("fixtures/data-struct.ll");
 
 const DATA_STRUCT_TAIL: &str = include_str!("fixtures/data-struct-tail.ll");
 
+const DATA_RELATIVE_ADDRESS: &str =
+    include_str!("fixtures/data-relative-address.ll");
+
 const POISON_PHI: &str = include_str!("fixtures/poison-phi.ll");
 
 /// The same edge at the two float widths, where the value LLVM names carries
@@ -75,6 +122,11 @@ const POISON_FLOAT_PHI: &str = include_str!("fixtures/poison-float-phi.ll");
 const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
 
 const LIFECYCLE: &str = include_str!("fixtures/lifecycle.ll");
+
+const WIDE_POINTER_CLOCK: &str = include_str!("fixtures/wide-pointer-clock.ll");
+
+/// A crate-root Rust entry beside a record that sorts before its mangled name.
+const RUST_ENTRY: &str = include_str!("fixtures/rust-entry.ll");
 
 /// A body carrying an operand no register holds: the metadata argument the
 /// inliner writes beside every inlined `&mut`.
@@ -183,6 +235,31 @@ fn emitted(source: &str, entry: &str) -> Vec<u8> {
     let mut options = LlvmFrontendOptions::default();
     options.entry = entry.into();
     translated(source, options)
+}
+
+/// Answers every direct-call spelling one emitted module carries.
+fn direct_calls(source: &str, entry: &str) -> Vec<Opcode> {
+    let mut options = LlvmFrontendOptions::default();
+    options.entry = entry.into();
+    options.opt_level = 0;
+    let image = translated(source, options);
+    let view = decode_container(&image).expect("the container decodes");
+    let sections = decode_sections(view.payload()).expect("the table decodes");
+    let executable = sections
+        .iter()
+        .find_map(|section| decode_executable(section).ok())
+        .expect("the executable section decodes");
+    let mut calls = Vec::new();
+    for function in executable.functions() {
+        let framed = instructions(function.code(), function.code_size())
+            .expect("the function instructions decode");
+        for instruction in framed {
+            if ::polyasm_format::transfer::calls_direct(instruction.opcode()) {
+                calls.push(instruction.opcode());
+            }
+        }
+    }
+    calls
 }
 
 /// Answers one record by name, failing loudly when it is missing.
@@ -469,7 +546,30 @@ fn an_emitted_image_links_and_decodes_the_way_a_loader_reads_it() {
 }
 
 #[test]
-fn an_emitted_call_resolves_to_the_record_it_names() {
+fn a_rust_entry_selector_names_the_crate_root_record() {
+    let image = emitted(RUST_ENTRY, "18polyasm_demo_guest13polyasm_entry");
+    let view = decode_container(&image).expect("the container decodes");
+    let sections = decode_sections(view.payload()).expect("the table decodes");
+    let executable = sections
+        .iter()
+        .find_map(|section| decode_executable(section).ok())
+        .expect("the executable section decodes");
+    let entry = view
+        .header()
+        .entry
+        .and_then(|entry| usize::try_from(entry).ok())
+        .and_then(|entry| executable.functions().get(entry))
+        .expect("the selected entry exists");
+
+    assert!(
+        entry.name().ends_with("13polyasm_entry"),
+        "the Rust item selector reaches the crate-root entry: {}",
+        entry.name()
+    );
+}
+
+#[test]
+fn an_emitted_numbered_call_resolves_to_the_record_it_names() {
     let image = emitted(ALLOCATE_ONE_WORD, "allocate_one_word");
     let view = decode_container(&image).expect("the container decodes");
     let sections = decode_sections(view.payload()).expect("the table decodes");
@@ -486,9 +586,14 @@ fn an_emitted_call_resolves_to_the_record_it_names() {
     let mut bound = 0;
     for index in caller.first..caller.first + caller.count {
         let step = program.at(index).expect("every step is decoded");
-        if step.opcode != ::polyasm_format::executable::Opcode::Call {
+        if !::polyasm_format::transfer::calls_direct(step.opcode) {
             continue;
         }
+        assert_eq!(
+            step.opcode,
+            ::polyasm_format::executable::Opcode::Call1,
+            "the allocator receives its one register argument in the entry"
+        );
         assert!(
             step.target_index.is_some(),
             "{step:?} reaches a decoded instruction"
@@ -496,6 +601,28 @@ fn an_emitted_call_resolves_to_the_record_it_names() {
         bound += 1;
     }
     assert_eq!(bound, 1, "one call is bound");
+}
+
+#[test]
+fn every_numbered_call_arity_is_emitted_from_a_real_llvm_call() {
+    let calls = direct_calls(NUMBERED_CALLS, "numbered_calls");
+
+    assert!(
+        calls.contains(&Opcode::Call1),
+        "one register is named: {calls:?}"
+    );
+    assert!(
+        calls.contains(&Opcode::Call2),
+        "two registers are named: {calls:?}"
+    );
+    assert!(
+        calls.contains(&Opcode::Call3),
+        "three registers are named: {calls:?}"
+    );
+    assert!(
+        calls.contains(&Opcode::Call4),
+        "four registers are named: {calls:?}"
+    );
 }
 
 #[test]
@@ -644,6 +771,84 @@ fn a_struct_initializer_keeps_the_padding_that_follows_its_last_field() {
         ],
         "{{ i64, i8 }} is sixteen bytes, and seven of them follow the last \
          field rather than being dropped for sitting after it"
+    );
+}
+
+#[test]
+fn a_wide_pointer_switch_table_keeps_its_relative_addresses() {
+    let image = emitted_at(DATA_RELATIVE_ADDRESS, "relative_word", 0);
+    let view = decode_container(&image).expect("the image is a container");
+    let sections =
+        decode_sections(view.payload()).expect("the image has a section table");
+    let relative = sections
+        .iter()
+        .find_map(|section| decode_executable(section).ok())
+        .and_then(|executable| {
+            executable
+                .data()
+                .iter()
+                .find(|data| data.name == "relative")
+                .cloned()
+        })
+        .expect("the relative table is emitted");
+
+    assert_eq!(
+        relative.bytes,
+        [0, 0, 0, 0, 4, 0, 0, 0],
+        "each field carries its own offset before place-relative linking"
+    );
+    assert_eq!(relative.relocations.len(), 2, "each target is relocated");
+    for (relocation, offset, name) in [
+        (&relative.relocations[0], 0, "left"),
+        (&relative.relocations[1], 4, "right"),
+    ] {
+        assert_eq!(
+            relocation.kind,
+            RelocationKind::PcRelative32,
+            "a target minus its carrier is place-relative"
+        );
+        assert_eq!(relocation.offset, offset, "the target field is named");
+        assert_eq!(
+            relocation.place_offset, offset,
+            "the field is also the place the linker subtracts"
+        );
+        assert_eq!(relocation.addend, 0, "the target itself is not displaced");
+        assert_eq!(relocation.name, name, "the intended target is retained");
+    }
+
+    link(Linkable {
+        sections: &sections,
+        header: view.header(),
+        heap_end: None,
+    })
+    .expect("both relative addresses link at their final placements");
+}
+
+#[test]
+fn a_wide_pointer_clock_import_carries_a_wide_address() {
+    let image = emitted_at(WIDE_POINTER_CLOCK, "clock", 0);
+    let view = decode_container(&image).expect("the image is a container");
+    let sections =
+        decode_sections(view.payload()).expect("the image has a section table");
+    let clock = sections
+        .iter()
+        .find_map(|section| decode_executable(section).ok())
+        .and_then(|executable| {
+            executable
+                .functions()
+                .iter()
+                .find(|function| {
+                    function.name()
+                        == "wasm-direct::interface::clock::wall-clock-now-raw"
+                })
+                .cloned()
+        })
+        .expect("the registered clock is emitted");
+
+    assert_eq!(
+        clock.params(),
+        [AbiParam::normal(ScalarType::I64)],
+        "the clock output address has the module's pointer width"
     );
 }
 

@@ -7,10 +7,14 @@
 //! symbols and reuses one instance the way a benchmark does.
 
 use ::polyasm_format::{
-    executable::Opcode, operands::carried, register::Register,
+    executable::Opcode,
+    operands::carried,
+    register::Register,
+    syscall::PointerWidth,
+    work::{Table, Work},
 };
 use ::polytime_core::machine::Emitter;
-use ::polytime_machine_wasm::{WasmMachine, WasmMachineOptions};
+use ::polytime_machine_wasm::{LinkedModule, WasmMachine, WasmMachineOptions};
 use ::wasm_direct_core::{
     block_on,
     dylib::{
@@ -23,13 +27,23 @@ use ::wasm_direct_core::{
 mod common;
 
 const CODE: usize = 512;
-const MODULE: usize = 4096;
-const RECORDS: usize = 4;
+const MODULE: usize = 8192;
+const RECORDS: usize = 8;
 const REGISTERS: usize = 2;
 const STEPS: usize = 8;
 const VALIDATION_ARTIFACT: &str = "POLYTIME_MACHINE_WASM_ARTIFACT";
 
 type Fixture = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
+
+#[cfg(feature = "std")]
+#[test]
+fn compiler_sized_machine_is_initialized_in_its_heap_allocation() {
+    let machine = Fixture::boxed(WasmMachineOptions::wasm32());
+    assert!(machine.instructions().is_empty());
+    assert!(machine.opened().is_empty());
+    assert_eq!(machine.declared(), 0);
+    assert_eq!(machine.options(), &WasmMachineOptions::wasm32());
+}
 
 /// Writes one small work whose arithmetic is independently covered by the
 /// instruction-level execution fixtures and whose lifecycle reaches `Ret`.
@@ -50,6 +64,106 @@ fn record(machine: &mut Fixture, ordinal: u32) {
     Emitter::emit_Ret(machine, &carried::Ret {})
         .expect("the record return was written");
     Emitter::close(machine).expect("the record closed");
+}
+
+/// Closes one record after `write` has spelled its body.
+fn linked_record(
+    machine: &mut Fixture,
+    ordinal: u32,
+    write: impl FnOnce(&mut Fixture),
+) {
+    Emitter::open(machine, ordinal).expect("a linked record opened");
+    write(machine);
+    Emitter::emit_Ret(machine, &carried::Ret {})
+        .expect("the linked record return was written");
+    Emitter::close(machine).expect("the linked record closed");
+}
+
+/// Places one integer constant in one lifecycle record.
+fn linked_constant(machine: &mut Fixture, register: Register, value: u64) {
+    common::constant(machine, Opcode::Xconst64, register, u128::from(value))
+        .expect("a lifecycle constant was written");
+}
+
+/// Stores one word from `register` relative to `base`.
+fn linked_store(
+    machine: &mut Fixture,
+    operation: Opcode,
+    register: Register,
+    base: Register,
+    offset: i64,
+) {
+    common::access(machine, operation, register, base, offset)
+        .expect("a lifecycle store was written");
+}
+
+/// Writes a lifecycle record that proves its wrapper passed the state in R0.
+fn linked_role(machine: &mut Fixture, ordinal: u32, marker: u64, ready: bool) {
+    linked_record(machine, ordinal, |machine| {
+        common::moved(machine, Opcode::Xmov, Register::R1, Register::R0)
+            .expect("the state address was saved");
+        linked_constant(machine, Register::R0, marker);
+        linked_store(
+            machine,
+            Opcode::XStore32LeO32,
+            Register::R0,
+            Register::R1,
+            8,
+        );
+        if ordinal == 3 {
+            linked_constant(machine, Register::R0, 2);
+            linked_store(
+                machine,
+                Opcode::XStore8O32,
+                Register::R0,
+                Register::R1,
+                0,
+            );
+        }
+        if ready {
+            linked_constant(machine, Register::R0, 1);
+        }
+    });
+}
+
+/// Writes seven distinct records and the work table that names their roles.
+fn linked_fixture(machine: &mut Fixture) -> Table {
+    linked_record(machine, 0, |machine| {
+        linked_constant(machine, Register::R0, 128);
+    });
+    linked_record(machine, 1, |_| {});
+    linked_record(machine, 2, |machine| {
+        common::moved(machine, Opcode::Xmov, Register::R1, Register::R0)
+            .expect("the layout address was saved");
+        for (field, value) in [0_u64, 1, 0, 1, 2, 1].iter().enumerate() {
+            linked_constant(machine, Register::R0, *value);
+            linked_store(
+                machine,
+                Opcode::XStore32LeO32,
+                Register::R0,
+                Register::R1,
+                i64::try_from(field * 4).expect("a layout offset fits"),
+            );
+        }
+        linked_constant(machine, Register::R0, 256);
+    });
+    linked_role(machine, 3, 11, true);
+    linked_role(machine, 4, 12, true);
+    linked_role(machine, 5, 13, false);
+    linked_role(machine, 6, 14, false);
+    Table {
+        heap_alloc: 0,
+        heap_dealloc: 1,
+        works: vec![Work {
+            alloc: 2,
+            dealloc: 6,
+            drop: 5,
+            id: 9,
+            manifest: b"build::linked\0".to_vec(),
+            poll: 4,
+            start: 3,
+        }],
+    }
 }
 
 /// Writes every requested record into one standalone module.
@@ -138,4 +252,125 @@ fn ordinal_gaps_are_not_advertised_as_runnable_works() {
             .expect("each published record has the unit layout");
         block_on(instance());
     }
+}
+
+#[test]
+fn linked_module_preserves_data_names_and_every_lifecycle_role() {
+    use ::wasmtime::{Engine, Instance, Linker, Module, Store};
+
+    let mut machine = Fixture::new(WasmMachineOptions {
+        stack_base: 64 * 1024,
+        ..WasmMachineOptions::wasm32()
+    });
+    let lifecycle = linked_fixture(&mut machine);
+    let data = [9_u8, 8, 7];
+    let mut bytes = [0_u8; MODULE];
+    let written = machine
+        .module_linked(
+            LinkedModule {
+                data: &data,
+                lifecycle: &lifecycle,
+                pointer_width: PointerWidth::Bits32,
+            },
+            &mut bytes,
+        )
+        .expect("the linked module was written");
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &bytes[..written])
+        .expect("the linked module validates");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance: Instance = linker
+        .instantiate(&mut store, &module)
+        .expect("the linked module instantiated");
+    let memory = instance
+        .get_memory(&mut store, "memory")
+        .expect("the linked memory is exported");
+    let mut planted = [0_u8; 3];
+    memory
+        .read(&store, 0, &mut planted)
+        .expect("the linked data is readable");
+    assert_eq!(planted, data, "the relocated bytes changed in the module");
+
+    let symbol =
+        |kind: &str| format!("wasm-direct::guest::build::linked::{kind}");
+    let alloc = instance
+        .get_typed_func::<u32, u32>(&mut store, &symbol("alloc"))
+        .expect("the original linked work allocator is exported");
+    let state = alloc
+        .call(&mut store, 64)
+        .expect("the heap and work allocators ran");
+    assert_eq!(state, 256, "the work allocator's R0 answer was lost");
+    let mut layout = [0_u8; 24];
+    memory
+        .read(&store, 64, &mut layout)
+        .expect("the copied layout is readable");
+    assert_eq!(
+        layout,
+        [
+            0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0,
+            0, 0,
+        ],
+        "the guest layout block was not copied field-for-field",
+    );
+
+    for (kind, marker) in [("start", 11_u32), ("poll", 12)] {
+        let role = instance
+            .get_typed_func::<u32, u32>(&mut store, &symbol(kind))
+            .expect("a linked status role is exported");
+        assert_eq!(
+            role.call(&mut store, state)
+                .expect("the linked status role ran"),
+            1,
+            "the nonzero R0 result was not reported ready",
+        );
+        let mut held = [0_u8; 4];
+        memory
+            .read(&store, 264, &mut held)
+            .expect("the status marker is readable");
+        assert_eq!(u32::from_le_bytes(held), marker);
+    }
+    for (kind, marker) in [("drop", 13_u32), ("dealloc", 14)] {
+        let role = instance
+            .get_typed_func::<u32, ()>(&mut store, &symbol(kind))
+            .expect("a linked release role is exported");
+        role.call(&mut store, state)
+            .expect("the linked release role ran");
+        let mut held = [0_u8; 4];
+        memory
+            .read(&store, 264, &mut held)
+            .expect("the release marker is readable");
+        assert_eq!(u32::from_le_bytes(held), marker);
+    }
+
+    let manifest_ptr = instance
+        .get_typed_func::<(), u32>(&mut store, &symbol("manifest-ptr"))
+        .expect("the manifest pointer is exported")
+        .call(&mut store, ())
+        .expect("the manifest pointer was read");
+    assert_eq!(
+        manifest_ptr,
+        128 * 1024,
+        "the manifest must begin beyond guest data, heap, and stack",
+    );
+    let manifest_len = instance
+        .get_typed_func::<(), u32>(&mut store, &symbol("manifest-len"))
+        .expect("the manifest length is exported")
+        .call(&mut store, ())
+        .expect("the manifest length was read");
+    let mut manifest = vec![
+        0_u8;
+        usize::try_from(manifest_len)
+            .expect("the manifest length is host-sized")
+    ];
+    memory
+        .read(
+            &store,
+            usize::try_from(manifest_ptr)
+                .expect("the manifest pointer is host-sized"),
+            &mut manifest,
+        )
+        .expect("the carried manifest is readable");
+    assert_eq!(manifest, b"build::linked");
 }

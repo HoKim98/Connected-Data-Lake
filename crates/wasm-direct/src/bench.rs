@@ -17,7 +17,6 @@ use wasm_direct_core::{
         handle::{GuestWorkHandle, GuestWorkHandleExt, TypedGuestWork},
     },
     error::{Error, bail},
-    path::PathBuf,
     primitive::SignedPrimitive,
     result::Result,
     runtime::LocalRuntime,
@@ -50,7 +49,7 @@ fn cleanup() -> Result<()> {
 #[derive(Debug, Parser)]
 #[group(skip)]
 struct ProfilerBuilder {
-    /// The sample frequency for benchmarks run.
+    /// The sample frequency for benchmarks run
     #[arg(long, default_value_t = 99)]
     frequency: i32,
 }
@@ -69,38 +68,38 @@ impl ProfilerBuilder {
 #[derive(Debug, Parser)]
 #[group(skip)]
 struct CriterionBuilder {
-    /// The confidence level for benchmarks run.
+    /// The confidence level for benchmarks run
     #[arg(long, default_value_t = 0.95)]
     confidence_level: f64,
 
-    /// The measurement time for benchmarks run.
+    /// The measurement time for benchmarks run
     #[arg(long, default_value = "5s")]
     measurement_time: SignedDuration,
 
-    /// The noise threshold for benchmarks run.
+    /// The noise threshold for benchmarks run
     #[arg(long, default_value_t = 0.01)]
     noise_threshold: f64,
 
-    /// The number of resamples for benchmarks run.
+    /// The number of resamples for benchmarks run
     #[arg(long, default_value_t = 100_000)]
     nresamples: usize,
 
-    /// Enables plotting.
+    /// Enables plotting
     #[arg(long)]
     plots: bool,
 
     #[command(flatten)]
     profiler: ProfilerBuilder,
 
-    /// The size of the sample for benchmarks run.
+    /// The size of the sample for benchmarks run
     #[arg(long, default_value_t = 100)]
     sample_size: usize,
 
-    /// The default significance level for benchmarks run.
+    /// The default significance level for benchmarks run
     #[arg(long, default_value_t = 0.05)]
     significance_level: f64,
 
-    /// The warm-up time for benchmarks run.
+    /// The warm-up time for benchmarks run
     #[arg(long, default_value = "3s")]
     warmup_time: SignedDuration,
 }
@@ -160,13 +159,13 @@ struct EngineSetBuilder {
     #[arg(long)]
     namespace: Option<String>,
 
-    /// Runs each benchmark only once.
+    /// Runs each benchmark only once
     #[arg(long)]
     oneshot: bool,
 
     #[cfg(feature = "dylib-polytime")]
     #[command(flatten)]
-    polytime: polytime::PolytimeEngineBuilder,
+    polytime: polytime::PolytimeLaneBuilder,
 
     #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
@@ -219,7 +218,7 @@ struct EngineSet {
     namespace: Option<Regex>,
     oneshot: bool,
     #[cfg(feature = "dylib-polytime")]
-    polytime: polytime::PolytimeEngine,
+    polytime: polytime::PolytimeLane,
     profile: String,
     rt: LocalRuntime,
     #[cfg(feature = "dylib-wasm-wasmtime")]
@@ -227,20 +226,58 @@ struct EngineSet {
 }
 
 impl EngineSet {
+    /// Registers one work as a benchmark, or leaves it unmeasured.
+    ///
+    /// A work that refuses answers a value, and a refusal that reached
+    /// `unwrap` inside the measured closure took the whole process with it:
+    /// one scenario's refusal left every scenario after it unmeasured, so a
+    /// run that could have reported seven numbers reported none. Asking the
+    /// work once before the benchmark is registered is what keeps a refusal
+    /// to the one row it belongs to.
+    ///
+    /// The probe is a call and not a guess, so a work that answers here is a
+    /// work the measurement can drive. The `unwrap` inside the closure stays:
+    /// a work that answered once and then refuses mid-measurement is an
+    /// anomaly, and swallowing it would time a failure path as though it were
+    /// the work. A row that is missing says more than a row that is wrong.
     fn bench_with<T: GuestWorkHandle>(
         &mut self,
         id: &str,
         namespace: &str,
         name: &str,
+        lane: Option<&str>,
         mut instance: TypedGuestWork<(), (), T>,
     ) {
         // cleanup
-        cleanup().unwrap();
+        let cleaned = cleanup();
+        if cleaned.is_err() {
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!(
+                "{id}::{namespace}::{name} is left unmeasured because the \
+                 run before it could not be cleaned up: {cleaned:?}"
+            );
+            return;
+        }
 
         // oneshot
         if self.oneshot {
-            let routine = || async move { instance().await.unwrap() };
-            return self.rt.block_on(routine());
+            let ran = self.rt.block_on(async { instance().await });
+            if ran.is_err() {
+                #[cfg(feature = "tracing")]
+                ::tracing::warn!("{id}::{namespace}::{name} refuses: {ran:?}");
+            }
+            return;
+        }
+
+        // probe
+        let probed = self.rt.block_on(async { instance().await });
+        if probed.is_err() {
+            #[cfg(feature = "tracing")]
+            ::tracing::warn!(
+                "{id}::{namespace}::{name} is left unmeasured because the \
+                 work refuses: {probed:?}"
+            );
+            return;
         }
 
         // initialize
@@ -261,66 +298,152 @@ impl EngineSet {
         };
 
         // call
+        //
+        // The lane comes last, after the profile, because an engine that
+        // answers one lane adds nothing there and a row of it reads exactly as
+        // it always has. A PolyASM row carries which of the two retired it,
+        // which is the one thing two rows of one container under one profile
+        // differ by.
         let profile = &self.profile;
-        let id = format!("{id}::{namespace}::{name}::{profile}");
+        let mut id = format!("{id}::{namespace}::{name}::{profile}");
+        if let Some(lane) = lane {
+            id.push_str("::");
+            id.push_str(lane);
+        }
         self.criterion.bench_function(&id, f);
     }
 
+    /// Returns whether one symbol survives the declared filters.
+    ///
+    /// One reading of the two patterns, so a lane cannot be stricter or looser
+    /// than the lane it is compared against. Four engines wrote this out four
+    /// times, and four copies of a filter are four chances for a comparison to
+    /// measure two different selections and report them side by side.
+    #[inline]
+    fn accepts(&self, namespace: &str, name: &str) -> bool {
+        !self
+            .namespace
+            .as_ref()
+            .is_some_and(|re| !re.is_match(namespace))
+            && !self.name.as_ref().is_some_and(|re| !re.is_match(name))
+    }
+
+    /// Benchmarks every selected work of a native module.
+    ///
+    /// A native guest and nothing else. No container is looked for beside the
+    /// object and no guest memory is reserved from one, because a native guest
+    /// addresses none: an object that does is an emitted PolyASM image, which
+    /// belongs to the lane that emits it and is refused by
+    /// [`crate::guest::open_native`] rather than entered here against a
+    /// mapping this lane never made.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "bench_native",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     fn bench_native(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
-        let path: PathBuf = filename.clone().try_into()?;
-        let module = unsafe { dylib::native::NativeWorkModule::new(&path)? };
+        //
+        // SAFETY: the library is one this caller named, and what it may
+        // refuse to open is answered before it is mapped.
+        let module = unsafe { crate::guest::open_native(&filename) }?;
 
         // get symbols
         let mut symbols = self.rt.block_on(module.symbols())?;
         symbols.sort();
         for symbol in symbols {
             // filter
-            if self
-                .namespace
-                .as_ref()
-                .is_some_and(|re| !re.is_match(&symbol.namespace))
-                || self
-                    .name
-                    .as_ref()
-                    .is_some_and(|re| !re.is_match(&symbol.name))
-            {
+            if !self.accepts(&symbol.namespace, &symbol.name) {
                 continue;
             }
 
             // get a template
             let Symbol { namespace, name } = symbol.clone();
+            // SAFETY: the module was opened through the door that refuses a
+            // library this process cannot resolve, and a work symbol of a
+            // native guest carries the work ABI this binary's bindings write.
             let template =
-                unsafe { module.get(namespace.clone(), name.clone())? };
+                unsafe { module.get(namespace.clone(), name.clone()) }?;
 
             // instantiate
-            let instance = template.instantiate().typed()?;
+            let instance = template.instantiate()?.typed()?;
 
             // call
             let id = filename.file_name().unwrap().to_string_lossy();
-            self.bench_with(&id, &namespace, &name, instance)
+            self.bench_with(&id, &namespace, &name, None, instance)
         }
         Ok(())
     }
 
-    /// Benchmarks one `.poly` guest on the Polytime engine.
+    /// Benchmarks every selected work of one PolyASM container.
     ///
-    /// The template is built and instantiated before the timed closure runs,
-    /// so what criterion measures is a guest that is already compiled, loaded
-    /// and instantiated -- the same starting state `bench_wasm` gives the
-    /// wasmtime side.
+    /// The lane the container is entered on is declared, carried by
+    /// [`polytime::PolytimeLane`] and read off it here. Before this,
+    /// the arm this replaces named the container's own file with its extension
+    /// replaced and handed *that* to the native lane, so a benchmark of a
+    /// `.poly` measured whatever shared object happened to lie beside it: an
+    /// image from an older revision, from another engine's flags, or from a
+    /// build that never ran at all. The engine this file held was never read.
+    ///
+    /// The image, where one is emitted, is written when the container is
+    /// opened and by this process. So what a row reports is a guest this run
+    /// compiled under the flags this run was given.
+    ///
+    /// A row is named after the container this command was handed, which is
+    /// what every other lane of this file does with what it was handed. The
+    /// image is this run's own output and stands in a directory the lane
+    /// removes, so a row carrying its name would name a file no reader finds
+    /// and would say nothing about which container was measured.
+    ///
+    /// Which lane retired the work is written after the profile, because one
+    /// container measured on both lanes answers two rows that agree on every
+    /// other part of the name.
+    ///
+    /// The template is built and instantiated before the timed closure runs, so
+    /// what criterion measures is a guest that is already compiled, loaded and
+    /// instantiated, the same starting state the Wasmtime side is given.
     #[cfg(feature = "dylib-polytime")]
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "bench_polytime",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     fn bench_polytime(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
-        let object = filename.with_extension("so");
-        polytime::compile_shared_object(
-            &filename,
-            &object,
-            "polyasm",
-            "guest",
-        )?;
-        self.bench_native(object)
+        // load
+        let module = self.polytime.open(&filename)?;
+
+        // get symbols
+        let id = filename.file_name().unwrap_or_default().to_string_lossy();
+        let lane = module.mode().name();
+        for symbol in module.symbols() {
+            // filter
+            if !self.accepts(&symbol.namespace, &symbol.name) {
+                continue;
+            }
+
+            // get a template, and instantiate
+            let instance = module.get(&symbol)?.instantiate()?.typed()?;
+
+            // call
+            self.bench_with(
+                &id,
+                &symbol.namespace,
+                &symbol.name,
+                Some(lane),
+                instance,
+            )
+        }
+        Ok(())
     }
 
+    /// Benchmarks one `.wasm` module on the runtime a caller named.
+    ///
+    /// Which runtime claims the module is declared and never inferred, for the
+    /// reason every lane of this file is declared: a run that answered a
+    /// module on whichever engine happened to accept it would report one
+    /// engine's time under another engine's name.
     fn bench_wasm(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -350,6 +473,12 @@ impl EngineSet {
     }
 
     #[cfg(feature = "dylib-wasm-wasmer")]
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "bench_wasm_wasmer",
+        level = tracing::Level::INFO,
+        skip(self, backend),
+        err(Display),
+    ))]
     fn bench_wasm_wasmer(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -364,15 +493,7 @@ impl EngineSet {
         symbols.sort();
         for symbol in symbols {
             // filter
-            if self
-                .namespace
-                .as_ref()
-                .is_some_and(|re| !re.is_match(&symbol.namespace))
-                || self
-                    .name
-                    .as_ref()
-                    .is_some_and(|re| !re.is_match(&symbol.name))
-            {
+            if !self.accepts(&symbol.namespace, &symbol.name) {
                 continue;
             }
 
@@ -388,7 +509,7 @@ impl EngineSet {
 
             // call
             let id = filename.file_name().unwrap().to_string_lossy();
-            self.bench_with(&id, namespace, name, instance)
+            self.bench_with(&id, namespace, name, None, instance)
         }
         Ok(())
     }
@@ -402,6 +523,12 @@ impl EngineSet {
     /// inside the process, which a profiler wrapped around the process does
     /// see even though the reported per-iteration times do not.
     #[cfg(feature = "dylib-wasm-wasmtime")]
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "bench_wasm_wasmtime",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     fn bench_wasm_wasmtime(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -431,15 +558,7 @@ impl EngineSet {
         symbols.sort();
         for symbol in symbols {
             // filter
-            if self
-                .namespace
-                .as_ref()
-                .is_some_and(|re| !re.is_match(symbol.namespace))
-                || self
-                    .name
-                    .as_ref()
-                    .is_some_and(|re| !re.is_match(symbol.name))
-            {
+            if !self.accepts(symbol.namespace, symbol.name) {
                 continue;
             }
 
@@ -452,7 +571,7 @@ impl EngineSet {
 
             // call
             let id = filename.file_name().unwrap().to_string_lossy();
-            self.bench_with(&id, namespace, name, instance)
+            self.bench_with(&id, namespace, name, None, instance)
         }
         Ok(())
     }
@@ -490,7 +609,7 @@ impl FromStr for WasmRuntimeType {
     }
 }
 
-/// Execute a standalone benchmarker.
+/// Execute a standalone benchmarker
 #[derive(Debug, Parser)]
 #[group(skip)]
 pub(super) struct Builder {
@@ -498,7 +617,7 @@ pub(super) struct Builder {
     engine: EngineSetBuilder,
 
     /// Target module package features
-    #[arg(long, value_name = "FEATURE")]
+    #[arg(short = 'F', long, value_name = "FEATURE")]
     features: Option<String>,
 
     /// Target module path
@@ -506,7 +625,7 @@ pub(super) struct Builder {
     files: Vec<::std::path::PathBuf>,
 
     /// Target module package
-    #[arg(long, value_name = "PACKAGE")]
+    #[arg(short = 'p', long, value_name = "PACKAGE")]
     package: Vec<String>,
 
     /// Target module profile
@@ -557,7 +676,17 @@ impl Builder {
         let mut engine = engine.build(rt, &profile)?;
 
         // start benchmarking
-        for filename in files {
+        for filename in &files {
+            // An image an earlier `build` left beside a container this
+            // request also names is passed over rather than measured: the
+            // container is what the PolyASM lane emits from, and a row read
+            // off a stale image would report this run's flags over another
+            // run's artifact.
+            if crate::guest::is_emitted_image(&files, filename) {
+                continue;
+            }
+            let filename = filename.clone();
+
             // A precompiled artifact is asked for by name rather than found
             // beside the module, exactly as `run` asks for it: preferring a
             // sibling whenever one exists would make "did this process

@@ -80,8 +80,8 @@ pub const OBJECT_VERSION: u16 = 1;
 /// has to size before the first record is opened. Four thousand ninety-six
 /// stood here first and is described as far past what any guest in this tree
 /// carries, which the guests disprove: `demo-guest-epipe-fs` defines 4217
-/// records of the 4228 its image names, and `demo-guest-yield` defines 5582 of
-/// 5588, so the old ceiling refused both before a single record is opened.
+/// records of the 4228 its image names, and `polyasm-bench-guest` defines 5582
+/// of 5588, so the old ceiling refused both before a single record is opened.
 /// This one is above every guest measured here by an order of magnitude while
 /// still being a ceiling, so a malformed image is refused and a real one is
 /// not.

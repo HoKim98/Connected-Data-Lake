@@ -596,8 +596,8 @@ impl Registers {
     ///
     /// # What the benchmark answered
     ///
-    /// It was taken, over `demo-guest-yield`, four arms with every gate green:
-    /// the same emitter run twice against the same emitter with this
+    /// It was taken, over `polyasm-bench-guest`, four arms with every gate
+    /// green: the same emitter run twice against the same emitter with this
     /// function's two arms made one, both objects measured before and after,
     /// ABBA, pinned to one pair and one memory node. **No name the two arms
     /// share moves.** `noop` reads 19.259 and 19.268 against 19.351 and
@@ -612,7 +612,7 @@ impl Registers {
     ///
     /// One sentence narrows how far that reaches. The two arms emitted the
     /// same 7,190,372 bytes and their `.poly` differed by two bytes, so this
-    /// handle barely applies in `demo-guest-yield` at all. What the
+    /// handle barely applies in `polyasm-bench-guest` at all. What the
     /// measurement ruled out is the cost; what it could not rule out is the
     /// cost in a guest with more leaves in it, and a guest whose bodies are
     /// mostly leaves has yet to be put on the same four arms.
@@ -1342,7 +1342,7 @@ struct Resident {
     width: u32,
 }
 
-struct PendingSpread {
+struct pendingpread {
     key: usize,
     registers: Vec<Register>,
     fields: Vec<(u32, u32, Bank)>,
@@ -1753,7 +1753,7 @@ pub struct Lowering<'a, 'ctx> {
     /// [`Lowering::define_spread`] for one instruction answers the registers
     /// the first call took rather than taking a second set and leaking the
     /// first.
-    pending_spread: Option<PendingSpread>,
+    pending_spread: Option<pendingpread>,
     pinned: HashMap<usize, Register>,
 
     /// The frame slot the row last pushed left standing in a register.
@@ -5618,7 +5618,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// it are one per field and [`Lowering::spread_value`] reads them back
     /// one per field.
     fn flush(&mut self) -> Result<()> {
-        if let Some(PendingSpread {
+        if let Some(pendingpread {
             registers, fields, ..
         }) = self.pending_spread.take()
         {
@@ -16778,7 +16778,71 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let float = classes.get(index).copied().unwrap_or(false);
             self.shift(slot, *value, float)?;
         }
-        Emitter::emit(&mut self.body, &OpCode::Call(operands::Call { record }))
+        self.emit_record_call(record, placed.len())
+    }
+
+    /// Emits a direct entry carrying the register arguments already placed.
+    ///
+    /// The numbered call rows are both entries and parallel moves into the
+    /// integer argument window. Every caller of this method has already put
+    /// each value in its ABI slot — including values in the floating file —
+    /// so each named integer source is that same slot and the move is an
+    /// identity. Naming it still matters: the argument count then survives
+    /// in the bytecode, and a later pass cannot mistake an entry that carries
+    /// arguments for an empty thunk and reach past it.
+    ///
+    /// Four is the format's bounded spelling for four or more occupied
+    /// window slots. Slots above it are already in place and the call leaves
+    /// them there, just as [`Opcode::Call4`] leaves every unnamed slot alone.
+    fn emit_record_call(
+        &mut self,
+        record: u32,
+        arguments: usize,
+    ) -> Result<()> {
+        let integer = |register| Banked {
+            register,
+            file: IntegerFile,
+        };
+        match arguments {
+            0 => Emitter::emit(
+                &mut self.body,
+                &OpCode::Call(operands::Call { record }),
+            ),
+            1 => Emitter::emit(
+                &mut self.body,
+                &OpCode::Call1(operands::Call1 {
+                    argument0: integer(Register::R0),
+                    record,
+                }),
+            ),
+            2 => Emitter::emit(
+                &mut self.body,
+                &OpCode::Call2(operands::Call2 {
+                    argument0: integer(Register::R0),
+                    argument1: integer(Register::R1),
+                    record,
+                }),
+            ),
+            3 => Emitter::emit(
+                &mut self.body,
+                &OpCode::Call3(operands::Call3 {
+                    argument0: integer(Register::R0),
+                    argument1: integer(Register::R1),
+                    argument2: integer(Register::R2),
+                    record,
+                }),
+            ),
+            _ => Emitter::emit(
+                &mut self.body,
+                &OpCode::Call4(operands::Call4 {
+                    argument0: integer(Register::R0),
+                    argument1: integer(Register::R1),
+                    argument2: integer(Register::R2),
+                    argument3: integer(Register::R3),
+                    record,
+                }),
+            ),
+        }
     }
 
     /// Emits a left shift of one pair by another's low half.
@@ -20156,7 +20220,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         count: usize,
     ) -> Result<Vec<Register>> {
         let key = key_value(instruction);
-        if let Some(PendingSpread {
+        if let Some(pendingpread {
             key: held,
             registers,
             ..
@@ -20183,7 +20247,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         match self.strewn.get(&key).cloned() {
             Some(placed) if placed.len() == count => {
-                self.pending_spread = Some(PendingSpread {
+                self.pending_spread = Some(pendingpread {
                     key,
                     registers: held.clone(),
                     fields: placed,
@@ -27341,9 +27405,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.registers.release(block);
         }
         match (resolved, through) {
-            (Some((Callee::Record(record), _)), _) => Emitter::emit(
-                &mut self.body,
-                &OpCode::Call(operands::Call { record }),
+            (Some((Callee::Record(record), _)), _) => self.emit_record_call(
+                record,
+                carried.saturating_add(usize::from(spilled != 0)),
             )?,
             (Some((Callee::Host(id), _)), _) => Emitter::emit(
                 &mut self.body,
@@ -43506,6 +43570,21 @@ struct Folded {
     offset: i64,
 }
 
+/// One address-like constant held by a data initializer.
+///
+/// Most constants are either a number or one symbol plus a displacement. A
+/// position-independent switch table on a wide-pointer target is the one
+/// other shape LLVM deliberately leaves behind: each narrow element is its
+/// target minus the table carrying it. PolyASM has the same distinction in
+/// its absolute and place-relative relocations, so it is kept here instead of
+/// flattening two names into one that cannot represent them.
+pub(crate) enum FoldedData {
+    /// A number, or one symbol plus the number.
+    Absolute(Option<String>, i64),
+    /// One symbol plus the number, minus the data object carrying the field.
+    Relative(String, i64),
+}
+
 impl Folded {
     /// Answers the address one name alone is.
     fn named(symbol: String) -> Self {
@@ -43578,6 +43657,52 @@ pub(crate) fn folded_constant(
         );
     }
     Ok((Some(symbol), held.offset))
+}
+
+/// Answers the relocation-shaped constant one data initializer names.
+///
+/// A general constant expression still has to name one symbol at most. The
+/// extra accepted form is exactly `target - carrier`: the executable format
+/// owns a `PcRelative32` relocation for it, and accepting any other pair would
+/// pretend that relocation can name two arbitrary placements when it cannot.
+pub(crate) fn folded_data(
+    value: ::llvm_sys::prelude::LLVMValueRef,
+    carrier: &str,
+) -> Result<FoldedData> {
+    let held = folded_terms(value, crate::consts::LINK_DEPTH)?;
+    let mut named = held.symbols.iter().filter(|(_, count)| *count != 0);
+    let first = named.next();
+    let second = named.next();
+    let third = named.next();
+    match (first, second, third) {
+        (None, None, None) => Ok(FoldedData::Absolute(None, held.offset)),
+        (Some((symbol, 1)), None, None) => {
+            Ok(FoldedData::Absolute(Some(symbol.clone()), held.offset))
+        }
+        (Some((left, left_count)), Some((right, right_count)), None) => {
+            let target = match (*left_count, *right_count) {
+                (1, -1) if right == carrier => Some(left),
+                (-1, 1) if left == carrier => Some(right),
+                _ => None,
+            };
+            match target {
+                Some(symbol) => {
+                    Ok(FoldedData::Relative(symbol.clone(), held.offset))
+                }
+                None => bail!(
+                    Unsupported,
+                    "one data-relative relocation carries one target and its \
+                     own carrier, and {} names another expression",
+                    printed(value)
+                ),
+            }
+        }
+        _ => bail!(
+            Unsupported,
+            "one relocation carries one symbol, and {} names more",
+            printed(value)
+        ),
+    }
 }
 
 /// Walks one constant expression into the sum of names and bytes it is.
@@ -43665,6 +43790,7 @@ fn folded_terms(
         LLVMOpcode::LLVMBitCast
         | LLVMOpcode::LLVMIntToPtr
         | LLVMOpcode::LLVMPtrToInt
+        | LLVMOpcode::LLVMTrunc
         | LLVMOpcode::LLVMAddrSpaceCast => {
             // SAFETY: every one of these names exactly one operand.
             folded_terms(unsafe { LLVMGetOperand(value, 0) }, depth)

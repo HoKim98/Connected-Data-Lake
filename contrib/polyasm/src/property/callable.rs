@@ -4,16 +4,30 @@ use core::{
     num::NonZeroU64,
 };
 
+use crate::property::{
+    Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
+    CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,
+    StaticClockArchitecture, StaticClockProof, compare_schedules,
+};
 #[cfg(not(target_abi = "polyasm"))]
-use crate::error::{Error, ErrorKind};
 use crate::{
-    property::{
-        Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
-        CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,
-        StaticClockArchitecture, StaticClockProof, compare_schedules,
-    },
+    error::{Error, ErrorKind},
     result::Result,
 };
+
+#[cfg(target_abi = "polyasm")]
+macro_rules! architecture_selection_result {
+    ($output:ty) => {
+        $output
+    };
+}
+
+#[cfg(not(target_abi = "polyasm"))]
+macro_rules! architecture_selection_result {
+    ($output:ty) => {
+        Result<$output>
+    };
+}
 
 /// A runtime observation of `ticks / clock_hz` seconds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -429,10 +443,10 @@ where
 /// there answers `InvalidProof` rather than guessing, the selection is the
 /// compiler's to make, and a target that cannot make it says so.
 ///
-/// # Errors
-///
-/// Answers `Err` on every target but PolyASM, where no authoritative
-/// normalized timing graph exists to select by.
+/// On PolyASM this answers `Output`, because compiler selection has already
+/// proved one side and replaces the marker with that direct call. On every
+/// other target it answers [`Result<Output>`](Result) and refuses with
+/// `InvalidProof`, because no authoritative normalized timing graph exists.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster_on"
@@ -441,7 +455,7 @@ where
 pub fn invoke_static_faster_on<Lhs, Rhs, Arch, Output>(
     _lhs: Lhs,
     _rhs: Rhs,
-) -> Result<Output>
+) -> architecture_selection_result!(Output)
 where
     Lhs: FnOnce() -> Output + Always<StaticClock, Arch>,
     Rhs: FnOnce() -> Output + Always<StaticClock, Arch>,

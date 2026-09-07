@@ -36,7 +36,7 @@
 //! than the word `Environment::registers` and `Environment::floats` are sliced
 //! into, so a vector operand has nowhere to be read from as one word. That is
 //! the trait boundary showing through and not work left undone, and it is
-//! refused by name rather than mis-performed. A float step is performed, out
+//! refused by name rather than misperformed. A float step is performed, out
 //! of the file `Environment::floats` lends.
 //!
 //! The role-specific `EpipeRunHost`, `RuntimeWorkRead`, `RuntimeWorkAbort`,

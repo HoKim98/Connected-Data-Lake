@@ -3,7 +3,7 @@
 use polyasm_format::{
     bank::IntegerFile,
     executable::{Opcode, OperandLayout},
-    operands::{carried, OpCode},
+    operands::{OpCode, carried},
     register::{Banked, Register},
     saved,
 };
@@ -574,9 +574,11 @@ fn capabilities_still_describe_the_emitting_unit() {
     assert_eq!(capabilities.ground, Ground::Bare);
     assert_eq!(capabilities.ordering, Ordering::Relaxed);
     assert!(capabilities.needs_atomics());
-    assert!(capabilities
-        .instructions
-        .contains(Instructions::INTEGER_DIVIDE));
+    assert!(
+        capabilities
+            .instructions
+            .contains(Instructions::INTEGER_DIVIDE)
+    );
     assert_eq!(
         capabilities.held_registers.map(core::num::NonZeroU32::get),
         u32::try_from(REGISTERS).ok()

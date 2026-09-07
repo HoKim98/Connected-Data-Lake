@@ -29,6 +29,13 @@ use ::polytime_backend_jit::analysis::{
 
 mod common;
 
+/// The compiler-proof artifact carrying the exact entry regression shape.
+const ENTRY_GUEST: &str = "POLYTIME_ENTRY_GUEST_POLY";
+
+/// What builds the dedicated entry subject when it is absent.
+const ENTRY_HOW: &str = "run `hack/polytime/validate-targets.sh`, which builds the \
+     compiler-proof guest and sets POLYTIME_ENTRY_GUEST_POLY to it";
+
 /// One step carrying nothing but the opcode a predicate is asked about.
 ///
 /// Every other field is what an opened program would have written and none of
@@ -128,10 +135,12 @@ fn the_numbered_entries_name_registers_and_the_bare_one_does_not() {
 
 /// No pass drops an entry that names registers, over a real compiled guest.
 ///
-/// The same program is shaped twice, once by the policy that decides nothing
-/// and once by the one a compilation runs, and the entries that name
-/// registers are compared by counter. Anything the passes dropped shows up as
-/// a counter the second shape does not carry.
+/// The same program is shaped twice, once by the policy that removes only
+/// steps no path can reach and once by the one a compilation runs, and the
+/// entries that name registers are compared by counter. Anything the semantic
+/// passes dropped shows up as a counter the second shape does not carry.
+/// Unreachable entries are absent from both sides because removing one cannot
+/// lose a move any execution observes.
 ///
 /// This is the assertion that was lost with the hand-written bodies and it is
 /// stronger here than it was there: it holds over every entry of a whole
@@ -140,8 +149,10 @@ fn the_numbered_entries_name_registers_and_the_bare_one_does_not() {
 #[test]
 fn no_pass_drops_an_entry_that_names_registers() {
     let bytes = common::guest();
+    let mut reachable_options = ShapeOptions::inert();
+    reachable_options.drop_unreachable = true;
     let mut inert = Metrics::default();
-    let untouched = match shape(&bytes, &ShapeOptions::inert(), &mut inert) {
+    let reachable = match shape(&bytes, &reachable_options, &mut inert) {
         Ok(bodies) => bodies,
         Err(error) => panic!("the guest will not open: {error}"),
     };
@@ -151,9 +162,9 @@ fn no_pass_drops_an_entry_that_names_registers() {
         Err(error) => panic!("the passes refused the guest: {error}"),
     };
 
-    let before = entries(&untouched);
+    let before = entries(&reachable);
     let after = entries(&shaped);
-    let calls = untouched
+    let calls = reachable
         .steps()
         .iter()
         .filter(|step| {
@@ -191,7 +202,7 @@ fn no_pass_drops_an_entry_that_names_registers() {
 /// something that answers what it was given.
 #[test]
 fn the_guest_carries_an_entry_naming_registers_into_a_body_that_returns() {
-    let bytes = common::guest();
+    let bytes = common::guest_named(ENTRY_GUEST, ENTRY_HOW);
     let mut metrics = Metrics::default();
     let bodies = match shape(&bytes, &ShapeOptions::inert(), &mut metrics) {
         Ok(bodies) => bodies,

@@ -456,105 +456,87 @@ impl Expectation {
     }
 }
 
-/// Execute one signed S3 measurement client.
-///
-/// One invocation replays the same signed request `--warmup` times without
-/// measuring it and `--samples` times with a monotonic clock around each, then
-/// prints one `key=value` line whose raw timings derive its comparable
-/// `median_ns` and whose remaining fields are identical for every gateway
-/// serving the same guests.
+/// Execute one signed S3 measurement client
 #[derive(Debug, Parser)]
 #[group(skip)]
 pub(super) struct Builder {
-    /// Gateway address to measure.
+    /// Gateway address to measure
     #[arg(long)]
     addr: SocketAddr,
 
-    /// A file whose bytes become the request body.
+    /// A file whose bytes become the request body
     #[arg(long)]
     body: Option<PathBuf>,
 
-    /// Splits a streaming request body into payload chunks of this many bytes.
-    /// Zero sends the whole body as one chunk.
+    /// Splits a streaming request body into payload chunks of this many bytes
     #[arg(long, default_value_t = 0)]
     body_chunk_size: usize,
 
-    /// Waits this long before writing each payload chunk header, so the
-    /// gateway observes one chunk boundary per transfer.
+    /// How long to wait before writing each payload chunk header
     #[arg(long, default_value_t = 0)]
     chunk_header_byte_delay_ms: u64,
 
-    /// A file whose bytes the response body must equal.
+    /// A file whose bytes the response body must equal
     #[arg(long)]
     expected_body: Option<PathBuf>,
 
-    /// Exact response length supplied by an independent engine run.
+    /// Exact response length supplied by an independent engine run
     #[arg(long)]
     expected_response_bytes: Option<u64>,
 
-    /// The status code every response must carry.
+    /// The status code every response must carry
     #[arg(long)]
     expected_status: Option<u16>,
 
-    /// The `host` header. Defaults to the measured address.
+    /// The host header. Defaults to the measured address
     #[arg(long)]
     host: Option<String>,
 
-    /// The request method.
+    /// The request method
     #[arg(long, default_value = "GET")]
     method: HttpMethod,
 
-    /// The request target, including its query string.
+    /// The request target, including its query string
     #[arg(long, default_value = "/")]
     path: String,
 
-    /// The access key every request is signed with.
+    /// The access key every request is signed with
     #[arg(long)]
     s3_access_key: String,
 
-    /// The instant every request is signed at. The value reaches the gateway
-    /// verbatim as the `x-amz-date` header.
+    /// The instant every request is signed at
     #[arg(long)]
     s3_datetime: String,
 
-    /// The `x-amz-content-sha256` declaration. Defaults to the streaming
-    /// signed payload for an object write carrying a body, and to the exact
-    /// `SHA-256` of the body otherwise.
+    /// The x-amz-content-sha256 declaration
     #[arg(long)]
     s3_payload_hash: Option<String>,
 
-    /// The signing region.
+    /// The signing region
     #[arg(long, default_value = "us-east-1")]
     s3_region: String,
 
-    /// A file holding the secret key every request is signed with.
+    /// A file holding the secret key every request is signed with
     #[arg(long)]
     s3_secret_key_file: PathBuf,
 
-    /// The signing service.
+    /// The signing service
     #[arg(long, default_value = "s3")]
     s3_service: String,
 
-    /// The number of measured requests.
+    /// The number of measured requests
     #[arg(long, default_value_t = 1)]
     samples: usize,
 
-    /// Fails a request that outlives this many milliseconds.
+    /// Fails a request that outlives this many milliseconds
     #[arg(long, default_value_t = 30_000)]
     timeout_ms: u64,
 
-    /// Writes every payload chunk as its own transfer, so the request body
-    /// reaches the gateway with S3's chunked transfer encoding, and never as
-    /// one buffered payload.
+    /// Write every payload chunk as its own transfer
     #[arg(long)]
     transfer_encoding_chunked: bool,
 
-    /// The number of unmeasured requests run first.
-    ///
-    /// The default is none, because a request that changes what the gateway
-    /// holds cannot be replayed: one `PUT` or `DELETE` warmup would make the
-    /// measured request meet a state its expectation is written against.
-    /// Idempotent routes ask for a warmup explicitly.
+    /// The number of unmeasured requests run first
     #[arg(long, default_value_t = 0)]
     warmup: usize,
 }

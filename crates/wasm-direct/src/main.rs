@@ -16,7 +16,7 @@ mod watcher;
 use clap::{Parser, Subcommand};
 use wasm_direct_core::RuntimeBuilder;
 
-/// A High-Performance WebAssembly-compatible computing runtime.
+/// A High-Performance WebAssembly-compatible computing runtime
 #[derive(Debug, Parser)]
 struct Args {
     #[command(subcommand)]

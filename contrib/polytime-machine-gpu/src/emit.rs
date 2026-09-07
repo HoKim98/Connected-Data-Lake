@@ -31,7 +31,7 @@
 use polyasm_format::{
     access::{AddressFamily, Direction, Value},
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
-    width::{condition, extension, width, Extension, Width as IntegerWidth},
+    width::{Extension, Width as IntegerWidth, condition, extension, width},
 };
 use polytime_core::Result;
 use wasm_direct_core::error::{bail, error};

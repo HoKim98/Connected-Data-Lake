@@ -399,11 +399,11 @@ end
 /// entry's meaning.
 ///
 /// The shapes carry names of their own, and a guest export name stays the
-/// guest's. What `contrib/demo-guest-yield` declares is a workload set of its
-/// own (`copy-8`, `malloc-64-uninit-1000x`, `regex-stage-1`), which this slice
-/// shares no name with, so nothing here may claim to mirror a guest record.
-/// `every_fixture_names_a_record_its_own_source_defines` is what holds each
-/// entry to its own source instead.
+/// guest's. What `contrib/polyasm-bench-guest` declares is a workload set of
+/// its own (`copy-8`, `malloc-64-uninit-1000x`, `regex-stage-1`), which this
+/// slice shares no name with, so nothing here may claim to mirror a guest
+/// record. `every_fixture_names_a_record_its_own_source_defines` is what holds
+/// each entry to its own source instead.
 pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "constant-return",

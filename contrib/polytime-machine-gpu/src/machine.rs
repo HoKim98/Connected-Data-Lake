@@ -63,6 +63,7 @@
 
 use polyasm_format::{ir::Program, operands::OpCode};
 use polytime_core::{
+    Result,
     capability::{
         Arch, Cache, Capabilities, Context, Ground, Instructions, Ordering,
         Windows,
@@ -72,7 +73,6 @@ use polytime_core::{
         Bounding, Called, Emitter, Finishing, Labeled, Machine, Selecting,
         Trapped,
     },
-    Result,
 };
 use wasm_direct_core::{
     error::bail,

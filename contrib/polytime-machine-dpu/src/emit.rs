@@ -16,7 +16,7 @@ use polyasm_format::{
         AtomicOperation, ByteOrder, Opcode, OperandLayout, STACK_SLOT_BYTES,
     },
     saved,
-    width::{extension, Extension},
+    width::{Extension, extension},
 };
 use polytime_core::Result;
 use wasm_direct_core::{

@@ -1131,7 +1131,7 @@ pub(crate) const VECTOR_I8X16_LE_S: u32 = 41;
 /// The selector that compares sixteen unsigned byte lanes for less-or-equal.
 pub(crate) const VECTOR_I8X16_LE_U: u32 = 42;
 
-/// The selector that ands two vectors bit for bit.
+/// The selector that ANDs two vectors bit for bit.
 pub(crate) const VECTOR_V128_AND: u32 = 78;
 
 /// The selector that ors two vectors bit for bit.

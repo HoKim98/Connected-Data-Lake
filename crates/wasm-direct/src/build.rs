@@ -1,30 +1,50 @@
-use clap::Parser;
-use wasm_direct_core::{dylib, result::Result};
+use clap::{Parser, ValueEnum};
+#[cfg(feature = "dylib-wasm-wasmtime")]
+use wasm_direct_core::dylib;
+use wasm_direct_core::result::Result;
 #[cfg(feature = "dylib-polytime")]
 use wasm_direct_dylib_polytime as polytime;
 
-/// Compiles every requested package and leaves an artifact for each engine.
+/// One artifact kind the build command may leave behind.
 ///
-/// The pass that is allowed to compile. A measured run reads an artifact by
-/// name and never invokes a compiler, so every compile a measurement would
-/// otherwise pay for happens here: `cargo` for the guest source, Wasmtime's
-/// precompiler for a `.wasm`, and the PolyASM lowering for a `.poly`. A
-/// measurement that shares a process with any of those is measuring the
-/// compiler beside the guest.
+/// These are extensions rather than engine names. A caller asks for the file
+/// another tool consumes, and `cwasm` is deliberately distinct from `wasm`:
+/// the former is tied to this Wasmtime build while the latter is the portable
+/// module `wasm-direct run` and `wasm-direct bench` may compile themselves.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum Emit {
+    /// every artifact compatible with the input
+    All,
+    /// a Wasmtime-precompiled WebAssembly module
+    Cwasm,
+    /// a native PolyASM shared object
+    So,
+    /// a portable WebAssembly module
+    Wasm,
+}
+
+impl Emit {
+    /// Answers whether a requested set contains one concrete artifact kind.
+    #[inline]
+    fn requested(requested: &[Self], kind: Self) -> bool {
+        requested.contains(&Self::All) || requested.contains(&kind)
+    }
+}
+
+/// Compile every requested package and leave an artifact for each engine
 #[derive(Debug, Parser)]
 #[group(skip)]
 pub(super) struct Builder {
     /// Directory the compiled guest artifact is left in
-    ///
-    /// Without one the artifacts land in a directory that is removed when
-    /// this command ends, which leaves a build with nothing to hand a later
-    /// run. A build asked for by name is asked for because something else
-    /// will read it, so this is where that something looks.
     #[arg(long, value_name = "DIR")]
     artifact_dir: Option<::std::path::PathBuf>,
 
+    /// Artifact extension to emit, repeatable or comma-delimited
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "KIND")]
+    emit: Vec<Emit>,
+
     /// Target module package features
-    #[arg(long, value_name = "FEATURE")]
+    #[arg(short = 'F', long, value_name = "FEATURE")]
     features: Option<String>,
 
     /// Target module path
@@ -32,7 +52,7 @@ pub(super) struct Builder {
     files: Vec<::std::path::PathBuf>,
 
     /// Target module package
-    #[arg(long, value_name = "PACKAGE")]
+    #[arg(short = 'p', long, value_name = "PACKAGE")]
     package: Vec<String>,
 
     #[cfg(feature = "dylib-polytime")]
@@ -136,40 +156,27 @@ pub(super) fn precompile_wasm(
     Ok(())
 }
 
-/// Leaves a lowered shared object beside every `.poly`.
-///
-/// The PolyASM lowering is the same kind of compile as Wasmtime's, and it is
-/// kept out of a measured pass for the same reason.
-#[cfg(feature = "dylib-polytime")]
-pub(super) fn precompile_polytime(
-    engine: &polytime::PolytimeEngine,
-    files: &[::std::path::PathBuf],
-    dir: &::std::path::Path,
-) -> Result<()> {
-    for source in files {
-        if source.extension().is_none_or(|ext| ext != "poly") {
-            continue;
-        }
-        let destination = dir.join(
-            source.with_extension("so").file_name().ok_or_else(|| {
-                ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::InvalidData,
+/// Names one emitted artifact beside its input or inside an explicit output
+/// directory.
+fn destination(
+    source: &::std::path::Path,
+    dir: Option<&::std::path::Path>,
+    extension: &str,
+) -> Result<::std::path::PathBuf> {
+    let named = source.with_extension(extension);
+    match dir {
+        None => Ok(named),
+        Some(dir) => {
+            let Some(name) = named.file_name() else {
+                ::wasm_direct_core::error::bail!(
+                    InvalidInput,
+                    "{} names no file to compile",
+                    source.display(),
                 )
-            })?,
-        );
-        polytime::compile_shared_object(
-            source,
-            &destination,
-            engine.emitter(),
-            engine.shape(),
-        )?;
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
-            "Compiled a PolyASM shared object: {}",
-            destination.display(),
-        );
+            };
+            Ok(dir.join(name))
+        }
     }
-    Ok(())
 }
 
 impl Builder {
@@ -194,6 +201,7 @@ impl Builder {
 
         let Self {
             artifact_dir,
+            emit,
             features,
             mut files,
             package,
@@ -217,75 +225,227 @@ impl Builder {
         .compile(&mut files)?;
 
         if let Some(dir) = artifact_dir.as_deref() {
-            #[cfg(feature = "dylib-wasm-wasmtime")]
-            self::precompile_wasm(&wasmtime.build()?, &files, dir)?;
-            #[cfg(feature = "dylib-polytime")]
-            self::precompile_polytime(&polytime.build()?, &files, dir)?;
+            ::std::fs::create_dir_all(dir)?;
         }
 
+        let explicit = !emit.is_empty();
+        let mut emitted = 0_usize;
+        let mut intermediates: Option<::tempfile::TempDir> = None;
+        #[cfg(feature = "dylib-polytime")]
+        let mut polytime_engine = None;
+        #[cfg(feature = "dylib-wasm-wasmtime")]
+        let mut wasmtime_engine = None;
+
+        for source in &files {
+            let extension = source.extension().and_then(|value| value.to_str());
+            if extension == Some("poly") {
+                let shared = if explicit {
+                    Emit::requested(&emit, Emit::So)
+                } else {
+                    true
+                };
+                let module = explicit
+                    && (Emit::requested(&emit, Emit::Wasm)
+                        || Emit::requested(&emit, Emit::Cwasm));
+                let precompiled =
+                    explicit && Emit::requested(&emit, Emit::Cwasm);
+
+                if shared {
+                    cfg_select! {
+                        feature = "dylib-polytime" => {
+                            let engine = polytime_engine
+                                .get_or_try_insert_with(|| polytime.build())?;
+                            let output = self::destination(
+                                source,
+                                artifact_dir.as_deref(),
+                                "so",
+                            )?;
+                            engine.compile_shared_object(source, &output)?;
+                            emitted += 1;
+                        }
+                        _ => ::wasm_direct_core::error::bail!(
+                            Unsupported,
+                            "this build has no PolyASM shared-object emitter",
+                        ),
+                    }
+                }
+
+                if module {
+                    cfg_select! {
+                        feature = "dylib-polytime" => {
+                            let engine = polytime_engine
+                                .get_or_try_insert_with(|| polytime.build())?;
+                            let keep = Emit::requested(&emit, Emit::Wasm);
+                            let output = if keep {
+                                self::destination(
+                                    source,
+                                    artifact_dir.as_deref(),
+                                    "wasm",
+                                )?
+                            } else {
+                                let dir = intermediates
+                                    .get_or_try_insert_with(
+                                        ::tempfile::TempDir::new,
+                                    )?;
+                                self::destination(
+                                    source,
+                                    Some(dir.path()),
+                                    "wasm",
+                                )?
+                            };
+                            engine.compile_wasm(source, &output)?;
+                            if keep {
+                                emitted += 1;
+                            }
+
+                            if precompiled {
+                                cfg_select! {
+                                    feature = "dylib-wasm-wasmtime" => {
+                                        let engine = wasmtime_engine
+                                            .get_or_try_insert_with(
+                                                || wasmtime.build(),
+                                            )?;
+                                        let destination = self::destination(
+                                            source,
+                                            artifact_dir.as_deref(),
+                                            "cwasm",
+                                        )?;
+                                        engine.precompile_module_file(
+                                            &output,
+                                            &destination,
+                                        )?;
+                                        emitted += 1;
+                                    }
+                                    _ => ::wasm_direct_core::error::bail!(
+                                        Unsupported,
+                                        "this build has no Wasmtime precompiler",
+                                    ),
+                                }
+                            }
+                        }
+                        _ => ::wasm_direct_core::error::bail!(
+                            Unsupported,
+                            "this build has no PolyASM WebAssembly emitter",
+                        ),
+                    }
+                }
+                continue;
+            }
+
+            if extension == Some("wasm")
+                && (!explicit || Emit::requested(&emit, Emit::Cwasm))
+            {
+                cfg_select! {
+                    feature = "dylib-wasm-wasmtime" => {
+                        let engine = wasmtime_engine
+                            .get_or_try_insert_with(|| wasmtime.build())?;
+                        let output = self::destination(
+                            source,
+                            artifact_dir.as_deref(),
+                            "cwasm",
+                        )?;
+                        engine.precompile_module_file(source, &output)?;
+                        emitted += 1;
+                    }
+                    _ => ::wasm_direct_core::error::bail!(
+                        Unsupported,
+                        "this build has no Wasmtime precompiler",
+                    ),
+                }
+            }
+        }
+
+        if explicit && emitted == 0 {
+            ::wasm_direct_core::error::bail!(
+                InvalidInput,
+                "none of the requested artifact kinds is compatible with the input",
+            )
+        }
+
+        drop(intermediates);
         drop(temp);
         Ok(())
     }
 }
 
-cfg_select! {
-    feature = "dylib-polytime" => {
-        /// Reserves the guest memory an emitted image runs against.
-        ///
-        /// The reservation is handed to the template so it outlives every work
-        /// cut from it. A `.poly` beside the object is what the reservation is
-        /// sized from, because the container carries the whole of the guest's
-        /// linear memory in bytes and the object does not.
-        ///
-        /// The absence of that file is an absence and not an answer. It used
-        /// to be read as one: no `.poly` found meant the native guest which
-        /// addresses no guest memory, so an emitted image whose container was
-        /// moved, renamed or never copied was entered with no mapping under
-        /// it. Its accesses are absolute constants, so the first one reaches
-        /// an address nothing mapped and the process dies of signal eleven
-        /// before a single work reports anything. Every measuring script here
-        /// reads that status as the guest having failed, when what failed is
-        /// the path it was handed.
-        ///
-        /// So the image is asked instead of the filesystem. An object that
-        /// reaches guest memory imports the base of it, and one that does not
-        /// is the native guest that genuinely needs nothing, which is the one
-        /// distinction the absence of a file cannot draw on its own.
-        pub(super) fn reserve_guest(
-            object: &::std::path::Path,
-            poly: Option<&::std::path::Path>,
-        ) -> Result<Option<dylib::native::Reserved>> {
-            let Some(poly) = poly else {
-                if !polytime::addresses_guest_memory(object)? {
-                    return Ok(None);
-                }
-                let sought = object.with_extension("poly");
-                ::wasm_direct_core::error::bail!(
-                    NotFound,
-                    "{} addresses guest memory and no container stands beside \
-                     it to size the reservation from, so entering it would \
-                     take every access to an address nothing mapped: the \
-                     container this object was emitted from belongs at {}",
-                    object.display(),
-                    sought.display(),
-                )
-            };
-            let mapping = polytime::reserve_aot_guest_memory(poly)?;
-            let held: dylib::native::Reserved = ::std::sync::Arc::new(mapping);
-            Ok(Some(held))
-        }
-    },
-    _ => {
-        /// Answers no reservation, because this build emits no PolyASM image.
-        ///
-        /// The paths are taken and dropped so the two arms agree on what they
-        /// are handed. A build with no PolyASM engine opens no emitted image,
-        /// so there is no image here to ask what it addresses.
-        pub(super) fn reserve_guest(
-            _object: &::std::path::Path,
-            _poly: Option<&::std::path::Path>,
-        ) -> Result<Option<dylib::native::Reserved>> {
-            Ok(None)
-        }
+#[cfg(test)]
+mod tests {
+    use super::{Builder, Emit, destination};
+    use clap::Parser;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn emit_accepts_repeated_and_comma_delimited_values() {
+        let builder = Builder::try_parse_from([
+            "wasm-direct-build",
+            "--emit",
+            "so,wasm",
+            "--emit",
+            "cwasm",
+            "guest.poly",
+        ])
+        .expect("the documented --emit forms must parse");
+
+        assert_eq!(builder.emit, [Emit::So, Emit::Wasm, Emit::Cwasm]);
+        assert_eq!(builder.files, [PathBuf::from("guest.poly")]);
+    }
+
+    #[test]
+    fn emit_all_requests_each_concrete_kind() {
+        let requested = [Emit::All];
+
+        assert!(Emit::requested(&requested, Emit::So));
+        assert!(Emit::requested(&requested, Emit::Wasm));
+        assert!(Emit::requested(&requested, Emit::Cwasm));
+    }
+
+    #[test]
+    fn emit_remains_optional_for_existing_build_commands() {
+        let builder = Builder::try_parse_from([
+            "wasm-direct-build",
+            "--artifact-dir",
+            "artifacts",
+            "guest.poly",
+        ])
+        .expect("a build command without --emit must remain valid");
+
+        assert!(builder.emit.is_empty());
+        assert_eq!(
+            builder.artifact_dir.as_deref(),
+            Some(Path::new("artifacts")),
+        );
+        assert_eq!(builder.files, [PathBuf::from("guest.poly")]);
+    }
+
+    #[test]
+    fn emit_rejects_an_unknown_kind() {
+        let result = Builder::try_parse_from([
+            "wasm-direct-build",
+            "--emit",
+            "native",
+            "guest.poly",
+        ]);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn destination_is_beside_a_direct_input_by_default() {
+        let output = destination(Path::new("guests/demo.poly"), None, "wasm")
+            .expect("a named source must have a destination");
+
+        assert_eq!(output, PathBuf::from("guests/demo.wasm"));
+    }
+
+    #[test]
+    fn destination_uses_only_the_file_name_in_an_artifact_directory() {
+        let output = destination(
+            Path::new("guests/demo.poly"),
+            Some(Path::new("artifacts")),
+            "cwasm",
+        )
+        .expect("a named source must have a destination");
+
+        assert_eq!(output, PathBuf::from("artifacts/demo.cwasm"));
     }
 }

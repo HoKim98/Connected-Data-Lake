@@ -26,12 +26,7 @@ use crate::consts::DEFAULT_EMITTER;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::ValueEnum))]
 pub enum Emitter {
-    /// `polytime-machine-host`'s own emission.
-    ///
-    /// The only route left. The one it is written to be measured against
-    /// lived in `polytime-jit`, and that crate is gone, so this is what
-    /// [`DEFAULT_EMITTER`] names and what every guest is emitted by until a
-    /// second lowering stands beside it.
+    /// the host machine's own emission
     MachineHost,
 }
 
@@ -200,13 +195,15 @@ fn spelled_at(
 /// [`Self::program`]; which of them a run is entered at is [`Self::lifecycle`],
 /// and no record table says that, the work table does, and it is published
 /// beside the executable section rather than inside it.
-struct Linked {
+pub(crate) struct Linked {
+    /// The initialized linear-memory image.
+    pub(crate) data: ::alloc::vec::Vec<u8>,
     /// The work table, naming the record behind each lifecycle role.
-    lifecycle: ::polyasm_format::work::Table,
+    pub(crate) lifecycle: ::polyasm_format::work::Table,
     /// The width every guest address of this image is spelled at.
-    pointer_width: ::polyasm_format::syscall::PointerWidth,
+    pub(crate) pointer_width: ::polyasm_format::syscall::PointerWidth,
     /// Every record, linked and decoded.
-    program: ::polytime_core::portable::decode::Program,
+    pub(crate) program: ::polytime_core::portable::decode::Program,
 }
 
 /// Reads one `.poly` file the whole way down to the records a walk directs.
@@ -229,7 +226,10 @@ struct Linked {
 /// into the record table a walk indexes. Re-enveloping the container and
 /// stopping at the executable section, which is what stood here, could read
 /// only an image that had no calls at all.
-fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
+pub(crate) fn linked_program(
+    bytes: &[u8],
+    heap_end: Option<u64>,
+) -> ::wasm_direct_core::result::Result<Linked> {
     let ::polytime_core::portable::container::ExecutableContainer {
         header,
         sections,
@@ -241,10 +241,10 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
             ::polytime_core::portable::link::Linkable {
                 sections: &sections,
                 header,
-                heap_end: ::polytime_machine_host::portable::memory::stack_base(
-                ),
+                heap_end,
             },
         ))?;
+    let data = linked.data;
     let pointer_width = linked.pointer_width;
     let Some(lifecycle) = linked.lifecycle else {
         refuse!(
@@ -257,6 +257,7 @@ fn linked_program(bytes: &[u8]) -> ::wasm_direct_core::result::Result<Linked> {
         ::polytime_core::portable::decode::decode(&linked.functions),
     )?;
     Ok(Linked {
+        data,
         lifecycle,
         pointer_width,
         program,
@@ -345,10 +346,14 @@ pub(crate) fn compile_shared_object(
     };
 
     let Linked {
+        data: _,
         lifecycle,
         pointer_width,
         program,
-    } = self::linked_program(&::std::fs::read(poly)?)?;
+    } = self::linked_program(
+        &::std::fs::read(poly)?,
+        ::polytime_machine_host::portable::memory::stack_base(),
+    )?;
     let backend = AheadOfTime::new(
         JitBackend {
             options: JitOptions {
@@ -371,14 +376,14 @@ pub(crate) fn compile_shared_object(
         vec![0_u8; widest * MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE];
     let mut trial_landings: Vec<Option<usize>> = vec![None; widest];
     let mut trial_transfers: Vec<Option<Waiting>> = vec![None; widest];
-    let mut trial_pendings: Vec<Option<Pending>> = vec![None; widest];
+    let mut trial_pending: Vec<Option<Pending>> = vec![None; widest];
     let mut trial_linear = Vec::new();
     let mut trial_file = vec![0_u64; MACHINE_HOST_REGISTERS];
 
     let mut code = vec![0_u8; lent * MACHINE_HOST_CODE_BYTES_PER_RECORD];
     let mut landings: Vec<Option<usize>> = vec![None; widest];
     let mut transfers: Vec<Option<Waiting>> = vec![None; widest];
-    let mut pendings: Vec<Option<Pending>> =
+    let mut pending: Vec<Option<Pending>> =
         vec![None; lent * MACHINE_HOST_PENDING_ENTRIES_PER_RECORD];
     let mut linear = Vec::new();
     let mut file = vec![0_u64; MACHINE_HOST_REGISTERS];
@@ -390,7 +395,7 @@ pub(crate) fn compile_shared_object(
         landings: &mut landings,
         linear_memory: &mut linear,
         options: native,
-        pending_relocations: &mut pendings,
+        pending_relocations: &mut pending,
         waiting_transfers: &mut transfers,
     })?;
 
@@ -432,7 +437,7 @@ pub(crate) fn compile_shared_object(
         for transfer in &mut trial_transfers {
             *transfer = None;
         }
-        for pending in &mut trial_pendings {
+        for pending in &mut trial_pending {
             *pending = None;
         }
         let mut attempt = NativeMachine::create(NativeMachineInput {
@@ -442,7 +447,7 @@ pub(crate) fn compile_shared_object(
             landings: &mut trial_landings,
             linear_memory: &mut trial_linear,
             options: native,
-            pending_relocations: &mut trial_pendings,
+            pending_relocations: &mut trial_pending,
             waiting_transfers: &mut trial_transfers,
         })?;
         let spelling = match shaped {

@@ -126,7 +126,7 @@ pub struct NativeMachineOptions {
     /// `82cd5b2956a3d37ebf81399997674a48` over the 2,252 sources the compiler
     /// calls its own, and both arms were lowered from one source by it, at
     /// 8,527,152 bytes on and 8,609,072 off. On `regex-stage-2` of
-    /// `demo-guest-yield`, across two passes on the sibling pair 20 and 44
+    /// `polyasm-bench-guest`, across two passes on the sibling pair 20 and 44
     /// pinned together, it is 305,182 ns on against 311,822 ns off, which is
     /// **2.18% added to the turn** by taking it off. All eight rows survived
     /// the band rule, the widest band is 0.71% of its own median, and the
@@ -156,7 +156,7 @@ pub struct NativeMachineOptions {
     /// and `add` writes. Every directive this machine emits that reads a flag
     /// writes the comparison that sets it first, so no addition's flags are
     /// read, and the measurement says so: with this on, all twenty-nine works
-    /// of `demo-guest-yield` answer three, the sink is 262,144 bytes, `run`
+    /// of `polyasm-bench-guest` answer three, the sink is 262,144 bytes, `run`
     /// and `bench --oneshot` answer zero, and the whole answer file is
     /// byte-identical to the one this off produces.
     ///
@@ -297,7 +297,7 @@ pub struct NativeMachineOptions {
     /// a truncation and nothing else. Where they land in two, the move is
     /// still the whole of what the step means and is still emitted.
     ///
-    /// Measured on `demo-guest-yield`, it is worth **63,806 emitted bytes**:
+    /// Measured on `polyasm-bench-guest`, it is worth **63,806 emitted bytes**:
     /// 7,123,400 off against 7,059,594 on, across the same 5,582 records, and
     /// the images differ in the body and nowhere else (`6e768fe79a0f86f6`
     /// against `e3712177d8df0fa6`, 8,400,528 linked bytes against 8,339,088),
@@ -392,7 +392,7 @@ pub struct NativeMachineOptions {
     /// A walk that says nothing leaves every landing joined, which makes the
     /// two answers identical rather than one of them wrong.
     ///
-    /// Measured on `demo-guest-yield`, it is worth **exactly zero bytes**:
+    /// Measured on `polyasm-bench-guest`, it is worth **exactly zero bytes**:
     /// the image this on emits is byte-identical to the one this off emits,
     /// fingerprint and all, across 5,582 records. Counting the edge that
     /// *falls into* a landing is what makes it so. A landing is written
@@ -737,7 +737,7 @@ pub struct NativeMachineOptions {
     /// registers than the volatile half already holds, so a record that could
     /// not fill the wider bank pays nothing at all for it.
     ///
-    /// Measured on `demo-guest-yield`, with every other flag held: 1,283
+    /// Measured on `polyasm-bench-guest`, with every other flag held: 1,283
     /// bodies grow and 534 shrink for **1,769 more bytes**, the file stores
     /// fall from 270,004 to 262,728 and the loads from 190,170 to 173,572,
     /// which is 23,874 fewer file round-trips. All twenty-nine works answer
@@ -857,7 +857,7 @@ pub struct NativeMachineOptions {
     ///
     /// The default is on, and it is on by measurement and not by argument.
     /// It stood off because turning it on miscompiled: `epipe-stage-1` of
-    /// `demo-guest-yield` answered zero under `run` and died of an illegal
+    /// `polyasm-bench-guest` answered zero under `run` and died of an illegal
     /// instruction under `bench`. That is gone. On the same image, with every
     /// other flag held, this on compiles 5,582 of 5,582 records, shrinks
     /// 1,371 bodies and grows 7 for **135,937 fewer bytes**, takes the file
@@ -923,7 +923,7 @@ pub struct NativeMachineOptions {
     /// registers while the record lasts. The two answers differ in the
     /// emitted body and in nothing else, so one build measures both.
     ///
-    /// The default is on. `copy-8-1000-x` of `demo-guest-yield` measures
+    /// The default is on. `copy-8-1000-x` of `polyasm-bench-guest` measures
     /// 3.0923 µs with it off and 2.4770 µs with it on inside one run of one
     /// binary, and 3.2719 µs against 2.4827 µs in the next, every other flag
     /// held; the body it answers for grows from 171 instructions to 179 and
@@ -1000,7 +1000,7 @@ pub struct NativeMachineOptions {
     /// a cell no reader below looks at. Those steps now publish what they are
     /// about to read and take back what they wrote.
     ///
-    /// The default is on, and it is on by measurement. On `demo-guest-yield`
+    /// The default is on, and it is on by measurement. On `polyasm-bench-guest`
     /// with every other flag held and one `.poly` serving both answers,
     /// 5,008 of 5,008 records compile and 0 are refused either way; the
     /// emission goes from 7,083,961 bytes to 7,209,036 and the object from

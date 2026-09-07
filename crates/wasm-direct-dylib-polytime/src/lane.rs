@@ -1,0 +1,855 @@
+//! The two lanes one PolyASM container answers, and the one door above them.
+//!
+//! A container is entered by emitting it into a shared object and loading the
+//! image, or by decoding it in this process and entering it where it stands.
+//! Which of the two a measurement was taken on is the whole of what the
+//! measurement is *of*, so the lane is declared by [`PolytimeMode`], carried by
+//! [`PolytimeLane`], and read off that one value by every host above.
+//!
+//! It stands here rather than in a host, because both lanes are this crate's:
+//! the image is written by [`crate::compile_shared_object`] under this
+//! engine's emitter and shape policy, the reservation an image runs against is
+//! [`crate::reserve_aot_guest_memory`], and the in-process lane is
+//! [`crate::work`]. A host that assembled the two would be writing this
+//! crate's rules a second time, and the binary that did wrote them three times
+//! and disagreed with itself: one command read the interpreter flag, one read
+//! nothing at all, and a third offered a single lane. All three then loaded
+//! whatever shared object happened to lie beside the container.
+//!
+//! # The emitted image is the run's own
+//!
+//! [`PolytimeLane::open`] emits into a directory the lane makes and removes,
+//! and loads the image it just wrote. A lane that took a sibling `.so` answers
+//! "did this run compile?" with whatever an earlier run, an earlier revision or
+//! another engine's flags left in the directory, which is a measurement of a
+//! stranger's artifact reported under this run's name. The container is the
+//! input, the image is the output, and neither stands in for the other.
+
+extern crate alloc;
+extern crate std;
+
+use alloc::{
+    borrow::ToOwned,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::{
+    ffi::c_void,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread_local,
+};
+
+use wasm_direct_core::{
+    dylib::{
+        Symbol,
+        abi::{GuestFutureLayout, GuestPoll},
+        handle::GuestWorkHandle,
+        native::{
+            NativeWork, NativeWorkModule, NativeWorkTemplate, Reserved,
+        },
+    },
+    result::Result,
+};
+
+use crate::{
+    PolytimeEngine, PolytimeEngineBuilder,
+    work::{JitModule, JitTemplate, JitWork},
+};
+
+/// Which lane a PolyASM container retires its instructions on.
+///
+/// Declared and never discovered. A run that reports one lane's name over the
+/// other lane's time has recorded a falsehood, and the two lanes differ by far
+/// more than a constant factor, so no reading of one recovers the other.
+///
+/// [`PolytimeMode::Aot`] emits the container into a shared object under this
+/// engine's emitter and shape policy, into a directory the lane makes, and
+/// enters the image it wrote. Every access an image forms is absolute, so a
+/// work of it runs against the reservation the thread entering it made.
+///
+/// [`PolytimeMode::Jit`] writes nothing and loads nothing: the container is
+/// decoded, linked and entered here, and each work carries a guest memory of
+/// its own rather than a reservation its thread shares. Which backend retires
+/// a step is what `--polytime-interpreter` admits, and a build that compiled
+/// none answers this lane with a refusal rather than with the other lane.
+///
+/// Each variant carries one plain line of its own, because a `clap` value
+/// enum prints those lines on a `--help` page: they render no markup and they
+/// are read at a glance. What a lane *is* is stated above instead.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "clap", derive(::clap::ValueEnum))]
+pub enum PolytimeMode {
+    /// emit a shared object, then enter the emitted image
+    #[default]
+    Aot,
+    /// enter the container in this process
+    Jit,
+}
+
+impl PolytimeMode {
+    /// Answers what this lane is called where a report names it.
+    ///
+    /// The same two words the flag takes, so a row carrying a lane and a
+    /// command line declaring one are read against each other without a
+    /// table between them.
+    #[inline]
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Aot => "aot",
+            Self::Jit => "jit",
+        }
+    }
+}
+
+/// A PolyASM lane, as a host that enters a container asks for it.
+#[derive(Copy, Clone, Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Parser))]
+#[cfg_attr(feature = "clap", group(skip))]
+pub struct PolytimeLaneBuilder {
+    #[cfg_attr(feature = "clap", command(flatten))]
+    engine: PolytimeEngineBuilder,
+
+    /// Which lane a PolyASM container is entered on
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-mode",
+            env = "POLYTIME_MODE",
+            value_enum,
+            default_value_t = PolytimeMode::Aot,
+        )
+    )]
+    mode: PolytimeMode,
+}
+
+impl Default for PolytimeLaneBuilder {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            engine: PolytimeEngineBuilder::default(),
+            mode: PolytimeMode::default(),
+        }
+    }
+}
+
+impl PolytimeLaneBuilder {
+    /// Creates a [`PolytimeLane`], and makes what the declared lane needs.
+    ///
+    /// A lane this build retires no step on is refused here rather than where
+    /// a guest is entered, because the refusal is a property of the build and
+    /// the flags and is knowable before a container is read. The directory the
+    /// emitted lane writes into is made here for the same reason: a run that
+    /// cannot hold its own images fails before it has measured anything.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "polytime_lane_build",
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
+    pub fn build(&self) -> Result<PolytimeLane> {
+        let &Self { engine, mode } = self;
+        let engine = engine.build()?;
+
+        let images = match mode {
+            PolytimeMode::Aot => Some(::tempfile::TempDir::new()?),
+            PolytimeMode::Jit => {
+                self::steppable(&engine)?;
+                None
+            }
+        };
+        Ok(PolytimeLane {
+            emitted: AtomicUsize::new(0),
+            engine,
+            images,
+            mode,
+        })
+    }
+}
+
+/// The engine every container is emitted and entered through, and the lane it
+/// is entered on.
+pub struct PolytimeLane {
+    /// How many images this lane has emitted, which is what parts their
+    /// directories.
+    ///
+    /// Two containers of one request can carry the same file name from
+    /// different directories, and a second emission sharing a directory would
+    /// overwrite a file the loader has already mapped. Each image therefore
+    /// gets a numbered directory of its own and keeps the container's name
+    /// inside it, which is the name a profile report attributes samples to.
+    emitted: AtomicUsize,
+
+    /// The engine both lanes read their policy off.
+    engine: PolytimeEngine,
+
+    /// Where the emitted lane writes this run's images, made where the lane is
+    /// declared and removed when the lane is dropped.
+    ///
+    /// Held for the whole run rather than per container: an image dropped
+    /// early is a file `perf` reads no symbol out of afterwards, and a work
+    /// lent by a template outlives the call that opened it.
+    images: Option<::tempfile::TempDir>,
+
+    /// The lane every container of this run is entered on.
+    mode: PolytimeMode,
+}
+
+impl PolytimeLane {
+    /// Creates the lane an embedded host serves a container on.
+    ///
+    /// The one place a lane is settled by what an image publishes rather than
+    /// by a caller's preference. A served work is handed its request through a
+    /// block allocated in the guest's own heap, and an image publishes one
+    /// entry point per lifecycle role of a work and no door onto that heap:
+    /// the allocator record its entry stubs reserve a work's state through is
+    /// internal to the image. So a served container is entered where it
+    /// stands.
+    ///
+    /// Nothing is refused here. A host that serves reaches this before it has
+    /// been handed anything, and a refusal at that moment would stop a gateway
+    /// that only ever serves guests of other engines. What the lane cannot do
+    /// is answered when a container is opened on it.
+    #[inline]
+    #[must_use]
+    pub const fn hosted(engine: PolytimeEngine) -> Self {
+        Self {
+            emitted: AtomicUsize::new(0),
+            engine,
+            images: None,
+            mode: PolytimeMode::Jit,
+        }
+    }
+
+    /// Returns the lane every container of this lane is entered on.
+    #[inline]
+    #[must_use]
+    pub const fn mode(&self) -> PolytimeMode {
+        self.mode
+    }
+
+    /// Opens one container on the declared lane.
+    ///
+    /// The container is decoded either way, because what a work is named is
+    /// carried by the container's manifest and by nothing else: PolyASM
+    /// deleted `export` and `import`, so the table is addressed by number and
+    /// a name lives beside it. The emitted lane publishes a symbol per named
+    /// work of the same table, so one reading names the works of both lanes
+    /// and a name selects one work wherever it is asked for.
+    ///
+    /// The emitted lane compiles here and loads what it just compiled, so the
+    /// image a work is cut from is this process's own output and the question
+    /// "did this run compile?" is answered by this call rather than by the
+    /// contents of a directory.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "polytime_lane_open",
+        level = tracing::Level::INFO,
+        skip(self),
+        fields(mode = ?self.mode),
+        err(Display),
+    ))]
+    pub fn open(&self, poly: &Path) -> Result<PolytimeModule> {
+        let decoded = self.engine.load(poly)?;
+        let mut works = Vec::new();
+        for id in decoded.ids() {
+            let template = decoded.get(id)?;
+            let Some((namespace, name)) = template.named() else {
+                continue;
+            };
+            works.push((Symbol { namespace, name }, id));
+        }
+        works.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let held = match self.mode {
+            PolytimeMode::Aot => {
+                let object = self.emit(poly)?;
+                // SAFETY: the object is the one this call just emitted from
+                // the container it was handed, so its initialization routines
+                // are this crate's own emitter's output.
+                let module = unsafe { self::open_object(&object) }?;
+                Held::Aot {
+                    module,
+                    poly: poly.to_owned(),
+                }
+            }
+            PolytimeMode::Jit => {
+                self::steppable(&self.engine)?;
+                Held::Jit(decoded)
+            }
+        };
+        Ok(PolytimeModule { held, works })
+    }
+
+    /// Emits one container into a directory this lane owns, and answers where.
+    ///
+    /// The initialization step of the emitted lane. Nothing here looks beside
+    /// the container, so what is opened afterwards is the image these bytes
+    /// produced under this engine's emitter and this engine's shape policy.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "polytime_lane_emit",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
+    fn emit(&self, poly: &Path) -> Result<PathBuf> {
+        let Some(images) = self.images.as_ref() else {
+            refuse!(
+                Unsupported,
+                "this lane emits nothing, so {} is written nowhere",
+                poly.display(),
+            )
+        };
+        let nth = self.emitted.fetch_add(1, Ordering::Relaxed);
+        let dir = images.path().join(nth.to_string());
+        fs::create_dir_all(&dir)?;
+        let object = self::emit_into(&self.engine, poly, &dir)?;
+
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            "Emitted a PolyASM image: {} -> {}",
+            poly.display(),
+            object.display(),
+        );
+        Ok(object)
+    }
+}
+
+impl PolytimeEngine {
+    /// Compiles one container into a caller-named shared object.
+    ///
+    /// Unlike [`Self::precompile`], the destination is exact. A multi-format
+    /// build names each artifact itself so that a generated WebAssembly module
+    /// can immediately become the input of the Wasmtime precompiler without
+    /// rediscovering it from a directory.
+    pub fn compile_shared_object(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<()> {
+        crate::compile_shared_object(
+            source,
+            destination,
+            self.emitter(),
+            self.shape(),
+        )
+    }
+
+    /// Compiles one container into a standalone WebAssembly module.
+    pub fn compile_wasm(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<()> {
+        crate::compile_wasm_module(source, destination, self.shape())
+    }
+
+    /// Leaves an emitted image for every container, in a directory a caller
+    /// names.
+    ///
+    /// What a build command does and what no run does. An image left where a
+    /// later process finds it is an artifact for a reader, a disassembler or a
+    /// debugger, and never an input a measurement takes: [`PolytimeLane`]
+    /// emits its own, so nothing written here is loaded by the lane.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "polytime_precompile",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
+    pub fn precompile(&self, files: &[PathBuf], dir: &Path) -> Result<()> {
+        for source in files {
+            if source.extension().is_none_or(|ext| ext != "poly") {
+                continue;
+            }
+            let destination = self::emit_into(self, source, dir)?;
+
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!(
+                "Compiled a PolyASM shared object: {}",
+                destination.display(),
+            );
+            #[cfg(not(feature = "tracing"))]
+            drop(destination);
+        }
+        Ok(())
+    }
+}
+
+/// Refuses an in-process lane this build retires no step on.
+///
+/// The lane that can be absent. What steps a body in this process is the
+/// backend `--polytime-interpreter` admits, and a build that compiled none
+/// answers every work with `LaneUnavailable` once the container has already
+/// been decoded, the routes registered and the request accepted. Asked here,
+/// the same fact is a refusal that names the two ways out.
+fn steppable(engine: &PolytimeEngine) -> Result<()> {
+    if engine.interpreter() {
+        return Ok(());
+    }
+    refuse!(
+        Unsupported,
+        "the in-process lane retires no step in this build, so a container \
+         cannot be entered on it: name `--polytime-mode aot` to enter the \
+         image this run emits, or build with `runtime-interpreter` and pass \
+         `--polytime-interpreter` to step one",
+    )
+}
+
+/// Emits one container into `dir`, and answers where the image landed.
+///
+/// The one call that turns a container into an image, so the emitter and the
+/// shape policy an image was written under are this engine's on every door
+/// that writes one.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "polytime_emit_into",
+    level = tracing::Level::INFO,
+    skip(engine),
+    err(Display),
+))]
+fn emit_into(
+    engine: &PolytimeEngine,
+    poly: &Path,
+    dir: &Path,
+) -> Result<PathBuf> {
+    let Some(name) = poly.with_extension("so").file_name().map(ToOwned::to_owned)
+    else {
+        refuse!(
+            InvalidInput,
+            "{} names no file to emit an image from",
+            poly.display(),
+        )
+    };
+    let object = dir.join(name);
+    crate::compile_shared_object(
+        poly,
+        &object,
+        engine.emitter(),
+        engine.shape(),
+    )?;
+    Ok(object)
+}
+
+/// Opens one native module, and refuses what this process cannot enter.
+///
+/// The door every host opens a shared object through. An object that reaches
+/// guest memory is an emitted PolyASM image: it forms every access against an
+/// absolute address standing in a reservation its own thread made, so entering
+/// one as a plain native guest takes the first access to memory nothing mapped
+/// and the process dies of signal eleven before any work reports anything.
+/// Every measuring script reads that status as the guest having failed, when
+/// what failed is which lane the object was handed to.
+///
+/// The image is asked rather than the filesystem. An object that reaches guest
+/// memory imports the base of it, and one that does not is a native guest that
+/// genuinely needs no mapping, which is the one distinction a `.poly` lying
+/// beside the object cannot draw: a container that was moved, renamed or never
+/// copied looks exactly like a guest that never had one.
+///
+/// An image is entered through [`PolytimeLane`] and through nothing else, and
+/// the lane emits its own, so the refusal names the container instead of the
+/// image.
+///
+/// # Safety
+///
+/// The obligation is [`NativeWorkModule::new`]'s: opening a library runs its
+/// initialization routines, which is conceptually a call of an unknown foreign
+/// function, and unloading it runs its termination routines.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "polytime_open_native",
+    level = tracing::Level::INFO,
+    skip(),
+    err(Display, level = tracing::Level::WARN),
+))]
+pub unsafe fn open_native(object: &Path) -> Result<NativeWorkModule> {
+    if crate::addresses_guest_memory(object)? {
+        refuse!(
+            InvalidInput,
+            "{} addresses guest memory, so it is a PolyASM image emitted from \
+             a container and not a native guest: hand this command the \
+             container it was emitted from, which is the input the PolyASM \
+             lane takes, and the image entered is the one that lane writes",
+            object.display(),
+        )
+    }
+    // SAFETY: the obligation is forwarded whole to this caller.
+    unsafe { self::open_object(object) }
+}
+
+/// Opens one shared object a guest of it is entered through.
+///
+/// The half [`open_native`] shares with the lane that emits its own images. An
+/// emitted image reaches guest memory and a native guest does not, which is
+/// the whole of what parts the two doors; everything after that question is
+/// this.
+///
+/// The library is linked with `-z now`, so every strong import of it resolves
+/// at the moment it is opened, and the loader answers a library that cannot
+/// with one name and a status. The boundary to
+/// [`::wasm_direct_core::error::Error`] keeps the status alone, so a caller of
+/// a measurement build is left holding the two words `invalid data` and
+/// nothing about which file or which symbol. Asked here instead, every strong
+/// import this process defines nothing for is named in the refusal: a process
+/// missing thirty-six entry symbols that is told about one fixes nothing and
+/// is told about the next.
+///
+/// # Safety
+///
+/// The obligation is [`open_native`]'s.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "polytime_open_object",
+    level = tracing::Level::INFO,
+    skip(),
+    err(Display, level = tracing::Level::WARN),
+))]
+unsafe fn open_object(object: &Path) -> Result<NativeWorkModule> {
+    let missing = crate::unresolved_imports(object)?;
+    if !missing.is_empty() {
+        refuse!(
+            InvalidInput,
+            "{} strong imports of {} are defined by nothing in this process, \
+             and its loader resolves every one of them at open: {missing:?}",
+            missing.len(),
+            object.display(),
+        )
+    }
+    let path: ::wasm_direct_core::path::PathBuf =
+        object.to_owned().try_into()?;
+    // SAFETY: the obligation is forwarded whole to this caller.
+    match unsafe { NativeWorkModule::new(&path) } {
+        Ok(module) => Ok(module),
+        Err(error) => refuse!(
+            InvalidData,
+            "this process opens no library at {}: {error}, and every strong \
+             import of it resolves here, so what the loader refused is the \
+             file itself",
+            object.display(),
+        ),
+    }
+}
+
+thread_local! {
+    /// What one thread has reserved, one entry per container it has entered.
+    ///
+    /// A reservation is a mapping the kernel placed for the thread that asked,
+    /// and an emitted body reads the base of its linear memory from a symbol
+    /// standing in the calling thread's own block. So a reservation belongs to
+    /// a thread and not to a run: one made on the thread that opened the image
+    /// and lent to a worker would show its address to the first thread alone
+    /// and leave every other thread's guest with no memory at all.
+    ///
+    /// Kept rather than remade, because the reservation is the guest's whole
+    /// address space and the image's initialized data is copied into it.
+    /// Entering one container twice on one thread against two mappings would
+    /// give the second entry a fresh copy of the guest's statics and leave the
+    /// first entry's guest addressing the older one.
+    static RESERVED: RefCell<HashMap<PathBuf, Reserved>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Answers what the calling thread runs one container's emitted works against,
+/// reserving it the first time this thread asks.
+///
+/// The container and never the image, because the container's header carries
+/// the whole of the guest's linear memory in bytes and the object does not.
+/// That is why the emitted lane keeps the container's path beside the image it
+/// wrote.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "polytime_reserve",
+    level = tracing::Level::INFO,
+    skip(),
+    err(Display),
+))]
+fn reserve(poly: &Path) -> Result<Reserved> {
+    RESERVED.with(|held| {
+        let mut held = held.borrow_mut();
+        if let Some(reserved) = held.get(poly) {
+            return Ok(reserved.clone());
+        }
+
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            "Reserving guest memory for this thread: {}",
+            poly.display(),
+        );
+
+        let mapping = crate::reserve_aot_guest_memory(poly)?;
+        let reserved: Reserved = Arc::new(mapping);
+        held.insert(poly.to_owned(), reserved.clone());
+        Ok(reserved)
+    })
+}
+
+/// One container, opened on the lane a caller declared.
+///
+/// The two lanes are two ways of reaching the same published works, so what a
+/// host does with one is what it does with the other: read the table, pick
+/// works out of it by name, drive them. Nothing above this type names a lane.
+pub struct PolytimeModule {
+    /// What the declared lane left standing to cut works from.
+    held: Held,
+
+    /// Every named work of the container, ordered by the name it publishes.
+    ///
+    /// Read off the container, which is the one place a name survives the
+    /// compiler: a work's numeric identity is a hash of the namespace and the
+    /// name and cannot be read back. The emitted lane publishes a symbol per
+    /// named work of this same table, so one reading serves both lanes.
+    ///
+    /// A work that answers no name is left out. That is a work no name
+    /// selects rather than a container that cannot be read.
+    works: Vec<(Symbol<String>, u32)>,
+}
+
+/// What one lane left standing to cut works from.
+enum Held {
+    /// The image this run emitted, and the container it was emitted from.
+    Aot {
+        /// The loaded image, which is what a work of this lane is cut from.
+        module: NativeWorkModule,
+        /// The container the image was emitted from, which is what every
+        /// reservation this lane makes is sized from.
+        poly: PathBuf,
+    },
+    /// The container itself, decoded onto this process's own runtime.
+    Jit(JitModule),
+}
+
+impl PolytimeModule {
+    /// Answers which lane this container was opened on.
+    ///
+    /// Read off what the open left standing rather than off a flag a caller
+    /// still holds, so a report naming a lane names the lane the works it
+    /// measured were cut on.
+    #[inline]
+    #[must_use]
+    pub const fn mode(&self) -> PolytimeMode {
+        match &self.held {
+            Held::Aot { .. } => PolytimeMode::Aot,
+            Held::Jit(_) => PolytimeMode::Jit,
+        }
+    }
+
+    /// Answers every work this container publishes, ordered by name.
+    ///
+    /// By name and never by position. An ordinal into this table reads as a
+    /// source position and names a different work than a reader means: for the
+    /// yield guest the seventh row is `epipe-stage-2` and the twenty-seventh
+    /// is `yield-now-by-guest`, which is the order the names sort in rather
+    /// than the order the guest's source declares them.
+    #[must_use]
+    pub fn symbols(&self) -> Vec<Symbol<String>> {
+        self.works.iter().map(|(named, _)| named.clone()).collect()
+    }
+
+    /// Answers one work of this container by the name it publishes.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "polytime_module_get",
+        level = tracing::Level::DEBUG,
+        skip(self),
+        err(Display),
+    ))]
+    pub fn get(&self, symbol: &Symbol<String>) -> Result<PolytimeTemplate> {
+        let Some((_, id)) =
+            self.works.iter().find(|(named, _)| named == symbol)
+        else {
+            refuse!(
+                NotFound,
+                "this container publishes no {}::{}",
+                symbol.namespace,
+                symbol.name,
+            )
+        };
+        let held = match &self.held {
+            Held::Aot { module, poly } => {
+                // SAFETY: the object is the one this lane emitted from the
+                // container this table was read off, so a symbol it publishes
+                // carries the work ABI this crate's own emitter writes.
+                let template = unsafe {
+                    module.get(symbol.namespace.clone(), symbol.name.clone())
+                }?;
+                TemplateHeld::Aot {
+                    poly: poly.clone(),
+                    template,
+                }
+            }
+            Held::Jit(module) => TemplateHeld::Jit(module.get(*id)?),
+        };
+        Ok(PolytimeTemplate { held })
+    }
+}
+
+/// One work of a container, on the lane the container was opened on.
+pub struct PolytimeTemplate {
+    held: TemplateHeld,
+}
+
+/// What one lane cuts a work from.
+enum TemplateHeld {
+    /// A work of the emitted image, and the container to reserve from.
+    Aot {
+        /// The container every work cut from this template is entered against
+        /// a reservation of.
+        poly: PathBuf,
+        /// The published entry points of one work of the image.
+        template: NativeWorkTemplate,
+    },
+    /// A work of the decoded container.
+    Jit(JitTemplate),
+}
+
+impl PolytimeTemplate {
+    /// Reads what this work publishes beside itself.
+    ///
+    /// The in-process lane reads it off the work's own manifest, because the
+    /// manifest is a property of the work: allocating a guest memory for every
+    /// candidate only to discard it is a cost a reader does not owe. An image
+    /// publishes its manifest through the work state its allocator lends, so
+    /// there one work is cut and dropped to read it.
+    pub fn manifest<T>(&self) -> Result<T>
+    where
+        T: ::serde::de::DeserializeOwned,
+    {
+        use ::wasm_direct_core::dylib::handle::GuestWorkHandleExt;
+
+        match &self.held {
+            TemplateHeld::Aot { .. } => self.instantiate()?.manifest(),
+            TemplateHeld::Jit(template) => template.manifest(),
+        }
+    }
+
+    /// Creates one work of this template, on the calling thread.
+    ///
+    /// The reservation is taken here and not where the template was made,
+    /// because the thread that enters a guest is the thread that has to have
+    /// mapped its memory. It is bound to the template the work is cut from, so
+    /// a template that holds it outlives no release of it and neither does the
+    /// work, which closes the one order of operations that reaches a body
+    /// whose memory is already gone.
+    ///
+    /// The in-process lane reserves nothing: each of its works carries a guest
+    /// memory of its own.
+    pub fn instantiate(&self) -> Result<PolytimeWork> {
+        let held = match &self.held {
+            TemplateHeld::Aot { poly, template } => {
+                let reserved = self::reserve(poly)?;
+                WorkHeld::Aot(template.clone().holding(reserved).instantiate()?)
+            }
+            TemplateHeld::Jit(template) => {
+                WorkHeld::Jit(template.instantiate()?)
+            }
+        };
+        Ok(PolytimeWork { held })
+    }
+}
+
+/// One instantiated work of a container, on either lane.
+///
+/// The one handle a host holds. A driver written once against
+/// [`GuestWorkHandle`] reaches both lanes through it, which is what keeps the
+/// lane out of every host above.
+pub struct PolytimeWork {
+    held: WorkHeld,
+}
+
+/// What one lane hands a host to drive.
+enum WorkHeld {
+    /// A work of the emitted image.
+    Aot(NativeWork),
+    /// A work of the decoded container.
+    Jit(JitWork),
+}
+
+impl PolytimeWork {
+    /// Allocates one uninitialised object of `V` in the guest's own heap, and
+    /// answers the guest address and the host pointer together.
+    ///
+    /// What a host that hands a work its request needs: the guest stores the
+    /// first and the host writes through the second. The in-process lane
+    /// reaches the container's own allocator record for it.
+    ///
+    /// The emitted lane has no such door and says so. An image publishes one
+    /// entry point per lifecycle role of a work, and the allocator record its
+    /// entry stubs reserve a work's state through is internal to the image:
+    /// nothing a host links can enter it, so there is no address in that
+    /// guest's heap a host may write to. A caller told that here is told which
+    /// lane serves it; a caller left to discover it is handed a pointer into
+    /// memory the guest's allocator never lent.
+    pub fn alloc_uninit<V>(&mut self) -> Result<(u32, *mut V)> {
+        match &mut self.held {
+            WorkHeld::Aot(_) => refuse!(
+                Unsupported,
+                "an emitted PolyASM image publishes no door onto its guest's \
+                 heap, so a host places no request inside one: serve this \
+                 container on the in-process lane",
+            ),
+            WorkHeld::Jit(work) => {
+                crate::map_result(work.alloc_uninit::<V>())
+            }
+        }
+    }
+}
+
+impl GuestWorkHandle for PolytimeWork {
+    #[inline]
+    fn layout(&self) -> &GuestFutureLayout {
+        match &self.held {
+            WorkHeld::Aot(work) => work.layout(),
+            WorkHeld::Jit(work) => work.layout(),
+        }
+    }
+
+    #[inline]
+    fn params(&mut self) -> *mut c_void {
+        match &mut self.held {
+            WorkHeld::Aot(work) => work.params(),
+            WorkHeld::Jit(work) => work.params(),
+        }
+    }
+
+    #[inline]
+    fn ret(&self) -> *const c_void {
+        match &self.held {
+            WorkHeld::Aot(work) => work.ret(),
+            WorkHeld::Jit(work) => work.ret(),
+        }
+    }
+
+    #[inline]
+    fn start(&mut self) -> GuestPoll {
+        match &mut self.held {
+            WorkHeld::Aot(work) => work.start(),
+            WorkHeld::Jit(work) => work.start(),
+        }
+    }
+
+    #[inline]
+    fn poll(&mut self) -> GuestPoll {
+        match &mut self.held {
+            WorkHeld::Aot(work) => work.poll(),
+            WorkHeld::Jit(work) => work.poll(),
+        }
+    }
+
+    #[inline]
+    fn manifest_ptr(&mut self) -> *const u8 {
+        match &mut self.held {
+            WorkHeld::Aot(work) => work.manifest_ptr(),
+            WorkHeld::Jit(work) => work.manifest_ptr(),
+        }
+    }
+
+    #[inline]
+    fn manifest_len(&mut self) -> usize {
+        match &mut self.held {
+            WorkHeld::Aot(work) => work.manifest_len(),
+            WorkHeld::Jit(work) => work.manifest_len(),
+        }
+    }
+}

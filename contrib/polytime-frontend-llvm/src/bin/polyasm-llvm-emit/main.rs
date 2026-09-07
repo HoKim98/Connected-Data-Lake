@@ -56,7 +56,9 @@ use crate::consts::ONLY_SPAN;
 /// says nothing without a subscriber, so this is that subscriber: it writes
 /// each event to the error stream the backend inherits, which is
 /// where a person running `rustc` is looking.
-struct Report;
+struct Report {
+    quiet: bool,
+}
 
 /// Collects one event's fields into the line it is written as.
 struct Line(String);
@@ -69,10 +71,9 @@ impl Visit for Line {
 }
 
 impl Subscriber for Report {
-    /// Takes every event, because the caller decides what it wants to see by
-    /// what it asks the lowering to do rather than by a level.
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
+    /// Suppresses every recoverable lowering event for compiler-owned runs.
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+        !self.quiet
     }
 
     /// Answers the one span identity, which nothing reads back.
@@ -114,6 +115,10 @@ struct Arguments {
     /// Where the emitted `.poly` container is written.
     #[arg(long, short, value_name = "PATH")]
     output: PathBuf,
+
+    /// Suppresses successful progress reports while retaining refusals.
+    #[arg(long)]
+    quiet: bool,
 
     /// How the lowering is tuned.
     #[command(flatten)]
@@ -205,15 +210,29 @@ fn emit(arguments: &Arguments) -> Result<usize> {
 /// exists, and anything said about why is said through `tracing`.
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    if ::tracing::subscriber::set_global_default(Report).is_err() {
+    if ::tracing::subscriber::set_global_default(Report {
+        quiet: arguments.quiet,
+    })
+    .is_err()
+    {
         return ExitCode::FAILURE;
     }
     match emit(&arguments) {
         Err(error) => {
-            ::tracing::error!(
-                "{} is not emitted: {error}",
-                arguments.output.display()
-            );
+            if arguments.quiet {
+                let mut stream = ::std::io::stderr().lock();
+                let _written = writeln!(
+                    stream,
+                    "ERROR: {} is not emitted: {error}",
+                    arguments.output.display()
+                );
+                let _flushed = stream.flush();
+            } else {
+                ::tracing::error!(
+                    "{} is not emitted: {error}",
+                    arguments.output.display()
+                );
+            }
             ExitCode::FAILURE
         }
         Ok(bytes) => {

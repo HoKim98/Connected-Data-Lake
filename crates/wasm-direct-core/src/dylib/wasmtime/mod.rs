@@ -35,7 +35,7 @@ use crate::{default::TryDefault, result::Result, runtime};
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
 pub struct WasmtimeEngineBuilder {
-    /// Wasmtime engine memory size.
+    /// Wasmtime engine memory size
     #[cfg_attr(
         feature = "clap",
         arg(

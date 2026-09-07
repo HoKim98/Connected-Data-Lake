@@ -856,7 +856,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// pointer is unclaimed, so `index` names which of them is wanted, counting
     /// down from the register below the frame pointer; where the file leaves
     /// fewer than that, there is no answer and the directive is refused rather
-    /// than mis-spelled.
+    /// than misspelled.
     ///
     /// A count and not a single register, because the directives differ in how
     /// many they need and the difference is the whole of what a narrow file

@@ -122,7 +122,7 @@ impl EDMAKind {
 #[cfg_attr(feature = "clap", group(skip))]
 #[derive(Clone, Debug, ::wasm_direct_bindgen::TryDefault)]
 pub struct EDMABuilder {
-    /// An eDMA kind.
+    /// An eDMA kind
     #[cfg_attr(feature = "clap", arg(
         env = "WASM_DIRECT_EDMA_KIND",
         long = "edma-kind",

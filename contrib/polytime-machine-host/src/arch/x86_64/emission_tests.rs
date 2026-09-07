@@ -212,7 +212,7 @@ where
     let mut file = [u64::default(); REGISTER_SET_WIDTH];
     let mut landings: [Option<usize>; ROOM] = [None; ROOM];
     let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
-    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let mut pending: [Option<Pending>; ROOM] = [None; ROOM];
     let written = {
         let mut emission = NativeEmitter::create(NativeMachineInput {
             code: &mut bytes,
@@ -220,7 +220,7 @@ where
             landings: &mut landings,
             linear_memory: &mut linear,
             options,
-            pending_relocations: &mut pendings,
+            pending_relocations: &mut pending,
             register_file: &mut file,
             waiting_transfers: &mut transfers,
         })
@@ -548,7 +548,7 @@ fn masking_a_cell_is_one_instruction_against_memory() {
 /// masks with it, so no value of the word clears the wrong half.
 ///
 /// **This row's negative half is stronger than [`Xacc64U32`]'s.** What this
-/// processor ands into memory in one instruction is a signed doubleword
+/// processor ANDs into memory in one instruction is a signed doubleword
 /// widened to the whole width, so the half above bit thirty-one arrives as
 /// copies of the word's top bit. An unsigned mask says that half is zero.
 /// Sign extension therefore answers wrongly for **every** word this row can
@@ -1379,7 +1379,7 @@ fn a_data_address_writes_its_linked_guest_address() {
     let mut file = [u64::default(); REGISTER_SET_WIDTH];
     let mut landings: [Option<usize>; ROOM] = [None; ROOM];
     let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
-    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let mut pending: [Option<Pending>; ROOM] = [None; ROOM];
     let written = {
         let mut emission = NativeEmitter::create(NativeMachineInput {
             code: &mut bytes,
@@ -1387,7 +1387,7 @@ fn a_data_address_writes_its_linked_guest_address() {
             landings: &mut landings,
             linear_memory: &mut linear,
             options: NativeMachineOptions::default(),
-            pending_relocations: &mut pendings,
+            pending_relocations: &mut pending,
             register_file: &mut file,
             waiting_transfers: &mut transfers,
         })
@@ -1406,7 +1406,7 @@ fn a_data_address_writes_its_linked_guest_address() {
         &bytes[..written],
         &[0xb8, 0x98, 0xba, 0xdc, 0xfe, 0x48, 0x89, 0x07]
     );
-    assert_eq!(pendings[0], None);
+    assert_eq!(pending[0], None);
 }
 
 #[test]
@@ -1416,7 +1416,7 @@ fn a_function_address_preserves_its_function_relocation() {
     let mut file = [u64::default(); REGISTER_SET_WIDTH];
     let mut landings: [Option<usize>; ROOM] = [None; ROOM];
     let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
-    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let mut pending: [Option<Pending>; ROOM] = [None; ROOM];
     let written = {
         let mut emission = NativeEmitter::create(NativeMachineInput {
             code: &mut bytes,
@@ -1424,7 +1424,7 @@ fn a_function_address_preserves_its_function_relocation() {
             landings: &mut landings,
             linear_memory: &mut linear,
             options: NativeMachineOptions::default(),
-            pending_relocations: &mut pendings,
+            pending_relocations: &mut pending,
             register_file: &mut file,
             waiting_transfers: &mut transfers,
         })
@@ -1444,7 +1444,7 @@ fn a_function_address_preserves_its_function_relocation() {
         &[0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x89, 0x47, 0x08]
     );
     assert_eq!(
-        pendings[0],
+        pending[0],
         Some(Pending {
             transfer: Transfer { patch: 3, after: 7 },
             entered: Entered::Function {
@@ -1468,7 +1468,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
     let mut file = [u64::default(); REGISTER_SET_WIDTH];
     let mut landings: [Option<usize>; ROOM] = [None; ROOM];
     let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
-    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let mut pending: [Option<Pending>; ROOM] = [None; ROOM];
     let written = {
         let mut emission = NativeEmitter::create(NativeMachineInput {
             code: &mut bytes,
@@ -1476,7 +1476,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
             landings: &mut landings,
             linear_memory: &mut linear,
             options: NativeMachineOptions::default(),
-            pending_relocations: &mut pendings,
+            pending_relocations: &mut pending,
             register_file: &mut file,
             waiting_transfers: &mut transfers,
         })
@@ -1525,7 +1525,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
          store only the two answered identities",
     );
     assert_eq!(
-        &pendings[..5],
+        &pending[..5],
         &[
             Some(Pending {
                 transfer: Transfer {
@@ -1564,7 +1564,7 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
             }),
         ],
     );
-    assert!(pendings[5..].iter().all(Option::is_none));
+    assert!(pending[5..].iter().all(Option::is_none));
 }
 
 /// The generic host row retains only identities admitted by the closed
@@ -1576,7 +1576,7 @@ fn a_generic_host_call_preserves_its_typed_operation() {
     let mut file = [u64::default(); REGISTER_SET_WIDTH];
     let mut landings: [Option<usize>; ROOM] = [None; ROOM];
     let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
-    let mut pendings: [Option<Pending>; ROOM] = [None; ROOM];
+    let mut pending: [Option<Pending>; ROOM] = [None; ROOM];
     let written = {
         let mut emission = NativeEmitter::create(NativeMachineInput {
             code: &mut bytes,
@@ -1584,7 +1584,7 @@ fn a_generic_host_call_preserves_its_typed_operation() {
             landings: &mut landings,
             linear_memory: &mut linear,
             options: NativeMachineOptions::default(),
-            pending_relocations: &mut pendings,
+            pending_relocations: &mut pending,
             register_file: &mut file,
             waiting_transfers: &mut transfers,
         })
@@ -1602,7 +1602,7 @@ fn a_generic_host_call_preserves_its_typed_operation() {
         &[0x57, 0x56, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f],
     );
     assert_eq!(
-        pendings[0],
+        pending[0],
         Some(Pending {
             transfer: Transfer { patch: 3, after: 7 },
             entered: Entered::Host(Id::PipeGetMaxPipeSize),

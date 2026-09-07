@@ -1,0 +1,39 @@
+[package]
+name = "polyasm-bench-runner"
+
+authors = { workspace = true }
+description = "The three-lane PolyASM measurement, as one process rather than a shell script"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+# `numactl` is what the shell called to pin a measured run, and a pin that
+# reaches the measured process is a property of the child rather than of a
+# command line: the affinity and the memory policy are set between `fork` and
+# `exec`, which is `libc` and nothing else.
+libc = { workspace = true, features = ["std"] }
+
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }

@@ -315,6 +315,59 @@ impl<
         }
     }
 
+    /// Reads a machine directly into heap storage.
+    ///
+    /// A build-time compiler ordinarily gives this machine arenas measured in
+    /// mebibytes, not the small arrays an embedded caller keeps on its stack.
+    /// Constructing `Self` and only then moving it into a box would therefore
+    /// make the compiler process reserve the whole arena on its stack first.
+    /// Every field is written in its final allocation here, including the two
+    /// arrays whose element types may not use an all-zero representation.
+    #[cfg(feature = "std")]
+    pub fn boxed(options: WasmMachineOptions) -> ::std::boxed::Box<Self> {
+        let mut machine = ::std::boxed::Box::<Self>::new_uninit();
+        let pointer = machine.as_mut_ptr();
+        // SAFETY: `pointer` owns one properly aligned allocation for `Self`.
+        // Every field is initialised exactly once below without first making a
+        // reference to its uninitialised value. The resulting value is the
+        // same value [`Self::new`] constructs, and no panic-capable operation
+        // occurs between the first write and `assume_init`.
+        unsafe {
+            ::core::ptr::addr_of_mut!((*pointer).options).write(options);
+            ::core::ptr::addr_of_mut!((*pointer).code)
+                .cast::<u8>()
+                .write_bytes(0, CODE);
+            ::core::ptr::addr_of_mut!((*pointer).written).write(0);
+            let opened =
+                ::core::ptr::addr_of_mut!((*pointer).opened).cast::<Opened>();
+            for index in 0..RECORDS {
+                opened.add(index).write(Opened::EMPTY);
+            }
+            ::core::ptr::addr_of_mut!((*pointer).opened_count).write(0);
+            ::core::ptr::addr_of_mut!((*pointer).segments)
+                .cast::<u32>()
+                .write_bytes(0, STEPS);
+            ::core::ptr::addr_of_mut!((*pointer).segment_count).write(0);
+            let fixups =
+                ::core::ptr::addr_of_mut!((*pointer).fixups).cast::<Fixup>();
+            for index in 0..STEPS {
+                fixups.add(index).write(Fixup::EMPTY);
+            }
+            ::core::ptr::addr_of_mut!((*pointer).fixup_count).write(0);
+            ::core::ptr::addr_of_mut!((*pointer).open).write(None);
+            ::core::ptr::addr_of_mut!((*pointer).body).write(0);
+            ::core::ptr::addr_of_mut!((*pointer).landed).write(false);
+            ::core::ptr::addr_of_mut!((*pointer).indirect).write(false);
+            ::core::ptr::addr_of_mut!((*pointer).records).write(0);
+            ::core::ptr::addr_of_mut!((*pointer).frame_bytes).write(0);
+            ::core::ptr::addr_of_mut!((*pointer).linear).write([]);
+            ::core::ptr::addr_of_mut!((*pointer).registers)
+                .cast::<u64>()
+                .write_bytes(0, REGISTERS);
+            machine.assume_init()
+        }
+    }
+
     /// Answers every instruction byte written, in the order it is written.
     #[inline]
     pub fn instructions(&self) -> &[u8] {
@@ -3859,11 +3912,12 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::Call1 { argument0, record } =
             *operands;
-        let _ = (argument0, record);
-        bail!(
-            Unsupported,
-            "this machine places no Call1 arguments in module globals"
-        )
+        self.assemble(|assembler| {
+            assembler.push(Bank::Integer, argument0.register, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R0, Kind::I64)?;
+            assembler.declares(record);
+            assembler.put_indexed(OP_CALL, RUNTIME_FUNCTIONS + record)
+        })
     }
 
     #[inline]
@@ -3876,11 +3930,14 @@ impl<
             argument1,
             record,
         } = *operands;
-        let _ = (argument0, argument1, record);
-        bail!(
-            Unsupported,
-            "this machine places no Call2 arguments in module globals"
-        )
+        self.assemble(|assembler| {
+            assembler.push(Bank::Integer, argument0.register, Kind::I64)?;
+            assembler.push(Bank::Integer, argument1.register, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R1, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R0, Kind::I64)?;
+            assembler.declares(record);
+            assembler.put_indexed(OP_CALL, RUNTIME_FUNCTIONS + record)
+        })
     }
 
     #[inline]
@@ -3894,11 +3951,16 @@ impl<
             argument2,
             record,
         } = *operands;
-        let _ = (argument0, argument1, argument2, record);
-        bail!(
-            Unsupported,
-            "this machine places no Call3 arguments in module globals"
-        )
+        self.assemble(|assembler| {
+            assembler.push(Bank::Integer, argument0.register, Kind::I64)?;
+            assembler.push(Bank::Integer, argument1.register, Kind::I64)?;
+            assembler.push(Bank::Integer, argument2.register, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R2, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R1, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R0, Kind::I64)?;
+            assembler.declares(record);
+            assembler.put_indexed(OP_CALL, RUNTIME_FUNCTIONS + record)
+        })
     }
 
     #[inline]
@@ -3913,11 +3975,18 @@ impl<
             argument3,
             record,
         } = *operands;
-        let _ = (argument0, argument1, argument2, argument3, record);
-        bail!(
-            Unsupported,
-            "this machine places no Call4 arguments in module globals"
-        )
+        self.assemble(|assembler| {
+            assembler.push(Bank::Integer, argument0.register, Kind::I64)?;
+            assembler.push(Bank::Integer, argument1.register, Kind::I64)?;
+            assembler.push(Bank::Integer, argument2.register, Kind::I64)?;
+            assembler.push(Bank::Integer, argument3.register, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R3, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R2, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R1, Kind::I64)?;
+            assembler.pop(Bank::Integer, Register::R0, Kind::I64)?;
+            assembler.declares(record);
+            assembler.put_indexed(OP_CALL, RUNTIME_FUNCTIONS + record)
+        })
     }
 
     #[inline]
@@ -7964,15 +8033,7 @@ impl<
         let ::polyasm_format::operands::carried::PopFrame {} = *operands;
         self.assemble(|assembler| {
             let bytes = 0;
-            let held = ::polyasm_format::frame::released(
-                ::polyasm_format::frame::Move {
-                    bytes,
-                    held: assembler.frame_bytes,
-                },
-            )
-            .ok_or_else(|| {
-                error!(InvalidInput, "a frame release outran its own counter")
-            })?;
+            let held = assembler.released_frame(bytes)?;
             let pointer = assembler.stack_pointer()?;
             assembler.put_indexed(OP_GLOBAL_GET, pointer)?;
             assembler.put(OP_I64_CONST)?;
@@ -8031,15 +8092,7 @@ impl<
         self.assemble(|assembler| {
             let _ = preserved;
             let bytes = extent.map(::core::num::NonZeroU32::get).unwrap_or(0);
-            let held = ::polyasm_format::frame::released(
-                ::polyasm_format::frame::Move {
-                    bytes,
-                    held: assembler.frame_bytes,
-                },
-            )
-            .ok_or_else(|| {
-                error!(InvalidInput, "a frame release outran its own counter")
-            })?;
+            let held = assembler.released_frame(bytes)?;
             let pointer = assembler.stack_pointer()?;
             assembler.put_indexed(OP_GLOBAL_GET, pointer)?;
             assembler.put(OP_I64_CONST)?;
@@ -8092,15 +8145,7 @@ impl<
             *operands;
         self.assemble(|assembler| {
             let bytes = word;
-            let held = ::polyasm_format::frame::released(
-                ::polyasm_format::frame::Move {
-                    bytes,
-                    held: assembler.frame_bytes,
-                },
-            )
-            .ok_or_else(|| {
-                error!(InvalidInput, "a frame release outran its own counter")
-            })?;
+            let held = assembler.released_frame(bytes)?;
             let pointer = assembler.stack_pointer()?;
             assembler.put_indexed(OP_GLOBAL_GET, pointer)?;
             assembler.put(OP_I64_CONST)?;
@@ -8933,11 +8978,11 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::Xpcadd { into, address } =
             *operands;
-        let _ = (into, address);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for Xpcadd"
-        )
+        self.assemble(|assembler| {
+            assembler.put(OP_I64_CONST)?;
+            assembler.put_signed(i64::from(address))?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -15622,13 +15667,13 @@ impl<
         let ::polyasm_format::operands::carried::DataAddress {
             into,
             target_index,
-            target_offset,
+            target_offset: _,
         } = *operands;
-        let _ = (into, target_index, target_offset);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for DataAddress"
-        )
+        self.assemble(|assembler| {
+            assembler.put(OP_I64_CONST)?;
+            assembler.put_signed(i64::from(target_index))?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -15639,13 +15684,13 @@ impl<
         let ::polyasm_format::operands::carried::FunctionAddress {
             into,
             target_index,
-            target_offset,
+            target_offset: _,
         } = *operands;
-        let _ = (into, target_index, target_offset);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for FunctionAddress"
-        )
+        self.assemble(|assembler| {
+            assembler.put(OP_I64_CONST)?;
+            assembler.put_signed(i64::from(target_index))?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -16296,6 +16341,31 @@ impl<'a> Assembler<'a> {
                     "a register file wider than a module can index globals for"
                 )
             })
+    }
+
+    /// Answers the frame extent left after one runtime release.
+    ///
+    /// A straight body has one lexical path, so a release wider than its
+    /// preceding reservation is malformed. A body with landings is written
+    /// as a dispatch whose mutually exclusive segments stand beside one
+    /// another in the output arena. Two valid exit segments can therefore
+    /// release the same reservation sequentially while being exclusive at
+    /// runtime. The linear construction counter has no control-flow state to
+    /// distinguish them, so an underflow after a landing closes that path's
+    /// frame rather than refusing the whole valid record.
+    fn released_frame(&self, bytes: u32) -> Result<u32> {
+        match ::polyasm_format::frame::released(
+            ::polyasm_format::frame::Move {
+                bytes,
+                held: self.frame_bytes,
+            },
+        ) {
+            Some(held) => Ok(held),
+            None if self.landed => Ok(0),
+            None => {
+                bail!(InvalidInput, "a frame release outran its own counter")
+            }
+        }
     }
 
     /// Writes one byte of instruction.

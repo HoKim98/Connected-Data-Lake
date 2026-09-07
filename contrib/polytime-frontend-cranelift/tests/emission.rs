@@ -416,7 +416,7 @@ fn every_fixture_is_reached_by_its_own_name_alone() {
 
 /// No fixture borrows a name the measured guest declares.
 ///
-/// `contrib/demo-guest-yield` declares the workload set the benchmarks read
+/// `contrib/polyasm-bench-guest` declares the workload set the benchmarks read
 /// (`copy-8`, `malloc-64-uninit-1000x`, `regex-stage-1`), and these fixtures
 /// name shapes a frontend has to lower. Holding the two name sets apart is
 /// what keeps a reader from pairing a fixture with a guest export nothing
@@ -424,7 +424,7 @@ fn every_fixture_is_reached_by_its_own_name_alone() {
 /// carries a different count, and the two share no name at all.
 #[test]
 fn no_fixture_borrows_a_measured_guest_export_name() {
-    /// Every name `contrib/demo-guest-yield` exports under the `yield`
+    /// Every name `contrib/polyasm-bench-guest` exports under the `yield`
     /// namespace, as its `#[export]` attributes declare them.
     const GUEST_EXPORTS: &[&str] = &[
         "noop",

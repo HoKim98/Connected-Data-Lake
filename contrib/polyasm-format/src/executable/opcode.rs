@@ -41,7 +41,7 @@ use crate::{
 /// Every reader had to match it with a binding and answer arithmetic, and
 /// every such match needed a catch-all arm for the two hundred and fifty-two
 /// arities no row spells — an arm that answers something for a schema that
-/// does not exist. The four are named, so the catch-alls are gone and a
+/// does not exist. The four are named, so the catchalls are gone and a
 /// reader that leaves one out fails to compile.
 ///
 /// They are named `Record` and not `Target` because what their trailing four

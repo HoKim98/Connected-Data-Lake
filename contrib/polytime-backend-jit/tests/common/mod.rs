@@ -23,16 +23,21 @@ pub const GUEST: &str = "POLYTIME_GUEST_POLY";
 pub const HOW: &str = "run `benchmarks/progressing/agent-slot-guard.sh`, which builds the \
      guest and sets POLYTIME_GUEST_POLY to it";
 
-/// Reads the guest the assertions are made against.
-pub fn guest() -> Vec<u8> {
-    let Some(named) = env::var_os(GUEST).map(PathBuf::from) else {
-        panic!("{GUEST} names no guest: {HOW}")
+/// Reads one compiled guest named by its validation variable.
+pub fn guest_named(variable: &str, how: &str) -> Vec<u8> {
+    let Some(named) = env::var_os(variable).map(PathBuf::from) else {
+        panic!("{variable} names no guest: {how}")
     };
     let Ok(bytes) = fs::read(&named) else {
         panic!(
-            "{GUEST} names {} and nothing reads it: {HOW}",
+            "{variable} names {} and nothing reads it: {how}",
             named.display()
         )
     };
     bytes
+}
+
+/// Reads the guest the assertions are made against.
+pub fn guest() -> Vec<u8> {
+    guest_named(GUEST, HOW)
 }

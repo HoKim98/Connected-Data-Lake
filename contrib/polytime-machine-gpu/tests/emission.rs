@@ -3,7 +3,7 @@
 use polyasm_format::{
     bank::IntegerFile,
     executable::{Opcode, OperandLayout},
-    operands::{carried, OpCode},
+    operands::{OpCode, carried},
     register::{Banked, Register},
     saved,
 };
@@ -411,8 +411,10 @@ fn a_direct_call_can_only_name_a_closed_preceding_record() {
 
     assert!(matches!(self_call.kind(), ErrorKind::Unsupported));
     assert!(matches!(forward_call.kind(), ErrorKind::Unsupported));
-    assert!(written(&machine)
-        .contains("call.uni (%answer), polytime_r0, (%given);"));
+    assert!(
+        written(&machine)
+            .contains("call.uni (%answer), polytime_r0, (%given);")
+    );
 }
 
 #[test]
@@ -535,9 +537,11 @@ fn capabilities_still_describe_the_gpu() {
     assert_eq!(capabilities.ground, Ground::Bare);
     assert_eq!(capabilities.ordering, Ordering::Relaxed);
     assert!(capabilities.needs_atomics());
-    assert!(capabilities
-        .instructions
-        .contains(Instructions::INTEGER_DIVIDE));
+    assert!(
+        capabilities
+            .instructions
+            .contains(Instructions::INTEGER_DIVIDE)
+    );
     assert_eq!(
         capabilities.held_registers.map(core::num::NonZeroU32::get),
         u32::try_from(REGISTERS).ok()

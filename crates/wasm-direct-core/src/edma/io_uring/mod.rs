@@ -341,8 +341,7 @@ link_builtins! {
 #[cfg_attr(feature = "clap", group(skip))]
 #[derive(Clone, Debug)]
 pub struct LocalIoUringBuilder {
-    /// The number of entries in the submission queue and completion queue. It
-    /// is rounded up to power of 2.
+    /// How many entries the submission and completion queues hold
     #[cfg_attr(
         feature = "clap",
         arg(
@@ -354,7 +353,7 @@ pub struct LocalIoUringBuilder {
     )]
     pub capacity: u32,
 
-    /// Whether to call non-blocking I/O without `io-uring`
+    /// Whether to call non-blocking I/O without io-uring
     #[cfg_attr(
         feature = "clap",
         arg(

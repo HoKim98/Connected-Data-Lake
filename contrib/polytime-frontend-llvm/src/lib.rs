@@ -34,15 +34,6 @@ pub mod work;
 
 use std::collections::HashMap;
 
-/// The pointer width this lane writes into a registered import's address slots.
-///
-/// The closed syscall table states no scalar for an address slot, so an image
-/// writer names the width. This lane compiles the thirty-two-bit form, which is
-/// the width it has always emitted; a sixty-four-bit LLVM lane stands unbuilt,
-/// and naming the width here is what makes that visible rather than implied.
-const LANE_POINTER_WIDTH: ::polyasm_format::syscall::PointerWidth =
-    ::polyasm_format::syscall::PointerWidth::Bits32;
-
 use ::inkwell::{
     OptimizationLevel,
     context::Context,
@@ -82,6 +73,18 @@ use crate::lower::BasicOperand;
 #[derive(Clone, Debug, Default)]
 pub struct LlvmFrontend {
     options: LlvmFrontendOptions,
+}
+
+/// One unresolved address field carried by a data object.
+struct DataFixup {
+    /// The number added to an absolute target before it is written.
+    addend: i64,
+    /// How the linker writes the resolved target into the field.
+    kind: RelocationKind,
+    /// Where the field begins in its data object.
+    offset: u32,
+    /// The one symbol the relocation resolves against.
+    symbol: String,
 }
 
 impl LlvmFrontend {
@@ -236,6 +239,7 @@ impl LlvmFrontend {
         machine: &TargetMachine,
     ) -> Result<Vec<u8>> {
         let layout = machine.get_target_data();
+        let pointer_width = pointer_width(&layout)?;
         let aliased = resolve_aliases(module);
         name_anonymous(module);
         let mut globals = HashMap::new();
@@ -366,7 +370,7 @@ impl LlvmFrontend {
             options: &self.options,
         };
 
-        let mut image = Image::empty(self.entry(&index_of, &defined));
+        let mut image = Image::empty(self.entry(&index_of, &defined)?);
         let mut stubbed: Vec<&str> = Vec::new();
         for name in &records {
             let llvm =
@@ -393,12 +397,12 @@ impl LlvmFrontend {
                                 params: descriptor
                                     .params()
                                     .iter()
-                                    .map(|slot| slot.at(LANE_POINTER_WIDTH))
+                                    .map(|slot| slot.at(pointer_width))
                                     .collect(),
                                 returns: descriptor
                                     .returns()
                                     .iter()
-                                    .map(|slot| slot.at(LANE_POINTER_WIDTH))
+                                    .map(|slot| slot.at(pointer_width))
                                     .collect(),
                                 syscall_id: descriptor.id().to_byte(),
                             },
@@ -476,10 +480,20 @@ impl LlvmFrontend {
                 continue;
             }
             let mut fixups = Vec::new();
-            let bytes =
-                constant_bytes(global.get_initializer(), &layout, &mut fixups)?;
+            let bytes = constant_bytes(
+                global.get_initializer(),
+                &layout,
+                name,
+                &mut fixups,
+            )?;
             let mut relocations = Vec::new();
-            for (offset, symbol, addend, width) in fixups {
+            for fixup in fixups {
+                let DataFixup {
+                    addend,
+                    kind,
+                    offset,
+                    symbol,
+                } = fixup;
                 let (target, index) = match (
                     globals.get(&symbol),
                     index_of.get(&symbol),
@@ -492,11 +506,6 @@ impl LlvmFrontend {
                         Unsupported,
                         "{name} names {symbol}, which the image defines nowhere"
                     ),
-                };
-                let kind = if width == 8 {
-                    RelocationKind::Absolute64
-                } else {
-                    RelocationKind::Absolute32
                 };
                 relocations.push(Relocation {
                     addend,
@@ -655,14 +664,31 @@ impl LlvmFrontend {
         &self,
         index_of: &HashMap<String, u32>,
         defined: &[String],
-    ) -> Option<u32> {
+    ) -> Result<Option<u32>> {
         if let Some(named) = index_of.get(&self.options.entry).copied() {
-            return Some(named);
+            return Ok(Some(named));
         }
-        defined
+        if !self.options.entry.is_empty() {
+            let mut matching = defined
+                .iter()
+                .filter(|name| name.ends_with(&self.options.entry))
+                .filter_map(|name| index_of.get(name).copied());
+            let selected = matching.next();
+            if matching.next().is_some() {
+                bail!(
+                    InvalidInput,
+                    "entry selector {} names more than one defined record",
+                    self.options.entry
+                );
+            }
+            if selected.is_some() {
+                return Ok(selected);
+            }
+        }
+        Ok(defined
             .iter()
             .filter_map(|name| index_of.get(name).copied())
-            .min()
+            .min())
     }
 }
 
@@ -1318,6 +1344,25 @@ fn scalar(
     }
 }
 
+/// Answers the address width the module's own data layout declares.
+///
+/// A registered syscall leaves address slots widthless until the image writer
+/// supplies its target's answer. Reading that answer from the same layout used
+/// for every LLVM pointer keeps an imported call's ABI equal to the defined
+/// callers around it, including the sixty-four-bit PolyASM target.
+fn pointer_width(
+    layout: &::inkwell::targets::TargetData,
+) -> Result<::polyasm_format::syscall::PointerWidth> {
+    match layout.get_pointer_byte_size(None) {
+        4 => Ok(::polyasm_format::syscall::PointerWidth::Bits32),
+        8 => Ok(::polyasm_format::syscall::PointerWidth::Bits64),
+        bytes => bail!(
+            Unsupported,
+            "no PolyASM syscall address is {bytes} bytes wide"
+        ),
+    }
+}
+
 /// Answers the bytes one global initializer is.
 ///
 /// A struct's fields are written where the layout puts them, so the padding
@@ -1334,13 +1379,14 @@ fn scalar(
 fn constant_bytes(
     value: Option<::inkwell::values::BasicValueEnum<'_>>,
     layout: &::inkwell::targets::TargetData,
-    fixups: &mut Vec<(u32, String, i64, usize)>,
+    carrier: &str,
+    fixups: &mut Vec<DataFixup>,
 ) -> Result<Vec<u8>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
     let mut bytes = Vec::new();
-    write_constant(value, layout, &mut bytes, fixups)?;
+    write_constant(value, layout, carrier, &mut bytes, fixups)?;
     Ok(bytes)
 }
 
@@ -1384,8 +1430,9 @@ fn constant_bytes(
 fn write_constant(
     value: ::inkwell::values::BasicValueEnum<'_>,
     layout: &::inkwell::targets::TargetData,
+    carrier: &str,
     out: &mut Vec<u8>,
-    fixups: &mut Vec<(u32, String, i64, usize)>,
+    fixups: &mut Vec<DataFixup>,
 ) -> Result<()> {
     use ::inkwell::values::BasicValueEnum;
 
@@ -1397,22 +1444,25 @@ fn write_constant(
     }
     match value {
         BasicValueEnum::IntValue(integer) => {
-            let Some(bits) = integer.get_zero_extended_constant() else {
-                let width = integer.get_type().get_bit_width();
-                bail!(
-                    Unsupported,
-                    "no PolyASM data holds a {width}-bit constant"
-                );
-            };
-            let held = bits.to_le_bytes();
-            let Some(slice) = held.get(..size.min(held.len())) else {
-                bail!(
-                    InvalidData,
-                    "an integer initializer does not fit itself"
-                );
-            };
-            out.extend_from_slice(slice);
-            out.resize(start + size, 0);
+            match integer.get_zero_extended_constant() {
+                Some(bits) => {
+                    let held = bits.to_le_bytes();
+                    let Some(slice) = held.get(..size.min(held.len())) else {
+                        bail!(
+                            InvalidData,
+                            "an integer initializer does not fit itself"
+                        );
+                    };
+                    out.extend_from_slice(slice);
+                    out.resize(start + size, 0);
+                }
+                None => {
+                    let held =
+                        ::inkwell::values::AsValueRef::as_value_ref(&integer);
+                    let folded = lower::folded_data(held, carrier)?;
+                    write_address_constant(folded, start, size, out, fixups)?;
+                }
+            }
         }
         BasicValueEnum::FloatValue(float) => {
             let Some((held, _)) = float.get_constant() else {
@@ -1473,7 +1523,7 @@ fn write_constant(
                         bail!(InvalidData, "an array's own elements overlap");
                     }
                     out.resize(place, 0);
-                    write_constant(held, layout, out, fixups)?;
+                    write_constant(held, layout, carrier, out, fixups)?;
                 }
                 out.resize(start + size, 0);
             }
@@ -1494,42 +1544,103 @@ fn write_constant(
                 let Some(field) = structure.get_field_at_index(index) else {
                     bail!(Unsupported, "a struct carries no field {index}");
                 };
-                write_constant(field, layout, out, fixups)?;
+                write_constant(field, layout, carrier, out, fixups)?;
             }
             out.resize(start + size, 0);
         }
         BasicValueEnum::PointerValue(pointer) => {
             let named = pointer.get_name().to_string_lossy().into_owned();
-            let (symbol, addend) = if named.is_empty() {
+            let folded = if named.is_empty() {
                 let held =
                     ::inkwell::values::AsValueRef::as_value_ref(&pointer);
-                let (folded, displacement) = lower::folded_constant(held)?;
-                let Some(folded) = folded else {
-                    let bytes = displacement.cast_unsigned().to_le_bytes();
-                    let Some(taken) = bytes.get(..size) else {
-                        bail!(
-                            Unsupported,
-                            "a literal address is wider than the {size} bytes \
-                             that hold it"
-                        );
-                    };
-                    out.resize(start, 0);
-                    out.extend_from_slice(taken);
-                    out.resize(start + size, 0);
-                    return Ok(());
-                };
-                (folded, displacement)
+                lower::folded_data(held, carrier)?
             } else {
-                (named, 0)
+                lower::FoldedData::Absolute(Some(named), 0)
+            };
+            write_address_constant(folded, start, size, out, fixups)?;
+        }
+        other => bail!(Unsupported, "no PolyASM data spells {other:?}"),
+    }
+    Ok(())
+}
+
+/// Writes one folded address as literal bytes or one relocation.
+///
+/// LLVM may type the same address expression as a pointer or as the integer a
+/// `ptrtoint` names. The fold is identical on both sides, so this boundary
+/// writes it once and preserves a narrow integer relocation instead of asking
+/// the constant-integer accessor to read a constant expression.
+fn write_address_constant(
+    folded: lower::FoldedData,
+    start: usize,
+    size: usize,
+    out: &mut Vec<u8>,
+    fixups: &mut Vec<DataFixup>,
+) -> Result<()> {
+    let (symbol, addend) = match folded {
+        lower::FoldedData::Absolute(symbol, addend) => (symbol, addend),
+        lower::FoldedData::Relative(symbol, addend) => {
+            if size != 4 {
+                bail!(
+                    Unsupported,
+                    "no {size}-byte PolyASM data field holds a relative address"
+                );
+            }
+            let Some(encoded) = i64::try_from(start)
+                .ok()
+                .and_then(|start| addend.checked_add(start))
+                .and_then(|held| i32::try_from(held).ok())
+            else {
+                bail!(
+                    Unsupported,
+                    "a data-relative address reaches outside its 32-bit field"
+                );
             };
             let Ok(offset) = u32::try_from(start) else {
                 bail!(OutOfMemory, "a data object is larger than an image");
             };
-            fixups.push((offset, symbol, addend, size));
+            out.resize(start, 0);
+            out.extend_from_slice(&encoded.to_le_bytes());
+            fixups.push(DataFixup {
+                addend: 0,
+                kind: RelocationKind::PcRelative32,
+                offset,
+                symbol,
+            });
             out.resize(start + size, 0);
+            return Ok(());
         }
-        other => bail!(Unsupported, "no PolyASM data spells {other:?}"),
+    };
+    let Some(symbol) = symbol else {
+        let bytes = addend.cast_unsigned().to_le_bytes();
+        let Some(taken) = bytes.get(..size) else {
+            bail!(
+                Unsupported,
+                "a literal address is wider than the {size} bytes that hold it"
+            );
+        };
+        out.resize(start, 0);
+        out.extend_from_slice(taken);
+        out.resize(start + size, 0);
+        return Ok(());
+    };
+    if !matches!(size, 4 | 8) {
+        bail!(Unsupported, "no PolyASM relocation is {size} bytes wide");
     }
+    let Ok(offset) = u32::try_from(start) else {
+        bail!(OutOfMemory, "a data object is larger than an image");
+    };
+    fixups.push(DataFixup {
+        addend,
+        kind: if size == 8 {
+            RelocationKind::Absolute64
+        } else {
+            RelocationKind::Absolute32
+        },
+        offset,
+        symbol,
+    });
+    out.resize(start + size, 0);
     Ok(())
 }
 

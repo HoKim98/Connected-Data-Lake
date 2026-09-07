@@ -52,9 +52,9 @@
 //! composition is not the rule the assembler holds.
 
 use polyasm_format::{
-    access::{access, Value},
+    access::{Value, access},
     executable::Opcode,
-    width::{condition, precision, Width as Tested},
+    width::{Width as Tested, condition, precision},
 };
 use polytime_core::Result;
 use wasm_direct_core::error::bail;

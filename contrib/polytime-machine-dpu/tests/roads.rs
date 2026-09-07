@@ -1,15 +1,15 @@
 //! The typed and selected roads held together over the whole registry.
 
 use polyasm_format::{
+    SCHEMA_SLOTS,
     bank::File,
     executable::Opcode,
-    operands::{carried, OpCode},
+    operands::{OpCode, carried},
     register::{Banked, Register},
-    SCHEMA_SLOTS,
 };
 use polytime_core::{
-    machine::{Emitter, Finishing, Selecting},
     Result,
+    machine::{Emitter, Finishing, Selecting},
 };
 use polytime_machine_dpu::{DpuMachine, DpuMachineOptions, Selected};
 

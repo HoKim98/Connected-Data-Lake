@@ -20,11 +20,16 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
+compile-fail = []
 default = []
 std = []
+wasm-direct = ["dep:wasm-direct-core"]
 
 [dependencies]
 polyasm = { workspace = true }
+wasm-direct-core = { workspace = true, optional = true, features = [
+    "foreign-lang-items",
+] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -34,3 +39,23 @@ path = "src/lib.rs"
 name = "polyasm-demo-validate"
 path = "src/bin/validate.rs"
 required-features = ["std"]
+
+[[example]]
+name = "reject-always"
+path = "examples/reject-always.rs"
+required-features = ["compile-fail"]
+
+[[example]]
+name = "reject-clock"
+path = "examples/reject-clock.rs"
+required-features = ["compile-fail"]
+
+[[example]]
+name = "reject-not-always"
+path = "examples/reject-not-always.rs"
+required-features = ["compile-fail"]
+
+[[example]]
+name = "reject-statement"
+path = "examples/reject-statement.rs"
+required-features = ["compile-fail"]

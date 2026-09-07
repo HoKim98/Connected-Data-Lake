@@ -1,0 +1,67 @@
+[package]
+name = "hello-world-runner"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+# `src/main.rs` refuses unless exactly one engine is named, so an empty default
+# leaves a manifest that refuses itself: `cargo check` on this crate, and every
+# `--workspace` check that reaches it, stops at that `compile_error!`.
+#
+# `wasmtime` is the default because it is the half that links. The `polytime`
+# half reaches `wasm-direct-dylib-polytime`, whose `LinkedCoreAbi` names host
+# symbols (`wasm-direct::interface::time::sleep-raw` and its siblings) that
+# only the benchmarker's own binary defines, so a `polytime` default
+# type-checks and then answers `cargo test` with undefined symbols.
+#
+# `--no-default-features --features polytime` asks for the other one, which is
+# what a build supplying those host symbols asks for. No script builds this
+# runner, so neither half stands on a measurement path.
+default = ["wasmtime"]
+polytime = ["dep:wasm-direct-dylib-polytime", "dep:polytime"]
+wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
+
+[dependencies]
+polytime = { workspace = true, optional = true, features = [
+    "runtime-portable",
+] }
+wasm-direct-core = { workspace = true, features = [
+    "builtins-clock",
+    "builtins-fs",
+    "builtins-pipe",
+    "builtins-socket",
+    "edma-blocking",
+    "macros",
+    "mmap",
+    "runtime",
+    "std",
+] }
+wasm-direct-dylib-polytime = { workspace = true, optional = true }
+
+# Core
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }

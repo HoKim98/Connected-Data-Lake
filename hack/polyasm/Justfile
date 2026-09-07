@@ -227,7 +227,7 @@ portability: cli
     [ "$(tail -1 -- "${PLACE}")" = "${W3_RESULT}" ]
     printf 'portable\t%s\t%s\t%s\n' "${W3##*/}" "${#LANES[@]}" "${LANES[*]}"
 
-# Pure compilability of every scenario source against the PolyASM target and
+# Pure compatibility of every scenario source against the PolyASM target and
 # against the host. Nothing here produces an artifact the gate runs.
 scenarios: clean
     #!/usr/bin/env bash

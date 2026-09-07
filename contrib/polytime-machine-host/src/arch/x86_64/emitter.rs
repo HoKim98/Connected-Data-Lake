@@ -144,7 +144,7 @@ pub struct Emission<'lent> {
     pub(crate) transfers: &'lent mut [Option<Waiting>],
 
     /// The entries written before their callee had an address.
-    pub(crate) pendings: &'lent mut [Option<Pending>],
+    pub(crate) pending: &'lent mut [Option<Pending>],
 
     /// The object-facing layout shared by every stub of this image.
     pub(crate) stub_abi: NativeStubAbi,
@@ -286,7 +286,7 @@ impl<'lent> Emission<'lent> {
             record: None,
             landings,
             transfers: waiting_transfers,
-            pendings: pending_relocations,
+            pending: pending_relocations,
             stub_abi,
             pc: None,
         })
@@ -299,7 +299,7 @@ impl<'lent> Emission<'lent> {
         NativeMachineOutput {
             code: &self.assembler.into[..self.assembler.written],
             current_offset: self.assembler.written,
-            pending_relocations: self.pendings,
+            pending_relocations: self.pending,
             record_offset: self.record,
             stub_abi: self.stub_abi,
         }
@@ -811,13 +811,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and calls \
                  record {record} as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -885,13 +885,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and calls \
                  record {record} as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -987,13 +987,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and calls \
                  record {record} as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -1120,13 +1120,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and calls \
                  record {record} as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -1318,13 +1318,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and calls \
                  record {record} as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -7134,7 +7134,7 @@ impl Emitter for Emission<'_> {
     /// width.
     ///
     /// Two instructions rather than one, and for a stronger reason than
-    /// [`Self::emit_Xacc64U32`]'s. What this processor ands into memory in
+    /// [`Self::emit_Xacc64U32`]'s. What this processor ANDs into memory in
     /// one instruction is a *signed* doubleword widened to the whole width,
     /// so the half above bit thirty-one arrives as copies of the word's top
     /// bit. An unsigned mask says that half is zero. Sign extension therefore
@@ -12081,13 +12081,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and enters \
                  host operation {syscall:?} as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -60503,13 +60503,13 @@ impl Emitter for Emission<'_> {
             memory: Register::Rbp.field(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten addresses and names \
                  function {target_index} at offset {target_offset}",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -60690,13 +60690,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and runs an \
                  ePipe host command as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -60784,13 +60784,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and reads \
                  the current runtime work as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -60912,13 +60912,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and aborts \
                  one runtime work as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -61024,13 +61024,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and wakes \
                  one runtime work as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {
@@ -61103,13 +61103,13 @@ impl Emitter for Emission<'_> {
             value: Primary::CallRelative.byte(),
         })?;
         let transfer = self.assembler.pending()?;
-        let Some(cell) = self.pendings.iter_mut().find(|cell| cell.is_none())
+        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
             bail!(
                 OutOfMemory,
                 "a record is lent room for {} unwritten entries and wakes \
                  the current runtime work as another",
-                self.pendings.len()
+                self.pending.len()
             )
         };
         *cell = Some(Pending {

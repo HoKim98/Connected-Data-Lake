@@ -3006,7 +3006,7 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
 ///   every one of those edges and not only about the step spelled before it.
 ///
 ///   **This is where the whole of a measured guest's time is.**
-///   `demo-guest-yield` spends 42.9% of `malloc-0-uninit-1000-x` in one body
+///   `polyasm-bench-guest` spends 42.9% of `malloc-0-uninit-1000-x` in one body
 ///   of twenty-nine instructions whose loop is five: the counter is loaded
 ///   out of its cell, added to, stored back, compared against its bound out
 ///   of the same cell, and branched on. The load is the loop's landing, and
@@ -11417,9 +11417,9 @@ fn widening(named: &Directed<'_>) -> bool {
 /// that walked no landing yet has counted nothing.
 ///
 /// This answers what the edges agree on, so the drop takes only what they
-/// disagree about. On `demo-guest-yield` that is worth **exactly zero bytes**:
-/// the image emitted with this answer read is byte-identical to the one
-/// emitted without it, across 5,582 records. The guest's 35,784 truncations
+/// disagree about. On `polyasm-bench-guest` that is worth **exactly zero
+/// bytes**: the image emitted with this answer read is byte-identical to the
+/// one emitted without it, across 5,582 records. The guest's 35,784 truncations
 /// whose operand and answer are one host register are redundant because of the
 /// arithmetic *above* them, not because of anything on the other side of a
 /// landing, and the machine reads that off its own operand size. The zero is

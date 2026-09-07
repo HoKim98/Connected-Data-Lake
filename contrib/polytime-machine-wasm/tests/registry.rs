@@ -209,7 +209,6 @@ fn refused_though_integer() -> Vec<Opcode> {
                 || addresses_what_this_module_cannot(*opcode)
                 || runs_beside_something(*opcode)
                 || reads_a_site_no_module_holds(*opcode)
-                || materializes_a_linked_image_address(*opcode)
                 || compares_two_runs_of_bytes(*opcode)
                 || requires_the_host_epipe_abi(*opcode)
                 || requires_the_runtime_work_result_abi(*opcode)
@@ -326,25 +325,15 @@ fn runs_beside_something(opcode: Opcode) -> bool {
     access(opcode).is_some_and(|shape| shape.atomic.is_some())
 }
 
-/// A module holds no reachable program counter and no reachable return
-/// address.
+/// A module holds no reachable return address.
 ///
-/// Both are the engine's. A WebAssembly function returns to its caller
-/// without naming where, and there is no instruction that answers the address
-/// of the instruction asking, so a step that reads either cannot be spelled
-/// at all rather than spelled approximately.
+/// A WebAssembly function returns to its caller without naming where, so a
+/// step that reads that place cannot be spelled at all rather than spelled
+/// approximately. `Xpcadd` is different: the linker has already resolved its
+/// address field before this machine sees it, and the row only materializes
+/// that integer constant.
 fn reads_a_site_no_module_holds(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::Xpcadd | Opcode::XmovLr)
-}
-
-/// A standalone module possesses neither kind of linked-image address.
-///
-/// Data lives in the module's own indexed linear memory and functions are
-/// reached through its function table. Neither index is the native address
-/// the linked PolyASM image assigned, so materializing either value would
-/// produce a valid module holding a false address.
-fn materializes_a_linked_image_address(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::DataAddress | Opcode::FunctionAddress)
+    matches!(opcode, Opcode::XmovLr)
 }
 
 /// The steps WebAssembly has no instruction for and no run of instructions
@@ -912,14 +901,13 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, requires_the_runtime_work_abort_abi),
             counted(&integers, requires_the_runtime_work_wake_abi),
             counted(&integers, requires_the_current_work_wake_abi),
-            counted(&integers, materializes_a_linked_image_address),
             counted(&integers, has_no_instruction_at_all),
         ],
-        [428, 242, 5, 1, 63, 99, 2, 1, 1, 1, 1, 1, 1, 2, 6],
+        [428, 245, 5, 1, 63, 99, 1, 1, 1, 1, 1, 1, 1, 6],
         "the integer census",
     );
     assert_eq!(
-        5 + 1 + 63 + 99 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 6,
+        5 + 1 + 63 + 99 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 6,
         integers
             .iter()
             .filter(|opcode| absent(&machine, **opcode))

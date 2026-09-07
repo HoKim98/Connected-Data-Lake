@@ -26,16 +26,16 @@
 //! those steps and one that spells them as integer steps and says nothing.
 
 use polyasm_format::{
-    access::{access, Direction},
+    SCHEMA_SLOTS,
+    access::{Direction, access},
     bank::Bank,
     executable::{Opcode, OperandLayout},
     frame::frames_by_schema,
     immediate::Immediate,
     operands::OpCode,
-    place::{placement, Placement},
+    place::{Placement, placement},
     saved,
     transfer::{branches, calls_direct},
-    SCHEMA_SLOTS,
 };
 use polytime_core::Result;
 use wasm_direct_core::{

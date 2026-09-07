@@ -7,9 +7,13 @@
 //! wide the loop it kept is, and whether a call is bound to a record or left
 //! to a host trampoline.
 
-use ::polyasm_format::executable::{
-    Function, Instruction, Linkage, Opcode, RelocationTarget,
-    decode as decode_executable, instructions,
+use ::polyasm_format::{
+    executable::{
+        Function, Instruction, Linkage, Opcode, RelocationTarget,
+        decode as decode_executable, instructions,
+    },
+    transfer::calls_direct,
+    wire::{WireOperand, offset as wire_offset},
 };
 use ::polytime_core::{
     Result,
@@ -290,17 +294,19 @@ fn is_store(opcode: Opcode) -> bool {
     )
 }
 
-/// Answers the branch displacement one transfer carries, if it is one.
+/// Answers the control-transfer displacement one row carries, if it is one.
 ///
 /// A backward displacement is how a loop is recognised without decoding
 /// control flow, which is what lets a test ask whether a repetition stayed a
 /// loop.
 fn displacement(frame: Instruction<'_>) -> Option<i32> {
-    let at = match frame.opcode() {
-        Opcode::Jump | Opcode::Call => 0,
-        Opcode::BrIf | Opcode::BrIfNot => 1,
+    let opcode = frame.opcode();
+    let operand = match opcode {
+        Opcode::Jump | Opcode::BrIf | Opcode::BrIfNot => WireOperand::Target,
+        opcode if calls_direct(opcode) => WireOperand::Record,
         _ => return None,
     };
+    let at = wire_offset(opcode.operand_layout(), operand)?;
     let bytes = frame.operands().get(at..at + 4)?;
     Some(i32::from_le_bytes(bytes.try_into().ok()?))
 }

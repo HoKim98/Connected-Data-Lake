@@ -2166,7 +2166,7 @@ where
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[derive(Clone, Debug)]
 pub struct HttpServerPoolBuilder {
-    /// Server bind address.
+    /// Server bind address
     #[cfg_attr(feature = "clap", arg(long))]
     #[cfg_attr(
         all(debug_assertions, feature = "clap"),
@@ -2178,7 +2178,7 @@ pub struct HttpServerPoolBuilder {
     )]
     pub addr: SocketAddr,
 
-    /// Server bind backlog.
+    /// Server bind backlog
     #[cfg_attr(feature = "clap", arg(long, default_value_t = 128))]
     pub backlog: i32,
 

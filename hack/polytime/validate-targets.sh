@@ -3,21 +3,43 @@
 # Every active PolyASM/Polytime target is judged here against its own tests
 # and, where the tests use an outside authority, against that authority.  The
 # dedicated compiler proof suite runs separately in validate-auto-traits.sh;
-# this gate also builds its evidence guest through the LLVM PolyASM lane so
-# CUDA, DPA, PTX, P4, architecture and clock admissions cannot disappear from
-# the target-wide run.
+# this gate also builds and decodes its evidence guest through the compiler
+# proof lane so CUDA, DPA, PTX, P4, architecture and clock admissions cannot
+# disappear from the target-wide run.  Fresh LLVM performance and proof
+# guests separately supply the broad and entry-specific JIT subjects.
 
 set -euo pipefail
 
-readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+readonly REPO_ROOT
 readonly CARGO_COMMAND="${CARGO:-cargo}"
 readonly POLYASM_TOOLCHAIN="${POLYASM_LLVM_TOOLCHAIN:-polyasm-stage1-llvm}"
+readonly POLYASM_PROOF_TOOLCHAIN="${POLYASM_PROOF_TOOLCHAIN:-polyasm-stage1}"
 readonly POLYASM_TARGET="${POLYASM_VALIDATION_TARGET:-polyasm32-unknown-unknown}"
 readonly COMMAND_TIMEOUT="${POLYTIME_VALIDATION_TIMEOUT_SECONDS:-7200}"
-readonly TARGET_DIR="${POLYTIME_VALIDATION_TARGET_DIR:-$REPO_ROOT/target/polytime-validation}"
-readonly LOG_DIR="$TARGET_DIR/logs"
-readonly GUEST_PARENT="${TMPDIR:-/tmp}"
+readonly ENCODED_RUSTFLAGS_SEPARATOR=$'\037'
+
+resolve_target_dir() {
+    if [[ -n "${POLYTIME_VALIDATION_TARGET_DIR:-}" ]]; then
+        printf '%s\n' "$POLYTIME_VALIDATION_TARGET_DIR"
+        return 0
+    fi
+    timeout --foreground "$COMMAND_TIMEOUT" "$CARGO_COMMAND" metadata \
+        --manifest-path "$REPO_ROOT/Cargo.toml" \
+        --locked \
+        --offline \
+        --no-deps \
+        --format-version 1 | \
+        python3 -c \
+            'import json, sys; print(json.load(sys.stdin)["target_directory"])'
+}
+
+TARGET_DIR="$(resolve_target_dir)"
+readonly TARGET_DIR
+readonly LOG_DIR="$TARGET_DIR/polytime-validation-logs"
+readonly GUEST_PARENT="${POLYTIME_VALIDATION_GUEST_ROOT:-$TARGET_DIR/polytime-validation-guests}"
 
 fail() {
     printf 'polytime target validation refused: %s\n' "$*" >&2
@@ -33,10 +55,12 @@ test "$COMMAND_TIMEOUT" -gt 0 || \
     fail 'POLYTIME_VALIDATION_TIMEOUT_SECONDS must be greater than zero'
 
 mkdir -p -- "$LOG_DIR" "$GUEST_PARENT"
-readonly GUEST_RUN_DIR="$(
+GUEST_RUN_DIR="$(
     mktemp -d "$GUEST_PARENT/polytime-target-guests.XXXXXX"
 )"
-readonly GUEST_TARGET_DIR="$GUEST_RUN_DIR/target"
+readonly GUEST_RUN_DIR
+readonly EVIDENCE_TARGET_DIR="$GUEST_RUN_DIR/evidence-target"
+readonly JIT_TARGET_DIR="$GUEST_RUN_DIR/jit-target"
 
 cleanup() {
     local command_status=$?
@@ -124,6 +148,8 @@ readonly -a REQUIRED_COMMANDS=(
 )
 
 printf '%s\n' '== target authority preflight =='
+command -v "$CARGO_COMMAND" >/dev/null 2>&1 || \
+    fail "configured Cargo command is absent: $CARGO_COMMAND"
 for required_command in "${REQUIRED_COMMANDS[@]}"; do
     command -v "$required_command" >/dev/null 2>&1 || \
         fail "required command is absent: $required_command"
@@ -135,10 +161,25 @@ run_logged polyasm-toolchain \
     rustup run "$POLYASM_TOOLCHAIN" rustc \
     --target "$POLYASM_TARGET" \
     --print cfg
+run_logged polyasm-proof-toolchain \
+    rustup run "$POLYASM_PROOF_TOOLCHAIN" rustc \
+    --target "$POLYASM_TARGET" \
+    --print cfg
 grep -Fx 'target_abi="polyasm"' "$LOG_DIR/polyasm-toolchain.log" \
     >/dev/null || fail "$POLYASM_TARGET is not a PolyASM target"
 grep -Fx 'target_arch="polyasm"' "$LOG_DIR/polyasm-toolchain.log" \
     >/dev/null || fail "$POLYASM_TARGET has the wrong architecture"
+grep -Fx 'target_abi="polyasm"' "$LOG_DIR/polyasm-proof-toolchain.log" \
+    >/dev/null || fail "$POLYASM_TARGET is absent from the proof toolchain"
+POLYASM_POINTER_WIDTH="$(
+    sed -n 's/^target_pointer_width="\([0-9][0-9]*\)"$/\1/p' \
+        "$LOG_DIR/polyasm-proof-toolchain.log"
+)"
+readonly POLYASM_POINTER_WIDTH
+case "$POLYASM_POINTER_WIDTH" in
+    32 | 64) ;;
+    *) fail "$POLYASM_TARGET has no supported pointer-width contract" ;;
+esac
 
 readonly METADATA="$LOG_DIR/metadata.json"
 readonly METADATA_LOG="$LOG_DIR/metadata.log"
@@ -305,11 +346,26 @@ run_logged llvm-polyasm-emitter \
 readonly LLVM_EMITTER="$TARGET_DIR/debug/polyasm-llvm-emit"
 test -x "$LLVM_EMITTER" || fail "the current LLVM emitter is absent: $LLVM_EMITTER"
 
+readonly PROOF_RUSTFLAGS_SUFFIX="${POLYASM_TARGET^^}"
+readonly PROOF_RUSTFLAGS_NAME="CARGO_TARGET_${PROOF_RUSTFLAGS_SUFFIX//-/_}_RUSTFLAGS"
+readonly PROOF_RUSTFLAGS_VALUE="${!PROOF_RUSTFLAGS_NAME-} -Zcodegen-backend=cranelift"
+PROOF_ENVIRONMENT=(
+    "CARGO_TARGET_DIR=$EVIDENCE_TARGET_DIR"
+    "$PROOF_RUSTFLAGS_NAME=$PROOF_RUSTFLAGS_VALUE"
+)
+if [[ -v CARGO_ENCODED_RUSTFLAGS ]]; then
+    PROOF_ENVIRONMENT+=(
+        "CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS}${CARGO_ENCODED_RUSTFLAGS:+$ENCODED_RUSTFLAGS_SEPARATOR}-Zcodegen-backend=cranelift"
+    )
+elif [[ -v RUSTFLAGS ]]; then
+    PROOF_ENVIRONMENT+=(
+        "RUSTFLAGS=${RUSTFLAGS}${RUSTFLAGS:+ }-Zcodegen-backend=cranelift"
+    )
+fi
 run_logged cuda-dpa-ptx-p4-clock-evidence \
     env \
-    CARGO_TARGET_DIR="$GUEST_TARGET_DIR" \
-    POLYASM_LLVM_EMITTER="$LLVM_EMITTER" \
-    "$CARGO_COMMAND" "+$POLYASM_TOOLCHAIN" build \
+    "${PROOF_ENVIRONMENT[@]}" \
+    "$CARGO_COMMAND" "+$POLYASM_PROOF_TOOLCHAIN" build \
     --manifest-path "$REPO_ROOT/Cargo.toml" \
     --locked \
     --offline \
@@ -317,8 +373,73 @@ run_logged cuda-dpa-ptx-p4-clock-evidence \
     --target "$POLYASM_TARGET" \
     --lib \
     --no-default-features
-readonly EVIDENCE_GUEST="$GUEST_TARGET_DIR/$POLYASM_TARGET/debug/polyasm_demo_guest.poly"
+readonly EVIDENCE_GUEST="$EVIDENCE_TARGET_DIR/$POLYASM_TARGET/debug/polyasm_demo_guest.poly"
 require_artifact "$EVIDENCE_GUEST"
+run_logged polyasm-evidence-validator \
+    "$CARGO_COMMAND" build \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --package polyasm-demo-guest \
+    --features std \
+    --bin polyasm-demo-validate
+readonly EVIDENCE_VALIDATOR="$TARGET_DIR/debug/polyasm-demo-validate"
+test -x "$EVIDENCE_VALIDATOR" || \
+    fail "the evidence validator is absent: $EVIDENCE_VALIDATOR"
+run_logged cuda-dpa-ptx-p4-clock-metadata \
+    "$EVIDENCE_VALIDATOR" "$EVIDENCE_GUEST" "$POLYASM_POINTER_WIDTH"
+
+# The artifact-driven judges are ignored in an ordinary `cargo test` because
+# they deliberately refuse to pass without a real compiler product.  Name the
+# fresh evidence image explicitly so none of those gates remains skipped in
+# this target-wide validation.
+run_logged built-polyasm-container-judges \
+    env \
+    POLYASM_JUDGE_ARTIFACT="$EVIDENCE_GUEST" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --all-features \
+    --package polyasm \
+    --test container_judge \
+    -- \
+    --ignored
+readonly CENSUS_REPORT="$GUEST_RUN_DIR/census.tsv"
+run_logged built-polyasm-census \
+    env \
+    POLY_CENSUS_LHS="$EVIDENCE_GUEST" \
+    POLY_CENSUS_RHS="$EVIDENCE_GUEST" \
+    POLY_CENSUS_OUT="$CENSUS_REPORT" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --all-features \
+    --package polytime-core \
+    --test poly_census \
+    -- \
+    --ignored
+require_artifact "$CENSUS_REPORT"
+readonly BODY_CENSUS_REPORT="$GUEST_RUN_DIR/body-census.tsv"
+run_logged built-polyasm-body-census \
+    env \
+    POLY_BODY_CENSUS_IMAGE="$EVIDENCE_GUEST" \
+    POLY_BODY_CENSUS_BODIES=polyasm_demo_guest \
+    POLY_BODY_CENSUS_OUT="$BODY_CENSUS_REPORT" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --all-features \
+    --package polytime-core \
+    --test poly_body_census \
+    -- \
+    --ignored
+require_artifact "$BODY_CENSUS_REPORT"
+grep -Eq '^matched[[:space:]]+polyasm_demo_guest[[:space:]]+[1-9][0-9]*$' \
+    "$BODY_CENSUS_REPORT" || \
+    fail 'the built guest body census matched no demo-guest body'
 
 run_test_group format-polyasm-core \
     polyasm-format \
@@ -345,21 +466,41 @@ run_test_group non-jit-backends \
     polytime-backend-interpret \
     polytime-backend-pulley
 
-run_logged llvm-polyasm-jit-guest \
+readonly LLVM_RUSTFLAGS_SUFFIX="${POLYASM_TARGET^^}"
+readonly LLVM_RUSTFLAGS_NAME="CARGO_TARGET_${LLVM_RUSTFLAGS_SUFFIX//-/_}_RUSTFLAGS"
+readonly LLVM_RUSTFLAGS_VALUE="${!LLVM_RUSTFLAGS_NAME-} -Zcodegen-backend=llvm"
+JIT_ENVIRONMENT=(
+    "CARGO_TARGET_DIR=$JIT_TARGET_DIR"
+    "$LLVM_RUSTFLAGS_NAME=$LLVM_RUSTFLAGS_VALUE"
+    "POLYASM_LLVM_EMITTER=$LLVM_EMITTER"
+)
+if [[ -v CARGO_ENCODED_RUSTFLAGS ]]; then
+    JIT_ENVIRONMENT+=(
+        "CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS}${CARGO_ENCODED_RUSTFLAGS:+$ENCODED_RUSTFLAGS_SEPARATOR}-Zcodegen-backend=llvm"
+    )
+elif [[ -v RUSTFLAGS ]]; then
+    JIT_ENVIRONMENT+=(
+        "RUSTFLAGS=${RUSTFLAGS}${RUSTFLAGS:+ }-Zcodegen-backend=llvm"
+    )
+fi
+run_logged llvm-polyasm-jit-guests \
     env \
-    CARGO_TARGET_DIR="$GUEST_TARGET_DIR" \
-    POLYASM_LLVM_EMITTER="$LLVM_EMITTER" \
+    "${JIT_ENVIRONMENT[@]}" \
     "$CARGO_COMMAND" "+$POLYASM_TOOLCHAIN" build \
     --manifest-path "$REPO_ROOT/Cargo.toml" \
     --locked \
     --offline \
-    --package demo-guest-yield \
+    --package polyasm-bench-guest \
+    --package polyasm-demo-guest \
     --target "$POLYASM_TARGET" \
     --lib \
     --no-default-features
-readonly JIT_GUEST="$GUEST_TARGET_DIR/$POLYASM_TARGET/debug/demo_guest_yield.poly"
+readonly JIT_GUEST="$JIT_TARGET_DIR/$POLYASM_TARGET/debug/demo_guest_yield.poly"
+readonly ENTRY_GUEST="$JIT_TARGET_DIR/$POLYASM_TARGET/debug/polyasm_demo_guest.poly"
 require_artifact "$JIT_GUEST"
+require_artifact "$ENTRY_GUEST"
 export POLYTIME_GUEST_POLY="$JIT_GUEST"
+export POLYTIME_ENTRY_GUEST_POLY="$ENTRY_GUEST"
 
 run_test_group jit-backend polytime-backend-jit
 run_test_group plugins-guards-runtime \
