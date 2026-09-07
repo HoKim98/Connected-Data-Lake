@@ -14,6 +14,7 @@
 
 use ::polyasm_format::{
     executable::Opcode,
+    fault::{Fault, fault},
     width::{Extension, Width, extension, width},
 };
 use ::polytime_core::Result;
@@ -171,10 +172,12 @@ impl Direction {
     }
 }
 
-/// The four unsigned comparisons this design writes a relation for.
+/// The six unsigned comparisons this design writes a relation for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Comparison {
     Equal,
+    Greater,
+    GreaterOrEqual,
     NotEqual,
     Less,
     LessOrEqual,
@@ -185,6 +188,8 @@ impl Comparison {
     const fn operator(self) -> Operator {
         match self {
             Self::Equal => Operator::Equal,
+            Self::Greater => Operator::Greater,
+            Self::GreaterOrEqual => Operator::GreaterOrEqual,
             Self::NotEqual => Operator::NotEqual,
             Self::Less => Operator::Less,
             Self::LessOrEqual => Operator::LessOrEqual,
@@ -199,6 +204,8 @@ impl Comparison {
 /// other two with something.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Order {
+    Greater,
+    GreaterOrEqual,
     Less,
     LessOrEqual,
 }
@@ -207,6 +214,8 @@ impl Order {
     /// Returns the operator this ordering is written with.
     const fn operator(self) -> Operator {
         match self {
+            Self::Greater => Operator::Greater,
+            Self::GreaterOrEqual => Operator::GreaterOrEqual,
             Self::Less => Operator::Less,
             Self::LessOrEqual => Operator::LessOrEqual,
         }
@@ -230,7 +239,7 @@ impl Extreme {
     }
 }
 
-/// The five shapes that read one operand and no second.
+/// The six shapes that read one operand and no second.
 ///
 /// Which spellings these are is stated once, by [`Spelling::unary`]. Both the
 /// directive that writes them and the evaluation that performs them ask that
@@ -252,6 +261,9 @@ enum Unary {
 
     /// The sum of the operand's bits, which is a population count.
     Population,
+
+    /// The operand's bytes in reverse order.
+    ByteSwap,
 }
 
 /// What shape of Verilog expression one arithmetic row is written as.
@@ -346,6 +358,12 @@ enum Spelling {
     /// left side is the register file's own width, so every term is widened
     /// to that width before it is added and the total cannot wrap.
     Population,
+
+    /// The operand's bytes in reverse order.
+    ByteSwap,
+
+    /// The named number of low bits, with every bit above them cleared.
+    LowBits,
 }
 
 impl Spelling {
@@ -354,7 +372,7 @@ impl Spelling {
     /// Which spellings read a single operand is the whole of what separates a
     /// one-operand directive from a two-operand one here, and it is stated
     /// only in this call. A caller that asks gets the shape itself rather
-    /// than a yes, so what it matches next is a closed set of five and not
+    /// than a yes, so what it matches next is a closed set of six and not
     /// the whole spelling table with a wildcard under it.
     const fn unary(self) -> Option<Unary> {
         match self {
@@ -363,6 +381,7 @@ impl Spelling {
             Self::Absolute => Some(Unary::Absolute),
             Self::Scan(leading) => Some(Unary::Scan(leading)),
             Self::Population => Some(Unary::Population),
+            Self::ByteSwap => Some(Unary::ByteSwap),
             Self::Plain(_)
             | Self::Signed(_)
             | Self::Shift(_)
@@ -373,7 +392,8 @@ impl Spelling {
             | Self::SignedChoice(_)
             | Self::Rotate(_)
             | Self::Conditional
-            | Self::Accumulate => None,
+            | Self::Accumulate
+            | Self::LowBits => None,
         }
     }
 }
@@ -416,11 +436,23 @@ fn spelling(opcode: Opcode) -> Result<Spelling> {
         Opcode::Xulteq32 | Opcode::Xulteq64 => {
             Spelling::Relation(Comparison::LessOrEqual)
         }
+        Opcode::Xugt32 | Opcode::Xugt64 => {
+            Spelling::Relation(Comparison::Greater)
+        }
+        Opcode::Xugteq32 | Opcode::Xugteq64 => {
+            Spelling::Relation(Comparison::GreaterOrEqual)
+        }
         Opcode::Xslt32 | Opcode::Xslt64 => {
             Spelling::SignedRelation(Order::Less)
         }
         Opcode::Xslteq32 | Opcode::Xslteq64 => {
             Spelling::SignedRelation(Order::LessOrEqual)
+        }
+        Opcode::Xsgt32 | Opcode::Xsgt64 => {
+            Spelling::SignedRelation(Order::Greater)
+        }
+        Opcode::Xsgteq32 | Opcode::Xsgteq64 => {
+            Spelling::SignedRelation(Order::GreaterOrEqual)
         }
         Opcode::Xmin32U | Opcode::Xmin64U => Spelling::Choice(Extreme::Minimum),
         Opcode::Xmax32U | Opcode::Xmax64U => Spelling::Choice(Extreme::Maximum),
@@ -436,6 +468,8 @@ fn spelling(opcode: Opcode) -> Result<Spelling> {
         Opcode::Xclz32 | Opcode::Xclz64 => Spelling::Scan(true),
         Opcode::Xctz32 | Opcode::Xctz64 => Spelling::Scan(false),
         Opcode::Xpopcnt32 | Opcode::Xpopcnt64 => Spelling::Population,
+        Opcode::Bswap32 | Opcode::Bswap64 => Spelling::ByteSwap,
+        Opcode::Xlowbits32U6 | Opcode::Xlowbits64U6 => Spelling::LowBits,
         Opcode::XSelect32 | Opcode::XSelect64 => Spelling::Conditional,
         Opcode::Xmadd32 | Opcode::Xmadd64 => Spelling::Accumulate,
         Opcode::Xadd32U8
@@ -570,11 +604,60 @@ pub fn performed(
     if let Some(reads) = extension(opcode) {
         return Ok(Some(reads.extended(left)));
     }
-    let (Some(at), Ok(named)) = (width(opcode), spelling(opcode)) else {
+    let Some(at) = width(opcode) else {
         return Ok(None);
     };
     let first = at.narrowed(left);
     let signed = at.signed(left);
+    if fault(opcode) == Some(Fault::Overflow) {
+        let Some(whole) = right else {
+            return Ok(None);
+        };
+        let second = at.narrowed(whole);
+        let (answer, overflowed) = match at {
+            Width::Low => {
+                let first = u32::try_from(first).unwrap_or_default();
+                let second = u32::try_from(second).unwrap_or_default();
+                let (answer, overflowed) = first.overflowing_add(second);
+                (u64::from(answer), overflowed)
+            }
+            Width::Whole => first.overflowing_add(second),
+        };
+        if overflowed {
+            bail!(Interrupted, "{opcode:?} overflowed")
+        }
+        return Ok(Some(answer));
+    }
+    if matches!(opcode, Opcode::Xacc32U32 | Opcode::Xacc64U32) {
+        let Some(whole) = right else {
+            return Ok(None);
+        };
+        return Ok(Some(match at {
+            Width::Low => {
+                let answer = u32::try_from(first)
+                    .unwrap_or_default()
+                    .wrapping_add(u32::try_from(whole).unwrap_or_default());
+                (left & (u64::from(u32::MAX) << u32::BITS)) | u64::from(answer)
+            }
+            Width::Whole => left.wrapping_add(whole),
+        }));
+    }
+    if matches!(opcode, Opcode::Xand32U32 | Opcode::Xand64U32) {
+        let Some(whole) = right else {
+            return Ok(None);
+        };
+        return Ok(Some(match at {
+            Width::Low => {
+                (left & (u64::from(u32::MAX) << u32::BITS))
+                    | (first
+                        & u64::from(u32::try_from(whole).unwrap_or_default()))
+            }
+            Width::Whole => left & whole,
+        }));
+    }
+    let Ok(named) = spelling(opcode) else {
+        return Ok(None);
+    };
     if let Some(one) = named.unary() {
         return Ok(Some(match one {
             Unary::Not => at.narrowed(!first),
@@ -590,6 +673,12 @@ pub fn performed(
                 u64::from(Ord::min(first.trailing_zeros(), at.bits()))
             }
             Unary::Population => u64::from(first.count_ones()),
+            Unary::ByteSwap => match at {
+                Width::Low => u64::from(
+                    u32::try_from(first).unwrap_or_default().swap_bytes(),
+                ),
+                Width::Whole => first.swap_bytes(),
+            },
         }));
     }
     let Some(whole) = right else {
@@ -604,7 +693,8 @@ pub fn performed(
         | Spelling::Not
         | Spelling::Absolute
         | Spelling::Scan(_)
-        | Spelling::Population => {
+        | Spelling::Population
+        | Spelling::ByteSwap => {
             return Ok(None);
         }
         Spelling::Conditional => {
@@ -669,11 +759,24 @@ pub fn performed(
                 | first.wrapping_shl(at.bits().wrapping_sub(moved)),
         ),
         Spelling::Relation(Comparison::Equal) => held(first == second),
+        Spelling::Relation(Comparison::Greater) => held(first > second),
+        Spelling::Relation(Comparison::GreaterOrEqual) => held(first >= second),
         Spelling::Relation(Comparison::NotEqual) => held(first != second),
         Spelling::Relation(Comparison::Less) => held(first < second),
         Spelling::Relation(Comparison::LessOrEqual) => held(first <= second),
+        Spelling::SignedRelation(Order::Greater) => held(signed > other),
+        Spelling::SignedRelation(Order::GreaterOrEqual) => {
+            held(signed >= other)
+        }
         Spelling::SignedRelation(Order::Less) => held(signed < other),
         Spelling::SignedRelation(Order::LessOrEqual) => held(signed <= other),
+        Spelling::LowBits => {
+            let kept = at.shift_count(whole);
+            let mask = u64::MAX
+                .checked_shr(u64::BITS.saturating_sub(kept))
+                .unwrap_or_default();
+            first & mask
+        }
         Spelling::Choice(Extreme::Minimum) => Ord::min(first, second),
         Spelling::Choice(Extreme::Maximum) => Ord::max(first, second),
         Spelling::SignedChoice(Extreme::Minimum) => {
@@ -968,14 +1071,17 @@ pub fn binary(
         | Spelling::Not
         | Spelling::Absolute
         | Spelling::Scan(_)
-        | Spelling::Population => bail!(
+        | Spelling::Population
+        | Spelling::ByteSwap => bail!(
             Unsupported,
             "{opcode:?} reads one operand and this directive names two"
         ),
-        Spelling::Conditional | Spelling::Accumulate => bail!(
-            Unsupported,
-            "{opcode:?} reads three operands and this directive names two"
-        ),
+        Spelling::Conditional | Spelling::Accumulate | Spelling::LowBits => {
+            bail!(
+                Unsupported,
+                "{opcode:?} does not read two register operands"
+            )
+        }
         Spelling::Plain(row) => {
             fill(sink, at)?;
             operand(sink, left, at, false)?;
@@ -1138,6 +1244,7 @@ pub fn unary(
                     scanned(sink, from, at, leading)?;
                 }
                 Some(Unary::Population) => population(sink, from, at)?,
+                Some(Unary::ByteSwap) => swapped(sink, from, at)?,
                 None => bail!(
                     Unsupported,
                     "{opcode:?} reads two operands and this directive names \
@@ -1293,6 +1400,26 @@ fn population(sink: &mut Sink<'_>, from: u8, at: Width) -> Result<()> {
         sink.text("]")?;
     }
     sink.text(")")
+}
+
+/// Writes one operand with its bytes in reverse order.
+fn swapped(sink: &mut Sink<'_>, from: u8, at: Width) -> Result<()> {
+    fill(sink, at)?;
+    sink.text("{")?;
+    for byte in 0..(at.bits() / u8::BITS) {
+        if byte != 0 {
+            sink.text(", ")?;
+        }
+        let low = byte * u8::BITS;
+        sink.register(from)?;
+        sink.text("[")?;
+        sink.decimal(u64::from(low + u8::BITS - 1))?;
+        sink.text(":")?;
+        sink.decimal(u64::from(low))?;
+        sink.text("]")?;
+    }
+    sink.text("}")?;
+    fill_end(sink, at)
 }
 
 /// Answers at what width one row reads its operands, or refuses.
@@ -1643,6 +1770,181 @@ pub fn branch(
     arm_end(sink)
 }
 
+/// Writes an unsigned add whose carry traps the record.
+pub fn overflowing_add(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    admits(registers, into)?;
+    admits(registers, left)?;
+    admits(registers, right)?;
+    let opcode = named(operation)?;
+    if fault(opcode) != Some(Fault::Overflow) {
+        bail!(InvalidData, "{opcode:?} is not an overflow-trapping add")
+    }
+    let at = operand_width(opcode)?;
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.text("if (({1'b0, ")?;
+    operand(sink, left, at, false)?;
+    sink.text("} + {1'b0, ")?;
+    operand(sink, right, at, false)?;
+    sink.text("}) > ")?;
+    sink.sized_hexadecimal(at.bits() + 1, masked(u64::MAX, at.bits()))?;
+    sink.text(") begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("trapped <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("trap_kind <= ")?;
+    sink.sized_decimal(8, u64::from(Fault::Overflow.refusal().code()))?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("status <= {XLEN{1'b1}};")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("done <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.register(into)?;
+    sink.text(" <= ")?;
+    fill(sink, at)?;
+    operand(sink, left, at, false)?;
+    sink.text(Operator::Add.text())?;
+    operand(sink, right, at, false)?;
+    fill_end(sink, at)?;
+    sink.text(";")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end")?;
+    sink.newline()?;
+    arm_end(sink)
+}
+
+/// Writes an in-place add followed by a comparison against its bound.
+pub fn stepped_add(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    register: u8,
+    by: i64,
+    bound: u32,
+    target: u32,
+) -> Result<()> {
+    admits(registers, register)?;
+    let opcode = named(operation)?;
+    if !matches!(
+        opcode,
+        Opcode::XaddBrIfXneq32I32 | Opcode::XaddBrIfXneq64I32
+    ) {
+        bail!(InvalidData, "{opcode:?} is not a stepped branch")
+    }
+    let at = operand_width(opcode)?;
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.register(register)?;
+    sink.text(" <= ")?;
+    fill(sink, at)?;
+    operand(sink, register, at, false)?;
+    sink.text(Operator::Add.text())?;
+    sink.sized_hexadecimal(at.bits(), masked(by.cast_unsigned(), at.bits()))?;
+    fill_end(sink, at)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("pc <= ((")?;
+    operand(sink, register, at, false)?;
+    sink.text(Operator::Add.text())?;
+    sink.sized_hexadecimal(at.bits(), masked(by.cast_unsigned(), at.bits()))?;
+    sink.text(") != ")?;
+    sink.sized_hexadecimal(at.bits(), u64::from(bound))?;
+    sink.text(") ? ")?;
+    sink.sized_decimal(options.address_bits, u64::from(target))?;
+    sink.text(" : ")?;
+    sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+    sink.text(";")?;
+    sink.newline()?;
+    arm_end(sink)
+}
+
+/// Writes an unsigned constant into an in-place addition.
+pub fn accumulate_add(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    register: u8,
+    constant: u32,
+) -> Result<()> {
+    admits(registers, register)?;
+    let opcode = named(operation)?;
+    if !matches!(opcode, Opcode::Xacc32U32 | Opcode::Xacc64U32) {
+        bail!(InvalidData, "{opcode:?} is not an in-place add")
+    }
+    let at = operand_width(opcode)?;
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.register(register)?;
+    if at.is_narrowed() {
+        sink.text("[31:0]")?;
+    }
+    sink.text(" <= ")?;
+    operand(sink, register, at, false)?;
+    sink.text(Operator::Add.text())?;
+    sink.sized_hexadecimal(at.bits(), u64::from(constant))?;
+    sink.text(";")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 1, position + 1)?;
+    arm_end(sink)
+}
+
+/// Writes an unsigned constant into an in-place conjunction.
+pub fn accumulate_and(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    register: u8,
+    constant: u32,
+) -> Result<()> {
+    admits(registers, register)?;
+    let opcode = named(operation)?;
+    if !matches!(opcode, Opcode::Xand32U32 | Opcode::Xand64U32) {
+        bail!(InvalidData, "{opcode:?} is not an in-place conjunction")
+    }
+    let at = operand_width(opcode)?;
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.register(register)?;
+    if at.is_narrowed() {
+        sink.text("[31:0]")?;
+    }
+    sink.text(" <= ")?;
+    operand(sink, register, at, false)?;
+    sink.text(Operator::And.text())?;
+    sink.sized_hexadecimal(at.bits(), u64::from(constant))?;
+    sink.text(";")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 1, position + 1)?;
+    arm_end(sink)
+}
+
 /// Writes the arm one arithmetic step with a folded constant becomes.
 ///
 /// A constant is a literal in the expression the arm assigns, so folding costs
@@ -1696,6 +1998,18 @@ pub fn binary_constant(
             counted_constant(sink, at, immediate)?;
             fill_end(sink, at)?;
         }
+        Spelling::LowBits => {
+            fill(sink, at)?;
+            operand(sink, left, at, false)?;
+            sink.text(" & ({")?;
+            sink.decimal(u64::from(at.bits()))?;
+            sink.text("{1'b1}} >> (")?;
+            sink.decimal(u64::from(at.bits()))?;
+            sink.text(" - ")?;
+            counted_constant(sink, at, immediate)?;
+            sink.text("))")?;
+            fill_end(sink, at)?;
+        }
         Spelling::Signed(_)
         | Spelling::Relation(_)
         | Spelling::SignedRelation(_)
@@ -1707,6 +2021,7 @@ pub fn binary_constant(
         | Spelling::Absolute
         | Spelling::Scan(_)
         | Spelling::Population
+        | Spelling::ByteSwap
         | Spelling::Conditional
         | Spelling::Accumulate => bail!(
             Unsupported,

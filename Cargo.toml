@@ -49,6 +49,7 @@ members = [
     "contrib/indis26-lakehouse-q6/runner",
     "contrib/jit",
     "contrib/polyasm",
+    "contrib/polyasm-demo-guest",
     "contrib/polyasm-format",
     "contrib/polytime",
     "contrib/polytime-backend-aot",

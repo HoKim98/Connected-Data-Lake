@@ -11,7 +11,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
-use ::polyasm_format::executable::{ByteOrder, Opcode};
+use ::polyasm_format::executable::{AtomicOperation, ByteOrder, Opcode};
 use ::polyasm_format::frame::Frame;
 use ::polyasm_format::register::Register;
 use ::polyasm_format::written::{Written, writes_a_register, written};
@@ -1438,13 +1438,21 @@ fn abi() -> u32 {
 /// value is gone" would end a counter's life at the very step that carries it
 /// round.
 ///
-/// An atomic is not a third such row, though its access reads and writes the
-/// same bytes. What it reads and writes is **memory**: its first slot is the
-/// register the old value lands in and its operand stands in a later slot, so
-/// the register it names first is written and not read, and this answers it.
+/// An atomic is not generally a third such row, though its access reads and
+/// writes the same bytes. What it reads and writes is **memory**: its first
+/// slot is the register the old value lands in and its operand stands in a
+/// later slot, so the register it names first is written and not read.
+/// Compare-and-swap is the one exception: the expected value rides in that
+/// first slot before the observed value replaces it, because three register
+/// slots carry its address, expected value, replacement and answer. Treating
+/// that slot as a fresh destination drops the definition of the expected
+/// value before either the interpreter or a machine can compare it.
 fn overwrites_integer(step: &Step) -> Option<Register> {
     let modified =
         matches!(
+            AtomicOperation::from_opcode(step.opcode),
+            Some(AtomicOperation::CompareAndSwap)
+        ) || matches!(
             self::access(step.opcode).map(|shape| shape.direction),
             Some(Direction::ReadModifyWrite)
         ) || ::polyasm_format::transfer::steps_and_branches(step.opcode);

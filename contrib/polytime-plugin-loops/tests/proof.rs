@@ -8,13 +8,13 @@
 
 use ::polyasm_format::{
     error::{Error, ErrorKind},
-    executable::Opcode,
-    ir::{Attributes, Program, Record, Step},
+    ir::{Attributes, Program, Record, Site},
+    operands::{self, OpCode},
     result::Result,
 };
 use ::polytime_core::{
     capability::Capabilities,
-    plugin::{ChainPlugin, Guard, Plugin},
+    plugin::{ChainPlugin, Guard, Plugin, Transforming},
 };
 use ::polytime_plugin_loops::{LoopsPlugin, consts};
 use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
@@ -26,8 +26,9 @@ use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 /// *claims* separately from what it does, which is what lets a test write an
 /// image whose claim is false.
 struct Built {
-    /// One list of steps per record, indexed by record ordinal.
-    records: Vec<Vec<Step>>,
+    /// One list of transfer destinations per record, indexed by record
+    /// ordinal.
+    records: Vec<Vec<Option<u32>>>,
     /// What each record claims of itself, indexed the same way.
     claims: Vec<Attributes>,
 }
@@ -40,28 +41,7 @@ impl Built {
     /// that transfers nowhere is spelled with no target at all.
     fn new(records: &[&[Option<u32>]]) -> Self {
         Self {
-            records: records
-                .iter()
-                .map(|targets| {
-                    targets
-                        .iter()
-                        .enumerate()
-                        .map(|(index, target)| Step {
-                            opcode: Opcode::Nop,
-                            registers:
-                                [::polyasm_format::register::Register::ZERO;
-                                    ::polyasm_format::ir::STEP_REGISTERS],
-                            immediate: 0,
-                            auxiliary: 0,
-                            mask: 0,
-                            target: *target,
-                            callee: None,
-                            pc: u32::try_from_usize(index)
-                                .expect("a fixture is shorter than an ordinal"),
-                        })
-                        .collect()
-                })
-                .collect(),
+            records: records.iter().map(|targets| targets.to_vec()).collect(),
             claims: records.iter().map(|_| Attributes::NONE).collect(),
         }
     }
@@ -106,57 +86,44 @@ impl Program for Built {
             .unwrap_or(Attributes::NONE)
     }
 
-    fn steps(&self, record: u32) -> u32 {
+    fn length(&self, record: u32) -> u32 {
         self.records.get(record.to_usize()).map_or(0, |steps| {
             u32::try_from_usize(steps.len())
                 .expect("a fixture is shorter than an ordinal")
         })
     }
 
-    fn step(&self, record: u32, index: u32) -> Option<Step> {
-        self.records
-            .get(record.to_usize())
-            .and_then(|steps| steps.get(index.to_usize()))
-            .copied()
+    fn at(&self, site: Site) -> Option<OpCode<'_>> {
+        let target = self
+            .records
+            .get(site.record.to_usize())?
+            .get(site.index.to_usize())?;
+        Some(match target {
+            Some(target) => OpCode::Jump(operands::Jump { target: *target }),
+            None => OpCode::Nop(operands::Nop {}),
+        })
     }
 
-    fn callee(&self, _record: u32, _index: u32) -> Option<u32> {
+    fn callee(&self, _site: Site) -> Option<u32> {
         None
     }
 
-    fn replace_step(
-        &mut self,
-        _record: u32,
-        _index: u32,
-        _step: Step,
-    ) -> Result<()> {
+    fn counter(&self, site: Site) -> Option<u32> {
+        self.records
+            .get(site.record.to_usize())?
+            .get(site.index.to_usize())?;
+        Some(site.index)
+    }
+
+    fn replace(&mut self, _site: Site, _opcode: &OpCode<'_>) -> Result<()> {
         Err(Error::module(ErrorKind::InvalidSection))
-    }
-
-    fn table(
-        &self,
-        _record: u32,
-        _index: u32,
-        _arms: &mut [Option<u32>],
-    ) -> usize {
-        0
-    }
-
-    /// Answers no wide immediate, because this program carries none.
-    ///
-    /// Nothing that builds one emits a byte shuffle, so no step here is ever
-    /// asked for a mask. A program that gains one has to gain somewhere to
-    /// keep it, and this is the accessor that would read it.
-    #[inline]
-    fn mask(&self, _record: u32, _index: u32) -> u128 {
-        0
     }
 
     fn constants(&self) -> &[u8] {
         &[]
     }
 
-    fn stage(&mut self, _record: u32, _index: u32, _step: Step) -> Result<()> {
+    fn stage(&mut self, _site: Site, _opcode: &OpCode<'_>) -> Result<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
 
@@ -167,8 +134,14 @@ impl Program for Built {
 
 /// Hands one program to one check and answers the check.
 fn read(plugin: &LoopsPlugin, program: &mut Built) {
-    Plugin::transform(plugin, program, &Capabilities::BPF)
-        .expect("this check rewrites nothing and cannot fail");
+    Plugin::transform(
+        plugin,
+        Transforming {
+            ir: program,
+            capabilities: &Capabilities::BPF,
+        },
+    )
+    .expect("this check rewrites nothing and cannot fail");
 }
 
 /// A record whose transfers all go forward has no loop to bound.
@@ -311,13 +284,19 @@ fn a_chain_keeps_what_either_link_proved() {
     let mut program = Built::new(&[&[None]]);
     read(&plugin, &mut program);
 
-    let after = ChainPlugin::new((), plugin);
+    let after = ChainPlugin {
+        first: (),
+        second: plugin,
+    };
     assert_eq!(after.proven(0), Attributes::BOUNDED_LOOPS);
 
     let plugin = LoopsPlugin::default();
     let mut program = Built::new(&[&[None]]);
     read(&plugin, &mut program);
-    let before = ChainPlugin::new(plugin, ());
+    let before = ChainPlugin {
+        first: plugin,
+        second: (),
+    };
     assert_eq!(before.proven(0), Attributes::BOUNDED_LOOPS);
 }
 

@@ -4,8 +4,9 @@ use core::{
     num::NonZeroU64,
 };
 
+#[cfg(not(target_abi = "polyasm"))]
+use crate::error::{Error, ErrorKind};
 use crate::{
-    error::{Error, ErrorKind},
     property::{
         Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
         CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,

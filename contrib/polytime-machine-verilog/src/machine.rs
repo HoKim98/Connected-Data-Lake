@@ -16,6 +16,7 @@ use ::polyasm_format::{
     ir::Program,
     operands::carried,
     syscall::{self, Id, PointerWidth},
+    width::{Width, width},
 };
 use ::polytime_core::{
     Result,
@@ -512,6 +513,70 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             }
             Opcode::RuntimeWorkWakeCurrent => {
                 bail!(Unsupported, "this design has no current-work wake unit")
+            }
+            opcode @ (Opcode::Xadd32UoverflowTrap
+            | Opcode::Xadd64UoverflowTrap) => {
+                let left = self.register(second)?;
+                let right = self.register(third)?;
+                let Some(at) = width(opcode) else {
+                    bail!(InvalidData, "{opcode:?} names no arithmetic width")
+                };
+                let (answer, overflowed) = match at {
+                    Width::Low => {
+                        let left = u32::try_from(at.narrowed(left))
+                            .unwrap_or_default();
+                        let right = u32::try_from(at.narrowed(right))
+                            .unwrap_or_default();
+                        let (answer, overflowed) = left.overflowing_add(right);
+                        (u64::from(answer), overflowed)
+                    }
+                    Width::Whole => left.overflowing_add(right),
+                };
+                if overflowed {
+                    bail!(Interrupted, "{opcode:?} overflowed")
+                }
+                self.set_register(first, answer)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            opcode
+            @ (Opcode::XaddBrIfXneq32I32 | Opcode::XaddBrIfXneq64I32) => {
+                let current = self.register(first)?;
+                let Some(at) = width(opcode) else {
+                    bail!(InvalidData, "{opcode:?} names no arithmetic width")
+                };
+                let answer = at.answered(at.narrowed(current).wrapping_add(
+                    at.narrowed(fields.immediate.cast_unsigned()),
+                ));
+                self.set_register(first, answer)?;
+                Ok(taken(answer != u64::from(fields.aux)))
+            }
+            Opcode::Xacc32U32 => {
+                let current = self.register(first)?;
+                let low = u32::try_from(current & u64::from(u32::MAX))
+                    .unwrap_or_default()
+                    .wrapping_add(fields.aux);
+                let answer = (current & (u64::from(u32::MAX) << u32::BITS))
+                    | u64::from(low);
+                self.set_register(first, answer)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xacc64U32 => {
+                let answer =
+                    self.register(first)?.wrapping_add(u64::from(fields.aux));
+                self.set_register(first, answer)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xand32U32 => {
+                let current = self.register(first)?;
+                let answer = (current & (u64::from(u32::MAX) << u32::BITS))
+                    | ((current & u64::from(u32::MAX)) & u64::from(fields.aux));
+                self.set_register(first, answer)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xand64U32 => {
+                let answer = self.register(first)? & u64::from(fields.aux);
+                self.set_register(first, answer)?;
+                Ok((Edge::Pc(next), Port::None))
             }
             opcode => {
                 if let Some(shape) = access(opcode) {
@@ -3910,8 +3975,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Zext8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Zext8 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Zext8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -3919,8 +3993,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Zext16<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Zext16 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Zext16.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -3928,8 +4011,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Zext32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Zext32 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Zext32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -3937,8 +4029,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Sext8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Sext8 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Sext8.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -3946,8 +4047,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Sext16<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Sext16 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Sext16.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -3955,8 +4065,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Sext32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Sext32 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Sext32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -4786,8 +4905,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Bswap32 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Bswap32.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -4795,8 +4923,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Bswap64 unit")
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Bswap64.tag()),
+                operands.into.register.number(),
+                operands.from.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -4804,11 +4941,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no Xadd32UoverflowTrap unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::overflowing_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd32UoverflowTrap.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -4816,11 +4960,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no Xadd64UoverflowTrap unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::overflowing_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xadd64UoverflowTrap.tag()),
+                operands.into.register.number(),
+                operands.lhs.register.number(),
+                operands.rhs.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -8710,11 +8861,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no XaddBrIfXneq32I32 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::stepped_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XaddBrIfXneq32I32.tag()),
+                operands.lhs.register.number(),
+                i64::from(operands.by),
+                operands.rhs,
+                operands.landing,
+            )
+        })
     }
 
     #[inline]
@@ -8722,11 +8881,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no XaddBrIfXneq64I32 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::stepped_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::XaddBrIfXneq64I32.tag()),
+                operands.lhs.register.number(),
+                i64::from(operands.by),
+                operands.rhs,
+                operands.landing,
+            )
+        })
     }
 
     #[inline]
@@ -8734,8 +8901,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Xacc32U32 unit")
+        self.arm(|sink, options, position| {
+            emit::accumulate_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xacc32U32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs,
+            )
+        })
     }
 
     #[inline]
@@ -8743,8 +8919,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Xacc64U32 unit")
+        self.arm(|sink, options, position| {
+            emit::accumulate_add(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xacc64U32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs,
+            )
+        })
     }
 
     #[inline]
@@ -8752,8 +8937,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Xand32U32 unit")
+        self.arm(|sink, options, position| {
+            emit::accumulate_and(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xand32U32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs,
+            )
+        })
     }
 
     #[inline]
@@ -8761,8 +8955,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Xand64U32 unit")
+        self.arm(|sink, options, position| {
+            emit::accumulate_and(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::Xand64U32.tag()),
+                operands.lhs.register.number(),
+                operands.rhs,
+            )
+        })
     }
 
     #[inline]

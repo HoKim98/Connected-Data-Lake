@@ -38846,7 +38846,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let Some(immediate) = seated(immediate) else {
                 bail!(Unsupported, "a fused comparison constant is too wide");
             };
-            let width = varying.get_type().get_bit_width();
+            let BasicValueEnum::IntValue(varying_integer) = varying else {
+                bail!(
+                    InvalidData,
+                    "a selected integer comparison carries a non-integer value"
+                );
+            };
+            let width = varying_integer.get_type().get_bit_width();
             if let Some(step) = varying
                 .as_instruction_value()
                 .and_then(|held| self.stepped.get(&key_value(held)).copied())
@@ -38965,9 +38971,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 (Some(IntPredicate::NE), false, Err(_), Ok(_)) => {
                     Opcode::BrIfXneq32I32
                 }
-                (Some(IntPredicate::EQ), true, Ok(_), _) => {
-                    Opcode::BrIfXeq64I8
-                }
+                (Some(IntPredicate::EQ), true, Ok(_), _) => Opcode::BrIfXeq64I8,
                 (Some(IntPredicate::EQ), true, Err(_), Ok(_)) => {
                     Opcode::BrIfXeq64I32
                 }
@@ -38991,7 +38995,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u8::from_ne_bytes(
-                            i8::try_from(immediate)?.to_ne_bytes(),
+                            i8::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "an eight-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),
@@ -39004,7 +39015,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u32::from_ne_bytes(
-                            i32::try_from(immediate)?.to_ne_bytes(),
+                            i32::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "a thirty-two-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),
@@ -39017,7 +39035,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u8::from_ne_bytes(
-                            i8::try_from(immediate)?.to_ne_bytes(),
+                            i8::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "an eight-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),
@@ -39030,7 +39055,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u32::from_ne_bytes(
-                            i32::try_from(immediate)?.to_ne_bytes(),
+                            i32::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "a thirty-two-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),
@@ -39043,7 +39075,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u8::from_ne_bytes(
-                            i8::try_from(immediate)?.to_ne_bytes(),
+                            i8::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "an eight-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),
@@ -39056,7 +39095,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u32::from_ne_bytes(
-                            i32::try_from(immediate)?.to_ne_bytes(),
+                            i32::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "a thirty-two-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),
@@ -39069,7 +39115,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u8::from_ne_bytes(
-                            i8::try_from(immediate)?.to_ne_bytes(),
+                            i8::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "an eight-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),
@@ -39082,7 +39135,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: u32::from_ne_bytes(
-                            i32::try_from(immediate)?.to_ne_bytes(),
+                            i32::try_from(immediate)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "a thirty-two-bit branch was selected for a wider immediate"
+                                    )
+                                })?
+                                .to_ne_bytes(),
                         ),
                         target,
                     }),

@@ -115,6 +115,14 @@ pub(crate) const BASE: &str = "%base";
 /// format's rule rather than this machine's.
 pub(crate) const BITS: &str = "%bits";
 
+/// The low word of the left integer operand while a narrow step is emitted.
+///
+/// PTX registers have a declared width, so a `.s32`, `.u32` or `.b32`
+/// instruction cannot read the guest's `.b64` register directly. The low
+/// word crosses through this register and the answer is widened back into the
+/// guest file after the instruction.
+pub(crate) const WORD: &str = "%word";
+
 /// How deep one instruction inside a body is indented.
 ///
 /// One level: a PTX function's body is one brace deep and nothing inside it

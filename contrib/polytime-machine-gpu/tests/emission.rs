@@ -1,18 +1,19 @@
 //! Typed GPU emission and the host-runtime boundary.
 
-use ::polyasm_format::{
+use polyasm_format::{
     bank::IntegerFile,
     executable::{Opcode, OperandLayout},
-    operands::{OpCode, carried},
+    operands::{carried, OpCode},
     register::{Banked, Register},
+    saved,
 };
-use ::polytime_core::{
+use polytime_core::{
     capability::{Arch, Ground, Instructions, Ordering},
     environment::Environment,
-    machine::{Emitter, Labeled, Selecting},
+    machine::{Emitter, Finishing, Labeled, Selecting},
 };
-use ::polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Selected};
-use ::wasm_direct_core::error::ErrorKind;
+use polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Selected};
+use wasm_direct_core::error::ErrorKind;
 
 const REGISTERS: usize = 16;
 const RECORDS: usize = 4;
@@ -165,7 +166,227 @@ fn accesses_keep_named_values_bases_and_displacements() {
     assert!(text.contains("add.s64 %addr, %addr, 8;"));
     assert!(text.contains("ld.global.u64 %r1, [%addr];"));
     assert!(text.contains("add.s64 %addr, %addr, -4;"));
-    assert!(text.contains("st.global.u16 [%addr], %r1;"));
+    assert!(text.contains("cvt.u32.u64 %bits, %r1;"));
+    assert!(text.contains("st.global.u16 [%addr], %bits;"));
+}
+
+#[test]
+fn narrow_integer_rows_cross_a_word_register_and_compare_their_sources() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    Emitter::emit_Xeq32(
+        &mut machine,
+        &carried::Xeq32 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+        },
+    )
+    .expect("the narrow comparison is emitted");
+    Emitter::emit_Xshl32(
+        &mut machine,
+        &carried::Xshl32 {
+            into: integer(Register::R3),
+            lhs: integer(Register::R4),
+            rhs: integer(Register::R5),
+        },
+    )
+    .expect("the narrow shift is emitted");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    let text = written(&machine);
+    assert!(text.contains("cvt.u32.u64 %word, %r1;"));
+    assert!(text.contains("cvt.u32.u64 %shift, %r2;"));
+    assert!(text.contains("setp.eq.u32 %p0, %word, %shift;"));
+    assert!(!text.contains("setp.eq.u32 %p0, %r0, %r2;"));
+    assert!(text.contains("cvt.u32.u64 %word, %r4;"));
+    assert!(text.contains("cvt.u32.u64 %shift, %r5;"));
+    assert!(text.contains("and.b32 %shift, %shift, 31;"));
+    assert!(text.contains("shl.b32 %bits, %word, %shift;"));
+    assert!(text.contains("cvt.u64.u32 %r3, %bits;"));
+}
+
+#[test]
+fn atomics_keep_their_width_scope_and_compare_value_distinct() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    Emitter::emit_AtomicAddI32Little(
+        &mut machine,
+        &carried::AtomicAddI32Little {
+            into: integer(Register::R0),
+            base: integer(Register::R1),
+            displacement: 8,
+            operand: integer(Register::R2),
+        },
+    )
+    .expect("the narrow atomic add is emitted");
+    Emitter::emit_AtomicCompareAndSwapI64Little(
+        &mut machine,
+        &carried::AtomicCompareAndSwapI64Little {
+            into: integer(Register::R3),
+            base: integer(Register::R4),
+            displacement: 16,
+            operand: integer(Register::R5),
+        },
+    )
+    .expect("the wide compare and swap is emitted");
+    let narrow = Emitter::emit_AtomicAddI16Little(
+        &mut machine,
+        &carried::AtomicAddI16Little {
+            into: integer(Register::R0),
+            base: integer(Register::R1),
+            displacement: 0,
+            operand: integer(Register::R2),
+        },
+    )
+    .expect_err("sm_70 has no sixteen-bit atomic add");
+    let reversed = Emitter::emit_AtomicAddI32Big(
+        &mut machine,
+        &carried::AtomicAddI32Big {
+            into: integer(Register::R0),
+            base: integer(Register::R1),
+            displacement: 0,
+            operand: integer(Register::R2),
+        },
+    )
+    .expect_err("PTX has no big-endian atomic add");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    assert!(matches!(narrow.kind(), ErrorKind::Unsupported));
+    assert!(matches!(reversed.kind(), ErrorKind::Unsupported));
+    let text = written(&machine);
+    assert!(text.contains("atom.global.gpu.add.u32 %bits, [%addr], %word;"));
+    assert!(text.contains("atom.global.gpu.cas.b64 %r3, [%addr], %r3, %r5;"));
+}
+
+#[test]
+fn frame_accounting_refuses_overflow_and_underflow() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    Emitter::emit_StackAlloc32(
+        &mut machine,
+        &carried::StackAlloc32 { word: 4090 },
+    )
+    .expect("the first reservation fits the frame");
+    let overflow = Emitter::emit_StackAlloc32(
+        &mut machine,
+        &carried::StackAlloc32 { word: 7 },
+    )
+    .expect_err("the cumulative reservation exceeds the frame");
+    let underflow = Emitter::emit_StackFree32(
+        &mut machine,
+        &carried::StackFree32 { word: 4091 },
+    )
+    .expect_err("the release exceeds the open reservation");
+    Emitter::emit_StackFree32(
+        &mut machine,
+        &carried::StackFree32 { word: 4090 },
+    )
+    .expect("the exact reservation is released");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    assert!(matches!(overflow.kind(), ErrorKind::InvalidInput));
+    assert!(matches!(underflow.kind(), ErrorKind::InvalidInput));
+}
+
+#[test]
+fn selected_frames_keep_extent_and_saved_bank_distinct() {
+    let preserved =
+        saved::naming(Register::R16).expect("the saved bank names R16");
+    let push = OpCode::PushFrameSave(carried::PushFrameSave {
+        extent: ::core::num::NonZeroU32::new(64),
+        preserved,
+    });
+    let allocation = OpCode::StackAlloc32(carried::StackAlloc32 { word: 4033 });
+    let release = OpCode::PopFrameRestore(carried::PopFrameRestore {
+        extent: ::core::num::NonZeroU32::new(64),
+        preserved,
+    });
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let machine = GpuMachine::<19, RECORDS>::new(&mut object, options())
+        .expect("the wide-register machine takes the buffer");
+    let mut selected = [Selected::default(); 2];
+    let push_count = Emitter::select(
+        &machine,
+        Selecting {
+            into: &mut selected[..1],
+            opcode: &push,
+        },
+    )
+    .expect("the saved frame is selected");
+    assert_eq!(push_count, 1);
+    assert_eq!(selected[0].immediate, 64);
+    assert_eq!(selected[0].auxiliary, preserved);
+    Emitter::select(
+        &machine,
+        Selecting {
+            into: &mut selected[1..],
+            opcode: &allocation,
+        },
+    )
+    .expect("the nested allocation is selected");
+
+    let mut bytes = [0_u8; 4096];
+    let overflow = Emitter::finish(
+        &machine,
+        Finishing {
+            emits: &selected,
+            into: &mut bytes,
+        },
+    )
+    .expect_err("the selected cumulative frame exceeds its capacity");
+    let mut release_selected = [Selected::default(); 1];
+    Emitter::select(
+        &machine,
+        Selecting {
+            into: &mut release_selected,
+            opcode: &release,
+        },
+    )
+    .expect("the saved release is selected");
+    let underflow = Emitter::finish(
+        &machine,
+        Finishing {
+            emits: &release_selected,
+            into: &mut bytes,
+        },
+    )
+    .expect_err("a selected release cannot precede its reservation");
+
+    assert!(matches!(overflow.kind(), ErrorKind::InvalidInput));
+    assert!(matches!(underflow.kind(), ErrorKind::InvalidInput));
+}
+
+#[test]
+fn frame_saves_refuse_banks_outside_the_configured_register_file() {
+    let preserved =
+        saved::naming(Register::R16).expect("the saved bank names R16");
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    let unavailable = Emitter::emit_PushFrameSave(
+        &mut machine,
+        &carried::PushFrameSave {
+            extent: ::core::num::NonZeroU32::new(8),
+            preserved,
+        },
+    )
+    .expect_err("the sixteen-register machine cannot promise R16");
+    let malformed = Emitter::emit_PushFrameSave(
+        &mut machine,
+        &carried::PushFrameSave {
+            extent: ::core::num::NonZeroU32::new(8),
+            preserved: u32::MAX,
+        },
+    )
+    .expect_err("a malformed saved-register mask is refused");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    assert!(matches!(unavailable.kind(), ErrorKind::InvalidInput));
+    assert!(matches!(malformed.kind(), ErrorKind::InvalidInput));
 }
 
 #[test]
@@ -190,10 +411,8 @@ fn a_direct_call_can_only_name_a_closed_preceding_record() {
 
     assert!(matches!(self_call.kind(), ErrorKind::Unsupported));
     assert!(matches!(forward_call.kind(), ErrorKind::Unsupported));
-    assert!(
-        written(&machine)
-            .contains("call.uni (%answer), polytime_r0, (%given);")
-    );
+    assert!(written(&machine)
+        .contains("call.uni (%answer), polytime_r0, (%given);"));
 }
 
 #[test]
@@ -316,14 +535,32 @@ fn capabilities_still_describe_the_gpu() {
     assert_eq!(capabilities.ground, Ground::Bare);
     assert_eq!(capabilities.ordering, Ordering::Relaxed);
     assert!(capabilities.needs_atomics());
-    assert!(
-        capabilities
-            .instructions
-            .contains(Instructions::INTEGER_DIVIDE)
-    );
+    assert!(capabilities
+        .instructions
+        .contains(Instructions::INTEGER_DIVIDE));
     assert_eq!(
         capabilities.held_registers.map(core::num::NonZeroU32::get),
-        Some(REGISTERS as u32)
+        u32::try_from(REGISTERS).ok()
     );
     assert!(capabilities.checked().is_ok());
+}
+
+#[test]
+fn invalid_assembler_policy_is_refused_before_text_is_written() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut invalid = options();
+    invalid.scope = "device".into();
+    assert!(TestMachine::new(&mut object, invalid).is_err());
+
+    let mut invalid = options();
+    invalid.target = "compute_70".into();
+    assert!(TestMachine::new(&mut object, invalid).is_err());
+
+    let mut invalid = options();
+    invalid.threads = 0;
+    assert!(TestMachine::new(&mut object, invalid).is_err());
+
+    let mut invalid = options();
+    invalid.module_prefix = "not-a-symbol".into();
+    assert!(TestMachine::new(&mut object, invalid).is_err());
 }

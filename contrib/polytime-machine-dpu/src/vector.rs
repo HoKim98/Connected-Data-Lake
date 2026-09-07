@@ -52,9 +52,9 @@
 //!   their answer into a register they also read, so a lowering has to copy
 //!   first, and which register is free to copy into is the walk's question.
 
-use ::polyasm_format::executable::Opcode;
-use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use polyasm_format::executable::Opcode;
+use polytime_core::Result;
+use wasm_direct_core::error::bail;
 
 use crate::{
     consts::BODY, float::FLOAT_REGISTERS, options::DpuMachineOptions,
@@ -149,7 +149,7 @@ const fn unary(mnemonic: &'static str, lanes: &'static str) -> Shape {
 /// means is in the row's name and nowhere else, and a lowering that derived it
 /// from the tag would be reading a number the registry never promised carried
 /// a lane width.
-#[expect(
+#[allow(
     clippy::too_many_lines,
     reason = "the registry's packed rows are a table, and a table split \\
               across functions is a table a reader has to reassemble"

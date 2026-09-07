@@ -2,7 +2,7 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use polyasm_format::{
     bank::IntegerFile,
     operands,
@@ -40,48 +40,77 @@ fn integer(register: Register) -> Banked<IntegerFile> {
 }
 
 fn emit(criterion: &mut Criterion) {
-    let mut linear = vec![0_u8; LINEAR_BYTES];
-    let mut object = vec![0_u8; OBJECT_BYTES];
-    let Ok(mut design) = VerilogMachine::<REGISTERS>::new(
-        &[],
-        ONE_EMPTY_BODY,
-        &mut linear,
-        &mut object,
-        VerilogMachineOptions::default(),
-    ) else {
-        return;
-    };
+    let options = VerilogMachineOptions::default();
 
     let mut group = criterion.benchmark_group("verilog-emit");
     group.bench_function("one-record", |bencher| {
-        bencher.iter(|| {
-            black_box(Emitter::open(&mut design, 0)).ok();
-            for step in 0..DIRECTIVES {
-                black_box(Emitter::emit_Xconst64(
-                    &mut design,
-                    &operands::Xconst64 {
-                        into: integer(Register::R1),
-                        immediate: i64::from(step),
-                    },
-                ))
-                .ok();
-            }
-            black_box(Emitter::close(&mut design))
-        })
+        bencher.iter_batched_ref(
+            || {
+                (
+                    vec![0_u8; LINEAR_BYTES],
+                    vec![0_u8; OBJECT_BYTES],
+                    Some(options.clone()),
+                )
+            },
+            |(linear, object, options)| {
+                let mut design = VerilogMachine::<REGISTERS>::new(
+                    &[],
+                    ONE_EMPTY_BODY,
+                    linear,
+                    object,
+                    options.take().expect("the benchmark options are present"),
+                )
+                .expect("the benchmark design is valid");
+                black_box(Emitter::open(&mut design, 0))
+                    .expect("the record opens");
+                for step in 0..DIRECTIVES {
+                    black_box(Emitter::emit_Xconst64(
+                        &mut design,
+                        &operands::Xconst64 {
+                            into: integer(Register::R1),
+                            immediate: i64::from(step),
+                        },
+                    ))
+                    .expect("the directive emits");
+                }
+                black_box(Emitter::close(&mut design))
+                    .expect("the record closes")
+            },
+            BatchSize::SmallInput,
+        )
     });
     group.bench_function("one-directive", |bencher| {
-        Emitter::open(&mut design, 0).ok();
-        bencher.iter(|| {
-            black_box(Emitter::emit_Xadd64(
-                &mut design,
-                black_box(&operands::Xadd64 {
-                    into: integer(Register::R1),
-                    lhs: integer(Register::R2),
-                    rhs: integer(Register::R3),
-                }),
-            ))
-        });
-        Emitter::close(&mut design).ok();
+        bencher.iter_batched_ref(
+            || {
+                (
+                    vec![0_u8; LINEAR_BYTES],
+                    vec![0_u8; OBJECT_BYTES],
+                    Some(options.clone()),
+                )
+            },
+            |(linear, object, options)| {
+                let mut design = VerilogMachine::<REGISTERS>::new(
+                    &[],
+                    ONE_EMPTY_BODY,
+                    linear,
+                    object,
+                    options.take().expect("the benchmark options are present"),
+                )
+                .expect("the benchmark design is valid");
+                Emitter::open(&mut design, 0).expect("the record opens");
+                black_box(Emitter::emit_Xadd64(
+                    &mut design,
+                    black_box(&operands::Xadd64 {
+                        into: integer(Register::R1),
+                        lhs: integer(Register::R2),
+                        rhs: integer(Register::R3),
+                    }),
+                ))
+                .expect("the directive emits");
+                Emitter::close(&mut design).expect("the record closes")
+            },
+            BatchSize::SmallInput,
+        )
     });
     group.finish()
 }

@@ -30,12 +30,12 @@ pub const ADDRESS_BITS: u32 = 32;
 
 /// How the interpreted placement is spelled in a foreign-call handshake.
 ///
-/// The seam import takes two `i32`s, so the machine the callee is placed on
+/// The closed seam takes two `i32`s, so the machine the callee is placed on
 /// has to be a number by the time it is written, and a record the placement
 /// left to the runtime has no machine index to carry. `u32::MAX` is that
 /// spelling. It is the **encoding's** and stops here: the trait carries a
 /// [`::polytime_core::placement::Placed`], and this is the one line that
-/// turns the interpreted variant into the number the import reads.
+/// turns the interpreted variant into the number the seam reads.
 pub const FOREIGN_INTERPRETED: u32 = u32::MAX;
 
 /// Bytes of linear memory a module declares by default.
@@ -156,40 +156,37 @@ pub(crate) const ANSWER_REGISTER: u64 = 0;
 /// this letter and the ordinal's decimal digits.
 pub(crate) const EXPORT_RECORD_PREFIX: u8 = b'r';
 
-/// The function index of the import a call to another machine goes through.
+/// How many WebAssembly functions make one record a `wasm-direct` work.
+///
+/// Allocation, start, poll, drop and deallocation, in that order.  These are
+/// the five entry points the loader resolves for every symbol it discovers;
+/// keeping the count beside their offsets makes the function and export
+/// sections advance by the same amount.
+pub(crate) const EXPORTED_WORK_FUNCTIONS: u32 = 5;
+
+/// The name of the allocator every `wasm-direct` WebAssembly module exports.
+pub(crate) const EXPORT_ALLOC_NAME: &str = "wasm-direct::alloc::alloc";
+
+/// The name of the deallocator every `wasm-direct` WebAssembly module exports.
+pub(crate) const EXPORT_DEALLOC_NAME: &str = "wasm-direct::alloc::dealloc";
+
+/// The function index of the seam a call to another machine goes through.
 pub(crate) const FUNCTION_FOREIGN: u32 = 2;
 
-/// The function index of the import a host call goes through.
+/// The function index of the seam a host call goes through.
 pub(crate) const FUNCTION_HOST: u32 = 0;
 
-/// The function index of the import a refusal goes through.
+/// The function index of the seam a refusal goes through.
 pub(crate) const FUNCTION_TRAP: u32 = 1;
 
-/// How many functions this module imports before its own begin.
+/// How many closed runtime seam functions stand before the records.
 ///
 /// Every defined record's function index is this plus the record's ordinal,
-/// which is what lets a call be written before the callee is opened.
-pub(crate) const IMPORTED_FUNCTIONS: u32 = 3;
-
-/// The name of the import a call to a record on another machine goes through.
-///
-/// WebAssembly cannot enter an eBPF program or a synthesised design, so a
-/// record the placement put elsewhere is reached by handing the runtime the
-/// record and the machine it is placed on. This is the seam, and it is an
-/// import because it is the only shape the seam can have here.
-pub(crate) const IMPORT_FOREIGN: &str = "foreign";
-
-/// The import kind that names a function.
-pub(crate) const IMPORT_FUNC: u8 = 0x00;
-
-/// The name of the import a host call goes through.
-pub(crate) const IMPORT_HOST: &str = "host";
-
-/// The module every import is asked of.
-pub(crate) const IMPORT_MODULE: &str = "polytime";
-
-/// The name of the import a refusal goes through.
-pub(crate) const IMPORT_TRAP: &str = "trap";
+/// which is what lets a call be written before the callee is opened.  They
+/// are local refusing stubs rather than imports: a standalone artifact must
+/// instantiate in `wasm-direct` without an out-of-band Polytime linker, and a
+/// seam that cannot be served there must trap instead of silently returning.
+pub(crate) const RUNTIME_FUNCTIONS: u32 = 3;
 
 /// The value every vector register global is initialised to.
 ///
@@ -284,6 +281,27 @@ pub(crate) const LOCAL_SCRATCH_LOW: u32 = 3;
 /// Also the carry a doubled-width sum takes out of its low half, which is
 /// exactly the value the high half needs and nothing else reads.
 pub(crate) const LOCAL_SCRATCH_HIGH: u32 = 4;
+
+/// The first byte of one work's state inside its private runtime page.
+///
+/// The layout descriptor occupies six pointer-wide words at the start of the
+/// page.  Eight words leave it rounded to both supported pointer widths and
+/// keep the returned state disjoint from the descriptor the loader releases.
+pub(crate) const WORK_STATE_WORDS: u64 = 8;
+
+/// The six fields one unit-returning work publishes to its loader.
+///
+/// Future and parameter storage are empty and byte-aligned.  The return is a
+/// `wasm_direct_core::edma::result::Return<()>`: its `Result<()>` carries a
+/// one-byte discriminant and at most one byte of error kind, so its exact
+/// layout is two bytes aligned to one.
+pub(crate) const WORK_LAYOUT: [u64; 6] = [0, 1, 0, 1, 2, 1];
+
+/// The discriminant of `wasm_direct_core`'s `Result::Ok(())`.
+pub(crate) const WORK_RESULT_OK: i64 = 2;
+
+/// The integer spelling of `wasm_direct_core`'s `GuestPoll::Ready`.
+pub(crate) const WORK_READY: i64 = 1;
 
 /// How many `i64` scratch locals a record's body declares.
 ///
@@ -647,6 +665,12 @@ pub(crate) const OP_I32_SHR_S: u8 = 0x75;
 /// The instruction that answers a logical thirty-two-bit right shift.
 pub(crate) const OP_I32_SHR_U: u8 = 0x76;
 
+/// Stores one thirty-two-bit word in linear memory.
+pub(crate) const OP_I32_STORE: u8 = 0x36;
+
+/// Stores the low byte of one thirty-two-bit word in linear memory.
+pub(crate) const OP_I32_STORE8: u8 = 0x3a;
+
 /// The instruction that answers a thirty-two-bit difference.
 pub(crate) const OP_I32_SUB: u8 = 0x6b;
 
@@ -844,6 +868,9 @@ pub(crate) const OP_I64_XOR: u8 = 0x85;
 /// The instruction that reads a local onto the stack.
 pub(crate) const OP_LOCAL_GET: u8 = 0x20;
 
+/// Grows the module's linear memory and answers its previous page count.
+pub(crate) const OP_MEMORY_GROW: u8 = 0x40;
+
 /// The instruction that writes the stack into a local.
 pub(crate) const OP_LOCAL_SET: u8 = 0x21;
 
@@ -938,9 +965,6 @@ pub(crate) const SECTION_FUNCTION: u8 = 0x03;
 /// The section that declares the register file.
 pub(crate) const SECTION_GLOBAL: u8 = 0x06;
 
-/// The section that names what the embedder must supply.
-pub(crate) const SECTION_IMPORT: u8 = 0x02;
-
 /// The section that declares the linear memory.
 pub(crate) const SECTION_MEMORY: u8 = 0x05;
 
@@ -962,6 +986,35 @@ pub(crate) const SIGNATURE_HOST: u32 = 1;
 /// answer in registers, and a register here is a module global, so a call
 /// carries no operand at all.
 pub(crate) const SIGNATURE_RECORD: u32 = 0;
+
+/// The type index of the module allocator.
+pub(crate) const SIGNATURE_ALLOC: u32 = 3;
+
+/// The type index of the module deallocator.
+pub(crate) const SIGNATURE_DEALLOC: u32 = 4;
+
+/// The type index of one work-state allocator.
+pub(crate) const SIGNATURE_WORK_ALLOC: u32 = 5;
+
+/// The type index of one work's start and poll functions.
+pub(crate) const SIGNATURE_WORK_STATUS: u32 = 6;
+
+/// The type index of one work's drop and deallocation functions.
+pub(crate) const SIGNATURE_WORK_RELEASE: u32 = 7;
+
+/// How many function signatures the standalone module declares.
+pub(crate) const SIGNATURES: u64 = 8;
+
+/// The suffix joining a work name to one lifecycle operation.
+pub(crate) const WORK_SYMBOL_JOIN: &str = "::";
+
+/// The fixed prefix of every exported work name.
+pub(crate) const WORK_SYMBOL_PREFIX: &str =
+    "wasm-direct::guest::polytime::record-";
+
+/// The five lifecycle suffixes in function-index order.
+pub(crate) const WORK_SYMBOLS: [&str; EXPORTED_WORK_FUNCTIONS as usize] =
+    ["alloc", "start", "poll", "drop", "dealloc"];
 
 /// How many globals the guest stack pointer takes.
 ///

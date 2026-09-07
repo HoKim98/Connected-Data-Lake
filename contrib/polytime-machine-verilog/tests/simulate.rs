@@ -77,9 +77,11 @@ use ::polyasm_format::{
     bank::SCHEMA_SLOTS,
     decode::{Fields as OperandFields, decoded},
     executable::{Opcode, OperandLayout},
+    fault::Refusal,
     operands::{self, OpCode},
     register::Register,
     width::{Extension, Width, extension, width},
+    written::{Written, written},
 };
 use ::polytime_machine_verilog::{
     Emitter, VerilogMachine, VerilogMachineOptions, emit::performed,
@@ -94,6 +96,9 @@ const OBJECT_BYTES: usize = 1 << 20;
 
 /// How wide a register file the design under test carries.
 const REGISTERS: usize = 8;
+
+/// The constant carried by every folded-operand row in this census.
+const FOLDED: u32 = 33;
 
 /// The row-specific registers handed to the format's operand constructor.
 const OPERAND_REGISTERS: [Option<Register>; SCHEMA_SLOTS] = [
@@ -114,9 +119,9 @@ fn instruction(opcode: Opcode) -> OpCode<'static> {
     decoded(&OperandFields {
         opcode,
         registers: OPERAND_REGISTERS,
-        immediate: 1,
-        auxiliary: 1,
-        step: 1,
+        immediate: i64::from(FOLDED),
+        auxiliary: FOLDED,
+        step: FOLDED.cast_signed(),
         mask: 0,
         landing: Some(0),
         address: 0,
@@ -161,9 +166,12 @@ fn options() -> VerilogMachineOptions {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Add,
+    OverflowingAdd,
+    AccumulateAdd,
     Sub,
     Mul,
     And,
+    AccumulateAnd,
     Or,
     Xor,
     ShiftLeft,
@@ -179,8 +187,12 @@ enum Kind {
     NotEqual,
     LessUnsigned,
     LessOrEqualUnsigned,
+    GreaterUnsigned,
+    GreaterOrEqualUnsigned,
     LessSigned,
     LessOrEqualSigned,
+    GreaterSigned,
+    GreaterOrEqualSigned,
     MinimumUnsigned,
     MinimumSigned,
     MaximumUnsigned,
@@ -191,6 +203,8 @@ enum Kind {
     CountLeadingZeros,
     CountTrailingZeros,
     PopulationCount,
+    ByteSwap,
+    LowBits,
     Select,
     MultiplyAdd,
     Extend,
@@ -206,8 +220,8 @@ enum Kind {
 /// They are one enum here for the same reason [`Kind`] holds `Xadd32` and
 /// `Xadd64` in one entry: what a row *does* is [`Kind`]'s and how much of its
 /// operand it does it to is this. Before [`extension`] existed the six
-/// extensions could be neither, so this judge walked ninety-six rows while
-/// the design spelled a hundred and two, and the six the design spelled and
+/// extensions could be neither, so an earlier census walked only the
+/// width-bearing value rows while the six extensions the design spelled and
 /// nothing here read were nailed down as a hole in
 /// [`every_row_the_design_spells_is_judged`].
 #[derive(Copy, Clone, Debug)]
@@ -235,6 +249,10 @@ fn kind(opcode: Opcode) -> Option<Kind> {
         | Opcode::Xadd64
         | Opcode::Xadd64U8
         | Opcode::Xadd64U32 => Kind::Add,
+        Opcode::Xadd32UoverflowTrap | Opcode::Xadd64UoverflowTrap => {
+            Kind::OverflowingAdd
+        }
+        Opcode::Xacc32U32 | Opcode::Xacc64U32 => Kind::AccumulateAdd,
         Opcode::Xsub32
         | Opcode::Xsub32U8
         | Opcode::Xsub32U32
@@ -253,6 +271,7 @@ fn kind(opcode: Opcode) -> Option<Kind> {
         | Opcode::XBand64
         | Opcode::Xband64S8
         | Opcode::Xband64S32 => Kind::And,
+        Opcode::Xand32U32 | Opcode::Xand64U32 => Kind::AccumulateAnd,
         Opcode::XBor32
         | Opcode::Xbor32S8
         | Opcode::Xbor32S32
@@ -287,8 +306,12 @@ fn kind(opcode: Opcode) -> Option<Kind> {
         Opcode::Xneq32 | Opcode::Xneq64 => Kind::NotEqual,
         Opcode::Xult32 | Opcode::Xult64 => Kind::LessUnsigned,
         Opcode::Xulteq32 | Opcode::Xulteq64 => Kind::LessOrEqualUnsigned,
+        Opcode::Xugt32 | Opcode::Xugt64 => Kind::GreaterUnsigned,
+        Opcode::Xugteq32 | Opcode::Xugteq64 => Kind::GreaterOrEqualUnsigned,
         Opcode::Xslt32 | Opcode::Xslt64 => Kind::LessSigned,
         Opcode::Xslteq32 | Opcode::Xslteq64 => Kind::LessOrEqualSigned,
+        Opcode::Xsgt32 | Opcode::Xsgt64 => Kind::GreaterSigned,
+        Opcode::Xsgteq32 | Opcode::Xsgteq64 => Kind::GreaterOrEqualSigned,
         Opcode::Xmin32U | Opcode::Xmin64U => Kind::MinimumUnsigned,
         Opcode::Xmin32S | Opcode::Xmin64S => Kind::MinimumSigned,
         Opcode::Xmax32U | Opcode::Xmax64U => Kind::MaximumUnsigned,
@@ -299,6 +322,8 @@ fn kind(opcode: Opcode) -> Option<Kind> {
         Opcode::Xclz32 | Opcode::Xclz64 => Kind::CountLeadingZeros,
         Opcode::Xctz32 | Opcode::Xctz64 => Kind::CountTrailingZeros,
         Opcode::Xpopcnt32 | Opcode::Xpopcnt64 => Kind::PopulationCount,
+        Opcode::Bswap32 | Opcode::Bswap64 => Kind::ByteSwap,
+        Opcode::Xlowbits32U6 | Opcode::Xlowbits64U6 => Kind::LowBits,
         Opcode::XSelect32 | Opcode::XSelect64 => Kind::Select,
         Opcode::Xmadd32 | Opcode::Xmadd64 => Kind::MultiplyAdd,
         Opcode::Zext8
@@ -321,6 +346,11 @@ fn kind(opcode: Opcode) -> Option<Kind> {
 /// neither answers for is outside the question and is counted as such by
 /// [`every_row_the_design_spells_is_judged`].
 fn reads(opcode: Opcode) -> Option<Reads> {
+    if !matches!(written(opcode), Written::One(_))
+        || matches!(opcode.operand_layout(), OperandLayout::SteppedTarget)
+    {
+        return None;
+    }
     match width(opcode) {
         Some(carried) => Some(Reads::At(carried)),
         None => extension(opcode).map(Reads::Low),
@@ -336,9 +366,8 @@ struct Pair {
     ///
     /// A conditional move takes it as its condition and an accumulating
     /// multiply as its addend. It is written for every pair even though
-    /// ninety-four rows out of ninety-six never read it, because a bench that
-    /// seeded it only sometimes would leave whatever the run before it wrote
-    /// standing in the register.
+    /// most rows never read it, because a bench that seeded it only sometimes
+    /// would leave whatever the run before it wrote standing in the register.
     ///
     /// The twelve values are chosen for the condition and not for the addend:
     /// one is empty at both widths, one is empty in its low word and set
@@ -440,6 +469,18 @@ fn low(value: u64) -> u32 {
     u32::try_from(value & 0xffff_ffff).unwrap_or_default()
 }
 
+/// Answers the right operand the emitted instruction actually carries.
+fn right(opcode: Opcode, pair: &Pair) -> u64 {
+    match opcode.operand_layout() {
+        OperandLayout::PackedU6
+        | OperandLayout::TwoRegistersI8
+        | OperandLayout::TwoRegistersU8
+        | OperandLayout::TwoRegistersU32
+        | OperandLayout::AccumulateU32 => u64::from(FOLDED),
+        _ => pair.right,
+    }
+}
+
 /// Answers whether this judge states an answer for one row at one pair.
 ///
 /// One reason is left and it is the format's own: a division whose divisor
@@ -454,7 +495,7 @@ fn low(value: u64) -> u32 {
 ///
 /// An extension reads one operand and divides by nothing, so every pair
 /// reaches all six of them.
-fn admits(reads: Reads, named: Kind, pair: &Pair) -> bool {
+fn admits(opcode: Opcode, reads: Reads, named: Kind, pair: &Pair) -> bool {
     match (named, reads) {
         (
             Kind::DivideUnsigned
@@ -462,7 +503,13 @@ fn admits(reads: Reads, named: Kind, pair: &Pair) -> bool {
             | Kind::RemainderUnsigned
             | Kind::RemainderSigned,
             Reads::At(carried),
-        ) => carried.divisor(pair.right).is_some(),
+        ) => carried.divisor(right(opcode, pair)).is_some(),
+        (Kind::OverflowingAdd, Reads::At(Width::Low)) => low(pair.left)
+            .checked_add(low(right(opcode, pair)))
+            .is_some(),
+        (Kind::OverflowingAdd, Reads::At(Width::Whole)) => {
+            pair.left.checked_add(right(opcode, pair)).is_some()
+        }
         _ => true,
     }
 }
@@ -492,21 +539,30 @@ fn divided(carried: Width, right: u64) -> u64 {
 /// by their highest bit. It is asked of the registry rather than written out
 /// here, so this judge states no bit count of its own for the six rows whose
 /// bit count six machines used to read off their names.
-fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
+fn meaning(opcode: Opcode, reads: Reads, named: Kind, pair: &Pair) -> u64 {
     let carried = match reads {
         Reads::Low(extends) => return extends.extended(pair.left),
         Reads::At(carried) => carried,
     };
-    let (left, right) = (pair.left, pair.right);
+    let (left, right) = (pair.left, right(opcode, pair));
     let (narrow, wide) = (low(left), low(right));
     let moved = carried.shift_count(right);
     match carried {
         Width::Low => {
             let answer = match named {
                 Kind::Add => narrow.wrapping_add(wide),
+                Kind::OverflowingAdd => narrow.wrapping_add(wide),
+                Kind::AccumulateAdd => {
+                    return (left & (u64::from(u32::MAX) << u32::BITS))
+                        | u64::from(narrow.wrapping_add(wide));
+                }
                 Kind::Sub => narrow.wrapping_sub(wide),
                 Kind::Mul => narrow.wrapping_mul(wide),
                 Kind::And => narrow & wide,
+                Kind::AccumulateAnd => {
+                    return (left & (u64::from(u32::MAX) << u32::BITS))
+                        | u64::from(narrow & wide);
+                }
                 Kind::Or => narrow | wide,
                 Kind::Xor => narrow ^ wide,
                 Kind::ShiftLeft => narrow.wrapping_shl(moved),
@@ -534,11 +590,19 @@ fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
                 Kind::NotEqual => u32::from(narrow != wide),
                 Kind::LessUnsigned => u32::from(narrow < wide),
                 Kind::LessOrEqualUnsigned => u32::from(narrow <= wide),
+                Kind::GreaterUnsigned => u32::from(narrow > wide),
+                Kind::GreaterOrEqualUnsigned => u32::from(narrow >= wide),
                 Kind::LessSigned => {
                     u32::from(narrow.cast_signed() < wide.cast_signed())
                 }
                 Kind::LessOrEqualSigned => {
                     u32::from(narrow.cast_signed() <= wide.cast_signed())
+                }
+                Kind::GreaterSigned => {
+                    u32::from(narrow.cast_signed() > wide.cast_signed())
+                }
+                Kind::GreaterOrEqualSigned => {
+                    u32::from(narrow.cast_signed() >= wide.cast_signed())
                 }
                 Kind::MinimumUnsigned => Ord::min(narrow, wide),
                 Kind::MaximumUnsigned => Ord::max(narrow, wide),
@@ -558,6 +622,13 @@ fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
                 Kind::CountLeadingZeros => narrow.leading_zeros(),
                 Kind::CountTrailingZeros => narrow.trailing_zeros(),
                 Kind::PopulationCount => narrow.count_ones(),
+                Kind::ByteSwap => narrow.swap_bytes(),
+                Kind::LowBits => {
+                    let mask = u32::MAX
+                        .checked_shr(u32::BITS.saturating_sub(moved))
+                        .unwrap_or_default();
+                    narrow & mask
+                }
                 Kind::Select => {
                     if narrow == 0 {
                         low(pair.third)
@@ -577,9 +648,12 @@ fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
         }
         Width::Whole => match named {
             Kind::Add => left.wrapping_add(right),
+            Kind::OverflowingAdd => left.wrapping_add(right),
+            Kind::AccumulateAdd => left.wrapping_add(right),
             Kind::Sub => left.wrapping_sub(right),
             Kind::Mul => left.wrapping_mul(right),
             Kind::And => left & right,
+            Kind::AccumulateAnd => left & right,
             Kind::Or => left | right,
             Kind::Xor => left ^ right,
             Kind::ShiftLeft => left.wrapping_shl(moved),
@@ -605,11 +679,19 @@ fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
             Kind::NotEqual => u64::from(left != right),
             Kind::LessUnsigned => u64::from(left < right),
             Kind::LessOrEqualUnsigned => u64::from(left <= right),
+            Kind::GreaterUnsigned => u64::from(left > right),
+            Kind::GreaterOrEqualUnsigned => u64::from(left >= right),
             Kind::LessSigned => {
                 u64::from(left.cast_signed() < right.cast_signed())
             }
             Kind::LessOrEqualSigned => {
                 u64::from(left.cast_signed() <= right.cast_signed())
+            }
+            Kind::GreaterSigned => {
+                u64::from(left.cast_signed() > right.cast_signed())
+            }
+            Kind::GreaterOrEqualSigned => {
+                u64::from(left.cast_signed() >= right.cast_signed())
             }
             Kind::MinimumUnsigned => Ord::min(left, right),
             Kind::MaximumUnsigned => Ord::max(left, right),
@@ -627,6 +709,13 @@ fn meaning(reads: Reads, named: Kind, pair: &Pair) -> u64 {
             Kind::CountLeadingZeros => u64::from(left.leading_zeros()),
             Kind::CountTrailingZeros => u64::from(left.trailing_zeros()),
             Kind::PopulationCount => u64::from(left.count_ones()),
+            Kind::ByteSwap => left.swap_bytes(),
+            Kind::LowBits => {
+                let mask = u64::MAX
+                    .checked_shr(u64::BITS.saturating_sub(moved))
+                    .unwrap_or_default();
+                left & mask
+            }
             Kind::Select => {
                 if left == 0 {
                     pair.third
@@ -720,6 +809,7 @@ fn bench(asked: &[usize]) -> String {
          \x20           @(posedge clk);\n\
          \x20           rst = 1'b0;\n\
          \x20           @(posedge clk);\n\
+         \x20           dut.x[1] = a;\n\
          \x20           dut.x[2] = a;\n\
          \x20           dut.x[3] = b;\n\
          \x20           dut.x[4] = c;\n\
@@ -869,7 +959,7 @@ fn judge(opcode: Opcode, carried: Reads) -> Verdict {
     let asked: Vec<usize> = PAIRS
         .iter()
         .enumerate()
-        .filter(|(_, pair)| admits(carried, named, pair))
+        .filter(|(_, pair)| admits(opcode, carried, named, pair))
         .map(|(at, _)| at)
         .collect();
     if asked.is_empty() {
@@ -900,7 +990,7 @@ fn judge(opcode: Opcode, carried: Reads) -> Verdict {
                 .push(format!("pair {at} is not one of these"));
             continue;
         };
-        let wanted = meaning(carried, named, pair);
+        let wanted = meaning(opcode, carried, named, pair);
         if held == wanted {
             verdict.agreed += 1;
         } else {
@@ -924,10 +1014,18 @@ fn verdicts() -> Vec<Verdict> {
 
 /// How many rows the registry carries a width for.
 ///
-/// Ninety-six, in two halves of forty-eight. The number is written here so
+/// One hundred and seventy-six, in two halves of eighty-eight. The number is
+/// written here so
 /// that a walk which found nothing answers zero differences for the wrong
 /// reason.
-const WIDTH_BEARING: usize = 96;
+const WIDTH_BEARING: usize = 176;
+
+/// How many width-bearing rows write one value this arithmetic judge reads.
+///
+/// One hundred and fourteen, in two halves of fifty-seven. The sixty
+/// width-bearing transfers write no value, and the two stepped transfers are
+/// tested separately because they both write and branch.
+const VALUE_WIDTH_BEARING: usize = 114;
 
 /// How many rows the registry carries an extension for.
 ///
@@ -937,7 +1035,7 @@ const WIDTH_BEARING: usize = 96;
 const EXTENDING: usize = 6;
 
 /// How many rows this judge walks in all.
-const WALKED: usize = WIDTH_BEARING + EXTENDING;
+const WALKED: usize = VALUE_WIDTH_BEARING + EXTENDING;
 
 #[test]
 fn the_registry_carries_the_widths_this_judge_walks() {
@@ -1031,6 +1129,39 @@ fn every_row_the_design_spells_computes_what_polyasm_means() {
     );
 }
 
+#[test]
+fn an_overflowing_add_raises_the_registrys_refusal_signal() {
+    let bench =
+        bench(&[4]).replace("dut.x[1]);", "{55'd0, trap_kind, trapped});");
+    let wanted = (u64::from(Refusal::Overflow.code()) << 1) | 1;
+    for opcode in [Opcode::Xadd32UoverflowTrap, Opcode::Xadd64UoverflowTrap] {
+        let module = design(opcode).expect("the overflow arm is written");
+        let answered =
+            simulate(&format!("{opcode:?}-overflow"), &module, &bench)
+                .expect("the overflow arm runs");
+        assert_eq!(
+            answered,
+            [(4, wanted)],
+            "{opcode:?} did not raise the overflow refusal"
+        );
+    }
+}
+
+#[test]
+fn a_stepped_branch_writes_its_sum_before_testing_its_bound() {
+    for opcode in [Opcode::XaddBrIfXneq32I32, Opcode::XaddBrIfXneq64I32] {
+        let module = design(opcode).expect("the stepped arm is written");
+        let answered =
+            simulate(&format!("{opcode:?}-bound"), &module, &bench(&[0]))
+                .expect("the stepped arm runs");
+        assert_eq!(
+            answered,
+            [(0, u64::from(FOLDED))],
+            "{opcode:?} tested the old value or failed to write the sum"
+        );
+    }
+}
+
 /// The software evaluation beside the design answers what the design does.
 ///
 /// This crate is both halves of one design, and the simulator above reaches
@@ -1051,7 +1182,7 @@ fn every_row_the_design_spells_computes_what_polyasm_means() {
 /// of bits each reads was in no call the registry had, and `tests/registry.rs`
 /// asks only whether a row is refused — so a refusal was what it expected.
 /// The registry states it now, both halves ask it, and the six are judged
-/// here like the ninety-six beside them.
+/// here like the hundred and fourteen width-bearing value rows beside them.
 #[test]
 fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
     let mut agreed = 0_usize;
@@ -1071,8 +1202,11 @@ fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
             opcode.operand_layout(),
             OperandLayout::AccumulateRegisters | OperandLayout::SelectRegisters
         );
-        for pair in PAIRS.iter().filter(|pair| admits(carried, named, pair)) {
-            let right = paired.then_some(pair.right);
+        for pair in PAIRS
+            .iter()
+            .filter(|pair| admits(opcode, carried, named, pair))
+        {
+            let right = paired.then_some(right(opcode, pair));
             let third = accumulating.then_some(pair.third);
             let held = match performed(opcode, pair.left, right, third) {
                 Ok(Some(held)) => held,
@@ -1092,7 +1226,7 @@ fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
                     continue;
                 }
             };
-            let wanted = meaning(carried, named, pair);
+            let wanted = meaning(opcode, carried, named, pair);
             if held == wanted {
                 agreed += 1;
             } else {
@@ -1129,9 +1263,11 @@ fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
 ///
 /// # The hole this held open, and what closed it
 ///
-/// This judge walked the rows [`width`] answers for, which is ninety-six. A
-/// row the design spells whose operand width the registry stated nothing
-/// about was outside the question entirely: neither judged nor counted as
+/// This judge once walked every row [`width`] answered for. The width table
+/// now also includes sixty transfers, so the arithmetic walk first asks
+/// [`written`] for the hundred and fourteen rows that leave one value. A row
+/// the design spells whose operand width the registry stated nothing about
+/// was outside the question entirely: neither judged nor counted as
 /// unjudged, and the design answered something no reading of this tree ever
 /// looked at.
 ///
@@ -1148,11 +1284,13 @@ fn the_evaluation_beside_the_design_answers_what_polyasm_means() {
 /// [`extension`] is that day. The list is empty now: every row the design
 /// spells is a row [`kind`] names and [`meaning`] states an answer for, and
 /// the six are simulated through `iverilog` and `vvp` at the same thirteen
-/// pairs as the ninety-six beside them. The assertion is kept, emptied, so a
-/// row added to the design that nothing here reads is caught the same way.
+/// pairs as the hundred and fourteen width-bearing value rows beside them.
+/// The assertion is kept, emptied, so a row added to the design that nothing
+/// here reads is caught the same way.
 #[test]
 fn every_row_the_design_spells_is_judged() {
     let unread: Vec<String> = every_opcode()
+        .filter(|opcode| reads(*opcode).is_some())
         .filter(|opcode| design(*opcode).is_ok() && kind(*opcode).is_none())
         .map(|opcode| format!("{opcode:?}"))
         .collect();

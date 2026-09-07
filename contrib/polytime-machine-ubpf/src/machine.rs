@@ -60,8 +60,8 @@ use crate::{
     consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, PRESERVED_REGISTERS},
     options::UbpfMachineOptions,
     run::{
-        Atomic, HostCallSource, Shape, atomic, extended, narrowed, operate,
-        shape, swapped, taken, widened,
+        Atomic, HostCallSource, Shape, TransferDistance, atomic, extended,
+        narrowed, operate, shape, swapped, taken, widened,
     },
 };
 
@@ -232,6 +232,32 @@ const PRESERVED_REGISTER_NAMES: [BpfRegister; PRESERVED_REGISTERS] = [
     BpfRegister::R9,
 ];
 
+/// One call into an eBPF helper namespace supplied by the machine's host.
+///
+/// This is deliberately not [`Calling`]. A PolyASM host call names a typed
+/// descriptor in the closed syscall table, while an adopted eBPF program
+/// names a helper in the namespace of the runtime that supplied that program.
+/// The two namespaces can contain the same number and mean different things,
+/// so a caller opts into this boundary explicitly with
+/// [`UbpfMachine::serve_helpers`].
+pub struct HelperCalling<'a> {
+    /// The helper number carried by the eBPF call instruction.
+    pub ordinal: u32,
+
+    /// The five argument registers, `r1` through `r5`, in wire order.
+    pub arguments: [u64; 5],
+
+    /// The guest address space the helper may read or write.
+    pub memory: &'a mut [u8],
+}
+
+/// A host-supplied eBPF helper dispatcher.
+///
+/// One function pointer keeps the machine allocation-free. Its answer is
+/// written to `r0`, which is the single result register the eBPF calling
+/// convention defines.
+pub type Helper = for<'a> fn(HelperCalling<'a>) -> Result<u64>;
+
 /// One suspended caller.
 ///
 /// The slot to come back to, the frame pointer to come back with, and what
@@ -281,6 +307,7 @@ pub struct UbpfMachine<
     fixups: [Fixup; STEPS],
     relocations: [Relocation; STEPS],
     opened: [Opened; STEPS],
+    helper: Option<Helper>,
     linear: &'a mut [u8],
     options: UbpfMachineOptions,
     pointer: u64,
@@ -312,6 +339,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             fixups: [Fixup::EMPTY; STEPS],
             relocations: [Relocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
+            helper: None,
             linear,
             options,
             pointer,
@@ -406,6 +434,17 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     #[inline]
     pub const fn options(&self) -> &UbpfMachineOptions {
         &self.options
+    }
+
+    /// Selects the eBPF helper namespace used by adopted programs.
+    ///
+    /// Once selected, every eBPF helper call reaches this dispatcher instead
+    /// of the closed PolyASM syscall table. That explicit choice prevents an
+    /// upstream helper numbered zero from being mistaken for PolyASM's eDMA
+    /// operation numbered zero.
+    #[inline]
+    pub fn serve_helpers(&mut self, helper: Helper) {
+        self.helper = Some(helper);
     }
 
     /// Answers how many instructions the last run retired.
@@ -742,6 +781,21 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 
     /// Executes the typed host-operation boundary carried by one eBPF call.
     fn handshake(&mut self, ordinal: u32) -> Result<()> {
+        if let Some(helper) = self.helper {
+            let mut arguments = [0_u64; HOST_ARGUMENT_REGISTERS.len()];
+            for (argument, register) in
+                arguments.iter_mut().zip(HOST_ARGUMENT_REGISTERS)
+            {
+                *argument = self.read(register)?;
+            }
+            let answer = helper(HelperCalling {
+                ordinal,
+                arguments,
+                memory: &mut *self.linear,
+            })?;
+            self.write(BpfRegister::R0, answer)?;
+            return Ok(());
+        }
         let id = u8::try_from(ordinal)
             .map_err(|_| error!(Unsupported, "no host call {ordinal}"))?;
         let descriptor = syscall::by_id(id)
@@ -978,14 +1032,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                                 )
                             })?
                         }
-                        HostCallSource::Register => {
-                            u32::try_from(self.read(source)?).map_err(|_| {
-                                error!(
-                                    Unsupported,
-                                    "the host call ordinal exceeds one word"
-                                )
-                            })?
-                        }
+                        HostCallSource::Register => u32::try_from(
+                            self.read(destination)?,
+                        )
+                        .map_err(|_| {
+                            error!(
+                                Unsupported,
+                                "the host call ordinal exceeds one word"
+                            )
+                        })?,
                     };
                     self.handshake(ordinal)?;
                 }
@@ -1053,6 +1108,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::Transfer {
+                    distance,
                     operation,
                     register,
                     wide,
@@ -1064,10 +1120,14 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         immediate
                     };
                     if taken(operation, wide, left, right)? {
+                        let displacement = match distance {
+                            TransferDistance::Offset => i64::from(insn.offset),
+                            TransferDistance::Immediate => {
+                                i64::from(insn.immediate)
+                            }
+                        };
                         let Some(next) = i64::try_from_usize(slot)
-                            .and_then(|slot| {
-                                slot.checked_add(i64::from(insn.offset))
-                            })
+                            .and_then(|slot| slot.checked_add(displacement))
                             .and_then(|next| next.checked_add(i64::ONE))
                         else {
                             bail!(InvalidData, "a transfer left the program")
@@ -1088,6 +1148,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                                 )
                             },
                         )?;
+                    if shape(upper)? != Shape::Continuation {
+                        bail!(
+                            InvalidData,
+                            "a wide constant is not followed by its upper half"
+                        )
+                    }
                     let value = u64::from(insn.immediate.to_unsigned())
                         | (u64::from(upper.immediate.to_unsigned())
                             << u32::BITS);

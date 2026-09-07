@@ -25,19 +25,20 @@
 //! refusing it there is the difference between a machine that cannot spell
 //! those steps and one that spells them as integer steps and says nothing.
 
-use ::polyasm_format::{
-    SCHEMA_SLOTS,
-    access::{Direction, access},
+use polyasm_format::{
+    access::{access, Direction},
     bank::Bank,
     executable::{Opcode, OperandLayout},
     frame::frames_by_schema,
     immediate::Immediate,
     operands::OpCode,
-    place::{Placement, placement},
+    place::{placement, Placement},
+    saved,
     transfer::{branches, calls_direct},
+    SCHEMA_SLOTS,
 };
-use ::polytime_core::Result;
-use ::wasm_direct_core::{
+use polytime_core::Result;
+use wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive, SignedPrimitive},
 };
@@ -108,6 +109,7 @@ macro_rules! carried {
     };
     ($selected:ident, $value:expr, (unsigned)) => {
         $selected.auxiliary = u32::from($value);
+        $selected.immediate = i64::from($value);
     };
     ($selected:ident, $value:expr, (wide)) => {
         let _ = $value;
@@ -116,8 +118,8 @@ macro_rules! carried {
         $selected.immediate = i64::from($value);
     };
     ($selected:ident, $value:expr, (extent)) => {
-        $selected.auxiliary =
-            $value.map(::core::num::NonZeroU32::get).unwrap_or(0);
+        $selected.immediate =
+            i64::from($value.map(::core::num::NonZeroU32::get).unwrap_or(0));
     };
     ($selected:ident, $value:expr, (target)) => {
         $selected.target = Some($value);
@@ -144,7 +146,7 @@ macro_rules! carried {
 
 /// Flattens one row-specific operand structure into this unit's selection.
 macro_rules! flattened {
-    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
+    ([$row:ident $layout:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
         let ::polyasm_format::operands::$name { .. } = $row;
         Selected {
             operation: u32::from(Opcode::$name.tag()),
@@ -152,7 +154,20 @@ macro_rules! flattened {
         }
     }};
 
-    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
+    ([$row:ident TwoU16] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
+        let ::polyasm_format::operands::$name { extent, preserved } = $row;
+        Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            immediate: i64::from(
+                extent.map(::core::num::NonZeroU32::get).unwrap_or(0),
+            ),
+            auxiliary: *preserved,
+            ..Selected::default()
+        }
+    }};
+
+    ([$row:ident $layout:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
         [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
         let mut selected = Selected {
             operation: u32::from(Opcode::$name.tag()),
@@ -176,7 +191,7 @@ macro_rules! flattened_rows {
                 $(
                     OpCode::$name(row) => {
                         ::polyasm_format::operand_signature! {
-                            [flattened] [row] [] $name $layout $(($named))?
+                            [flattened] [row $layout] [] $name $layout $(($named))?
                             $([$family $($declared)*])?
                         }
                     }
@@ -394,13 +409,27 @@ fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
 #[inline]
 fn compared(selected: &Selected, opcode: Opcode) -> i64 {
     match opcode.operand_layout() {
-        OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => selected.immediate,
+        OperandLayout::RegisterImmediate8Target => {
+            let [narrow, ..] = selected.immediate.to_unsigned().to_le_bytes();
+            match opcode.immediate() {
+                Some(Immediate::Signed) => i64::from(narrow.cast_signed()),
+                Some(Immediate::Unsigned) | None => i64::from(narrow),
+            }
+        }
+        OperandLayout::RegisterImmediate32Target => {
+            let [a, b, c, d, ..] =
+                selected.immediate.to_unsigned().to_le_bytes();
+            let narrow = u32::from_le_bytes([a, b, c, d]);
+            match opcode.immediate() {
+                Some(Immediate::Signed) => i64::from(narrow.cast_signed()),
+                Some(Immediate::Unsigned) | None => i64::from(narrow),
+            }
+        }
         _ => 0,
     }
 }
 
-/// The frame width one frame step reserves or releases.
+/// The frame operands one frame step reserves or releases.
 ///
 /// The word is not halved here. Which rows pack a callee-saved bank into
 /// their one operand and where the extent sits inside it are the registry's
@@ -410,14 +439,47 @@ fn compared(selected: &Selected, opcode: Opcode) -> i64 {
 /// statements of the packing one function performs. A row whose schema
 /// carries no word at all reserves nothing, and
 /// [`::polyasm_format::frame::frames_by_schema`] is what separates those.
-///
-/// This convention saves the frame pointer and the link register in its own
-/// prologue and preserves no further bank, so only the width is read here.
-fn framed(selected: &Selected, opcode: Opcode) -> u32 {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Framed {
+    /// The frame extent in bytes.
+    pub bytes: u32,
+
+    /// The callee-saved bank the frame promises to preserve.
+    pub preserved: u32,
+}
+
+pub(crate) fn framed(selected: &Selected, opcode: Opcode) -> Result<Framed> {
     if !frames_by_schema(opcode) {
-        return 0;
+        return Ok(Framed {
+            bytes: 0,
+            preserved: 0,
+        });
     }
-    selected.auxiliary
+    if matches!(opcode.operand_layout(), OperandLayout::TwoU16) {
+        let Ok(bytes) = u32::try_from(selected.immediate) else {
+            bail!(
+                InvalidData,
+                "{opcode:?} names a frame extent of {}, which is no byte count",
+                selected.immediate
+            )
+        };
+        if saved::banked(selected.auxiliary).is_none() {
+            bail!(
+                InvalidInput,
+                "{opcode:?} promises a register mask of {:#x}, which names \
+                 no preservable bank",
+                selected.auxiliary
+            )
+        }
+        return Ok(Framed {
+            bytes,
+            preserved: selected.auxiliary,
+        });
+    }
+    Ok(Framed {
+        bytes: selected.auxiliary,
+        preserved: 0,
+    })
 }
 
 /// Answers whether some transfer in the selection lands on one index.
@@ -604,11 +666,67 @@ pub fn lower(
         Opcode::Trap => emit::trap(sink, REFUSED_STATUS),
         Opcode::XmovFp => emit::frame_pointer(sink, first),
         Opcode::Xmov => emit::moved(sink, first, second),
-        Opcode::PushFrame | Opcode::PushFrameSave | Opcode::StackAlloc32 => {
-            emit::frame(sink, framed(selected, opcode), true)
+        Opcode::PushFrame | Opcode::StackAlloc32 => {
+            let framed = framed(selected, opcode)?;
+            if framed.bytes > options.frame_bytes {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} reserves {} bytes from a {} byte frame",
+                    framed.bytes,
+                    options.frame_bytes
+                )
+            }
+            emit::frame(sink, framed.bytes, true)
         }
-        Opcode::PopFrame | Opcode::PopFrameRestore | Opcode::StackFree32 => {
-            emit::frame(sink, framed(selected, opcode), false)
+        Opcode::PushFrameSave => {
+            let framed = framed(selected, opcode)?;
+            if framed.bytes > options.frame_bytes {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} reserves {} bytes from a {} byte frame",
+                    framed.bytes,
+                    options.frame_bytes
+                )
+            }
+            emit::push_frame_save(
+                sink,
+                emit::FrameSave {
+                    registers,
+                    bytes: framed.bytes,
+                    preserved: framed.preserved,
+                },
+            )
+        }
+        Opcode::PopFrame | Opcode::StackFree32 => {
+            let framed = framed(selected, opcode)?;
+            if framed.bytes > options.frame_bytes {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} releases {} bytes from a {} byte frame",
+                    framed.bytes,
+                    options.frame_bytes
+                )
+            }
+            emit::frame(sink, framed.bytes, false)
+        }
+        Opcode::PopFrameRestore => {
+            let framed = framed(selected, opcode)?;
+            if framed.bytes > options.frame_bytes {
+                bail!(
+                    InvalidInput,
+                    "{opcode:?} releases {} bytes from a {} byte frame",
+                    framed.bytes,
+                    options.frame_bytes
+                )
+            }
+            emit::pop_frame_restore(
+                sink,
+                emit::FrameSave {
+                    registers,
+                    bytes: framed.bytes,
+                    preserved: framed.preserved,
+                },
+            )
         }
         Opcode::Xzero
         | Opcode::Xone

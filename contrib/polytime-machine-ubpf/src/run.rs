@@ -74,8 +74,22 @@ pub enum HostCallSource {
     /// The signed immediate field carries the ordinal.
     Immediate,
 
-    /// The source register carries the ordinal.
+    /// The operand register in the destination field carries the ordinal.
+    ///
+    /// `callx` is a userspace extension rather than the kernel's local-call
+    /// spelling. Its register operand occupies the low register nibble, the
+    /// same destination field upstream's assembler writes for `call %rN`.
     Register,
+}
+
+/// Which signed field carries a transfer's relative distance.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TransferDistance {
+    /// The ordinary signed sixteen-bit offset field.
+    Offset,
+
+    /// The signed immediate field used by the long `ja32` spelling.
+    Immediate,
 }
 
 /// What one instruction word asks the runtime to do.
@@ -195,6 +209,9 @@ pub enum Shape {
 
     /// A transfer, taken when the comparison holds.
     Transfer {
+        /// Which field carries the relative instruction displacement.
+        distance: TransferDistance,
+
         /// The comparison, in the high nibble the word carried it in.
         operation: u8,
         /// Whether the right operand is a second register.
@@ -310,6 +327,11 @@ pub fn shape(insn: Insn) -> Result<Shape> {
                 },
             },
             _ => Shape::Transfer {
+                distance: if class == JMP32 && operation == OP_JA {
+                    TransferDistance::Immediate
+                } else {
+                    TransferDistance::Offset
+                },
                 operation,
                 register,
                 wide,
@@ -321,7 +343,96 @@ pub fn shape(insn: Insn) -> Result<Shape> {
             insn.opcode
         ),
     };
+    defined(insn, answer)?;
     Ok(answer)
+}
+
+/// Holds every field a shape does not read to the instruction set's value.
+///
+/// Opcode decoding alone is insufficient. An eBPF word always carries both
+/// register nibbles, an offset and an immediate, but each opcode defines only
+/// a subset of them; the rest must be zero. Running a word while ignoring a
+/// nonzero undefined field accepts programs the Linux verifier and upstream
+/// uBPF both reject, which makes this check part of decoding rather than a
+/// kernel-only policy.
+fn defined(insn: Insn, named: Shape) -> Result<()> {
+    let destination = insn.destination();
+    let source = insn.source();
+    let valid = match named {
+        Shape::Atomic { .. } => true,
+        Shape::Call => {
+            destination == 0 && source == CALL_PSEUDO && insn.offset == 0
+        }
+        Shape::Continuation => {
+            insn.opcode == 0
+                && destination == 0
+                && source == 0
+                && insn.offset == 0
+        }
+        Shape::Extend { .. } => insn.immediate == 0,
+        Shape::HostCall {
+            source: HostCallSource::Immediate,
+        } => destination == 0 && source == 0 && insn.offset == 0,
+        Shape::HostCall {
+            source: HostCallSource::Register,
+        } => source == 0 && insn.offset == 0 && insn.immediate == 0,
+        Shape::Leave => {
+            destination == 0
+                && source == 0
+                && insn.offset == 0
+                && insn.immediate == 0
+        }
+        Shape::Load { .. } | Shape::Store { .. } => insn.immediate == 0,
+        Shape::Operate {
+            operation,
+            register,
+            ..
+        } => {
+            let source_is_defined = if register {
+                insn.immediate == 0
+            } else {
+                source == 0
+            };
+            let offset_is_defined = if matches!(operation, OP_DIV | OP_MOD) {
+                matches!(insn.offset, 0 | SIGNED)
+            } else {
+                insn.offset == 0
+            };
+            let unary_is_defined = operation != OP_NEG || insn.immediate == 0;
+            source_is_defined && offset_is_defined && unary_is_defined
+        }
+        Shape::StoreImmediate { .. } => source == 0,
+        Shape::Swap { .. } => source == 0 && insn.offset == 0,
+        Shape::Transfer {
+            distance,
+            operation,
+            ..
+        } if operation == OP_JA => {
+            destination == 0
+                && source == 0
+                && match distance {
+                    TransferDistance::Offset => insn.immediate == 0,
+                    TransferDistance::Immediate => insn.offset == 0,
+                }
+        }
+        Shape::Transfer { register, .. } => {
+            if register {
+                insn.immediate == 0
+            } else {
+                source == 0
+            }
+        }
+        Shape::Wide => source == 0 && insn.offset == 0,
+    };
+    if !valid {
+        bail!(
+            InvalidData,
+            "{:#04x} carries a value in an instruction field its operation \
+             does not define",
+            insn.opcode
+        )
+    }
+    Ok(())
 }
 
 /// Answers what one move asks for.

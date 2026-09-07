@@ -49,13 +49,11 @@
 //! kernel on a program neither of them argues about.
 //!
 //! A case **fails** when the run itself stops, which is this runtime saying it
-//! met a word it does not execute. Upstream's corpus reaches parts of the
-//! instruction set this runtime does not carry — a helper call, a call
-//! through a register — and a stop there is an honest answer and not a wrong
-//! one. Every failure is named, and
-//! [`the_cases_this_runtime_stops_on_are_upstreams_account_of_what_it_lacks`]
-//! holds the whole set to those names, so the third answer is a list and
-//! never a silence.
+//! met a word or helper the supplied environment does not execute. The corpus
+//! calls upstream's helper five twice, so this judge installs that helper
+//! through the machine's explicit eBPF-helper boundary. A stop is therefore a
+//! conformance failure here, and [`no_case_stops_before_it_answers`] holds the
+//! set of stopped cases to empty.
 //!
 //! What a failure cannot carry is the runtime's sentence. The runtime says
 //! one at every refusal and the error value keeps only its kind, so a stop is
@@ -73,7 +71,9 @@
 use ::std::{collections::BTreeSet, fs, string::String, vec::Vec};
 
 use ::polytime_machine_ebpf::{INSTRUCTION_BYTES, Insn};
-use ::polytime_machine_ubpf::{Environment, UbpfMachine, UbpfMachineOptions};
+use ::polytime_machine_ubpf::{
+    Environment, HelperCalling, UbpfMachine, UbpfMachineOptions,
+};
 
 /// How wide a guest register file the machine under test carries.
 ///
@@ -238,6 +238,7 @@ fn answer(case: &Case) -> Answer {
         &mut linear,
         UbpfMachineOptions::default(),
     ));
+    machine.serve_helpers(upstream_helper);
     if let Err(error) = machine.adopt(0, &case.words) {
         return Answer::Failed(format!("{error}"));
     }
@@ -259,6 +260,22 @@ fn answer(case: &Case) -> Answer {
         Some(held) => Answer::Ran(*held),
         None => Answer::Failed(String::from("this file holds no answer")),
     }
+}
+
+/// Serves the helper namespace the authoritative fixture installs.
+///
+/// The two programs that cross this boundary both call helper five, upstream's
+/// unwind predicate, with minus one in `r1`. The helper answers that first
+/// argument, so neither call requests an unwind and both continue to their
+/// stated answer.
+fn upstream_helper(
+    calling: HelperCalling<'_>,
+) -> ::polytime_machine_ubpf::Result<u64> {
+    assert_eq!(
+        calling.ordinal, 5,
+        "the authoritative corpus called a helper its fixture does not name",
+    );
+    Ok(calling.arguments[0])
 }
 
 /// How many cases the normalised corpus carries.
@@ -324,11 +341,10 @@ fn the_three_answers_account_for_every_case() {
     );
     assert_eq!(
         (agreed, differed.len(), failed.len()),
-        (311, 0, 2),
+        (313, 0, 0),
         "the three answers are not the shares they were, held as (agreed, \
-         differed, stopped); differed is nought and stays nought, and the \
-         two that stop are named in \
-         the_cases_this_runtime_stops_on_are_upstreams_account_of_what_it_lacks",
+         differed, stopped); differed and stopped are both nought and stay \
+         nought",
     );
 }
 
@@ -352,58 +368,12 @@ fn every_case_that_runs_answers_what_the_kernel_answers() {
     );
 }
 
-/// The cases this runtime stops on, by name, and the kind each stop carried.
+/// No authoritative case stops before producing an answer.
 ///
-/// A count would say what share of upstream this runtime runs. The names say
-/// *which instruction* it does not, which is the only form of that answer a
-/// reader can act on, and upstream is what says it: every name here is a word
-/// the corpus carries and this runtime refused.
-///
-/// Two, and they are one fact and not two: both call helper five.
-///
-/// Helper five is a function of upstream's own test harness and of no host
-/// this machine serves. Upstream's conformance plugin registers its helpers
-/// by number and then names five to `ubpf_set_unwind_function_index`, so
-/// five is the harness's `unwind`: it answers its first argument, and the
-/// run ends there when that answer is nought. `call_unwind_fail` is the case
-/// where it is not — `r1` holds minus one, the unwind does not take, the run
-/// falls through to `mov r0, 2` and upstream's expected answer is that two.
-/// [`Environment::call`]'s table is the syscall table of this tree, whose
-/// numbers run nought to three and then sixteen, so five names no host call
-/// here and the run stops before the helper's own convention is reached.
-///
-/// `callx` is the same program with the number moved into a register.
-/// Upstream spells it `call %r2` and spells the case above `call 5`; both
-/// set `r1` to minus one, call helper five, write two into `r0` and exit,
-/// and both expect two. This file once said the second was a call to an
-/// address a register holds and that the arena has no address to make of a
-/// guest register. That was a sentence about the wrong instruction: the
-/// source bit of a call says where its helper number is read from, the way
-/// it says where an arithmetic step's second operand is read from, and
-/// [`::polytime_machine_ubpf::run::shape`] now reads it. What stops this
-/// case is the number five, exactly as above, and no longer the word that
-/// carries it.
-///
-/// # Why the kind and not the sentence
-///
-/// The runtime writes a sentence at every refusal and the error value carries
-/// none of it: an [`Error`] is its kind, and the words go to `tracing`. So
-/// what a stopped case can be held to is its name and the kind, and this
-/// file's claim is written to that and not past it. The kind is still a
-/// claim — a refusal that changes from `unsupported` to `invalid data` is a
-/// runtime that has changed its mind about whether the word exists.
-///
-/// A case leaving this list is a word the runtime learned, and it turns this
-/// file red; a case joining it is a word the runtime stopped running, and it
-/// turns this file red the other way. Two left it on the first run this judge
-/// ever had: `call_local` and `rfc9669_call_local` were refused because this
-/// machine read a local call's target out of its own emitter's relocation
-/// table, so it ran the calls it wrote and no others.
-///
-/// [`Environment::call`]: ::polytime_machine_ubpf::Environment
-/// [`Error`]: ::polytime_core::Result
+/// A count alone could hide one case replacing another, so the complete list
+/// of stopped identities is collected and held to empty.
 #[test]
-fn the_cases_this_runtime_stops_on_are_upstreams_account_of_what_it_lacks() {
+fn no_case_stops_before_it_answers() {
     let cases = corpus();
     let stopped: Vec<(String, String)> = cases
         .iter()
@@ -417,14 +387,9 @@ fn the_cases_this_runtime_stops_on_are_upstreams_account_of_what_it_lacks() {
         .map(|(id, said)| (id.as_str(), said.as_str()))
         .collect();
 
-    assert_eq!(
-        named,
-        [
-            ("call_unwind_fail.data", "unsupported"),
-            ("callx.data", "unsupported"),
-        ],
-        "the words upstream carries and this runtime stops on are not the \
-         two it says it stops on",
+    assert!(
+        named.is_empty(),
+        "authoritative programs stopped before answering: {named:?}",
     );
 }
 

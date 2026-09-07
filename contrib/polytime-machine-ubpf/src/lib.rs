@@ -69,6 +69,6 @@ pub use ::polytime_core::{
 };
 
 pub use self::{
-    machine::{Return, UbpfMachine},
+    machine::{Helper, HelperCalling, Return, UbpfMachine},
     options::UbpfMachineOptions,
 };

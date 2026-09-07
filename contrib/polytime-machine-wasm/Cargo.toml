@@ -52,6 +52,16 @@ tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 
 [dev-dependencies]
+tempfile = { workspace = true }
+# The command-line runner and benchmarker both reach a WebAssembly guest
+# through this exact loader.  Exercising it here proves more than bare
+# Wasmtime instantiation: symbol discovery, the guest layout handshake, work
+# allocation and the complete lifecycle ABI must all agree with the emitted
+# module.
+wasm-direct-core = { workspace = true, features = [
+    "dylib-wasm-wasmtime",
+    "regex",
+] }
 # The engine the emitted modules are run on. A validator says the bytes are a
 # module; only an engine says the module computes what the body spelled, and
 # that is the claim this machine exists to support.

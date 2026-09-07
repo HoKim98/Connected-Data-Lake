@@ -61,9 +61,8 @@
 //! Nothing here allocates: the object buffer is a slice the caller lends and
 //! the record table is a const-generic array.
 
-use ::polyasm_format::{ir::Program, operands::OpCode};
-use ::polytime_core::{
-    Result,
+use polyasm_format::{ir::Program, operands::OpCode};
+use polytime_core::{
     capability::{
         Arch, Cache, Capabilities, Context, Ground, Instructions, Ordering,
         Windows,
@@ -73,8 +72,9 @@ use ::polytime_core::{
         Bounding, Called, Emitter, Finishing, Labeled, Machine, Selecting,
         Trapped,
     },
+    Result,
 };
-use ::wasm_direct_core::{
+use wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
 };
@@ -145,6 +145,41 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         object: &'a mut [u8],
         options: GpuMachineOptions,
     ) -> Result<Self> {
+        let Some((first, rest)) =
+            options.module_prefix.as_bytes().split_first()
+        else {
+            bail!(InvalidInput, "the GPU module prefix is empty")
+        };
+        if !(*first == b'_' || first.is_ascii_alphabetic())
+            || !rest
+                .iter()
+                .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+        {
+            bail!(
+                InvalidInput,
+                "the GPU module prefix is not an assembler identifier"
+            )
+        }
+        let Some(target) = options.target.strip_prefix("sm_") else {
+            bail!(InvalidInput, "the GPU target is not an sm_ architecture")
+        };
+        if target.is_empty()
+            || !target.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            bail!(InvalidInput, "the GPU target is not an sm_ architecture")
+        }
+        if !matches!(options.scope.as_str(), "cta" | "gpu" | "sys") {
+            bail!(InvalidInput, "the GPU atomic scope is not cta, gpu or sys")
+        }
+        if options.threads == 0 || options.threads > 1024 {
+            bail!(
+                InvalidInput,
+                "a GPU block must hold between one and 1024 threads"
+            )
+        }
+        if options.frame_bytes == 0 {
+            bail!(InvalidInput, "a GPU local frame cannot be empty")
+        }
         let mut sink = Sink::new(object);
         emit::header(&mut sink, &options)?;
         let emitted = sink.written();
@@ -405,7 +440,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
         let mut sink = Sink::new(into);
-        for (index, emit) in emits.iter().enumerate() {
+        let mut frame_bytes = 0_u32;
+        for (index, selected) in emits.iter().enumerate() {
             let Some(at) = u32::try_from_usize(index) else {
                 bail!(
                     InvalidData,
@@ -415,11 +451,48 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             if select::landed(emits, at) {
                 emit::landing(&mut sink, at)?;
             }
+            let opcode = selected.opcode()?;
+            if let Some(direction) = ::polyasm_format::frame::frame(opcode) {
+                let framed = select::framed(selected, opcode)?;
+                let moved = ::polyasm_format::frame::Move {
+                    bytes: framed.bytes,
+                    held: frame_bytes,
+                };
+                frame_bytes = match direction {
+                    ::polyasm_format::frame::Frame::Reserve => {
+                        ::polyasm_format::frame::reserved(moved).ok_or_else(
+                            || {
+                                ::wasm_direct_core::error::error!(
+                                    InvalidInput,
+                                    "the selected frame byte count overflowed"
+                                )
+                            },
+                        )?
+                    }
+                    ::polyasm_format::frame::Frame::Release => {
+                        ::polyasm_format::frame::released(moved).ok_or_else(
+                            || {
+                                ::wasm_direct_core::error::error!(
+                                    InvalidInput,
+                                    "a selected frame release outran its reservation"
+                                )
+                            },
+                        )?
+                    }
+                };
+                if frame_bytes > self.options.frame_bytes {
+                    bail!(
+                        InvalidInput,
+                        "a selected frame reserves {frame_bytes} bytes from a {} byte frame",
+                        self.options.frame_bytes
+                    )
+                }
+            }
             select::lower(
                 &mut sink,
                 &self.options,
                 Self::held_registers(),
-                emit,
+                selected,
             )?;
         }
         Ok(sink.written())
@@ -2852,11 +2925,27 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
     ) -> Result<()> {
+        let bytes = operands
+            .extent
+            .map(::core::num::NonZeroU32::get)
+            .unwrap_or(0);
+        let Some(frame_bytes) = self.frame_bytes.checked_add(bytes) else {
+            bail!(InvalidInput, "the open frame byte count overflowed")
+        };
+        if frame_bytes > self.options.frame_bytes {
+            bail!(
+                InvalidInput,
+                "PushFrameSave reserves {frame_bytes} bytes from a {} byte frame",
+                self.options.frame_bytes
+            )
+        }
         let opcode = OpCode::PushFrameSave(*operands);
         let selected = select::flattened(&opcode);
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        })?;
+        self.frame_bytes = frame_bytes;
+        Ok(())
     }
 
     #[inline]
@@ -2864,11 +2953,23 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
     ) -> Result<()> {
+        let bytes = operands
+            .extent
+            .map(::core::num::NonZeroU32::get)
+            .unwrap_or(0);
+        let Some(frame_bytes) = self.frame_bytes.checked_sub(bytes) else {
+            bail!(
+                InvalidInput,
+                "PopFrameRestore releases beyond the open frame"
+            )
+        };
         let opcode = OpCode::PopFrameRestore(*operands);
         let selected = select::flattened(&opcode);
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        })?;
+        self.frame_bytes = frame_bytes;
+        Ok(())
     }
 
     #[inline]
@@ -2876,11 +2977,24 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
     ) -> Result<()> {
+        let Some(frame_bytes) = self.frame_bytes.checked_add(operands.word)
+        else {
+            bail!(InvalidInput, "the open frame byte count overflowed")
+        };
+        if frame_bytes > self.options.frame_bytes {
+            bail!(
+                InvalidInput,
+                "StackAlloc32 reserves {frame_bytes} bytes from a {} byte frame",
+                self.options.frame_bytes
+            )
+        }
         let opcode = OpCode::StackAlloc32(*operands);
         let selected = select::flattened(&opcode);
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        })?;
+        self.frame_bytes = frame_bytes;
+        Ok(())
     }
 
     #[inline]
@@ -2888,11 +3002,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::StackFree32<'_>,
     ) -> Result<()> {
+        let Some(frame_bytes) = self.frame_bytes.checked_sub(operands.word)
+        else {
+            bail!(InvalidInput, "StackFree32 releases beyond the open frame")
+        };
         let opcode = OpCode::StackFree32(*operands);
         let selected = select::flattened(&opcode);
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        })?;
+        self.frame_bytes = frame_bytes;
+        Ok(())
     }
 
     #[inline]

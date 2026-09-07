@@ -602,8 +602,68 @@ pub(crate) fn lower(
         | Opcode::XBnot32
         | Opcode::XBnot64
         | Opcode::XAbs32
-        | Opcode::XAbs64 => emit::unary(
+        | Opcode::XAbs64
+        | Opcode::Xctz32
+        | Opcode::Xctz64
+        | Opcode::Xclz32
+        | Opcode::Xclz64
+        | Opcode::Xpopcnt32
+        | Opcode::Xpopcnt64
+        | Opcode::Bswap32
+        | Opcode::Bswap64 => emit::unary(
             sink, options, position, registers, operation, *first, *second,
+        ),
+        Opcode::XSelect32 | Opcode::XSelect64 => emit::conditional_move(
+            sink, options, position, registers, operation, *first, *second,
+            *third, held[3],
+        ),
+        Opcode::Xmadd32 | Opcode::Xmadd64 => emit::multiply_add(
+            sink, options, position, registers, operation, *first, *second,
+            *third, held[3],
+        ),
+        Opcode::Xadd32UoverflowTrap | Opcode::Xadd64UoverflowTrap => {
+            emit::overflowing_add(
+                sink, options, position, registers, operation, *first, *second,
+                *third,
+            )
+        }
+        Opcode::XaddBrIfXneq32I32 | Opcode::XaddBrIfXneq64I32 => {
+            let Some(target) = selected.target else {
+                bail!(
+                    InvalidData,
+                    "a stepped branch at pc {} names no step to reach",
+                    selected.pc
+                )
+            };
+            emit::stepped_add(
+                sink,
+                options,
+                position,
+                registers,
+                operation,
+                *first,
+                selected.immediate,
+                selected.auxiliary,
+                target,
+            )
+        }
+        Opcode::Xacc32U32 | Opcode::Xacc64U32 => emit::accumulate_add(
+            sink,
+            options,
+            position,
+            registers,
+            operation,
+            *first,
+            selected.auxiliary,
+        ),
+        Opcode::Xand32U32 | Opcode::Xand64U32 => emit::accumulate_and(
+            sink,
+            options,
+            position,
+            registers,
+            operation,
+            *first,
+            selected.auxiliary,
         ),
         _ => match opcode.operand_layout() {
             OperandLayout::PackedRegisters | OperandLayout::ThreeRegisters => {

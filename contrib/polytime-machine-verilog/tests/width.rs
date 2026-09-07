@@ -88,6 +88,46 @@ fn arm(opcode: Opcode) -> String {
             &mut design,
             &operands::Xadd64 { into, lhs, rhs },
         ),
+        Opcode::Xsub32 => Emitter::emit_Xsub32(
+            &mut design,
+            &operands::Xsub32 { into, lhs, rhs },
+        ),
+        Opcode::Xsub64 => Emitter::emit_Xsub64(
+            &mut design,
+            &operands::Xsub64 { into, lhs, rhs },
+        ),
+        Opcode::XMul32 => Emitter::emit_XMul32(
+            &mut design,
+            &operands::XMul32 { into, lhs, rhs },
+        ),
+        Opcode::XMul64 => Emitter::emit_XMul64(
+            &mut design,
+            &operands::XMul64 { into, lhs, rhs },
+        ),
+        Opcode::XBand32 => Emitter::emit_XBand32(
+            &mut design,
+            &operands::XBand32 { into, lhs, rhs },
+        ),
+        Opcode::XBand64 => Emitter::emit_XBand64(
+            &mut design,
+            &operands::XBand64 { into, lhs, rhs },
+        ),
+        Opcode::XBor32 => Emitter::emit_XBor32(
+            &mut design,
+            &operands::XBor32 { into, lhs, rhs },
+        ),
+        Opcode::XBor64 => Emitter::emit_XBor64(
+            &mut design,
+            &operands::XBor64 { into, lhs, rhs },
+        ),
+        Opcode::XBxor32 => Emitter::emit_XBxor32(
+            &mut design,
+            &operands::XBxor32 { into, lhs, rhs },
+        ),
+        Opcode::XBxor64 => Emitter::emit_XBxor64(
+            &mut design,
+            &operands::XBxor64 { into, lhs, rhs },
+        ),
         _ => panic!("the width fixture names no {opcode:?}"),
     }
     .expect("the row emits");

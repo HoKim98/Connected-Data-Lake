@@ -13,12 +13,15 @@
 
 #![feature(const_trait_impl)]
 
-use wasm_direct_core::primitive::{Primitive, ShortPrimitive};
+use wasm_direct_core::{
+    error::ErrorKind,
+    primitive::{Primitive, ShortPrimitive},
+};
 
 use polyasm_format::{
     bank::{FloatFile, IntegerFile, SCHEMA_SLOTS, VectorFile},
     decode::{Fields as OperandFields, decoded},
-    executable::{Opcode, instructions},
+    executable::{Opcode, PACKED_REGISTER_BITS, instructions},
     fault::Refusal,
     operands::{self, OpCode},
     register::{Banked, Register},
@@ -37,7 +40,7 @@ use polytime_machine_verilog::{
 
 mod fixture;
 
-use fixture::{Program, program};
+use fixture::{Built, Program, constant, framed, program};
 
 /// How much room an emitted design is given.
 const OBJECT_BYTES: usize = 1 << 20;
@@ -83,6 +86,132 @@ fn run(
     let record = program.record(name).expect("the record is there");
     let status = machine.enter(record).expect("the record runs");
     (status, machine.cycles(), machine.retired())
+}
+
+/// Runs one hand-sized record and returns its integer file at retirement.
+fn evaluate(built: &[Built]) -> Result<(u32, [u64; REGISTERS]), ErrorKind> {
+    let stream = framed(built);
+    let code = stream.bytes().to_vec();
+    let length = u32::try_from_usize(code.len())
+        .expect("the hand-sized record fits its body window");
+    let bodies = [[0, length, stream.code_size()]];
+    let mut linear = vec![0; 1 << 16];
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut machine = VerilogMachine::<REGISTERS>::new(
+        &code,
+        &bodies,
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the hand-sized record");
+    let status = machine.enter(0).map_err(|error| *error.kind())?;
+    let mut registers = [0; REGISTERS];
+    registers.copy_from_slice(machine.registers());
+    Ok((status, registers))
+}
+
+/// Carries one stepped branch in its wire order, targeting itself.
+fn stepped(opcode: Opcode, register: u8, by: i32, bound: u32) -> Built {
+    let mut fields = vec![register];
+    fields.extend_from_slice(&by.to_le_bytes());
+    fields.extend_from_slice(&bound.to_le_bytes());
+    fields.extend_from_slice(&0_i32.to_le_bytes());
+    Built::Plain(opcode, fields)
+}
+
+/// Carries one in-place operation in its wire order.
+fn accumulated(opcode: Opcode, register: u8, constant: u32) -> Built {
+    let mut fields = vec![register];
+    fields.extend_from_slice(&constant.to_le_bytes());
+    Built::Plain(opcode, fields)
+}
+
+/// Carries three packed register names in their wire word.
+fn packed(opcode: Opcode, first: u8, second: u8, third: u8) -> Built {
+    let bits = u16::from(first)
+        | (u16::from(second) << PACKED_REGISTER_BITS)
+        | (u16::from(third) << (2 * PACKED_REGISTER_BITS));
+    Built::Plain(opcode, bits.to_le_bytes().to_vec())
+}
+
+#[test]
+fn a_stepped_branch_repeats_until_the_value_it_writes_reaches_its_bound() {
+    for (opcode, initial) in [
+        (Opcode::XaddBrIfXneq32I32, 0xffff_ffff_0000_0000),
+        (Opcode::XaddBrIfXneq64I32, 0),
+    ] {
+        let built = [
+            constant(1, initial),
+            stepped(opcode, 1, 1, 3),
+            Built::Plain(Opcode::Xmov, vec![0, 1]),
+            Built::Plain(Opcode::Ret, Vec::new()),
+        ];
+        let (status, registers) =
+            evaluate(&built).expect("the stepped record runs");
+        assert_eq!(status, 3, "{opcode:?} did not reach its bound");
+        assert_eq!(
+            registers[1], 3,
+            "{opcode:?} tested the old value or retained a narrow high half"
+        );
+    }
+}
+
+#[test]
+fn an_overflowing_add_stops_the_software_design() {
+    for opcode in [Opcode::Xadd32UoverflowTrap, Opcode::Xadd64UoverflowTrap] {
+        let built = [
+            constant(1, u64::MAX),
+            constant(2, 1),
+            packed(opcode, 0, 1, 2),
+            Built::Plain(Opcode::Ret, Vec::new()),
+        ];
+        assert_eq!(
+            evaluate(&built).expect_err("the overflowing sum must stop"),
+            ErrorKind::Interrupted,
+            "{opcode:?} stopped for the wrong reason"
+        );
+    }
+}
+
+#[test]
+fn a_narrow_in_place_operation_preserves_the_high_half() {
+    let initial = 0xaabb_ccdd_ffff_fff0;
+    let built = [
+        constant(1, initial),
+        accumulated(Opcode::Xacc32U32, 1, 0x20),
+        accumulated(Opcode::Xand32U32, 1, 0xff),
+        Built::Plain(Opcode::Xmov, vec![0, 1]),
+        Built::Plain(Opcode::Ret, Vec::new()),
+    ];
+    let (status, registers) = evaluate(&built).expect("the in-place rows run");
+    assert_eq!(status, 0x10);
+    assert_eq!(registers[1], 0xaabb_ccdd_0000_0010);
+}
+
+#[test]
+fn the_new_register_greater_branches_take_their_declared_relation() {
+    for (opcode, left, right) in [
+        (Opcode::BrIfXsgt32, u64::MAX, u64::MAX - 1),
+        (Opcode::BrIfXsgteq32, u64::MAX, u64::MAX - 1),
+        (Opcode::BrIfXugt32, 7, 3),
+        (Opcode::BrIfXugteq32, 7, 3),
+        (Opcode::BrIfXsgt64, u64::MAX, u64::MAX - 1),
+        (Opcode::BrIfXsgteq64, u64::MAX, u64::MAX - 1),
+        (Opcode::BrIfXugt64, 7, 3),
+        (Opcode::BrIfXugteq64, 7, 3),
+    ] {
+        let built = [
+            constant(1, left),
+            constant(2, right),
+            Built::Transfer(opcode, [1, 2], 4),
+            Built::Plain(Opcode::Ret, Vec::new()),
+            constant(0, 1),
+            Built::Plain(Opcode::Ret, Vec::new()),
+        ];
+        let (status, _) = evaluate(&built).expect("the greater branch runs");
+        assert_eq!(status, 1, "{opcode:?} did not take its true relation");
+    }
 }
 
 #[test]

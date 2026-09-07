@@ -62,9 +62,12 @@ extern crate std;
 use ::alloc::vec::Vec;
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::core::cell::RefCell;
-use ::polyasm_format::ir::{Attributes, Program};
-pub use ::polytime_core::plugin::{Guard, Plugin, Refusal};
-use ::polytime_core::{Result, capability::Capabilities};
+use ::polyasm_format::{
+    ir::{Attributes, Program, Site},
+    transfer::Landings,
+};
+use ::polytime_core::Result;
+pub use ::polytime_core::plugin::{Guard, Plugin, Refusal, Transforming};
 use ::std::string::String;
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
@@ -199,25 +202,28 @@ impl LoopsPlugin {
         skip(self, ir),
     ))]
     pub fn bounded<Ir: Program + ?Sized>(&self, ir: &Ir, record: u32) -> bool {
-        let mut arms: Vec<Option<u32>> = Vec::new();
-        arms.resize(self.max_table_arms, None);
-        for index in 0..ir.steps(record) {
-            let Some(step) = ir.step(record, index) else {
+        for index in 0..ir.length(record) {
+            let Some(step) = ir.at(Site { record, index }) else {
                 return false;
             };
-            if step
-                .target
-                .is_some_and(|target| Self::closes_a_loop(target, index))
-            {
-                return false;
-            }
-            let written = ir.table(record, index, &mut arms);
-            let Some(written_arms) = arms.get(..written) else {
-                return false;
-            };
-            for arm in written_arms {
-                if arm.is_some_and(|arm| Self::closes_a_loop(arm, index)) {
-                    return false;
+            match step.landings() {
+                Landings::None => {}
+                Landings::One(target) => {
+                    if Self::closes_a_loop(target, index) {
+                        return false;
+                    }
+                }
+                Landings::Table(arms) => {
+                    if arms.len() > self.max_table_arms {
+                        return false;
+                    }
+                    if arms.iter().any(|arm| {
+                        arm.is_some_and(|target| {
+                            Self::closes_a_loop(target, index)
+                        })
+                    }) {
+                        return false;
+                    }
                 }
             }
         }
@@ -277,14 +283,14 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for LoopsPlugin {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "loops_transform",
         level = tracing::Level::INFO,
-        skip(self, ir, _capabilities),
+        skip(self, transforming),
         err(Display),
     ))]
-    fn transform(
-        &self,
-        ir: &mut Ir,
-        _capabilities: &Capabilities,
-    ) -> Result<()> {
+    fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
+        let Transforming {
+            ir,
+            capabilities: _,
+        } = transforming;
         let records = ir.records();
         let mut proved = self.proved_records.borrow_mut();
         proved.clear();

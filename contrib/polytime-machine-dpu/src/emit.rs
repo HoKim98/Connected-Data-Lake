@@ -9,14 +9,17 @@
 //! Nothing here decides what an operand looks like; the shape of every step
 //! is read off the tag the registry published.
 
-use ::num_enum::{IntoPrimitive, TryFromPrimitive};
-use ::polyasm_format::{
+use num_enum::{IntoPrimitive, TryFromPrimitive};
+use polyasm_format::{
     access::{AddressFamily, Direction, Value},
-    executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
-    width::{Extension, extension},
+    executable::{
+        AtomicOperation, ByteOrder, Opcode, OperandLayout, STACK_SLOT_BYTES,
+    },
+    saved,
+    width::{extension, Extension},
 };
-use ::polytime_core::Result;
-use ::wasm_direct_core::{
+use polytime_core::Result;
+use wasm_direct_core::{
     error::{bail, error},
     primitive::SignedPrimitive,
 };
@@ -710,7 +713,18 @@ pub fn float_transfer(
     offset: i64,
 ) -> Result<()> {
     address(sink, base)?;
-    float::transfer(sink, shape.width, shape.load, register, SCRATCH, offset)
+    if offset != 0 {
+        constant(sink, SECOND, offset.to_unsigned())?;
+        sink.indent(BODY)?;
+        sink.text("add ")?;
+        sink.wide(SCRATCH)?;
+        sink.text(", ")?;
+        sink.wide(SCRATCH)?;
+        sink.text(", ")?;
+        sink.wide(SECOND)?;
+        sink.newline()?;
+    }
+    float::transfer(sink, shape.width, shape.load, register, SCRATCH, 0)
 }
 
 /// Writes one floating-point step that touches no memory.
@@ -930,16 +944,23 @@ pub fn memory(
     offset: i64,
 ) -> Result<()> {
     address(sink, base)?;
+    if offset != 0 {
+        constant(sink, SECOND, offset.to_unsigned())?;
+        sink.indent(BODY)?;
+        sink.text("add ")?;
+        sink.wide(SCRATCH)?;
+        sink.text(", ")?;
+        sink.wide(SCRATCH)?;
+        sink.text(", ")?;
+        sink.wide(SECOND)?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text(shape.mnemonic())?;
     sink.text(" ")?;
     operand(sink, register, shape.register())?;
     sink.text(", [")?;
     sink.wide(SCRATCH)?;
-    if offset != 0 {
-        sink.text(", #")?;
-        sink.signed(offset)?;
-    }
     sink.text("]")?;
     sink.newline()
 }
@@ -966,24 +987,32 @@ pub fn branch(
     immediate: i64,
     target: u32,
 ) -> Result<()> {
+    if matches!(shape.right, Right::Immediate)
+        && !(0..=IMMEDIATE_CEILING).contains(&immediate)
+    {
+        constant(sink, SECOND, immediate.to_unsigned())?;
+        sink.indent(BODY)?;
+        sink.text("cmp ")?;
+        operand(sink, left, shape.width)?;
+        sink.text(", ")?;
+        operand(sink, SECOND, shape.width)?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("b.")?;
+        sink.text(shape.condition.mnemonic())?;
+        sink.text(" ")?;
+        sink.label(&options.module_prefix, target)?;
+        return sink.newline();
+    }
     sink.indent(BODY)?;
     sink.text("cmp ")?;
     operand(sink, left, shape.width)?;
     sink.text(", ")?;
     match shape.right {
         Right::Second => operand(sink, right, shape.width)?,
-        Right::Immediate if (0..=IMMEDIATE_CEILING).contains(&immediate) => {
+        Right::Immediate => {
             sink.text("#")?;
             sink.decimal(immediate.to_unsigned())?;
-        }
-        Right::Immediate => {
-            sink.newline()?;
-            constant(sink, SECOND, immediate.to_unsigned())?;
-            sink.indent(BODY)?;
-            sink.text("cmp ")?;
-            operand(sink, left, shape.width)?;
-            sink.text(", ")?;
-            operand(sink, SECOND, shape.width)?;
         }
         Right::Zero => sink.text("#0")?,
     }
@@ -1019,6 +1048,17 @@ pub fn frame_pointer(sink: &mut Sink<'_>, into: u8) -> Result<()> {
 
 /// Writes one move of the stack pointer.
 pub fn frame(sink: &mut Sink<'_>, bytes: u32, opening: bool) -> Result<()> {
+    if u64::from(bytes) > IMMEDIATE_CEILING.to_unsigned() {
+        constant(sink, SCRATCH, u64::from(bytes))?;
+        sink.indent(BODY)?;
+        sink.text(if opening {
+            "sub sp, sp, "
+        } else {
+            "add sp, sp, "
+        })?;
+        sink.wide(SCRATCH)?;
+        return sink.newline();
+    }
     sink.indent(BODY)?;
     sink.text(if opening {
         "sub sp, sp, #"
@@ -1027,6 +1067,127 @@ pub fn frame(sink: &mut Sink<'_>, bytes: u32, opening: bool) -> Result<()> {
     })?;
     sink.decimal(u64::from(bytes))?;
     sink.newline()
+}
+
+/// The named operands of one frame save or restore.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FrameSave {
+    /// How many guest registers this emitted file exposes.
+    pub registers: u32,
+
+    /// The extent reserved for the frame and its saved-register slots.
+    pub bytes: u32,
+
+    /// The mask naming the callee-saved guest registers.
+    pub preserved: u32,
+}
+
+/// Writes the callee-saved bank and then opens its frame.
+pub fn push_frame_save(sink: &mut Sink<'_>, saving: FrameSave) -> Result<()> {
+    let FrameSave {
+        registers,
+        bytes,
+        preserved,
+    } = saving;
+    if saved::banked(preserved).is_none() {
+        bail!(
+            InvalidInput,
+            "a frame promises a register mask of {preserved:#x}, which names \
+             no preservable bank"
+        )
+    }
+    let Some(saved_bytes) = saved::counted(preserved)
+        .checked_mul(u32::try_from(STACK_SLOT_BYTES).unwrap_or(u32::MAX))
+    else {
+        bail!(InvalidInput, "the saved-register bank exceeds its frame")
+    };
+    if saved_bytes > bytes {
+        bail!(
+            InvalidInput,
+            "a {bytes} byte frame cannot hold its {saved_bytes} byte saved bank"
+        )
+    }
+    let mut ordinal = 0_u32;
+    for bit in 0..u32::BITS {
+        if preserved & (1_u32 << bit) == 0 {
+            continue;
+        }
+        let Some(register) = saved::named(bit) else {
+            bail!(
+                InvalidInput,
+                "a frame promises bit {bit}, which names no preservable register"
+            )
+        };
+        admits(registers, register.number())?;
+        let Some(displacement) = saved::slot(ordinal) else {
+            bail!(Unsupported, "a saved-register slot is not addressable")
+        };
+        sink.indent(BODY)?;
+        sink.text("stur ")?;
+        sink.wide(register.number())?;
+        sink.text(", [sp, #")?;
+        sink.signed(displacement)?;
+        sink.text("]")?;
+        sink.newline()?;
+        ordinal = ordinal.wrapping_add(1);
+    }
+    frame(sink, bytes, true)
+}
+
+/// Closes a frame and restores the callee-saved bank it names.
+pub fn pop_frame_restore(
+    sink: &mut Sink<'_>,
+    restoring: FrameSave,
+) -> Result<()> {
+    let FrameSave {
+        registers,
+        bytes,
+        preserved,
+    } = restoring;
+    if saved::banked(preserved).is_none() {
+        bail!(
+            InvalidInput,
+            "a frame restores a register mask of {preserved:#x}, which names \
+             no preservable bank"
+        )
+    }
+    let Some(saved_bytes) = saved::counted(preserved)
+        .checked_mul(u32::try_from(STACK_SLOT_BYTES).unwrap_or(u32::MAX))
+    else {
+        bail!(InvalidInput, "the restored-register bank exceeds its frame")
+    };
+    if saved_bytes > bytes {
+        bail!(
+            InvalidInput,
+            "a {bytes} byte frame cannot hold its {saved_bytes} byte restored bank"
+        )
+    }
+    frame(sink, bytes, false)?;
+    let mut ordinal = 0_u32;
+    for bit in 0..u32::BITS {
+        if preserved & (1_u32 << bit) == 0 {
+            continue;
+        }
+        let Some(register) = saved::named(bit) else {
+            bail!(
+                InvalidInput,
+                "a frame restores bit {bit}, which names no preservable register"
+            )
+        };
+        admits(registers, register.number())?;
+        let Some(displacement) = saved::slot(ordinal) else {
+            bail!(Unsupported, "a restored-register slot is not addressable")
+        };
+        sink.indent(BODY)?;
+        sink.text("ldur ")?;
+        sink.wide(register.number())?;
+        sink.text(", [sp, #")?;
+        sink.signed(displacement)?;
+        sink.text("]")?;
+        sink.newline()?;
+        ordinal = ordinal.wrapping_add(1);
+    }
+    Ok(())
 }
 
 /// Writes one call of another record.
@@ -1109,7 +1270,7 @@ pub fn atomic(
     into: u8,
     base: u8,
     offset: i64,
-    operand: u8,
+    input: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
     if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
@@ -1118,39 +1279,82 @@ pub fn atomic(
     if opcode == Opcode::AtomicFence {
         return instruction(sink, "dmb ish");
     }
-    let Some(atomic) = AtomicOperation::from_opcode(opcode) else {
+    let Some(access) = ::polyasm_format::access::access(opcode) else {
+        bail!(Unsupported, "{opcode:?} names no atomic access")
+    };
+    let Some(atomic) = access.atomic else {
         bail!(Unsupported, "{opcode:?} names no atomic operation")
     };
+    if matches!(access.order, Some(ByteOrder::Big)) {
+        bail!(
+            Unsupported,
+            "this little-endian unit spells no big-endian atomic {opcode:?}"
+        )
+    }
+    let (width, suffix) = match access.width.bytes() {
+        1 => (Width::Narrow, "b"),
+        2 => (Width::Narrow, "h"),
+        4 => (Width::Narrow, ""),
+        8 => (Width::Wide, ""),
+        bytes => bail!(Unsupported, "this unit spells no {bytes}-byte atomic"),
+    };
     let mnemonic = match atomic {
-        AtomicOperation::Add => "ldaddal",
+        AtomicOperation::Add | AtomicOperation::Sub => "ldaddal",
         AtomicOperation::And => "ldclral",
         AtomicOperation::CompareAndSwap => "casal",
         AtomicOperation::Exchange => "swpal",
         AtomicOperation::Or => "ldsetal",
+        AtomicOperation::SignedMax => "ldsmaxal",
+        AtomicOperation::SignedMin => "ldsminal",
+        AtomicOperation::UnsignedMax => "ldumaxal",
+        AtomicOperation::UnsignedMin => "lduminal",
         AtomicOperation::Xor => "ldeoral",
-        atomic => bail!(
-            Unsupported,
-            "this unit has no atomic {atomic:?}, and expanding one would not \
-             be atomic"
-        ),
+        atomic => bail!(Unsupported, "this unit spells no atomic {atomic:?}"),
     };
     address(sink, base)?;
     if offset != 0 {
+        constant(sink, SECOND, offset.to_unsigned())?;
         sink.indent(BODY)?;
         sink.text("add ")?;
         sink.wide(SCRATCH)?;
         sink.text(", ")?;
         sink.wide(SCRATCH)?;
-        sink.text(", #")?;
-        sink.signed(offset)?;
+        sink.text(", ")?;
+        sink.wide(SECOND)?;
         sink.newline()?;
     }
+    let atomic_operand = if matches!(atomic, AtomicOperation::Sub) {
+        sink.indent(BODY)?;
+        sink.text("neg ")?;
+        operand(sink, SECOND, width)?;
+        sink.text(", ")?;
+        operand(sink, input, width)?;
+        sink.newline()?;
+        SECOND
+    } else if matches!(atomic, AtomicOperation::And) {
+        sink.indent(BODY)?;
+        sink.text("mvn ")?;
+        operand(sink, SECOND, width)?;
+        sink.text(", ")?;
+        operand(sink, input, width)?;
+        sink.newline()?;
+        SECOND
+    } else {
+        input
+    };
     sink.indent(BODY)?;
     sink.text(mnemonic)?;
+    sink.text(suffix)?;
     sink.text(" ")?;
-    sink.wide(operand)?;
-    sink.text(", ")?;
-    sink.wide(into)?;
+    if matches!(atomic, AtomicOperation::CompareAndSwap) {
+        operand(sink, into, width)?;
+        sink.text(", ")?;
+        operand(sink, input, width)?;
+    } else {
+        operand(sink, atomic_operand, width)?;
+        sink.text(", ")?;
+        operand(sink, into, width)?;
+    }
     sink.text(", [")?;
     sink.wide(SCRATCH)?;
     sink.text("]")?;

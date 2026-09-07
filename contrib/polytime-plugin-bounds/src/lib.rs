@@ -40,7 +40,7 @@ use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polytime_core::Result;
 use ::polytime_core::geometry::{guest_address_bytes, stack_base, stack_bytes};
-pub use ::polytime_core::plugin::{Guard, Refusal};
+pub use ::polytime_core::plugin::{Guard, Refusal, Refused, Stretch, Touched};
 use ::std::string::String;
 use ::wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
@@ -198,16 +198,15 @@ impl BoundsPlugin {
     /// a table restated here. Both displaced addressing suites carry an
     /// address in their operands and nothing else does.
     #[inline]
-    pub fn addresses(&self, opcode: u32) -> bool {
-        let Ok(tag) = u16::try_from(opcode) else {
-            return false;
-        };
-        let Some(named) = Opcode::from_tag(tag) else {
-            return false;
-        };
+    pub fn addresses(&self, opcode: Opcode) -> bool {
         matches!(
-            named.operand_layout(),
-            OperandLayout::AddressOffset | OperandLayout::AddressGuarded,
+            opcode.operand_layout(),
+            OperandLayout::AddressOffsetLoad
+                | OperandLayout::AddressOffsetStore
+                | OperandLayout::AddressGuardedLoad
+                | OperandLayout::AddressGuardedStore
+                | OperandLayout::AddressIndexedLoad
+                | OperandLayout::AddressIndexedStore,
         )
     }
 
@@ -257,14 +256,19 @@ impl BoundsPlugin {
     /// admits cannot come to mean two things, and neither of them has to name
     /// an IR type to ask a question that does not depend on one.
     #[inline]
-    fn access_admitted(&self, offset: i64, width: u32) -> bool {
+    fn access_admitted(&self, touched: Touched) -> bool {
         if !self.tested {
             return true;
         }
+        let Stretch::Fixed(span) = touched.stretch else {
+            return false;
+        };
+        let width = u32::from(span.bytes());
         if !self.testable(width) {
             return false;
         }
-        self.inside_linear(offset, width) || self.inside_stack(offset, width)
+        self.inside_linear(touched.offset, width)
+            || self.inside_stack(touched.offset, width)
     }
 
     /// Reports which of `accesses` still need a bound test.
@@ -281,12 +285,12 @@ impl BoundsPlugin {
     ))]
     pub fn refused_accesses(
         &self,
-        accesses: &[(i64, u32)],
+        accesses: &[Touched],
         refused: &mut [usize],
     ) -> usize {
         let mut written = 0;
-        for (index, (offset, width)) in accesses.iter().enumerate() {
-            if self.access_admitted(*offset, *width) {
+        for (index, touched) in accesses.iter().enumerate() {
+            if self.access_admitted(*touched) {
                 continue;
             }
             let Some(slot) = refused.get_mut(written) else {
@@ -306,19 +310,23 @@ impl Guard for BoundsPlugin {
     }
 
     #[inline]
-    fn admits_access(&self, offset: i64, width: u32) -> bool {
-        self.access_admitted(offset, width)
+    fn admits_access(&self, touched: Touched) -> bool {
+        self.access_admitted(touched)
     }
 
     #[inline]
-    fn admits_write(&self, offset: i64, width: u32) -> bool {
+    fn admits_write(&self, touched: Touched) -> bool {
         if !self.tested {
             return true;
         }
+        let Stretch::Fixed(span) = touched.stretch else {
+            return false;
+        };
+        let width = u32::from(span.bytes());
         if !self.testable(width) {
             return false;
         }
-        !self.reaches_read_only(offset, width)
+        !self.reaches_read_only(touched.offset, width)
     }
 
     /// Answers a refusal for the two questions this check answers.
@@ -332,7 +340,10 @@ impl Guard for BoundsPlugin {
         skip(self),
         err(Display),
     ))]
-    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        let Refused { site, refusal } = refused;
+        let record = site.function;
+        let pc = site.pc;
         match refusal {
             Refusal::Access | Refusal::Write => bail!(
                 InvalidInput,

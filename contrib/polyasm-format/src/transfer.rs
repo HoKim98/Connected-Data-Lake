@@ -29,8 +29,83 @@
 
 use crate::{
     executable::{Opcode, OperandLayout},
+    operands::OpCode,
     wire::{self, WireOperand},
 };
+
+/// The in-record destinations carried by one complete instruction.
+///
+/// A transfer either carries no destination, one destination, or the borrowed
+/// table selected by a register.  Keeping the three shapes closed means a
+/// control-flow walk cannot mistake a call's record ordinal or a trap's
+/// program counter for a landing in the current body.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Landings<'a> {
+    /// The instruction does not transfer within its record.
+    None,
+
+    /// The instruction carries one destination in the current record.
+    One(u32),
+
+    /// The instruction selects one destination from a borrowed table.
+    Table(&'a [Option<u32>]),
+}
+
+/// Reads the destination-bearing layouts without restating opcode names.
+macro_rules! row_landings {
+    (Target, $operands:ident) => {
+        Landings::One($operands.target)
+    };
+    (RegisterTarget, $operands:ident) => {
+        Landings::One($operands.target)
+    };
+    (TwoRegistersTarget, $operands:ident) => {
+        Landings::One($operands.target)
+    };
+    (RegisterImmediate8Target, $operands:ident) => {
+        Landings::One($operands.target)
+    };
+    (RegisterImmediate32Target, $operands:ident) => {
+        Landings::One($operands.target)
+    };
+    (SteppedTarget, $operands:ident) => {
+        Landings::One($operands.landing)
+    };
+    (JumpTable, $operands:ident) => {
+        Landings::Table($operands.arms)
+    };
+    ($layout:ident, $operands:ident) => {{
+        let _ = $operands;
+        Landings::None
+    }};
+}
+
+/// Gives every carried instruction the landing shape its schema declares.
+macro_rules! carried_landings {
+    ($($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+        => $banks:tt => $immediate:expr
+        $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+) => {
+        impl OpCode<'_> {
+            /// Answers every in-record destination this instruction carries.
+            ///
+            /// The operand layout is the single declaration of where a
+            /// landing lives.  A row added under a destination-bearing layout
+            /// therefore joins this answer in the same edit, while record
+            /// calls and trap sites remain distinct sources.
+            #[inline]
+            #[must_use]
+            pub fn landings(&self) -> Landings<'_> {
+                match self {
+                    $(Self::$name(operands) => {
+                        row_landings!($layout, operands)
+                    })+
+                }
+            }
+        }
+    };
+}
+
+crate::opcode_registry!(carried_landings);
 
 /// Answers how many of one row's trailing operand bytes are its landing.
 ///
@@ -408,7 +483,12 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::consts::TRANSFER_BYTES;
+    use crate::{
+        bank::IntegerFile,
+        consts::TRANSFER_BYTES,
+        operands,
+        register::{Banked, Register},
+    };
 
     /// Answers every opcode the registry holds, in wire order.
     ///
@@ -417,6 +497,32 @@ mod tests {
     /// the rows added since anybody last looked.
     fn registry() -> Vec<Opcode> {
         (u16::MIN..=u16::MAX).filter_map(Opcode::from_tag).collect()
+    }
+
+    /// Carried instructions expose only destinations in their own record.
+    #[test]
+    fn carried_landings_keep_steps_tables_and_records_distinct() {
+        let arms = [Some(7), None, Some(11)];
+        assert_eq!(
+            OpCode::Jump(operands::Jump { target: 5 }).landings(),
+            Landings::One(5),
+        );
+        assert_eq!(
+            OpCode::BrTable32(operands::BrTable32 {
+                index: Banked {
+                    register: Register::R1,
+                    file: IntegerFile,
+                },
+                arms: &arms,
+            })
+            .landings(),
+            Landings::Table(&arms),
+        );
+        assert_eq!(
+            OpCode::Call(operands::Call { record: 9 }).landings(),
+            Landings::None,
+        );
+        assert_eq!(OpCode::Nop(operands::Nop {}).landings(), Landings::None,);
     }
 
     /// The row the range reading and the schema reading used to part on.

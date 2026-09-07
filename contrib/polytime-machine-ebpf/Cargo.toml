@@ -46,3 +46,4 @@ wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
+libc = { workspace = true }

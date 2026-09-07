@@ -284,6 +284,16 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[1] = operands.register()?;
             fields.target = target(&mut operands)?;
         }
+        OperandLayout::SteppedTarget => {
+            fields.regs[0] = operands.register()?;
+            fields.immediate = i64::from(operands.i32()?);
+            fields.aux = operands.u32()?;
+            fields.target = target(&mut operands)?;
+        }
+        OperandLayout::AccumulateU32 => {
+            fields.regs[0] = operands.register()?;
+            fields.aux = operands.u32()?;
+        }
         OperandLayout::AddressOffsetLoad => {
             let Some(shape) = access(frame.opcode()) else {
                 bail!(Unsupported, "this design has no {:?}", frame.opcode())
@@ -419,6 +429,14 @@ pub fn comparison(opcode: Opcode) -> Option<Comparison> {
         Opcode::BrIfXslteq64 => two(Relation::LessOrEqual, u64::BITS, true),
         Opcode::BrIfXult64 => two(Relation::Less, u64::BITS, false),
         Opcode::BrIfXulteq64 => two(Relation::LessOrEqual, u64::BITS, false),
+        Opcode::BrIfXsgt32 => two(Relation::Greater, u32::BITS, true),
+        Opcode::BrIfXsgteq32 => two(Relation::GreaterOrEqual, u32::BITS, true),
+        Opcode::BrIfXugt32 => two(Relation::Greater, u32::BITS, false),
+        Opcode::BrIfXugteq32 => two(Relation::GreaterOrEqual, u32::BITS, false),
+        Opcode::BrIfXsgt64 => two(Relation::Greater, u64::BITS, true),
+        Opcode::BrIfXsgteq64 => two(Relation::GreaterOrEqual, u64::BITS, true),
+        Opcode::BrIfXugt64 => two(Relation::Greater, u64::BITS, false),
+        Opcode::BrIfXugteq64 => two(Relation::GreaterOrEqual, u64::BITS, false),
         Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => {
             with(Relation::Equal, u32::BITS, true)
         }

@@ -287,9 +287,9 @@ fn one_record_calls_another_and_one_calls_through_the_table() {
     validated(&machine, "calls");
 }
 
-/// A record the placement put elsewhere is reached through an import.
+/// A record placed elsewhere reaches the standalone module's closed seam.
 #[test]
-fn a_record_on_another_machine_is_reached_through_an_import() {
+fn a_record_on_another_machine_reaches_a_closed_seam() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
     Emitter::emit_call_foreign(
@@ -769,9 +769,6 @@ fn refuses_a_direct_call_because_a_step_does_not_carry_the_record_it_enters() {
     );
 }
 
-/// The module namespace every import this machine writes is drawn from.
-const NAMESPACE: &str = "polytime";
-
 /// The two numbers a running fixture adds, and what they come to.
 const LEFT: u64 = 7;
 
@@ -783,28 +780,24 @@ const SUM: u64 = LEFT + RIGHT;
 
 /// Runs one emitted module on a WebAssembly engine and answers what it left.
 ///
-/// The three functions this machine imports are given stubs, because what is
-/// under test is the body and not the host: a fixture that reaches the host
-/// would be testing the stub. The record is called by the name it is exported
-/// under, and what comes back is the register it answered through, read out of
-/// the global this machine exports for exactly that.
+/// The linker is deliberately empty. A module accepted there is independent
+/// of a Polytime host, which is the condition under which the exact same bytes
+/// may be passed straight to `wasm-direct`. The record is called by the name
+/// it is exported under, and what comes back is the register it answered
+/// through, read out of the global this machine exports for exactly that.
 fn ran(module: &[u8], name: &str) -> u64 {
     use ::wasmtime::{Engine, Instance, Linker, Module, Store};
 
     let engine = Engine::default();
     let module = Module::new(&engine, module)
         .unwrap_or_else(|error| panic!("the engine refused {name}: {error}"));
+    assert_eq!(
+        module.imports().count(),
+        0,
+        "a standalone module imports no Polytime host seam",
+    );
     let mut store = Store::new(&engine, ());
-    let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(NAMESPACE, "host", |_: i32| {})
-        .expect("a host stub is defined");
-    linker
-        .func_wrap(NAMESPACE, "trap", |_: i32, _: i32| {})
-        .expect("a trap stub is defined");
-    linker
-        .func_wrap(NAMESPACE, "foreign", |_: i32, _: i32| {})
-        .expect("a foreign stub is defined");
+    let linker = Linker::new(&engine);
     let instance: Instance = linker
         .instantiate(&mut store, &module)
         .unwrap_or_else(|error| {
@@ -978,17 +971,13 @@ fn ran_words(module: &[u8], name: &str, count: usize) -> Vec<u64> {
     let engine = Engine::default();
     let module = Module::new(&engine, module)
         .unwrap_or_else(|error| panic!("the engine refused {name}: {error}"));
+    assert_eq!(
+        module.imports().count(),
+        0,
+        "a standalone module imports no Polytime host seam",
+    );
     let mut store = Store::new(&engine, ());
-    let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(NAMESPACE, "host", |_: i32| {})
-        .expect("a host stub is defined");
-    linker
-        .func_wrap(NAMESPACE, "trap", |_: i32, _: i32| {})
-        .expect("a trap stub is defined");
-    linker
-        .func_wrap(NAMESPACE, "foreign", |_: i32, _: i32| {})
-        .expect("a foreign stub is defined");
+    let linker = Linker::new(&engine);
     let instance: Instance = linker
         .instantiate(&mut store, &module)
         .unwrap_or_else(|error| {

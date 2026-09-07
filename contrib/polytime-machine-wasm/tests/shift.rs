@@ -58,9 +58,6 @@ type Fixture = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
 /// The validator this crate's emitted bytes are checked against.
 const VALIDATOR: &str = "wasm-validate";
 
-/// The module namespace every import this machine writes is drawn from.
-const NAMESPACE: &str = "polytime";
-
 /// The register a fixture's shift writes, which is the one a record answers
 /// through.
 const INTO: Register = Register::R0;
@@ -183,17 +180,13 @@ fn ran(module: &[u8], name: &str) -> u64 {
     let engine = Engine::default();
     let module = Module::new(&engine, module)
         .unwrap_or_else(|error| panic!("the engine refused {name}: {error}"));
+    assert_eq!(
+        module.imports().count(),
+        0,
+        "a standalone module imports no Polytime host seam",
+    );
     let mut store = Store::new(&engine, ());
-    let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(NAMESPACE, "host", |_: i32| {})
-        .expect("a host stub is defined");
-    linker
-        .func_wrap(NAMESPACE, "trap", |_: i32, _: i32| {})
-        .expect("a trap stub is defined");
-    linker
-        .func_wrap(NAMESPACE, "foreign", |_: i32, _: i32| {})
-        .expect("a foreign stub is defined");
+    let linker = Linker::new(&engine);
     let instance: Instance = linker
         .instantiate(&mut store, &module)
         .unwrap_or_else(|error| {

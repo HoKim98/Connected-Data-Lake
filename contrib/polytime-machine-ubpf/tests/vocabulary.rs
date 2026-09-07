@@ -30,7 +30,10 @@
 
 use ::polytime_machine_ebpf::{
     INSTRUCTION_BYTES, Insn,
-    consts::{ALU32, ALU64, MODE_ATOMIC, STX},
+    consts::{
+        ALU32, ALU64, JMP, JMP32, LD, LDX, MODE_ATOMIC, MODE_IMM, NIBBLE,
+        OP_CALL, OP_EXIT, OP_JA, OP_NEG, SIZE_W, SOURCE_REGISTER, ST, STX,
+    },
 };
 use ::polytime_machine_ubpf::{
     consts::{CLASS, MODE, OPERATION},
@@ -66,16 +69,34 @@ const OP_END: u8 = 0xd0;
 /// converts, so what the sweep then reads is the opcode byte alone.
 const CONVERTED_BITS: i32 = 32;
 
-/// The register pair every swept word names.
-const REGISTERS: u8 = 0x21;
-
 /// Answers one eBPF word out of its fields.
 fn word(opcode: u8, immediate: i32) -> Insn {
-    let [low, high] = 0_i16.to_le_bytes();
-    let [first, second, third, fourth] = immediate.to_le_bytes();
-    Insn::from_bytes([
-        opcode, REGISTERS, low, high, first, second, third, fourth,
-    ])
+    let class = opcode & CLASS;
+    let operation = opcode & OPERATION;
+    let register =
+        opcode & ::polytime_machine_ubpf::consts::SOURCE == SOURCE_REGISTER;
+    let size = opcode & ::polytime_machine_ubpf::consts::SIZE;
+    let (destination, source) = match class {
+        LD if opcode & MODE == MODE_IMM && size == SIZE_W => (0, 0),
+        LD => (1, 0),
+        LDX => (1, 2),
+        ST => (1, 0),
+        STX => (1, 2),
+        ALU32 | ALU64 if operation == OP_END || operation == OP_NEG => (1, 0),
+        ALU32 | ALU64 if register => (1, 2),
+        ALU32 | ALU64 => (1, 0),
+        JMP | JMP32 if matches!(operation, OP_JA | OP_EXIT) => (0, 0),
+        JMP | JMP32 if operation == OP_CALL && register => (1, 0),
+        JMP | JMP32 if operation == OP_CALL => (0, 0),
+        JMP | JMP32 if register => (1, 2),
+        _ => (1, 0),
+    };
+    Insn {
+        opcode,
+        registers: destination | (source << NIBBLE),
+        offset: 0,
+        immediate,
+    }
 }
 
 /// Answers the immediate a swept word of one opcode carries.
@@ -233,9 +254,9 @@ fn swept() -> Vec<(u8, Insn)> {
 /// both set `r1` to minus one, call helper five, write two into `r0` and
 /// exit, and both expect two. One carries the helper number in the
 /// immediate and the other in a register, and nothing else separates them.
-/// So the source bit of a call selects where the number is read from,
-/// exactly as it does for an arithmetic step's second operand, and the word
-/// is a host call this runtime performs.
+/// So the source bit of a call selects where the number is read from. The
+/// userspace `callx` extension writes its operand register into the low,
+/// destination nibble, and the word is a host call this runtime performs.
 ///
 /// It reached this list by a true reading and a false conclusion. The
 /// decoder read a call's source-register bit nowhere at all, so `callx`

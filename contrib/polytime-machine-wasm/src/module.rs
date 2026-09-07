@@ -4,8 +4,10 @@
 //! because that is what a [`::polytime_core::machine::Machine`] is asked for. A
 //! module is the other half: the sections that say what those instructions
 //! stand on, the register file as globals, the linear memory, the table an
-//! indirect call reads, and the three imports that are the only ways out of a
-//! module.
+//! indirect call reads, and the closed seams that refuse operations needing a
+//! Polytime host. It also publishes every record through the `wasm-direct`
+//! work ABI, so the bytes it answers are a standalone artifact rather than a
+//! fragment needing a private linker.
 //!
 //! It is written into a slice the caller lends, so nothing here allocates
 //! either. Every section length and every function body length is written at a
@@ -27,18 +29,24 @@ use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
     consts::{
-        ANSWER_REGISTER, ASCII_DIGIT_ZERO, DECIMAL_RADIX, EXPORT_ANSWER_NAME,
-        EXPORT_FUNC, EXPORT_GLOBAL, EXPORT_MEMORY, EXPORT_MEMORY_NAME,
-        EXPORT_RECORD_PREFIX, IMPORT_FOREIGN, IMPORT_FUNC, IMPORT_HOST,
-        IMPORT_MODULE, IMPORT_TRAP, IMPORTED_FUNCTIONS, INITIAL_REGISTER,
-        INITIAL_VECTOR, LIMITS_MIN, LIMITS_MIN_64, LOCAL_GROUPS, MUTABLE,
-        OP_END, OP_I32_CONST, OP_I64_CONST, OP_PREFIX_VECTOR, OP_UNREACHABLE,
-        ORDINAL_DIGITS, PADDED_LEB_BYTES, REGISTER_BANKS, SCRATCH_LOCALS,
+        ANSWER_REGISTER, ASCII_DIGIT_ZERO, DECIMAL_RADIX, EXPORT_ALLOC_NAME,
+        EXPORT_ANSWER_NAME, EXPORT_DEALLOC_NAME, EXPORT_FUNC, EXPORT_GLOBAL,
+        EXPORT_MEMORY, EXPORT_MEMORY_NAME, EXPORT_RECORD_PREFIX,
+        EXPORTED_WORK_FUNCTIONS, INITIAL_REGISTER, INITIAL_VECTOR, LIMITS_MIN,
+        LIMITS_MIN_64, LOCAL_GROUPS, MUTABLE, OP_CALL, OP_END, OP_I32_ADD,
+        OP_I32_CONST, OP_I32_SHL, OP_I32_STORE, OP_I32_STORE8, OP_I64_ADD,
+        OP_I64_CONST, OP_I64_SHL, OP_I64_STORE, OP_LOCAL_GET, OP_MEMORY_GROW,
+        OP_PREFIX_VECTOR, OP_UNREACHABLE, ORDINAL_DIGITS, PADDED_LEB_BYTES,
+        PAGE_BYTES_SHIFT, REGISTER_BANKS, RUNTIME_FUNCTIONS, SCRATCH_LOCALS,
         SECTION_CODE, SECTION_ELEMENT, SECTION_EXPORT, SECTION_FUNCTION,
-        SECTION_GLOBAL, SECTION_IMPORT, SECTION_MEMORY, SECTION_TABLE,
-        SECTION_TYPE, SIGNATURE_FOREIGN, SIGNATURE_HOST, SIGNATURE_RECORD,
-        STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION, TYPE_I32,
-        TYPE_I64, TYPE_V128, VECTOR_V128_CONST, WASM_MAGIC, WASM_VERSION,
+        SECTION_GLOBAL, SECTION_MEMORY, SECTION_TABLE, SECTION_TYPE,
+        SIGNATURE_ALLOC, SIGNATURE_DEALLOC, SIGNATURE_FOREIGN, SIGNATURE_HOST,
+        SIGNATURE_RECORD, SIGNATURE_WORK_ALLOC, SIGNATURE_WORK_RELEASE,
+        SIGNATURE_WORK_STATUS, SIGNATURES, STACK_POINTER_GLOBALS,
+        TABLE_FUNCREF, TYPE_FUNCTION, TYPE_I32, TYPE_I64, TYPE_V128,
+        VECTOR_V128_CONST, WASM_MAGIC, WASM_VERSION, WORK_LAYOUT, WORK_READY,
+        WORK_RESULT_OK, WORK_STATE_WORDS, WORK_SYMBOL_JOIN, WORK_SYMBOL_PREFIX,
+        WORK_SYMBOLS,
     },
     emit::WasmMachine,
     leb,
@@ -63,7 +71,6 @@ impl<
         let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
         at = leb::bytes(into, at, &WASM_VERSION)?;
         at = self.types(into, at)?;
-        at = self.imports(into, at)?;
         at = self.functions(into, at)?;
         at = self.table(into, at)?;
         at = self.memory(into, at)?;
@@ -101,7 +108,7 @@ impl<
         Ok(at)
     }
 
-    /// Writes one name the way an import and an export both carry one.
+    /// Writes one name the way an export carries one.
     #[inline]
     fn name(&self, into: &mut [u8], at: usize, name: &str) -> Result<usize> {
         let Ok(length) = u64::try_from(name.len()) else {
@@ -111,52 +118,91 @@ impl<
         leb::bytes(into, at, name.as_bytes())
     }
 
-    /// Writes the three signatures every function in this module has.
+    /// Writes every signature the records and their standalone ABI use.
     fn types(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_TYPE)?;
-        at = leb::unsigned(into, at, 3)?;
+        at = leb::unsigned(into, at, SIGNATURES)?;
+
+        // PolyASM record: () -> ().
         at = leb::byte(into, at, TYPE_FUNCTION)?;
         at = leb::unsigned(into, at, 0)?;
         at = leb::unsigned(into, at, 0)?;
+
+        // Closed host seam: (i32) -> ().
         at = leb::byte(into, at, TYPE_FUNCTION)?;
         at = leb::unsigned(into, at, 1)?;
         at = leb::byte(into, at, TYPE_I32)?;
         at = leb::unsigned(into, at, 0)?;
+
+        // Closed refusal and foreign seams: (i32, i32) -> ().
         at = leb::byte(into, at, TYPE_FUNCTION)?;
         at = leb::unsigned(into, at, 2)?;
         at = leb::byte(into, at, TYPE_I32)?;
         at = leb::byte(into, at, TYPE_I32)?;
         at = leb::unsigned(into, at, 0)?;
+
+        let pointer = self.pointer_type();
+
+        // Module allocator: (pointer, pointer) -> pointer.
+        at = leb::byte(into, at, TYPE_FUNCTION)?;
+        at = leb::unsigned(into, at, 2)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::unsigned(into, at, 1)?;
+        at = leb::byte(into, at, pointer)?;
+
+        // Module deallocator: (pointer, pointer, pointer) -> ().
+        at = leb::byte(into, at, TYPE_FUNCTION)?;
+        at = leb::unsigned(into, at, 3)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::unsigned(into, at, 0)?;
+
+        // Work allocator: (pointer) -> pointer.
+        at = leb::byte(into, at, TYPE_FUNCTION)?;
+        at = leb::unsigned(into, at, 1)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::unsigned(into, at, 1)?;
+        at = leb::byte(into, at, pointer)?;
+
+        // Work start and poll: (pointer) -> i32.
+        at = leb::byte(into, at, TYPE_FUNCTION)?;
+        at = leb::unsigned(into, at, 1)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::unsigned(into, at, 1)?;
+        at = leb::byte(into, at, TYPE_I32)?;
+
+        // Work drop and deallocator: (pointer) -> ().
+        at = leb::byte(into, at, TYPE_FUNCTION)?;
+        at = leb::unsigned(into, at, 1)?;
+        at = leb::byte(into, at, pointer)?;
+        at = leb::unsigned(into, at, 0)?;
         self.sealed(into, at, length)
     }
 
-    /// Writes the three ways out of this module.
-    ///
-    /// A host call, a refusal, and a call of a record the placement put on
-    /// another machine. Nothing else leaves: PolyASM names no import of its
-    /// own, so these are the runtime's and not the guest's.
-    fn imports(&self, into: &mut [u8], at: usize) -> Result<usize> {
-        let (mut at, length) = self.section(into, at, SECTION_IMPORT)?;
-        at = leb::unsigned(into, at, u64::from(IMPORTED_FUNCTIONS))?;
-        for (name, signature) in [
-            (IMPORT_HOST, SIGNATURE_HOST),
-            (IMPORT_TRAP, SIGNATURE_FOREIGN),
-            (IMPORT_FOREIGN, SIGNATURE_FOREIGN),
-        ] {
-            at = self.name(into, at, IMPORT_MODULE)?;
-            at = self.name(into, at, name)?;
-            at = leb::byte(into, at, IMPORT_FUNC)?;
-            at = leb::unsigned(into, at, u64::from(signature))?;
-        }
-        self.sealed(into, at, length)
-    }
-
-    /// Gives every declared record's function its signature.
+    /// Gives every local function its signature.
     fn functions(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_FUNCTION)?;
-        at = leb::unsigned(into, at, u64::from(self.declared()))?;
+        at = leb::unsigned(into, at, u64::from(self.function_count()?))?;
+        at = leb::unsigned(into, at, u64::from(SIGNATURE_HOST))?;
+        at = leb::unsigned(into, at, u64::from(SIGNATURE_FOREIGN))?;
+        at = leb::unsigned(into, at, u64::from(SIGNATURE_FOREIGN))?;
         for _ in 0..self.declared() {
             at = leb::unsigned(into, at, u64::from(SIGNATURE_RECORD))?;
+        }
+        at = leb::unsigned(into, at, u64::from(SIGNATURE_ALLOC))?;
+        at = leb::unsigned(into, at, u64::from(SIGNATURE_DEALLOC))?;
+        for _ in 0..self.declared() {
+            for signature in [
+                SIGNATURE_WORK_ALLOC,
+                SIGNATURE_WORK_STATUS,
+                SIGNATURE_WORK_STATUS,
+                SIGNATURE_WORK_RELEASE,
+                SIGNATURE_WORK_RELEASE,
+            ] {
+                at = leb::unsigned(into, at, u64::from(signature))?;
+            }
         }
         self.sealed(into, at, length)
     }
@@ -242,44 +288,85 @@ impl<
         self.sealed(into, at, length)
     }
 
-    /// Names what an embedder may reach.
+    /// Names what an embedder and `wasm-direct` may reach.
     ///
-    /// Three kinds: the linear memory, the register a record answers through,
-    /// and the records themselves. The answer is there because a record answers
-    /// into its register file and a caller that could not read the file could
-    /// not collect anything a record computed, and a result nothing can read is
-    /// one an engine is entitled to stop computing.
+    /// The ordinal exports preserve the low-level register-machine interface.
+    /// The allocator and lifecycle exports are the complete `wasm-direct`
+    /// interface, so the same bytes may instead be submitted directly to its
+    /// `run` or `bench` command without a Polytime-specific linker. Only
+    /// records this machine opened are published: the functions filling gaps
+    /// between record ordinals exist solely to keep call indices valid and
+    /// trap when reached, so advertising one as runnable would make an
+    /// unfiltered command enter a known refusal.
     fn exports(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_EXPORT)?;
+        let opened = u64::try_from(self.opened().len()).map_err(|_| {
+            error!(OutOfMemory, "too many opened records for an export table")
+        })?;
         let records = if self.options().export_records {
-            self.declared()
+            opened
         } else {
             0
         };
-        at = leb::unsigned(into, at, u64::from(records) + 2)?;
+        let works = opened
+            .checked_mul(u64::from(EXPORTED_WORK_FUNCTIONS))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "too many works for an export table")
+            })?;
+        let exports = records
+            .checked_add(works)
+            .and_then(|exports| exports.checked_add(4))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "too many entries for an export table")
+            })?;
+        at = leb::unsigned(into, at, exports)?;
         at = self.name(into, at, EXPORT_MEMORY_NAME)?;
         at = leb::byte(into, at, EXPORT_MEMORY)?;
         at = leb::unsigned(into, at, 0)?;
         at = self.name(into, at, EXPORT_ANSWER_NAME)?;
         at = leb::byte(into, at, EXPORT_GLOBAL)?;
         at = leb::unsigned(into, at, ANSWER_REGISTER)?;
-        for record in 0..records {
-            let mut digits = [0_u8; ORDINAL_DIGITS + 1];
-            let written = ordinal(record, &mut digits);
-            let Ok(written_bytes) = u64::try_from(written) else {
-                bail!(OutOfMemory, "an export name outgrew the module")
-            };
-            at = leb::unsigned(into, at, written_bytes)?;
-            let Some(name) = digits.get(..written) else {
-                bail!(OutOfMemory, "an export name outgrew the module")
-            };
-            at = leb::bytes(into, at, name)?;
-            at = leb::byte(into, at, EXPORT_FUNC)?;
-            at = leb::unsigned(
-                into,
-                at,
-                u64::from(IMPORTED_FUNCTIONS + record),
-            )?;
+        at = self.name(into, at, EXPORT_ALLOC_NAME)?;
+        at = leb::byte(into, at, EXPORT_FUNC)?;
+        at = leb::unsigned(into, at, u64::from(self.allocator_index()?))?;
+        at = self.name(into, at, EXPORT_DEALLOC_NAME)?;
+        at = leb::byte(into, at, EXPORT_FUNC)?;
+        at = leb::unsigned(into, at, u64::from(self.deallocator_index()?))?;
+        if self.options().export_records {
+            for opened in self.opened() {
+                let record = opened.record;
+                let mut digits = [0_u8; ORDINAL_DIGITS + 1];
+                let written = ordinal(record, &mut digits);
+                let Ok(written_bytes) = u64::try_from(written) else {
+                    bail!(OutOfMemory, "an export name outgrew the module")
+                };
+                at = leb::unsigned(into, at, written_bytes)?;
+                let Some(name) = digits.get(..written) else {
+                    bail!(OutOfMemory, "an export name outgrew the module")
+                };
+                at = leb::bytes(into, at, name)?;
+                at = leb::byte(into, at, EXPORT_FUNC)?;
+                at = leb::unsigned(
+                    into,
+                    at,
+                    u64::from(RUNTIME_FUNCTIONS + record),
+                )?;
+            }
+        }
+        for opened in self.opened() {
+            let record = opened.record;
+            for (symbol, name) in WORK_SYMBOLS.iter().enumerate() {
+                at = self.work_name(into, at, record, name)?;
+                at = leb::byte(into, at, EXPORT_FUNC)?;
+                let Ok(symbol) = u32::try_from(symbol) else {
+                    bail!(OutOfMemory, "a work has too many lifecycle entries")
+                };
+                at = leb::unsigned(
+                    into,
+                    at,
+                    u64::from(self.work_index(record, symbol)?),
+                )?;
+            }
         }
         self.sealed(into, at, length)
     }
@@ -297,41 +384,305 @@ impl<
         at = leb::byte(into, at, OP_END)?;
         at = leb::unsigned(into, at, u64::from(self.declared()))?;
         for record in 0..self.declared() {
-            at = leb::unsigned(
-                into,
-                at,
-                u64::from(IMPORTED_FUNCTIONS + record),
-            )?;
+            at =
+                leb::unsigned(into, at, u64::from(RUNTIME_FUNCTIONS + record))?;
         }
         self.sealed(into, at, length)
     }
 
-    /// Writes every declared record's body.
+    /// Writes every closed seam, record and standalone ABI body.
     fn bodies(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_CODE)?;
-        at = leb::unsigned(into, at, u64::from(self.declared()))?;
+        at = leb::unsigned(into, at, u64::from(self.function_count()?))?;
+
+        for _ in 0..RUNTIME_FUNCTIONS {
+            at = self.body(into, at, |_, into, at| {
+                let at = leb::unsigned(into, at, 0)?;
+                let at = leb::byte(into, at, OP_UNREACHABLE)?;
+                leb::byte(into, at, OP_END)
+            })?;
+        }
+
         for record in 0..self.declared() {
-            let size = at;
-            at = leb::padded(into, at, 0)?;
-            let opened = at;
-            at = leb::unsigned(into, at, u64::from(LOCAL_GROUPS))?;
-            at = leb::unsigned(into, at, 1)?;
-            at = leb::byte(into, at, TYPE_I32)?;
-            at = leb::unsigned(into, at, SCRATCH_LOCALS)?;
-            at = leb::byte(into, at, TYPE_I64)?;
-            at = match self.record(record) {
-                Some(body) => leb::bytes(into, at, body)?,
-                None => {
-                    let at = leb::byte(into, at, OP_UNREACHABLE)?;
-                    leb::byte(into, at, OP_END)?
+            at = self.body(into, at, |this, into, mut at| {
+                at = leb::unsigned(into, at, u64::from(LOCAL_GROUPS))?;
+                at = leb::unsigned(into, at, 1)?;
+                at = leb::byte(into, at, TYPE_I32)?;
+                at = leb::unsigned(into, at, SCRATCH_LOCALS)?;
+                at = leb::byte(into, at, TYPE_I64)?;
+                match this.record(record) {
+                    Some(body) => leb::bytes(into, at, body),
+                    None => {
+                        let at = leb::byte(into, at, OP_UNREACHABLE)?;
+                        leb::byte(into, at, OP_END)
+                    }
                 }
-            };
-            let Ok(bytes) = u32::try_from(at - opened) else {
-                bail!(OutOfMemory, "one body overran what a module may carry")
-            };
-            leb::patch(into, size, bytes)?;
+            })?;
+        }
+
+        at = self.body(into, at, |this, into, mut at| {
+            at = leb::unsigned(into, at, 0)?;
+            at = this.pointer_const(into, at, 1)?;
+            at = leb::byte(into, at, OP_MEMORY_GROW)?;
+            at = leb::unsigned(into, at, 0)?;
+            at = this.pointer_const(into, at, u64::from(PAGE_BYTES_SHIFT))?;
+            at = leb::byte(into, at, this.pointer_shift())?;
+            leb::byte(into, at, OP_END)
+        })?;
+
+        at = self.body(into, at, |_, into, at| {
+            let at = leb::unsigned(into, at, 0)?;
+            leb::byte(into, at, OP_END)
+        })?;
+
+        for record in 0..self.declared() {
+            at = self.body(into, at, |this, into, mut at| {
+                at = leb::unsigned(into, at, 0)?;
+                for (field, value) in WORK_LAYOUT.iter().enumerate() {
+                    at = this.layout_field(into, at, field, *value)?;
+                }
+                at = leb::byte(into, at, OP_LOCAL_GET)?;
+                at = leb::unsigned(into, at, 0)?;
+                let state = WORK_STATE_WORDS
+                    .checked_mul(this.pointer_bytes())
+                    .ok_or_else(|| {
+                        error!(
+                            OutOfMemory,
+                            "a work-state offset outgrew an address"
+                        )
+                    })?;
+                at = this.pointer_const(into, at, state)?;
+                at = leb::byte(into, at, this.pointer_add())?;
+                leb::byte(into, at, OP_END)
+            })?;
+
+            at = self.body(into, at, |_, into, mut at| {
+                at = leb::unsigned(into, at, 0)?;
+                at = leb::byte(into, at, OP_CALL)?;
+                at = leb::unsigned(
+                    into,
+                    at,
+                    u64::from(RUNTIME_FUNCTIONS + record),
+                )?;
+                at = leb::byte(into, at, OP_LOCAL_GET)?;
+                at = leb::unsigned(into, at, 0)?;
+                at = leb::byte(into, at, OP_I32_CONST)?;
+                at = leb::signed(into, at, WORK_RESULT_OK)?;
+                at = leb::byte(into, at, OP_I32_STORE8)?;
+                at = leb::unsigned(into, at, 0)?;
+                at = leb::unsigned(into, at, 0)?;
+                at = leb::byte(into, at, OP_I32_CONST)?;
+                at = leb::signed(into, at, WORK_READY)?;
+                leb::byte(into, at, OP_END)
+            })?;
+
+            at = self.body(into, at, |_, into, at| {
+                let at = leb::unsigned(into, at, 0)?;
+                let at = leb::byte(into, at, OP_I32_CONST)?;
+                let at = leb::signed(into, at, WORK_READY)?;
+                leb::byte(into, at, OP_END)
+            })?;
+
+            for _ in 0..2 {
+                at = self.body(into, at, |_, into, at| {
+                    let at = leb::unsigned(into, at, 0)?;
+                    leb::byte(into, at, OP_END)
+                })?;
+            }
         }
         self.sealed(into, at, length)
+    }
+
+    /// Writes one length-prefixed function body.
+    fn body<F>(&self, into: &mut [u8], at: usize, write: F) -> Result<usize>
+    where
+        F: FnOnce(&Self, &mut [u8], usize) -> Result<usize>,
+    {
+        let size = at;
+        let opened = leb::padded(into, at, 0)?;
+        let at = write(self, into, opened)?;
+        let Ok(bytes) = u32::try_from(at - opened) else {
+            bail!(OutOfMemory, "one body overran what a module may carry")
+        };
+        leb::patch(into, size, bytes)?;
+        Ok(at)
+    }
+
+    /// Answers how many local functions form every work wrapper.
+    fn work_function_count(&self) -> Result<u32> {
+        self.declared()
+            .checked_mul(EXPORTED_WORK_FUNCTIONS)
+            .ok_or_else(|| {
+                error!(OutOfMemory, "too many records for a work module")
+            })
+    }
+
+    /// Answers how many functions the code and function sections declare.
+    fn function_count(&self) -> Result<u32> {
+        let works = self.work_function_count()?;
+        RUNTIME_FUNCTIONS
+            .checked_add(self.declared())
+            .and_then(|count| count.checked_add(2))
+            .and_then(|count| count.checked_add(works))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "too many functions for a work module")
+            })
+    }
+
+    /// Answers the function index of the module allocator.
+    fn allocator_index(&self) -> Result<u32> {
+        RUNTIME_FUNCTIONS
+            .checked_add(self.declared())
+            .ok_or_else(|| {
+                error!(OutOfMemory, "too many records for a work module")
+            })
+    }
+
+    /// Answers the function index of the module deallocator.
+    fn deallocator_index(&self) -> Result<u32> {
+        self.allocator_index()?.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "too many functions for a work module")
+        })
+    }
+
+    /// Answers one record lifecycle entry's function index.
+    fn work_index(&self, record: u32, symbol: u32) -> Result<u32> {
+        let offset = record
+            .checked_mul(EXPORTED_WORK_FUNCTIONS)
+            .and_then(|offset| offset.checked_add(symbol))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "too many records for a work module")
+            })?;
+        self.deallocator_index()?
+            .checked_add(1)
+            .and_then(|base| base.checked_add(offset))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "too many functions for a work module")
+            })
+    }
+
+    /// Writes one `wasm-direct` lifecycle export name.
+    fn work_name(
+        &self,
+        into: &mut [u8],
+        at: usize,
+        record: u32,
+        symbol: &str,
+    ) -> Result<usize> {
+        let mut digits = [0_u8; ORDINAL_DIGITS];
+        let written = decimal(record, &mut digits);
+        let length = WORK_SYMBOL_PREFIX
+            .len()
+            .checked_add(written)
+            .and_then(|length| length.checked_add(WORK_SYMBOL_JOIN.len()))
+            .and_then(|length| length.checked_add(symbol.len()))
+            .and_then(|length| u64::try_from(length).ok())
+            .ok_or_else(|| {
+                error!(OutOfMemory, "a work name outgrew the module")
+            })?;
+        let mut at = leb::unsigned(into, at, length)?;
+        at = leb::bytes(into, at, WORK_SYMBOL_PREFIX.as_bytes())?;
+        let Some(digits) = digits.get(..written) else {
+            bail!(OutOfMemory, "a work name outgrew the module")
+        };
+        at = leb::bytes(into, at, digits)?;
+        at = leb::bytes(into, at, WORK_SYMBOL_JOIN.as_bytes())?;
+        leb::bytes(into, at, symbol.as_bytes())
+    }
+
+    /// Answers the value type one address has in this module.
+    #[inline]
+    const fn pointer_type(&self) -> u8 {
+        if self.options().wide() {
+            TYPE_I64
+        } else {
+            TYPE_I32
+        }
+    }
+
+    /// Answers how many bytes one address occupies.
+    #[inline]
+    fn pointer_bytes(&self) -> u64 {
+        if self.options().wide() {
+            u64::from(u64::BITS / u8::BITS)
+        } else {
+            u64::from(u32::BITS / u8::BITS)
+        }
+    }
+
+    /// Answers the instruction that adds two addresses.
+    #[inline]
+    const fn pointer_add(&self) -> u8 {
+        if self.options().wide() {
+            OP_I64_ADD
+        } else {
+            OP_I32_ADD
+        }
+    }
+
+    /// Answers the instruction that shifts one address.
+    #[inline]
+    const fn pointer_shift(&self) -> u8 {
+        if self.options().wide() {
+            OP_I64_SHL
+        } else {
+            OP_I32_SHL
+        }
+    }
+
+    /// Answers the instruction that stores one address.
+    #[inline]
+    const fn pointer_store(&self) -> u8 {
+        if self.options().wide() {
+            OP_I64_STORE
+        } else {
+            OP_I32_STORE
+        }
+    }
+
+    /// Writes one address-sized constant.
+    fn pointer_const(
+        &self,
+        into: &mut [u8],
+        at: usize,
+        value: u64,
+    ) -> Result<usize> {
+        let Ok(value) = i64::try_from(value) else {
+            bail!(OutOfMemory, "a work offset outgrew a signed address")
+        };
+        let opcode = if self.options().wide() {
+            OP_I64_CONST
+        } else {
+            OP_I32_CONST
+        };
+        let at = leb::byte(into, at, opcode)?;
+        leb::signed(into, at, value)
+    }
+
+    /// Writes one field of a work layout descriptor.
+    fn layout_field(
+        &self,
+        into: &mut [u8],
+        at: usize,
+        field: usize,
+        value: u64,
+    ) -> Result<usize> {
+        let offset = u64::try_from(field)
+            .ok()
+            .and_then(|field| field.checked_mul(self.pointer_bytes()))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "a work layout outgrew an address")
+            })?;
+        let mut at = leb::byte(into, at, OP_LOCAL_GET)?;
+        at = leb::unsigned(into, at, 0)?;
+        at = self.pointer_const(into, at, value)?;
+        at = leb::byte(into, at, self.pointer_store())?;
+        at = leb::unsigned(
+            into,
+            at,
+            u64::from(self.pointer_bytes().trailing_zeros()),
+        )?;
+        leb::unsigned(into, at, offset)
     }
 }
 
@@ -340,10 +691,21 @@ fn ordinal(record: u32, into: &mut [u8; ORDINAL_DIGITS + 1]) -> usize {
     let [prefix, ..] = into;
     *prefix = EXPORT_RECORD_PREFIX;
     let mut digits = [0_u8; ORDINAL_DIGITS];
+    let count = decimal(record, &mut digits);
+    let written = digits.get(..count).unwrap_or_default();
+    for (place, digit) in into.iter_mut().skip(1).zip(written) {
+        *place = *digit;
+    }
+    count + 1
+}
+
+/// Writes one ordinal's decimal digits and answers how many bytes it took.
+fn decimal(record: u32, into: &mut [u8; ORDINAL_DIGITS]) -> usize {
+    let mut reversed = [0_u8; ORDINAL_DIGITS];
     let mut value = record;
     let mut count = 0;
     loop {
-        let Some(slot) = digits.get_mut(count) else {
+        let Some(slot) = reversed.get_mut(count) else {
             break;
         };
         *slot = ASCII_DIGIT_ZERO + lowest_decimal_digit(value);
@@ -353,11 +715,11 @@ fn ordinal(record: u32, into: &mut [u8; ORDINAL_DIGITS + 1]) -> usize {
             break;
         }
     }
-    let written = digits.get(..count).unwrap_or_default();
-    for (place, digit) in into.iter_mut().skip(1).zip(written.iter().rev()) {
+    let written = reversed.get(..count).unwrap_or_default();
+    for (place, digit) in into.iter_mut().zip(written.iter().rev()) {
         *place = *digit;
     }
-    count + 1
+    count
 }
 
 /// Answers the lowest decimal digit of one ordinal.

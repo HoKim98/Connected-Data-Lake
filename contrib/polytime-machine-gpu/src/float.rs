@@ -51,13 +51,13 @@
 //! out of a suffix and a flag, because the rule that would have driven the
 //! composition is not the rule the assembler holds.
 
-use ::polyasm_format::{
-    access::{Value, access},
+use polyasm_format::{
+    access::{access, Value},
     executable::Opcode,
-    width::{Width as Tested, condition, precision},
+    width::{condition, precision, Width as Tested},
 };
-use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use polytime_core::Result;
+use wasm_direct_core::error::bail;
 
 use crate::{
     consts::{BITS, BODY, FLOAT_SLOTS},
@@ -215,6 +215,9 @@ pub enum Shape {
 
         /// The file the destination names.
         into: Width,
+
+        /// The part of the integer source register the conversion reads.
+        integer: Tested,
     },
 
     /// A whole file entry copied, at a width the opcode does not name.
@@ -240,6 +243,9 @@ pub enum Shape {
 
         /// The file the source names.
         from: Width,
+
+        /// The part of the integer destination register the conversion writes.
+        integer: Tested,
     },
 
     /// One register of one float file into another of the same file.
@@ -263,8 +269,20 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
     let binary = |mnemonic, width| Some(Shape::Binary { mnemonic, width });
     let unary = |mnemonic, width| Some(Shape::Unary { mnemonic, width });
     let compare = |setp, width| Some(Shape::Compare { setp, width });
-    let from = |mnemonic, into| Some(Shape::FromInteger { mnemonic, into });
-    let to = |mnemonic, from| Some(Shape::ToInteger { mnemonic, from });
+    let from = |mnemonic, into, integer| {
+        Some(Shape::FromInteger {
+            mnemonic,
+            into,
+            integer,
+        })
+    };
+    let to = |mnemonic, from, integer| {
+        Some(Shape::ToInteger {
+            mnemonic,
+            from,
+            integer,
+        })
+    };
     match opcode {
         Opcode::Fadd32 => binary("add.f32", Width::Single),
         Opcode::Fadd64 => binary("add.f64", Width::Double),
@@ -323,22 +341,54 @@ pub fn shape(opcode: Opcode) -> Option<Shape> {
             into: Width::Double,
             from: Width::Single,
         }),
-        Opcode::F32FromX32S => from("cvt.rn.f32.s32", Width::Single),
-        Opcode::F32FromX32U => from("cvt.rn.f32.u32", Width::Single),
-        Opcode::F32FromX64S => from("cvt.rn.f32.s64", Width::Single),
-        Opcode::F32FromX64U => from("cvt.rn.f32.u64", Width::Single),
-        Opcode::F64FromX32S => from("cvt.rn.f64.s32", Width::Double),
-        Opcode::F64FromX32U => from("cvt.rn.f64.u32", Width::Double),
-        Opcode::F64FromX64S => from("cvt.rn.f64.s64", Width::Double),
-        Opcode::F64FromX64U => from("cvt.rn.f64.u64", Width::Double),
-        Opcode::X32FromF32SSat => to("cvt.rzi.sat.s32.f32", Width::Single),
-        Opcode::X32FromF32USat => to("cvt.rzi.sat.u32.f32", Width::Single),
-        Opcode::X32FromF64SSat => to("cvt.rzi.sat.s32.f64", Width::Double),
-        Opcode::X32FromF64USat => to("cvt.rzi.sat.u32.f64", Width::Double),
-        Opcode::X64FromF32SSat => to("cvt.rzi.sat.s64.f32", Width::Single),
-        Opcode::X64FromF32USat => to("cvt.rzi.sat.u64.f32", Width::Single),
-        Opcode::X64FromF64SSat => to("cvt.rzi.sat.s64.f64", Width::Double),
-        Opcode::X64FromF64USat => to("cvt.rzi.sat.u64.f64", Width::Double),
+        Opcode::F32FromX32S => {
+            from("cvt.rn.f32.s32", Width::Single, Tested::Low)
+        }
+        Opcode::F32FromX32U => {
+            from("cvt.rn.f32.u32", Width::Single, Tested::Low)
+        }
+        Opcode::F32FromX64S => {
+            from("cvt.rn.f32.s64", Width::Single, Tested::Whole)
+        }
+        Opcode::F32FromX64U => {
+            from("cvt.rn.f32.u64", Width::Single, Tested::Whole)
+        }
+        Opcode::F64FromX32S => {
+            from("cvt.rn.f64.s32", Width::Double, Tested::Low)
+        }
+        Opcode::F64FromX32U => {
+            from("cvt.rn.f64.u32", Width::Double, Tested::Low)
+        }
+        Opcode::F64FromX64S => {
+            from("cvt.rn.f64.s64", Width::Double, Tested::Whole)
+        }
+        Opcode::F64FromX64U => {
+            from("cvt.rn.f64.u64", Width::Double, Tested::Whole)
+        }
+        Opcode::X32FromF32SSat => {
+            to("cvt.rzi.sat.s32.f32", Width::Single, Tested::Low)
+        }
+        Opcode::X32FromF32USat => {
+            to("cvt.rzi.sat.u32.f32", Width::Single, Tested::Low)
+        }
+        Opcode::X32FromF64SSat => {
+            to("cvt.rzi.sat.s32.f64", Width::Double, Tested::Low)
+        }
+        Opcode::X32FromF64USat => {
+            to("cvt.rzi.sat.u32.f64", Width::Double, Tested::Low)
+        }
+        Opcode::X64FromF32SSat => {
+            to("cvt.rzi.sat.s64.f32", Width::Single, Tested::Whole)
+        }
+        Opcode::X64FromF32USat => {
+            to("cvt.rzi.sat.u64.f32", Width::Single, Tested::Whole)
+        }
+        Opcode::X64FromF64SSat => {
+            to("cvt.rzi.sat.s64.f64", Width::Double, Tested::Whole)
+        }
+        Opcode::X64FromF64USat => {
+            to("cvt.rzi.sat.u64.f64", Width::Double, Tested::Whole)
+        }
         Opcode::BitcastIntFromFloat32 => Some(Shape::Bitcast {
             to_float: false,
             width: Width::Single,
@@ -474,25 +524,60 @@ pub fn lower(
             sink.text(";")?;
             sink.newline()
         }
-        Shape::FromInteger { mnemonic, into } => {
+        Shape::FromInteger {
+            mnemonic,
+            into,
+            integer,
+        } => {
+            if integer.is_narrowed() {
+                sink.indent(BODY)?;
+                sink.text("cvt.u32.u64 ")?;
+                sink.text(BITS)?;
+                sink.text(", ")?;
+                sink.register(second)?;
+                sink.text(";")?;
+                sink.newline()?;
+            }
             sink.indent(BODY)?;
             sink.text(mnemonic)?;
             sink.text(" ")?;
             sink.float(into, first)?;
             sink.text(", ")?;
-            sink.register(second)?;
+            if integer.is_narrowed() {
+                sink.text(BITS)?;
+            } else {
+                sink.register(second)?;
+            }
             sink.text(";")?;
             sink.newline()
         }
-        Shape::ToInteger { mnemonic, from } => {
+        Shape::ToInteger {
+            mnemonic,
+            from,
+            integer,
+        } => {
             sink.indent(BODY)?;
             sink.text(mnemonic)?;
             sink.text(" ")?;
-            sink.register(first)?;
+            if integer.is_narrowed() {
+                sink.text(BITS)?;
+            } else {
+                sink.register(first)?;
+            }
             sink.text(", ")?;
             sink.float(from, second)?;
             sink.text(";")?;
-            sink.newline()
+            sink.newline()?;
+            if integer.is_narrowed() {
+                sink.indent(BODY)?;
+                sink.text("cvt.u64.u32 ")?;
+                sink.register(first)?;
+                sink.text(", ")?;
+                sink.text(BITS)?;
+                sink.text(";")?;
+                sink.newline()?;
+            }
+            Ok(())
         }
         Shape::Compare { setp, width } => {
             sink.indent(BODY)?;

@@ -7,9 +7,12 @@
 //! the program, which is exactly what each of these tests is asserting.
 
 use ::clap::Parser;
-use ::polyasm_format::executable::Opcode;
-use ::polytime_core::geometry::{guest_address_bytes, stack_base, stack_bytes};
-use ::polytime_core::plugin::{ChainPlugin, Guard, Refusal};
+use ::polyasm_format::{access::Span, executable::Opcode, register::Register};
+use ::polytime_core::{
+    geometry::{guest_address_bytes, stack_base, stack_bytes},
+    plugin::{ChainPlugin, Counted, Guard, Refusal, Refused, Stretch, Touched},
+    portable::site::Site,
+};
 use ::polytime_plugin_bounds::BoundsPlugin;
 use ::wasm_direct_core::{error::ErrorKind, primitive::BigPrimitive};
 
@@ -20,6 +23,27 @@ fn narrow() -> BoundsPlugin {
         stack_base: 1 << 20,
         stack_bytes: 256,
         ..BoundsPlugin::over(4096)
+    }
+}
+
+/// One fixed-width touch, named the same way the lowering hands it over.
+fn fixed(offset: i64, span: Span) -> Touched {
+    Touched {
+        offset,
+        stretch: Stretch::Fixed(span),
+        atomic: None,
+    }
+}
+
+/// One run whose width arrives in a register and is therefore not static.
+fn run(offset: i64) -> Touched {
+    Touched {
+        offset,
+        stretch: Stretch::Run(Counted {
+            base: Register::R1,
+            count: Register::R2,
+        }),
+        atomic: None,
     }
 }
 
@@ -55,26 +79,26 @@ fn the_default_geometry_is_the_projects_own() {
 #[test]
 fn a_cell_inside_the_linear_window_is_admitted() {
     let bounds = narrow();
-    assert!(Guard::admits_access(&bounds, 0, 1));
-    assert!(Guard::admits_access(&bounds, 0, 8));
-    assert!(Guard::admits_access(&bounds, 4088, 8));
+    assert!(Guard::admits_access(&bounds, fixed(0, Span::One)));
+    assert!(Guard::admits_access(&bounds, fixed(0, Span::Eight)));
+    assert!(Guard::admits_access(&bounds, fixed(4088, Span::Eight)));
 }
 
 /// A cell whose last byte is past the window's end must carry a test.
 #[test]
 fn a_cell_straddling_the_linear_end_is_refused() {
     let bounds = narrow();
-    assert!(!Guard::admits_access(&bounds, 4092, 8));
-    assert!(!Guard::admits_access(&bounds, 4096, 1));
-    assert!(!Guard::admits_access(&bounds, i64::MAX, 8));
+    assert!(!Guard::admits_access(&bounds, fixed(4092, Span::Eight)));
+    assert!(!Guard::admits_access(&bounds, fixed(4096, Span::One)));
+    assert!(!Guard::admits_access(&bounds, fixed(i64::MAX, Span::Eight)));
 }
 
 /// An address the check cannot place is never admitted bare.
 #[test]
 fn a_negative_offset_is_refused() {
     let bounds = narrow();
-    assert!(!Guard::admits_access(&bounds, -1, 1));
-    assert!(!Guard::admits_access(&bounds, i64::MIN, 8));
+    assert!(!Guard::admits_access(&bounds, fixed(-1, Span::One)));
+    assert!(!Guard::admits_access(&bounds, fixed(i64::MIN, Span::Eight)));
 }
 
 /// The private stack is the second window, with the same two edges.
@@ -82,32 +106,48 @@ fn a_negative_offset_is_refused() {
 fn a_cell_inside_the_stack_window_is_admitted() {
     let bounds = narrow();
     let base = 1_i64 << 20;
-    assert!(Guard::admits_access(&bounds, base, 8));
-    assert!(Guard::admits_access(&bounds, base + 248, 8));
-    assert!(!Guard::admits_access(&bounds, base + 252, 8));
-    assert!(!Guard::admits_access(&bounds, base + 256, 1));
-    assert!(!Guard::admits_access(&bounds, base - 1, 1));
+    assert!(Guard::admits_access(&bounds, fixed(base, Span::Eight)));
+    assert!(Guard::admits_access(
+        &bounds,
+        fixed(base + 248, Span::Eight)
+    ));
+    assert!(!Guard::admits_access(
+        &bounds,
+        fixed(base + 252, Span::Eight)
+    ));
+    assert!(!Guard::admits_access(&bounds, fixed(base + 256, Span::One)));
+    assert!(!Guard::admits_access(&bounds, fixed(base - 1, Span::One)));
 }
 
 /// The space between the two windows belongs to neither.
 #[test]
 fn a_cell_between_the_windows_is_refused() {
     let bounds = narrow();
-    assert!(!Guard::admits_access(&bounds, 4096, 8));
-    assert!(!Guard::admits_access(&bounds, (1 << 20) - 8, 8));
+    assert!(!Guard::admits_access(&bounds, fixed(4096, Span::Eight)));
+    assert!(!Guard::admits_access(
+        &bounds,
+        fixed((1 << 20) - 8, Span::Eight)
+    ));
 }
 
 /// A test can only be built at a width a ceiling exists for.
 #[test]
 fn only_a_testable_width_is_admitted() {
     let bounds = narrow();
-    for width in [1_u32, 2, 4, 8, 16, 32, 64] {
-        assert!(bounds.testable(width));
-        assert!(Guard::admits_access(&bounds, 0, width));
+    for span in [
+        Span::One,
+        Span::Two,
+        Span::Four,
+        Span::Eight,
+        Span::Sixteen,
+        Span::ThirtyTwo,
+        Span::SixtyFour,
+    ] {
+        assert!(bounds.testable(u32::from(span.bytes())));
+        assert!(Guard::admits_access(&bounds, fixed(0, span)));
     }
     for width in [0_u32, 3, 5, 7, 12, 128, u32::MAX] {
         assert!(!bounds.testable(width));
-        assert!(!Guard::admits_access(&bounds, 0, width));
     }
 }
 
@@ -118,8 +158,8 @@ fn the_widest_testable_access_is_a_named_choice() {
         max_access_bytes: 8,
         ..narrow()
     };
-    assert!(Guard::admits_access(&bounds, 0, 8));
-    assert!(!Guard::admits_access(&bounds, 0, 16));
+    assert!(Guard::admits_access(&bounds, fixed(0, Span::Eight)));
+    assert!(!Guard::admits_access(&bounds, fixed(0, Span::Sixteen)));
 }
 
 /// A build that emits no test has nothing left to refuse.
@@ -129,9 +169,9 @@ fn an_untested_geometry_admits_everything() {
         tested: false,
         ..narrow()
     };
-    assert!(Guard::admits_access(&bounds, -1, 3));
-    assert!(Guard::admits_access(&bounds, i64::MAX, u32::MAX));
-    assert!(Guard::admits_write(&bounds, 0, 8));
+    assert!(Guard::admits_access(&bounds, fixed(-1, Span::One)));
+    assert!(Guard::admits_access(&bounds, run(i64::MAX)));
+    assert!(Guard::admits_write(&bounds, fixed(0, Span::Eight)));
 }
 
 /// With no read-only span named, every placeable store may write.
@@ -139,8 +179,8 @@ fn an_untested_geometry_admits_everything() {
 fn a_store_is_admitted_where_nothing_is_read_only() {
     let bounds = narrow();
     assert_eq!(bounds.read_only_bytes, 0);
-    assert!(Guard::admits_write(&bounds, 0, 8));
-    assert!(Guard::admits_write(&bounds, 4088, 8));
+    assert!(Guard::admits_write(&bounds, fixed(0, Span::Eight)));
+    assert!(Guard::admits_write(&bounds, fixed(4088, Span::Eight)));
 }
 
 /// A store reaching the read-only span is refused; a load there is not.
@@ -150,11 +190,11 @@ fn a_store_into_the_read_only_span_is_refused() {
         read_only_bytes: 1024,
         ..narrow()
     };
-    assert!(!Guard::admits_write(&bounds, 0, 1));
-    assert!(!Guard::admits_write(&bounds, 1023, 1));
-    assert!(Guard::admits_write(&bounds, 1024, 8));
-    assert!(Guard::admits_access(&bounds, 0, 1));
-    assert!(Guard::admits_access(&bounds, 1023, 1));
+    assert!(!Guard::admits_write(&bounds, fixed(0, Span::One)));
+    assert!(!Guard::admits_write(&bounds, fixed(1023, Span::One)));
+    assert!(Guard::admits_write(&bounds, fixed(1024, Span::Eight)));
+    assert!(Guard::admits_access(&bounds, fixed(0, Span::One)));
+    assert!(Guard::admits_access(&bounds, fixed(1023, Span::One)));
 }
 
 /// A store at an address the check cannot place is refused as well.
@@ -164,8 +204,8 @@ fn an_unplaceable_store_is_refused() {
         read_only_bytes: 1024,
         ..narrow()
     };
-    assert!(!Guard::admits_write(&bounds, -1, 1));
-    assert!(!Guard::admits_write(&bounds, 0, 3));
+    assert!(!Guard::admits_write(&bounds, fixed(-1, Span::One)));
+    assert!(!Guard::admits_write(&bounds, run(0)));
 }
 
 /// The addressing suites are read out of the PolyASM registry, not restated.
@@ -181,27 +221,24 @@ fn only_the_addressing_suites_carry_an_address() {
         Opcode::XStore32LeG32Bne,
         Opcode::VectorLoadX128,
     ] {
-        assert!(bounds.addresses(u32::from(opcode.tag())));
+        assert!(bounds.addresses(opcode));
     }
     for opcode in [Opcode::Nop, Opcode::Ret, Opcode::Call, Opcode::Jump] {
-        assert!(!bounds.addresses(u32::from(opcode.tag())));
+        assert!(!bounds.addresses(opcode));
     }
-}
-
-/// A tag no PolyASM opcode is named by carries no address either.
-#[test]
-fn an_unnamed_tag_carries_no_address() {
-    let bounds = narrow();
-    assert!(!bounds.addresses(0));
-    assert!(!bounds.addresses(u32::from(u16::MAX)));
-    assert!(!bounds.addresses(u32::MAX));
 }
 
 /// A body asks once and reads the refusals out of its own slice.
 #[test]
 fn refused_accesses_answers_the_indices_it_wrote() {
     let bounds = narrow();
-    let accesses = [(0_i64, 8_u32), (4096, 8), (16, 4), (-1, 1), (0, 3)];
+    let accesses = [
+        fixed(0, Span::Eight),
+        fixed(4096, Span::Eight),
+        fixed(16, Span::Four),
+        fixed(-1, Span::One),
+        run(0),
+    ];
     let mut refused = [0_usize; 8];
     let written = bounds.refused_accesses(&accesses, &mut refused);
     assert_eq!(written, 3);
@@ -212,7 +249,11 @@ fn refused_accesses_answers_the_indices_it_wrote() {
 #[test]
 fn refused_accesses_stops_at_the_end_of_the_answer() {
     let bounds = narrow();
-    let accesses = [(-1_i64, 1_u32), (-2, 1), (-3, 1)];
+    let accesses = [
+        fixed(-1, Span::One),
+        fixed(-2, Span::One),
+        fixed(-3, Span::One),
+    ];
     let mut refused = [0_usize; 1];
     assert_eq!(bounds.refused_accesses(&accesses, &mut refused), 1);
     assert_eq!(refused, [0]);
@@ -221,7 +262,11 @@ fn refused_accesses_stops_at_the_end_of_the_answer() {
 /// Nothing is refused when every cell is already inside a window.
 #[test]
 fn refused_accesses_answers_nothing_when_the_windows_hold() {
-    let accesses = [(0_i64, 1_u32), (8, 8), (4088, 8)];
+    let accesses = [
+        fixed(0, Span::One),
+        fixed(8, Span::Eight),
+        fixed(4088, Span::Eight),
+    ];
     let mut refused = [0_usize; 4];
     assert_eq!(narrow().refused_accesses(&accesses, &mut refused), 0);
 }
@@ -232,8 +277,8 @@ fn the_windows_decide_nothing_else() {
     let bounds = narrow();
     assert!(Guard::admits_record(&bounds, 0));
     assert!(Guard::admits_record(&bounds, u32::MAX));
-    assert!(Guard::admits_opcode(&bounds, 0));
-    assert!(Guard::admits_opcode(&bounds, u32::MAX));
+    assert!(Guard::admits_opcode(&bounds, Opcode::Nop));
+    assert!(Guard::admits_opcode(&bounds, Opcode::MemoryCopy64));
     assert!(Guard::admits_unmetered(&bounds, 0));
     assert!(Guard::admits_depth(&bounds, u32::MAX));
     assert!(Guard::admits_division(&bounds));
@@ -246,19 +291,28 @@ fn a_body_settles_because_nothing_was_added_up() {
     assert!(Guard::settled(&narrow(), u32::MAX).is_ok());
 }
 
-/// The width a site names when it cannot describe one stands for all of them.
+/// A counted run has no static width and therefore carries a runtime test.
 #[test]
 fn the_unnamable_access_is_refused() {
     let bounds = narrow();
-    assert!(!Guard::admits_access(&bounds, 0, u32::MAX));
-    assert!(!Guard::admits_write(&bounds, 0, u32::MAX));
+    assert!(!Guard::admits_access(&bounds, run(0)));
+    assert!(!Guard::admits_write(&bounds, run(0)));
 }
 
 /// A refusal of one of this check's own questions is an error.
 #[test]
 fn a_refusal_of_this_checks_own_question_is_an_error() {
     for refusal in [Refusal::Access, Refusal::Write] {
-        let answered = Guard::refuse(&narrow(), 2, 11, refusal);
+        let answered = Guard::refuse(
+            &narrow(),
+            Refused {
+                site: Site {
+                    function: 2,
+                    pc: 11,
+                },
+                refusal,
+            },
+        );
         let error = answered.expect_err("a refusal must not admit");
         assert_eq!(error.kind(), &ErrorKind::InvalidInput);
     }
@@ -275,7 +329,19 @@ fn a_refusal_of_another_checks_question_is_not_answered_here() {
         Refusal::Division,
         Refusal::Settled,
     ] {
-        assert!(Guard::refuse(&narrow(), 2, 11, refusal).is_ok());
+        assert!(
+            Guard::refuse(
+                &narrow(),
+                Refused {
+                    site: Site {
+                        function: 2,
+                        pc: 11,
+                    },
+                    refusal,
+                },
+            )
+            .is_ok()
+        );
     }
 }
 
@@ -291,17 +357,23 @@ fn the_check_names_itself() {
 /// A pair reads as one check and the windows still decide the windows.
 #[test]
 fn a_pair_carries_the_windows_through() {
-    let chained = ChainPlugin::new(narrow(), ());
-    assert!(Guard::admits_access(&chained, 0, 8));
-    assert!(!Guard::admits_access(&chained, -1, 8));
+    let chained = ChainPlugin {
+        first: narrow(),
+        second: (),
+    };
+    assert!(Guard::admits_access(&chained, fixed(0, Span::Eight)));
+    assert!(!Guard::admits_access(&chained, fixed(-1, Span::Eight)));
     assert_eq!(
         Guard::name(&chained),
         ::polyasm_format::plugin::Role::Bounds
     );
 
-    let other_way = ChainPlugin::new((), narrow());
-    assert!(Guard::admits_access(&other_way, 0, 8));
-    assert!(!Guard::admits_access(&other_way, -1, 8));
+    let other_way = ChainPlugin {
+        first: (),
+        second: narrow(),
+    };
+    assert!(Guard::admits_access(&other_way, fixed(0, Span::Eight)));
+    assert!(!Guard::admits_access(&other_way, fixed(-1, Span::Eight)));
     assert_eq!(
         Guard::name(&other_way),
         ::polyasm_format::plugin::Role::Noop
@@ -316,7 +388,10 @@ fn a_pair_of_geometries_admits_the_narrower_window() {
         linear_bytes: 64,
         ..narrow()
     };
-    let chained = ChainPlugin::new(wide, narrower);
-    assert!(Guard::admits_access(&chained, 0, 8));
-    assert!(!Guard::admits_access(&chained, 128, 8));
+    let chained = ChainPlugin {
+        first: wide,
+        second: narrower,
+    };
+    assert!(Guard::admits_access(&chained, fixed(0, Span::Eight)));
+    assert!(!Guard::admits_access(&chained, fixed(128, Span::Eight)));
 }

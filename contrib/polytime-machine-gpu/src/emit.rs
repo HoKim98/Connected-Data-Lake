@@ -28,18 +28,19 @@
 //! *values* flowing through the branch across the whole warp, and the trait
 //! hands one step at a time for one thread.
 
-use ::polyasm_format::{
+use polyasm_format::{
     access::{AddressFamily, Direction, Value},
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
-    width::{Extension, extension},
+    width::{condition, extension, width, Extension, Width as IntegerWidth},
 };
-use ::polytime_core::Result;
-use ::wasm_direct_core::error::{bail, error};
+use polytime_core::Result;
+use wasm_direct_core::error::{bail, error};
+use wasm_direct_core::primitive::SignedPrimitive;
 
 use crate::{
     consts::{
-        ADDRESS, ADDRESSED_BYTES, ANSWER, BASE, BODY, FLOAT_SLOTS, FRAME,
-        MEMORY, NARROW, POINTER, PREDICATES,
+        ADDRESS, ADDRESSED_BYTES, ANSWER, BASE, BITS, BODY, FLOAT_SLOTS, FRAME,
+        MEMORY, NARROW, POINTER, PREDICATES, WORD,
     },
     float,
     options::GpuMachineOptions,
@@ -99,6 +100,9 @@ pub struct Operation {
     /// predicate, so a comparison is a `setp` and a `selp` rather than one
     /// instruction.
     pub predicate: Option<&'static str>,
+
+    /// The part of each guest register the operation reads and writes.
+    pub width: IntegerWidth,
 }
 
 impl Operation {
@@ -111,28 +115,35 @@ impl Operation {
     /// added.
     #[inline]
     pub fn wide(&self) -> bool {
-        self.mnemonic.ends_with("64")
+        matches!(self.width, IntegerWidth::Whole)
     }
 }
 
 /// Answers what one arithmetic or comparison opcode becomes.
 pub fn operation(operation: u32) -> Result<Operation> {
+    let opcode = named(operation)?;
+    let Some(width) = width(opcode) else {
+        bail!(Unsupported, "{opcode:?} states no scalar integer width")
+    };
     let plain = |mnemonic| Operation {
         mnemonic,
         narrows: false,
         predicate: None,
+        width,
     };
     let shift = |mnemonic| Operation {
         mnemonic,
         narrows: true,
         predicate: None,
+        width,
     };
     let compare = |suffix| Operation {
         mnemonic: "",
         narrows: false,
         predicate: Some(suffix),
+        width,
     };
-    let answer = match named(operation)? {
+    let answer = match opcode {
         Opcode::Xadd32 | Opcode::Xadd32U8 | Opcode::Xadd32U32 => {
             plain("add.s32")
         }
@@ -211,26 +222,36 @@ pub struct Comparison {
 
     /// Whether the right operand is a second register.
     pub second: bool,
+
+    /// The part of each guest register the comparison reads.
+    pub width: IntegerWidth,
 }
 
 /// Answers the comparison one branch tag carries.
 pub fn comparison(operation: u32) -> Result<Comparison> {
+    let opcode = named(operation)?;
+    let Some(width) = width(opcode).or_else(|| condition(opcode)) else {
+        bail!(Unsupported, "{opcode:?} states no comparison width")
+    };
     let one = |setp| Comparison {
         immediate: false,
         setp,
         second: false,
+        width,
     };
     let two = |setp| Comparison {
         immediate: false,
         setp,
         second: true,
+        width,
     };
     let with = |setp| Comparison {
         immediate: true,
         setp,
         second: false,
+        width,
     };
-    let answer = match named(operation)? {
+    let answer = match opcode {
         Opcode::BrIf => one("setp.ne.u64"),
         Opcode::BrIfNot => one("setp.eq.u64"),
         Opcode::BrIfXeq32 => two("setp.eq.u32"),
@@ -446,6 +467,7 @@ pub fn open(
         (".reg .b64 ", POINTER),
         (".reg .b64 ", ADDRESS),
         (".reg .b32 ", NARROW),
+        (".reg .b32 ", WORD),
     ] {
         sink.indent(BODY)?;
         sink.text(declaration.0)?;
@@ -516,9 +538,24 @@ pub fn binary(
     right: u8,
 ) -> Result<()> {
     if let Some(setp) = shape.predicate {
-        return compared(sink, setp, into, |sink| sink.register(right));
+        return compared(sink, setp, shape.width, into, left, right);
     }
-    if shape.narrows {
+    if !shape.wide() {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.register(left)?;
+        sink.text(";")?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(NARROW)?;
+        sink.text(", ")?;
+        sink.register(right)?;
+        sink.text(";")?;
+        sink.newline()?;
+    } else if shape.narrows {
         sink.indent(BODY)?;
         sink.text("cvt.u32.u64 ")?;
         sink.text(NARROW)?;
@@ -527,20 +564,51 @@ pub fn binary(
         sink.text(";")?;
         sink.newline()?;
     }
+    if shape.narrows {
+        sink.indent(BODY)?;
+        sink.text("and.b32 ")?;
+        sink.text(NARROW)?;
+        sink.text(", ")?;
+        sink.text(NARROW)?;
+        sink.text(", ")?;
+        sink.decimal(u64::from(shape.width.bits() - 1))?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text(shape.mnemonic)?;
     sink.text(" ")?;
-    sink.register(into)?;
+    if shape.wide() {
+        sink.register(into)?;
+    } else {
+        sink.text(BITS)?;
+    }
     sink.text(", ")?;
-    sink.register(left)?;
+    if shape.wide() {
+        sink.register(left)?;
+    } else {
+        sink.text(WORD)?;
+    }
     sink.text(", ")?;
     if shape.narrows {
         sink.text(NARROW)?;
-    } else {
+    } else if shape.wide() {
         sink.register(right)?;
+    } else {
+        sink.text(NARROW)?;
     }
     sink.text(";")?;
-    sink.newline()
+    sink.newline()?;
+    if !shape.wide() {
+        sink.indent(BODY)?;
+        sink.text("cvt.u64.u32 ")?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.text(BITS)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    Ok(())
 }
 
 /// Writes one arithmetic step whose right operand is a constant.
@@ -557,33 +625,91 @@ pub fn binary_constant(
             "a comparison carries no folded constant in PTX"
         )
     }
+    let immediate = if shape.narrows {
+        i64::from(shape.width.shift_count(immediate.to_unsigned()))
+    } else {
+        immediate
+    };
+    if !shape.wide() {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.register(left)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text(shape.mnemonic)?;
     sink.text(" ")?;
-    sink.register(into)?;
+    if shape.wide() {
+        sink.register(into)?;
+    } else {
+        sink.text(BITS)?;
+    }
     sink.text(", ")?;
-    sink.register(left)?;
+    if shape.wide() {
+        sink.register(left)?;
+    } else {
+        sink.text(WORD)?;
+    }
     sink.text(", ")?;
     sink.signed(immediate)?;
     sink.text(";")?;
-    sink.newline()
+    sink.newline()?;
+    if !shape.wide() {
+        sink.indent(BODY)?;
+        sink.text("cvt.u64.u32 ")?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.text(BITS)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    Ok(())
 }
 
 /// Writes one comparison into a register, through the predicate file.
 fn compared(
     sink: &mut Sink<'_>,
     setp: &str,
+    width: IntegerWidth,
     into: u8,
-    right: impl FnOnce(&mut Sink<'_>) -> Result<()>,
+    left: u8,
+    right: u8,
 ) -> Result<()> {
+    if width.is_narrowed() {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.register(left)?;
+        sink.text(";")?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(NARROW)?;
+        sink.text(", ")?;
+        sink.register(right)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text(setp)?;
     sink.text(" ")?;
     sink.predicate(0)?;
     sink.text(", ")?;
-    sink.register(into)?;
+    if width.is_narrowed() {
+        sink.text(WORD)?;
+    } else {
+        sink.register(left)?;
+    }
     sink.text(", ")?;
-    right(sink)?;
+    if width.is_narrowed() {
+        sink.text(NARROW)?;
+    } else {
+        sink.register(right)?;
+    }
     sink.text(";")?;
     sink.newline()?;
     sink.indent(BODY)?;
@@ -633,11 +759,25 @@ pub fn load(
     sink.text("ld.global.")?;
     sink.text(shape.kind)?;
     sink.text(" ")?;
-    sink.register(into)?;
+    if shape.width < 8 {
+        sink.text(BITS)?;
+    } else {
+        sink.register(into)?;
+    }
     sink.text(", [")?;
     sink.text(ADDRESS)?;
     sink.text("];")?;
-    sink.newline()
+    sink.newline()?;
+    if shape.width < 8 {
+        sink.indent(BODY)?;
+        sink.text("cvt.u64.u32 ")?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.text(BITS)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    Ok(())
 }
 
 /// Writes one store into the global window.
@@ -649,13 +789,26 @@ pub fn store(
     offset: i64,
 ) -> Result<()> {
     address(sink, base, offset)?;
+    if shape.width < 8 {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(BITS)?;
+        sink.text(", ")?;
+        sink.register(from)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text("st.global.")?;
     sink.text(shape.kind)?;
     sink.text(" [")?;
     sink.text(ADDRESS)?;
     sink.text("], ")?;
-    sink.register(from)?;
+    if shape.width < 8 {
+        sink.text(BITS)?;
+    } else {
+        sink.register(from)?;
+    }
     sink.text(";")?;
     sink.newline()
 }
@@ -682,15 +835,41 @@ pub fn branch(
     immediate: i64,
     target: u32,
 ) -> Result<()> {
+    if shape.width.is_narrowed() {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.register(left)?;
+        sink.text(";")?;
+        sink.newline()?;
+        if shape.second {
+            sink.indent(BODY)?;
+            sink.text("cvt.u32.u64 ")?;
+            sink.text(NARROW)?;
+            sink.text(", ")?;
+            sink.register(right)?;
+            sink.text(";")?;
+            sink.newline()?;
+        }
+    }
     sink.indent(BODY)?;
     sink.text(shape.setp)?;
     sink.text(" ")?;
     sink.predicate(0)?;
     sink.text(", ")?;
-    sink.register(left)?;
+    if shape.width.is_narrowed() {
+        sink.text(WORD)?;
+    } else {
+        sink.register(left)?;
+    }
     sink.text(", ")?;
     if shape.second {
-        sink.register(right)?;
+        if shape.width.is_narrowed() {
+            sink.text(NARROW)?;
+        } else {
+            sink.register(right)?;
+        }
     } else if shape.immediate {
         sink.signed(immediate)?;
     } else {
@@ -793,32 +972,94 @@ pub fn atomic(
         sink.text(";")?;
         return sink.newline();
     }
-    let Some(atomic) = AtomicOperation::from_opcode(opcode) else {
+    let Some(access) = ::polyasm_format::access::access(opcode) else {
+        bail!(Unsupported, "{opcode:?} names no atomic access")
+    };
+    let Some(atomic) = access.atomic else {
         bail!(Unsupported, "{opcode:?} names no atomic operation")
     };
+    if matches!(access.order, Some(ByteOrder::Big)) {
+        bail!(Unsupported, "PTX spells no big-endian atomic {opcode:?}")
+    }
+    let bits = access.width.bits();
+    if !matches!(bits, 32 | 64) {
+        bail!(
+            Unsupported,
+            "PTX sm_70 spells no {bits}-bit atomic {opcode:?}"
+        )
+    }
     let mnemonic = match atomic {
-        AtomicOperation::Add => "add.u64",
-        AtomicOperation::And => "and.b64",
-        AtomicOperation::CompareAndSwap => "cas.b64",
-        AtomicOperation::Exchange => "exch.b64",
-        AtomicOperation::Or => "or.b64",
-        AtomicOperation::Xor => "xor.b64",
+        AtomicOperation::Add => "add.u",
+        AtomicOperation::And => "and.b",
+        AtomicOperation::CompareAndSwap => "cas.b",
+        AtomicOperation::Exchange => "exch.b",
+        AtomicOperation::Or => "or.b",
+        AtomicOperation::SignedMax => "max.s",
+        AtomicOperation::SignedMin => "min.s",
+        AtomicOperation::UnsignedMax => "max.u",
+        AtomicOperation::UnsignedMin => "min.u",
+        AtomicOperation::Xor => "xor.b",
         atomic => bail!(Unsupported, "PTX has no atomic {atomic:?}"),
     };
     address(sink, base, offset)?;
+    if bits == 32 {
+        if matches!(atomic, AtomicOperation::CompareAndSwap) {
+            sink.indent(BODY)?;
+            sink.text("cvt.u32.u64 ")?;
+            sink.text(BITS)?;
+            sink.text(", ")?;
+            sink.register(into)?;
+            sink.text(";")?;
+            sink.newline()?;
+        }
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.register(operand)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
-    sink.text("atom.")?;
+    sink.text("atom.global.")?;
     sink.text(&options.scope)?;
-    sink.text(".global.")?;
+    sink.text(".")?;
     sink.text(mnemonic)?;
+    sink.decimal(u64::from(bits))?;
     sink.text(" ")?;
-    sink.register(into)?;
+    if bits == 32 {
+        sink.text(BITS)?;
+    } else {
+        sink.register(into)?;
+    }
     sink.text(", [")?;
     sink.text(ADDRESS)?;
     sink.text("], ")?;
-    sink.register(operand)?;
+    if matches!(atomic, AtomicOperation::CompareAndSwap) {
+        if bits == 32 {
+            sink.text(BITS)?;
+        } else {
+            sink.register(into)?;
+        }
+        sink.text(", ")?;
+    }
+    if bits == 32 {
+        sink.text(WORD)?;
+    } else {
+        sink.register(operand)?;
+    }
     sink.text(";")?;
-    sink.newline()
+    sink.newline()?;
+    if bits == 32 {
+        sink.indent(BODY)?;
+        sink.text("cvt.u64.u32 ")?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.text(BITS)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    Ok(())
 }
 
 /// Writes one refusal.
@@ -839,25 +1080,52 @@ pub fn unary(
     if let Some(reads) = extension(opcode) {
         return extended(sink, reads, into, from);
     }
-    let mnemonic = match opcode {
-        Opcode::Xneg32 => "neg.s32",
-        Opcode::Xneg64 => "neg.s64",
-        Opcode::XBnot32 => "not.b32",
-        Opcode::XBnot64 => "not.b64",
-        Opcode::Xpopcnt32 => "popc.b32",
-        Opcode::Xpopcnt64 => "popc.b64",
-        Opcode::Xclz32 => "clz.b32",
-        Opcode::Xclz64 => "clz.b64",
+    let (mnemonic, source_is_low, answer_is_low) = match opcode {
+        Opcode::Xneg32 => ("neg.s32", true, true),
+        Opcode::Xneg64 => ("neg.s64", false, false),
+        Opcode::XBnot32 => ("not.b32", true, true),
+        Opcode::XBnot64 => ("not.b64", false, false),
+        Opcode::Xpopcnt32 => ("popc.b32", true, true),
+        Opcode::Xpopcnt64 => ("popc.b64", false, true),
+        Opcode::Xclz32 => ("clz.b32", true, true),
+        Opcode::Xclz64 => ("clz.b64", false, true),
         opcode => bail!(Unsupported, "PTX spells no {opcode:?}"),
     };
+    if source_is_low {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.register(from)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text(mnemonic)?;
     sink.text(" ")?;
-    sink.register(into)?;
+    if answer_is_low {
+        sink.text(BITS)?;
+    } else {
+        sink.register(into)?;
+    }
     sink.text(", ")?;
-    sink.register(from)?;
+    if source_is_low {
+        sink.text(WORD)?;
+    } else {
+        sink.register(from)?;
+    }
     sink.text(";")?;
-    sink.newline()
+    sink.newline()?;
+    if answer_is_low {
+        sink.indent(BODY)?;
+        sink.text("cvt.u64.u32 ")?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.text(BITS)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    Ok(())
 }
 
 /// Writes one extension as PTX spells it.
@@ -878,6 +1146,15 @@ fn extended(
     into: u8,
     from: u8,
 ) -> Result<()> {
+    if reads.is_signed() {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.register(from)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     if reads.is_signed() {
         sink.text("cvt.s64.s")?;
@@ -888,7 +1165,11 @@ fn extended(
     sink.text(" ")?;
     sink.register(into)?;
     sink.text(", ")?;
-    sink.register(from)?;
+    if reads.is_signed() {
+        sink.text(WORD)?;
+    } else {
+        sink.register(from)?;
+    }
     if !reads.is_signed() {
         sink.text(", ")?;
         sink.decimal(reads.mask())?;
