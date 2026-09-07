@@ -1699,6 +1699,41 @@ fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to() {
     );
 }
 
+/// A high-half multiply answers the same upper word as its widening form.
+#[test]
+fn a_high_multiply_reads_the_signedness_its_row_names() {
+    const ALL_ONES: u64 = u64::MAX;
+
+    let mut machine = opened();
+    place(&mut machine, R1, ALL_ONES);
+    place(&mut machine, R2, ALL_ONES);
+    Emitter::emit_XMulHi64U(
+        &mut machine,
+        &carried::XMulHi64U {
+            into: I3,
+            lhs: I1,
+            rhs: I2,
+        },
+    )
+    .expect("an unsigned high multiply is written");
+    store(&mut machine, R3, 0);
+    Emitter::emit_XMulHi64S(
+        &mut machine,
+        &carried::XMulHi64S {
+            into: I3,
+            lhs: I1,
+            rhs: I2,
+        },
+    )
+    .expect("a signed high multiply is written");
+    store(&mut machine, R3, 1);
+
+    assert_eq!(
+        finished(machine, "multiply-high", 2),
+        [u64::MAX - 1, 0],
+    );
+}
+
 /// A step that answers in two registers is refused when it is directed at one.
 ///
 /// A widening multiply and a doubled-width sum each write a low half and a

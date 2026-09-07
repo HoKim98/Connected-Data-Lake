@@ -394,9 +394,7 @@ fn requires_the_current_work_wake_abi(opcode: Opcode) -> bool {
 fn has_no_instruction_at_all(opcode: Opcode) -> bool {
     matches!(
         opcode,
-        Opcode::XMulHi64S
-            | Opcode::XMulHi64U
-            | Opcode::Xadd32UoverflowTrap
+        Opcode::Xadd32UoverflowTrap
             | Opcode::Xadd64UoverflowTrap
             | Opcode::Xbmask32
             | Opcode::Xbmask64
@@ -903,11 +901,11 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, requires_the_current_work_wake_abi),
             counted(&integers, has_no_instruction_at_all),
         ],
-        [428, 245, 5, 1, 63, 99, 1, 1, 1, 1, 1, 1, 1, 6],
+        [428, 247, 5, 1, 63, 99, 1, 1, 1, 1, 1, 1, 1, 4],
         "the integer census",
     );
     assert_eq!(
-        5 + 1 + 63 + 99 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 6,
+        5 + 1 + 63 + 99 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 4,
         integers
             .iter()
             .filter(|opcode| absent(&machine, **opcode))

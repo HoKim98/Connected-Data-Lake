@@ -1,4 +1,5 @@
 use std::{
+    io::Write,
     mem::transmute,
     process::{Command, Stdio},
     str::FromStr,
@@ -26,16 +27,38 @@ use wasm_direct_dylib_polytime as polytime;
 
 use crate::{guest::dispatch, watcher::validate_filename};
 
+/// Drops the kernel's page, dentry and inode caches before one measurement.
+///
+/// The write itself is attempted first, because a process that already holds
+/// the privilege owes nothing to another program: the file is one byte wide
+/// and writing it is the whole of the operation.
+///
+/// A process that does not hold it reaches the same file through `sudo`,
+/// which is executed directly. No shell stands between: the pipeline this
+/// replaces spelled `bash -c "echo 3 | sudo tee ..."`, which put a shell, a
+/// builtin and a pipe in front of one write, and answered a quoting mistake
+/// inside that string as an ordinary non-zero status the caller read as a
+/// kernel refusal.
 fn cleanup() -> Result<()> {
-    // execute a command
-    let mut command = Command::new("bash");
-    let status = command
-        .arg("-c")
-        .arg("echo 3 | sudo tee /proc/sys/vm/drop_caches")
-        .stdin(Stdio::null())
+    const DROP: &str = "/proc/sys/vm/drop_caches";
+    const ASKED: &[u8] = b"3\n";
+
+    if ::std::fs::write(DROP, ASKED).is_ok() {
+        return Ok(());
+    }
+
+    let mut child = Command::new("sudo")
+        .arg("tee")
+        .arg(DROP)
+        .stdin(Stdio::piped())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()?;
+        .spawn()?;
+    match child.stdin.take() {
+        Some(mut asking) => asking.write_all(ASKED)?,
+        None => bail!(Other, "sudo took no stdin to write the request on"),
+    }
+    let status = child.wait()?;
 
     // validate
     if !status.success() {

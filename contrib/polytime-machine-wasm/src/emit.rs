@@ -9174,11 +9174,10 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::XMulHi64S { into, lhs, rhs } =
             *operands;
-        let _ = (into, lhs, rhs);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for XMulHi64S"
-        )
+        self.assemble(|assembler| {
+            assembler.multiply_high(lhs.register, rhs.register, true)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -9188,11 +9187,10 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::XMulHi64U { into, lhs, rhs } =
             *operands;
-        let _ = (into, lhs, rhs);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for XMulHi64U"
-        )
+        self.assemble(|assembler| {
+            assembler.multiply_high(lhs.register, rhs.register, false)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -16258,6 +16256,86 @@ impl<'a> Assembler<'a> {
                 InvalidInput,
                 "a two-register answer names register {low:?} twice"
             )
+        }
+        Ok(())
+    }
+
+    /// Places the high half of one sixty-four-bit product on the value stack.
+    ///
+    /// WebAssembly has no high-half multiply, so four thirty-two-bit partial
+    /// products spell it. Both inputs are staged before any guest result is
+    /// written, which also preserves the instruction's overlapping-register
+    /// semantics. A signed product is the unsigned high half minus the other
+    /// operand for each negative input.
+    fn multiply_high(
+        &mut self,
+        lhs: Register,
+        rhs: Register,
+        signed: bool,
+    ) -> Result<()> {
+        self.push(Bank::Integer, lhs, Kind::I64)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
+        self.push(Bank::Integer, rhs, Kind::I64)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_RIGHT)?;
+
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+        self.constant(HALF_WORD_MASK, Kind::I64)?;
+        self.put(OP_I64_AND)?;
+        self.put(OP_I64_MUL)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+        self.constant(HALF_WORD_MASK, Kind::I64)?;
+        self.put(OP_I64_AND)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+        self.constant(HALF_WORD_MASK, Kind::I64)?;
+        self.put(OP_I64_AND)?;
+        self.put(OP_I64_MUL)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put(OP_I64_ADD)?;
+        self.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_HIGH)?;
+
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put(OP_I64_MUL)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_HIGH)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put(OP_I64_ADD)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+        self.constant(HALF_WORD_MASK, Kind::I64)?;
+        self.put(OP_I64_AND)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put(OP_I64_MUL)?;
+        self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_HIGH)?;
+        self.constant(HALF_WORD_MASK, Kind::I64)?;
+        self.put(OP_I64_AND)?;
+        self.put(OP_I64_ADD)?;
+        self.constant(HALF_WORD_BITS, Kind::I64)?;
+        self.put(OP_I64_SHR_U)?;
+        self.put(OP_I64_ADD)?;
+
+        if signed {
+            self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+            self.constant(SIGN_SHIFT, Kind::I64)?;
+            self.put(OP_I64_SHR_S)?;
+            self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+            self.put(OP_I64_AND)?;
+            self.put(OP_I64_SUB)?;
+            self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_RIGHT)?;
+            self.constant(SIGN_SHIFT, Kind::I64)?;
+            self.put(OP_I64_SHR_S)?;
+            self.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
+            self.put(OP_I64_AND)?;
+            self.put(OP_I64_SUB)?;
         }
         Ok(())
     }
