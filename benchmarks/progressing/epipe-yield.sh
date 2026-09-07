@@ -1,5 +1,6 @@
-set -e
-set -u
+#!/usr/bin/env bash
+
+set -euo pipefail
 set -a
 . "${WORKSPACE:-$HOME/workspace}/.env"
 . "$PROJECTS_ROOT/connected-data-lake/.env"
@@ -14,7 +15,8 @@ BUILD_ROOT='/mnt/build'
 BENCH_ARTIFACT_ROOT="${BUILD_ROOT}/connected-data-lake/bench-artifacts-custom"
 export EPIPE_FS_SRC="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.src"
 export EPIPE_FS_SINK="${BENCH_ARTIFACT_ROOT}/demo-guest-yield.sink"
-POLYASM_TOOLCHAIN='polyasm-stage1'
+POLYASM_TOOLCHAIN='polyasm-stage1-llvm'
+POLYASM_TARGET='polyasm32-unknown-unknown'
 REPO_ROOT='/home/h/Library/Connected-Data-Lake'
 
 BENCH_PROFILE='profile'
@@ -23,57 +25,212 @@ export CARGO_TARGET_DIR="$BENCH_TARGET"
 BENCH_FEATURES='bench,dylib-polytime,dylib-wasm-wasmtime,runtime-jit'
 WD="$BENCH_TARGET/$BENCH_PROFILE/wasm-direct"
 ART="$BENCH_ARTIFACT_ROOT/poly"
-CRIT="$BUILD_ROOT/connected-data-lake/poly-criterion-custom"
+CRITERION_TARGET="$BUILD_ROOT/connected-data-lake/poly-criterion-custom/final"
+LLVM_EMITTER_TARGET="$BUILD_ROOT/connected-data-lake/poly-llvm-emitter-custom/final"
+export POLYASM_LLVM_EMITTER="$LLVM_EMITTER_TARGET/release/polyasm-llvm-emit"
+PERF="$REPO_ROOT/PERF.csv"
 
 DATA_SIZE='64'
-DELAY='15000'
 SAMPLE_SIZE='10'
-
 MEASUREMENT_TIME='30s'
 WARMUP_TIME='1s'
+BENCH_CPU='16'
+BENCH_NUMA='1'
 
-printf 'src_bytes\t'
-dd if="/dev/random" of=$EPIPE_FS_SRC bs=4K count="${DATA_SIZE}" 2>&1 | tail -1
-rm -f "$EPIPE_FS_SINK"
+WASM="$ART/wasmtime/demo_guest_yield.wasm"
+CWASM="$ART/wasmtime/demo_guest_yield.cwasm"
+POLY="$ART/polytime/demo_guest_yield.poly"
+SO="$ART/polytime/demo_guest_yield.so"
 
-"$CARGO" build --manifest-path "$REPO_ROOT/Cargo.toml" --profile "$BENCH_PROFILE" --package wasm-direct --no-default-features --features "$BENCH_FEATURES" && host_build_exit=0 || host_build_exit=$?
-printf 'host_build_exit\t%s\n' "$host_build_exit"
-test "$host_build_exit" -eq 0 || exit "$host_build_exit"
+cleanup() {
+    rm -f -- "$EPIPE_FS_SINK"
+    rm -rf -- "$CRITERION_TARGET"
+}
+trap cleanup EXIT
 
-"$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target wasm32-unknown-unknown --artifact-dir "$ART/wasmtime" && guest_build_wasmtime_exit=0 || guest_build_wasmtime_exit=$?
-printf 'guest_build_wasmtime_exit\t%s\n' "$guest_build_wasmtime_exit"
-test "$guest_build_wasmtime_exit" -eq 0 || exit "$guest_build_wasmtime_exit"
+estimate_file() {
+    local artifact_name="$1"
+    local case_name="$2"
+    local matches=()
 
-# "$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --features unwind --artifact-dir "$ART/native"
-# printf 'guest_build_native_exit\t%s\n' "$?"
+    matches=(
+        "$CRITERION_TARGET/criterion/${artifact_name}__yield__${case_name}__"*/new/estimates.json
+    )
+    if ((${#matches[@]} != 1)); then
+        return 1
+    fi
+    printf '%s\n' "${matches[0]}"
+}
 
-"$WD" run --package demo-guest-yield --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --artifact-dir "$ART/polytime" && guest_build_polytime_exit=0 || guest_build_polytime_exit=$?
-printf 'guest_build_polytime_exit\t%s\n' "$guest_build_polytime_exit"
-test "$guest_build_polytime_exit" -eq 0 || exit "$guest_build_polytime_exit"
+estimate_values() {
+    jq -er '
+        (.slope // .mean)
+        | [
+            .confidence_interval.lower_bound,
+            .point_estimate,
+            .confidence_interval.upper_bound
+        ]
+        | @tsv
+    ' "$1"
+}
 
-env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
-    "$ART/wasmtime/demo_guest_yield.wasm" \
-    && mv perf.data perf-wasmtime.data && flamegraph --perfdata perf-wasmtime.data -o flamegraph-wasmtime.svg
-printf 'bench_wasmtime_exit\t%s\n' "$?"
-printf 'sink_after_wasmtime\t'
-dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
-rm -f "$EPIPE_FS_SINK"
+shopt -s nullglob
+mkdir -p -- "$BENCH_ARTIFACT_ROOT" "$ART/wasmtime" "$ART/polytime"
+rm -f -- "$EPIPE_FS_SINK" "$WASM" "$CWASM" "$POLY" "$SO"
+rm -rf -- "$CRITERION_TARGET"
+dd if='/dev/random' of="$EPIPE_FS_SRC" bs=4K count="$DATA_SIZE" status=none
 
-# env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
-#     "$ART/native/libdemo_guest_yield.so" \
-#     && mv perf.data perf-native.data && flamegraph --perfdata perf-native.data -o flamegraph-native.svg
-# printf 'bench_native_exit\t%s\n' "$?"
-# printf 'sink_after_native\t'
-# dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
-# rm -f "$EPIPE_FS_SINK"
+timeout 15m "$CARGO" build \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --profile "$BENCH_PROFILE" \
+    --package wasm-direct \
+    --no-default-features \
+    --features "$BENCH_FEATURES"
+test -x "$WD"
 
-env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time "${WARMUP_TIME}" --measurement-time "${MEASUREMENT_TIME}" --confidence-level 0.95 \
-    "$ART/polytime/demo_guest_yield.poly" \
-    && mv perf.data perf-polytime.data && flamegraph --perfdata perf-polytime.data -o flamegraph-polytime.svg
-printf 'bench_polytime_exit\t%s\n' "$?"
-printf 'sink_after_polytime\t'
-dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
-rm -f "$EPIPE_FS_SINK"
+timeout 30m env CARGO_TARGET_DIR="$LLVM_EMITTER_TARGET" \
+    "$CARGO" build \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --release \
+    --package polytime-frontend-llvm \
+    --bin polyasm-llvm-emit \
+    --features std,tracing
+test -x "$POLYASM_LLVM_EMITTER"
 
-# printf '\n=== overhead frames above wasm-direct (polytime) ===\n'
-# grep -oE '<title>[^<]*</title>' flamegraph-polytime.svg | sed 's|</\?title>||g' | grep -viE 'rayon|criterion|kde|gaussian|ieee754|__exp|exp@@|evaluate<f64>|^all$|^0x|\[unknown\]|pread64|pwrite64|__mmap64|^build |libm|^bash$' | grep -iE 'polytime|polyasm|cranelift|regalloc2|hybrid|placement|verify|realloc|malloc|finish_grow'
+timeout 30m "$WD" build \
+    --package demo-guest-yield \
+    --profile "$BENCH_PROFILE" \
+    --target wasm32-unknown-unknown \
+    --artifact-dir "$ART/wasmtime"
+test -s "$WASM"
+test -s "$CWASM"
+
+timeout 90m "$WD" build \
+    --package demo-guest-yield \
+    --profile "$BENCH_PROFILE" \
+    --target "$POLYASM_TARGET" \
+    --toolchain "$POLYASM_TOOLCHAIN" \
+    --artifact-dir "$ART/polytime"
+test -s "$POLY"
+test -s "$SO"
+
+BENCH_ARGS=(
+    --profile "$BENCH_PROFILE"
+    --sample-size "$SAMPLE_SIZE"
+    --warmup-time "$WARMUP_TIME"
+    --measurement-time "$MEASUREMENT_TIME"
+    --confidence-level 0.95
+    --namespace '^yield$'
+    --name '^epipe-stage-[12]$'
+)
+STAGE_2_BENCH_ARGS=(
+    --profile "$BENCH_PROFILE"
+    --sample-size "$SAMPLE_SIZE"
+    --warmup-time "$WARMUP_TIME"
+    --measurement-time "$MEASUREMENT_TIME"
+    --confidence-level 0.95
+    --namespace '^yield$'
+    --name '^epipe-stage-2$'
+)
+
+rm -f -- "$EPIPE_FS_SINK"
+timeout 10m env CARGO_TARGET_DIR="$CRITERION_TARGET" \
+    numactl --physcpubind="$BENCH_CPU" --membind="$BENCH_NUMA" -- \
+    "$WD" bench "${BENCH_ARGS[@]}" "$CWASM"
+cmp -- "$EPIPE_FS_SRC" "$EPIPE_FS_SINK"
+
+rm -f -- "$EPIPE_FS_SINK"
+timeout 10m env CARGO_TARGET_DIR="$CRITERION_TARGET" \
+    numactl --physcpubind="$BENCH_CPU" --membind="$BENCH_NUMA" -- \
+    "$WD" bench "${BENCH_ARGS[@]}" "$POLY"
+cmp -- "$EPIPE_FS_SRC" "$EPIPE_FS_SINK"
+
+WASM_STAGE_1_REPORT="$(estimate_file 'demo_guest_yield.cwasm' 'epipe-stage-1')"
+WASM_STAGE_2_WP_REPORT="$(estimate_file 'demo_guest_yield.cwasm' 'epipe-stage-2')"
+POLY_STAGE_1_REPORT="$(estimate_file 'demo_guest_yield.so' 'epipe-stage-1')"
+POLY_STAGE_2_WP_REPORT="$(estimate_file 'demo_guest_yield.so' 'epipe-stage-2')"
+
+WASM_STAGE_1_VALUES="$(estimate_values "$WASM_STAGE_1_REPORT")"
+WASM_STAGE_2_WP_VALUES="$(estimate_values "$WASM_STAGE_2_WP_REPORT")"
+POLY_STAGE_1_VALUES="$(estimate_values "$POLY_STAGE_1_REPORT")"
+POLY_STAGE_2_WP_VALUES="$(estimate_values "$POLY_STAGE_2_WP_REPORT")"
+
+IFS=$'\t' read -r WASM_STAGE_1_LOWER WASM_STAGE_1_ESTIMATE WASM_STAGE_1_UPPER <<< "$WASM_STAGE_1_VALUES"
+IFS=$'\t' read -r WASM_STAGE_2_WP_LOWER WASM_STAGE_2_WP_ESTIMATE WASM_STAGE_2_WP_UPPER <<< "$WASM_STAGE_2_WP_VALUES"
+IFS=$'\t' read -r POLY_STAGE_1_LOWER POLY_STAGE_1_ESTIMATE POLY_STAGE_1_UPPER <<< "$POLY_STAGE_1_VALUES"
+IFS=$'\t' read -r POLY_STAGE_2_WP_LOWER POLY_STAGE_2_WP_ESTIMATE POLY_STAGE_2_WP_UPPER <<< "$POLY_STAGE_2_WP_VALUES"
+
+rm -f -- "$EPIPE_FS_SINK"
+timeout 10m env CARGO_TARGET_DIR="$CRITERION_TARGET" \
+    numactl --physcpubind="$BENCH_CPU" --membind="$BENCH_NUMA" -- \
+    "$WD" bench "${STAGE_2_BENCH_ARGS[@]}" "$POLY"
+cmp -- "$EPIPE_FS_SRC" "$EPIPE_FS_SINK"
+
+rm -f -- "$EPIPE_FS_SINK"
+timeout 10m env CARGO_TARGET_DIR="$CRITERION_TARGET" \
+    numactl --physcpubind="$BENCH_CPU" --membind="$BENCH_NUMA" -- \
+    "$WD" bench "${STAGE_2_BENCH_ARGS[@]}" "$CWASM"
+cmp -- "$EPIPE_FS_SRC" "$EPIPE_FS_SINK"
+
+WASM_STAGE_2_PW_REPORT="$(estimate_file 'demo_guest_yield.cwasm' 'epipe-stage-2')"
+POLY_STAGE_2_PW_REPORT="$(estimate_file 'demo_guest_yield.so' 'epipe-stage-2')"
+WASM_STAGE_2_PW_VALUES="$(estimate_values "$WASM_STAGE_2_PW_REPORT")"
+POLY_STAGE_2_PW_VALUES="$(estimate_values "$POLY_STAGE_2_PW_REPORT")"
+IFS=$'\t' read -r WASM_STAGE_2_PW_LOWER WASM_STAGE_2_PW_ESTIMATE WASM_STAGE_2_PW_UPPER <<< "$WASM_STAGE_2_PW_VALUES"
+IFS=$'\t' read -r POLY_STAGE_2_PW_LOWER POLY_STAGE_2_PW_ESTIMATE POLY_STAGE_2_PW_UPPER <<< "$POLY_STAGE_2_PW_VALUES"
+
+awk -v poly="$POLY_STAGE_1_ESTIMATE" -v wasmtime="$WASM_STAGE_1_ESTIMATE" \
+    'BEGIN { exit !(poly < wasmtime) }'
+awk \
+    -v poly="$POLY_STAGE_2_WP_ESTIMATE" \
+    -v wasmtime="$WASM_STAGE_2_WP_ESTIMATE" \
+    -v poly_lower="$POLY_STAGE_2_WP_LOWER" \
+    -v poly_upper="$POLY_STAGE_2_WP_UPPER" \
+    -v wasmtime_lower="$WASM_STAGE_2_WP_LOWER" \
+    -v wasmtime_upper="$WASM_STAGE_2_WP_UPPER" \
+    'BEGIN {
+        faster = poly < wasmtime
+        equivalent = poly_lower <= wasmtime_upper && wasmtime_lower <= poly_upper
+        exit !(faster || equivalent)
+    }'
+awk \
+    -v poly="$POLY_STAGE_2_PW_ESTIMATE" \
+    -v wasmtime="$WASM_STAGE_2_PW_ESTIMATE" \
+    -v poly_lower="$POLY_STAGE_2_PW_LOWER" \
+    -v poly_upper="$POLY_STAGE_2_PW_UPPER" \
+    -v wasmtime_lower="$WASM_STAGE_2_PW_LOWER" \
+    -v wasmtime_upper="$WASM_STAGE_2_PW_UPPER" \
+    'BEGIN {
+        faster = poly < wasmtime
+        equivalent = poly_lower <= wasmtime_upper && wasmtime_lower <= poly_upper
+        exit !(faster || equivalent)
+    }'
+
+TODAY="$(date -u +%Y-%m-%d)"
+WASM_MD5="$(md5sum "$WASM" | cut -d ' ' -f 1)"
+CWASM_MD5="$(md5sum "$CWASM" | cut -d ' ' -f 1)"
+POLY_MD5="$(md5sum "$POLY" | cut -d ' ' -f 1)"
+SO_MD5="$(md5sum "$SO" | cut -d ' ' -f 1)"
+
+exec 9>> "$PERF"
+flock 9
+{
+    printf '%s,demo-guest-yield,wasmtime,llvm,stock,epipe-stage-1,%s,%s,%s,%s,30,%s,%s,epipe-yield-final-cwasm-cpu16-correct-faster\n' \
+        "$TODAY" "$WASM_STAGE_1_LOWER" "$WASM_STAGE_1_ESTIMATE" "$WASM_STAGE_1_UPPER" \
+        "$SAMPLE_SIZE" "$WASM_MD5" "$CWASM_MD5"
+    printf '%s,demo-guest-yield,polytime-aot-dylib,llvm,%s,epipe-stage-1,%s,%s,%s,%s,30,%s,%s,epipe-yield-final-cpu16-correct-faster\n' \
+        "$TODAY" "$POLYASM_TOOLCHAIN" "$POLY_STAGE_1_LOWER" "$POLY_STAGE_1_ESTIMATE" "$POLY_STAGE_1_UPPER" \
+        "$SAMPLE_SIZE" "$POLY_MD5" "$SO_MD5"
+    printf '%s,demo-guest-yield,wasmtime,llvm,stock,epipe-stage-2,%s,%s,%s,%s,30,%s,%s,epipe-yield-final-cwasm-cpu16-correct-faster-or-ci-equivalent-order-wp\n' \
+        "$TODAY" "$WASM_STAGE_2_WP_LOWER" "$WASM_STAGE_2_WP_ESTIMATE" "$WASM_STAGE_2_WP_UPPER" \
+        "$SAMPLE_SIZE" "$WASM_MD5" "$CWASM_MD5"
+    printf '%s,demo-guest-yield,polytime-aot-dylib,llvm,%s,epipe-stage-2,%s,%s,%s,%s,30,%s,%s,epipe-yield-final-cpu16-correct-faster-or-ci-equivalent-order-wp\n' \
+        "$TODAY" "$POLYASM_TOOLCHAIN" "$POLY_STAGE_2_WP_LOWER" "$POLY_STAGE_2_WP_ESTIMATE" "$POLY_STAGE_2_WP_UPPER" \
+        "$SAMPLE_SIZE" "$POLY_MD5" "$SO_MD5"
+    printf '%s,demo-guest-yield,polytime-aot-dylib,llvm,%s,epipe-stage-2,%s,%s,%s,%s,30,%s,%s,epipe-yield-final-cpu16-correct-faster-or-ci-equivalent-order-pw\n' \
+        "$TODAY" "$POLYASM_TOOLCHAIN" "$POLY_STAGE_2_PW_LOWER" "$POLY_STAGE_2_PW_ESTIMATE" "$POLY_STAGE_2_PW_UPPER" \
+        "$SAMPLE_SIZE" "$POLY_MD5" "$SO_MD5"
+    printf '%s,demo-guest-yield,wasmtime,llvm,stock,epipe-stage-2,%s,%s,%s,%s,30,%s,%s,epipe-yield-final-cwasm-cpu16-correct-faster-or-ci-equivalent-order-pw\n' \
+        "$TODAY" "$WASM_STAGE_2_PW_LOWER" "$WASM_STAGE_2_PW_ESTIMATE" "$WASM_STAGE_2_PW_UPPER" \
+        "$SAMPLE_SIZE" "$WASM_MD5" "$CWASM_MD5"
+} >&9

@@ -2662,17 +2662,32 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let BasicValueEnum::IntValue(varying) = varying else {
                 continue;
             };
-            if varying.get_type().get_bit_width() != 32
-                || constant.get_type().get_bit_width() != 32
+            let width = varying.get_type().get_bit_width();
+            if constant.get_type().get_bit_width() != width
                 || !constant.is_const()
                 || constant.is_undef()
                 || constant.is_poison()
-                || constant.get_zero_extended_constant().is_none()
             {
                 continue;
             }
+            let Some(immediate) = seated(constant) else {
+                continue;
+            };
+            let immediate_fits = match width {
+                8 | 16 | 32 => i32::try_from(immediate).is_ok(),
+                64 => {
+                    i8::try_from(immediate).is_ok()
+                        || i32::try_from(immediate).is_ok()
+                }
+                _ => false,
+            };
+            if !immediate_fits {
+                continue;
+            }
             self.branch_comparisons.insert(key_value(comparison));
-            if comparison.get_icmp_predicate() != Some(IntPredicate::NE) {
+            if width != 32
+                || comparison.get_icmp_predicate() != Some(IntPredicate::NE)
+            {
                 continue;
             }
             let Some(step) =
@@ -38828,16 +38843,20 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     bail!(Unsupported, "a fused comparison names no constant")
                 }
             };
-            let Some(immediate) = immediate
-                .get_zero_extended_constant()
-                .and_then(|value| u32::try_from(value).ok())
-            else {
+            let Some(immediate) = seated(immediate) else {
                 bail!(Unsupported, "a fused comparison constant is too wide");
             };
+            let width = varying.get_type().get_bit_width();
             if let Some(step) = varying
                 .as_instruction_value()
                 .and_then(|held| self.stepped.get(&key_value(held)).copied())
             {
+                let Ok(rhs) = i32::try_from(immediate) else {
+                    bail!(
+                        Unsupported,
+                        "a fused stepped comparison constant is too wide"
+                    );
+                };
                 let landing = self.arrive(taken)?;
                 let target = u32::try_from(landing.label).map_err(|_| {
                     error!(
@@ -38853,7 +38872,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         by: step.by,
-                        rhs: immediate,
+                        rhs: u32::from_ne_bytes(rhs.to_ne_bytes()),
                         landing: target,
                     }),
                 )?;
@@ -38878,6 +38897,49 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 });
             }
             let compared = self.value(varying, &mut temporary)?;
+            let compared = match narrow_seating(width, false) {
+                Some(Opcode::Zext8) => {
+                    let settled = self.take()?;
+                    temporary.push(settled);
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Zext8(operands::Zext8 {
+                            into: Banked {
+                                register: settled,
+                                file: IntegerFile,
+                            },
+                            from: Banked {
+                                register: compared,
+                                file: IntegerFile,
+                            },
+                        }),
+                    )?;
+                    settled
+                }
+                Some(Opcode::Zext16) => {
+                    let settled = self.take()?;
+                    temporary.push(settled);
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Zext16(operands::Zext16 {
+                            into: Banked {
+                                register: settled,
+                                file: IntegerFile,
+                            },
+                            from: Banked {
+                                register: compared,
+                                file: IntegerFile,
+                            },
+                        }),
+                    )?;
+                    settled
+                }
+                Some(other) => bail!(
+                    InvalidData,
+                    "no typed PolyASM seating row was selected for {other:?}"
+                ),
+                None => compared,
+            };
             let landing = self.arrive(taken)?;
             let target = u32::try_from(landing.label).map_err(|_| {
                 error!(
@@ -38885,32 +38947,150 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     "a branch target is outside the PolyASM body"
                 )
             })?;
-            match comparison.get_icmp_predicate() {
-                Some(IntPredicate::EQ) => Emitter::emit(
+            let opcode = match (
+                comparison.get_icmp_predicate(),
+                width > 32,
+                i8::try_from(immediate),
+                i32::try_from(immediate),
+            ) {
+                (Some(IntPredicate::EQ), false, Ok(_), _) => {
+                    Opcode::BrIfXeq32I8
+                }
+                (Some(IntPredicate::EQ), false, Err(_), Ok(_)) => {
+                    Opcode::BrIfXeq32I32
+                }
+                (Some(IntPredicate::NE), false, Ok(_), _) => {
+                    Opcode::BrIfXneq32I8
+                }
+                (Some(IntPredicate::NE), false, Err(_), Ok(_)) => {
+                    Opcode::BrIfXneq32I32
+                }
+                (Some(IntPredicate::EQ), true, Ok(_), _) => {
+                    Opcode::BrIfXeq64I8
+                }
+                (Some(IntPredicate::EQ), true, Err(_), Ok(_)) => {
+                    Opcode::BrIfXeq64I32
+                }
+                (Some(IntPredicate::NE), true, Ok(_), _) => {
+                    Opcode::BrIfXneq64I8
+                }
+                (Some(IntPredicate::NE), true, Err(_), Ok(_)) => {
+                    Opcode::BrIfXneq64I32
+                }
+                _ => bail!(
+                    Unsupported,
+                    "a fused comparison has no immediate branch spelling"
+                ),
+            };
+            match opcode {
+                Opcode::BrIfXeq32I8 => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXeq32I8(operands::BrIfXeq32I8 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: u8::from_ne_bytes(
+                            i8::try_from(immediate)?.to_ne_bytes(),
+                        ),
+                        target,
+                    }),
+                ),
+                Opcode::BrIfXeq32I32 => Emitter::emit(
                     &mut self.body,
                     &OpCode::BrIfXeq32I32(operands::BrIfXeq32I32 {
                         lhs: Banked {
                             register: compared,
                             file: IntegerFile,
                         },
-                        rhs: immediate,
+                        rhs: u32::from_ne_bytes(
+                            i32::try_from(immediate)?.to_ne_bytes(),
+                        ),
                         target,
                     }),
                 ),
-                Some(IntPredicate::NE) => Emitter::emit(
+                Opcode::BrIfXneq32I8 => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXneq32I8(operands::BrIfXneq32I8 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: u8::from_ne_bytes(
+                            i8::try_from(immediate)?.to_ne_bytes(),
+                        ),
+                        target,
+                    }),
+                ),
+                Opcode::BrIfXneq32I32 => Emitter::emit(
                     &mut self.body,
                     &OpCode::BrIfXneq32I32(operands::BrIfXneq32I32 {
                         lhs: Banked {
                             register: compared,
                             file: IntegerFile,
                         },
-                        rhs: immediate,
+                        rhs: u32::from_ne_bytes(
+                            i32::try_from(immediate)?.to_ne_bytes(),
+                        ),
                         target,
                     }),
                 ),
-                _ => {
-                    bail!(Unsupported, "a fused comparison names no predicate")
-                }
+                Opcode::BrIfXeq64I8 => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: u8::from_ne_bytes(
+                            i8::try_from(immediate)?.to_ne_bytes(),
+                        ),
+                        target,
+                    }),
+                ),
+                Opcode::BrIfXeq64I32 => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXeq64I32(operands::BrIfXeq64I32 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: u32::from_ne_bytes(
+                            i32::try_from(immediate)?.to_ne_bytes(),
+                        ),
+                        target,
+                    }),
+                ),
+                Opcode::BrIfXneq64I8 => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXneq64I8(operands::BrIfXneq64I8 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: u8::from_ne_bytes(
+                            i8::try_from(immediate)?.to_ne_bytes(),
+                        ),
+                        target,
+                    }),
+                ),
+                Opcode::BrIfXneq64I32 => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIfXneq64I32(operands::BrIfXneq64I32 {
+                        lhs: Banked {
+                            register: compared,
+                            file: IntegerFile,
+                        },
+                        rhs: u32::from_ne_bytes(
+                            i32::try_from(immediate)?.to_ne_bytes(),
+                        ),
+                        target,
+                    }),
+                ),
+                other => bail!(
+                    InvalidData,
+                    "no typed PolyASM branch row was selected for {other:?}"
+                ),
             }?;
             self.discard(temporary);
             let compared_order = self

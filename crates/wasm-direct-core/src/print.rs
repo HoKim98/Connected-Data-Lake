@@ -131,6 +131,7 @@ cfg_select! {
                     not(target_os = "unknown"),
                 ) => {
                     extern crate std;
+                    #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
                     pub use std::{dbg, eprint, eprintln, print, println};
                 },
                 _ => {
@@ -166,6 +167,7 @@ cfg_select! {
                         let _ = builtins::pipe::write(src, dst, count, nonblock).await;
                     }
 
+                    #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
                     pub macro print($($arg:tt)*) {{
                         let s = $crate::error::__alloc::format!(
                             $($arg)*
@@ -173,6 +175,7 @@ cfg_select! {
                         print(&s).await
                     }}
 
+                    #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
                     pub macro println($($arg:tt)*) {{
                         let mut s = $crate::error::__alloc::format!(
                             $($arg)*
@@ -181,6 +184,7 @@ cfg_select! {
                         print(&s).await
                     }}
 
+                    #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
                     pub macro eprint($($arg:tt)*) {{
                         let s = $crate::error::__alloc::format!(
                             $($arg)*
@@ -188,6 +192,7 @@ cfg_select! {
                         eprint(&s).await
                     }}
 
+                    #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
                     pub macro eprintln($($arg:tt)*) {{
                         let mut s = $crate::error::__alloc::format!(
                             $($arg)*
@@ -196,6 +201,7 @@ cfg_select! {
                         eprint(&s).await
                     }}
 
+                    #[cfg_attr(not(feature = "macros"), allow(unused_imports))]
                     pub macro dbg {
                         () => {
                             $crate::print::eprintln!(
