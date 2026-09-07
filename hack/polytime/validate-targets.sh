@@ -495,7 +495,7 @@ run_logged llvm-polyasm-jit-guests \
     --target "$POLYASM_TARGET" \
     --lib \
     --no-default-features
-readonly JIT_GUEST="$JIT_TARGET_DIR/$POLYASM_TARGET/debug/demo_guest_yield.poly"
+readonly JIT_GUEST="$JIT_TARGET_DIR/$POLYASM_TARGET/debug/polyasm_bench_guest.poly"
 readonly ENTRY_GUEST="$JIT_TARGET_DIR/$POLYASM_TARGET/debug/polyasm_demo_guest.poly"
 require_artifact "$JIT_GUEST"
 require_artifact "$ENTRY_GUEST"
