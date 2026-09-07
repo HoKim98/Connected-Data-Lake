@@ -33,4 +33,4 @@ opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도�
 1. Linux eBPF 및 uBPF 의 모든 테스트 코드를 통과했는가?
 2. `wasm-direct run`, `build` 및 `bench` 로 Linux eBPF/XDP, 독자 uBPF, Verilog/FPGA atomics, CUDA/GPU, DPA/DPU, PTX, P4, Wasm/Rust, x86_64·AArch64·RV64 모두 사용 가능한가?
 3. VM 기능은 `polytime-machine-qemu` 등으로 분리하라. Linux eBPF/XDP, 독자 uBPF, Verilog/FPGA atomics, CUDA/GPU, DPA/DPU, PTX, P4, Wasm/Rust, x86_64·AArch64·RV64 등등을 실제로 VM 및 베어메탈 환경에서 구동할 수 있는 QEMU 등 구동기를 별도 `machine` crate 로 분리하라. 가능하면 VM 도 QEMU 대신 자체 VM 을 개발할 수 있도록 하라 (옵션).
-4. polyasm 으로 XDP 네트워크 필터링하는 예제 코드를 examples 에 추가하라. 그 외에도 polyasm 을 활용하는 재미있는 예제들을 추가하라. `examples/README.md` 및 각 예제별 문서도 추가하라. 예제 문서이므로, 누구나 이해하기 쉽게, 따라하기 쉽게, 아주 짧은 코드 토막에 대한 설명으로 위에서 아래로 진행되는 흐름이어야 한다. 그 외에도 각종 문서들이 매우 낡았으므로 필요 시 재작성해도 좋다 (옵션).
+4. polyasm 으로 XDP 네트워크 필터링하는 예제 코드를 examples 에 추가하라. 그 외에도 polyasm 을 활용하는 재미있는 예제들을 추가하라. `examples/README.md` 및 각 예제별 문서도 추가하라. 예제 문서이므로, 누구나 이해하기 쉽게, 따라하기 쉽게, 아주 짧은 코드 토막에 대한 설명으로 위에서 아래로 진행되는 흐름이어야 한다. 이미 있는 예제를 제외한 모든 예제들은 단일 `lib.rs` 에 짧은 코드들을 담아 하나의 목적으로의 예제먼 선보이는 것을 원칙으로 한다. 그 외에도 각종 문서들이 매우 낡았으므로 필요 시 재작성해도 좋다 (옵션).
