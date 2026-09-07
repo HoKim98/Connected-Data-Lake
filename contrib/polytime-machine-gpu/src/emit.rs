@@ -103,6 +103,9 @@ pub struct Operation {
 
     /// The part of each guest register the operation reads and writes.
     pub width: IntegerWidth,
+
+    /// Whether a zero right operand faults instead of producing a value.
+    pub zero_fault: bool,
 }
 
 impl Operation {
@@ -130,18 +133,28 @@ pub fn operation(operation: u32) -> Result<Operation> {
         narrows: false,
         predicate: None,
         width,
+        zero_fault: false,
+    };
+    let divide = |mnemonic| Operation {
+        mnemonic,
+        narrows: false,
+        predicate: None,
+        width,
+        zero_fault: true,
     };
     let shift = |mnemonic| Operation {
         mnemonic,
         narrows: true,
         predicate: None,
         width,
+        zero_fault: false,
     };
     let compare = |suffix| Operation {
         mnemonic: "",
         narrows: false,
         predicate: Some(suffix),
         width,
+        zero_fault: false,
     };
     let answer = match opcode {
         Opcode::Xadd32 | Opcode::Xadd32U8 | Opcode::Xadd32U32 => {
@@ -180,14 +193,14 @@ pub fn operation(operation: u32) -> Result<Operation> {
         Opcode::XBxor64 | Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
             plain("xor.b64")
         }
-        Opcode::XDiv32S => plain("div.s32"),
-        Opcode::XDiv32U => plain("div.u32"),
-        Opcode::XDiv64S => plain("div.s64"),
-        Opcode::XDiv64U => plain("div.u64"),
-        Opcode::XRem32S => plain("rem.s32"),
-        Opcode::XRem32U => plain("rem.u32"),
-        Opcode::XRem64S => plain("rem.s64"),
-        Opcode::XRem64U => plain("rem.u64"),
+        Opcode::XDiv32S => divide("div.s32"),
+        Opcode::XDiv32U => divide("div.u32"),
+        Opcode::XDiv64S => divide("div.s64"),
+        Opcode::XDiv64U => divide("div.u64"),
+        Opcode::XRem32S => divide("rem.s32"),
+        Opcode::XRem32U => divide("rem.u32"),
+        Opcode::XRem64S => divide("rem.s64"),
+        Opcode::XRem64U => divide("rem.u64"),
         Opcode::Xshl32 | Opcode::Xshl32U6 => shift("shl.b32"),
         Opcode::Xshl64 | Opcode::Xshl64U6 => shift("shl.b64"),
         Opcode::Xshr32S | Opcode::Xshr32SU6 => shift("shr.s32"),
@@ -383,6 +396,7 @@ pub struct Address {
 
 impl Address {
     /// Builds one address from a selected instruction's flat operands.
+    #[inline]
     pub fn selected(
         family: AddressFamily,
         base: u8,
@@ -390,6 +404,12 @@ impl Address {
         scale: u32,
         displacement: i64,
     ) -> Result<Self> {
+        let Ok(displacement) = i32::try_from(displacement) else {
+            bail!(
+                InvalidData,
+                "an address displacement does not fit its signed word"
+            )
+        };
         let index = match family {
             AddressFamily::Indexed => {
                 let Ok(shift) = u8::try_from(scale) else {
@@ -419,7 +439,7 @@ impl Address {
             family,
             base,
             index,
-            displacement,
+            displacement: i64::from(displacement),
         })
     }
 }
@@ -635,6 +655,28 @@ pub fn binary(
         sink.text(", ")?;
         sink.register(right)?;
         sink.text(";")?;
+        sink.newline()?;
+    }
+    if shape.zero_fault {
+        sink.indent(BODY)?;
+        sink.text(if shape.wide() {
+            "setp.eq.u64 "
+        } else {
+            "setp.eq.u32 "
+        })?;
+        sink.predicate(0)?;
+        sink.text(", ")?;
+        if shape.wide() {
+            sink.register(right)?;
+        } else {
+            sink.text(NARROW)?;
+        }
+        sink.text(", 0;")?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("@")?;
+        sink.predicate(0)?;
+        sink.text(" trap;")?;
         sink.newline()?;
     }
     if shape.narrows {
@@ -944,6 +986,68 @@ pub fn store(
     sink.newline()
 }
 
+/// Writes one indivisible load or store.
+///
+/// PolyASM carries ordering as a separate fence row. Naturally aligned PTX
+/// global transfers of these widths are indivisible, so this spelling adds
+/// no ordering the row did not ask for.
+#[inline]
+pub fn atomic_transfer(
+    sink: &mut Sink<'_>,
+    operation: u32,
+    register: u8,
+    addressed: Address,
+) -> Result<()> {
+    let opcode = named(operation)?;
+    let Some(shape) = ::polyasm_format::access::access(opcode) else {
+        bail!(Unsupported, "{opcode:?} names no atomic transfer")
+    };
+    let Some(atomic) = shape.atomic else {
+        bail!(Unsupported, "{opcode:?} is not an atomic transfer")
+    };
+    if !matches!(atomic, AtomicOperation::Load | AtomicOperation::Store) {
+        bail!(Unsupported, "{opcode:?} is not an atomic load or store")
+    }
+    if matches!(shape.order, Some(ByteOrder::Big)) {
+        bail!(Unsupported, "PTX spells no big-endian atomic {opcode:?}")
+    }
+    let kind = match shape.width.bytes() {
+        1 => "u8",
+        2 => "u16",
+        4 => "u32",
+        8 => "u64",
+        bytes => bail!(Unsupported, "PTX spells no {bytes}-byte atomic"),
+    };
+    let access = Access {
+        load: matches!(atomic, AtomicOperation::Load),
+        signed: false,
+        kind,
+        width: u32::from(shape.width.bytes()),
+    };
+    if access.load {
+        load(sink, access, register, addressed)
+    } else {
+        store(sink, access, register, addressed)
+    }
+}
+
+/// Writes one ordering fence at the configured device scope.
+#[inline]
+pub fn atomic_fence(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("membar.")?;
+    sink.text(if options.scope == "gpu" {
+        "gl"
+    } else {
+        &options.scope
+    })?;
+    sink.text(";")?;
+    sink.newline()
+}
+
 /// Writes one unconditional transfer.
 ///
 /// It is always the uniform form: a transfer no comparison decided is one
@@ -1092,15 +1196,11 @@ pub fn atomic(
     operand: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
+    if opcode == Opcode::AtomicFence {
+        return atomic_fence(sink, options);
+    }
     if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
         bail!(Unsupported, "{opcode:?} is not an atomic step")
-    }
-    if opcode == Opcode::AtomicFence {
-        sink.indent(BODY)?;
-        sink.text("membar.")?;
-        sink.text(&options.scope)?;
-        sink.text(";")?;
-        return sink.newline();
     }
     let Some(access) = ::polyasm_format::access::access(opcode) else {
         bail!(Unsupported, "{opcode:?} names no atomic access")
@@ -1119,7 +1219,7 @@ pub fn atomic(
         )
     }
     let mnemonic = match atomic {
-        AtomicOperation::Add => "add.u",
+        AtomicOperation::Add | AtomicOperation::Sub => "add.u",
         AtomicOperation::And => "and.b",
         AtomicOperation::CompareAndSwap => "cas.b",
         AtomicOperation::Exchange => "exch.b",
@@ -1132,6 +1232,18 @@ pub fn atomic(
         atomic => bail!(Unsupported, "PTX has no atomic {atomic:?}"),
     };
     address(sink, addressed)?;
+    let wide_operand = if bits == 64 && matches!(atomic, AtomicOperation::Sub) {
+        sink.indent(BODY)?;
+        sink.text("neg.s64 ")?;
+        sink.register(into)?;
+        sink.text(", ")?;
+        sink.register(operand)?;
+        sink.text(";")?;
+        sink.newline()?;
+        into
+    } else {
+        operand
+    };
     if bits == 32 {
         if matches!(atomic, AtomicOperation::CompareAndSwap) {
             sink.indent(BODY)?;
@@ -1149,6 +1261,15 @@ pub fn atomic(
         sink.register(operand)?;
         sink.text(";")?;
         sink.newline()?;
+        if matches!(atomic, AtomicOperation::Sub) {
+            sink.indent(BODY)?;
+            sink.text("neg.s32 ")?;
+            sink.text(WORD)?;
+            sink.text(", ")?;
+            sink.text(WORD)?;
+            sink.text(";")?;
+            sink.newline()?;
+        }
     }
     sink.indent(BODY)?;
     sink.text("atom.global.")?;
@@ -1176,7 +1297,7 @@ pub fn atomic(
     if bits == 32 {
         sink.text(WORD)?;
     } else {
-        sink.register(operand)?;
+        sink.register(wide_operand)?;
     }
     sink.text(";")?;
     sink.newline()?;
@@ -1362,9 +1483,9 @@ fn name(
 pub fn entry(
     sink: &mut Sink<'_>,
     options: &GpuMachineOptions,
-    records: u32,
+    records: &[crate::machine::Emitted],
 ) -> Result<()> {
-    if records == 0 {
+    if records.is_empty() {
         bail!(InvalidInput, "no record is emitted")
     }
     sink.text(".visible .entry ")?;
@@ -1396,15 +1517,15 @@ pub fn entry(
     sink.text("ld.param.u32 %which, [record];\n")?;
     sink.indent(BODY)?;
     sink.text("ld.param.u64 %out, [answer];\n")?;
-    for record in 0..records {
+    for (ordinal, emitted) in (0_u64..).zip(records) {
         sink.indent(BODY)?;
         sink.text("setp.ne.u32 %q, %which, ")?;
-        sink.decimal(u64::from(record))?;
+        sink.decimal(ordinal)?;
         sink.text(";")?;
         sink.newline()?;
         sink.indent(BODY)?;
         sink.text("@%q bra $E")?;
-        sink.decimal(u64::from(record))?;
+        sink.decimal(ordinal)?;
         sink.text(";")?;
         sink.newline()?;
         sink.indent(BODY)?;
@@ -1415,7 +1536,7 @@ pub fn entry(
         sink.newline()?;
         sink.indent(BODY + 1)?;
         sink.text("call.uni (%answer), ")?;
-        name(sink, options, record)?;
+        name(sink, options, emitted.record)?;
         sink.text(", (%given);")?;
         sink.newline()?;
         sink.indent(BODY + 1)?;
@@ -1428,7 +1549,7 @@ pub fn entry(
         sink.text("}")?;
         sink.newline()?;
         sink.text("$E")?;
-        sink.decimal(u64::from(record))?;
+        sink.decimal(ordinal)?;
         sink.text(":")?;
         sink.newline()?;
     }

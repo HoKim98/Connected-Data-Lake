@@ -70,6 +70,7 @@ use crate::{
 /// all been closed and has to know what they are.
 pub struct DpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     emitted: usize,
+    finalized: bool,
     frame_bytes: u32,
     linear: [u8; 0],
     object: &'a mut [u8],
@@ -138,6 +139,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         let emitted = sink.written();
         Ok(Self {
             emitted,
+            finalized: false,
             frame_bytes: 0,
             linear: [],
             object,
@@ -173,6 +175,9 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         if self.open.is_some() {
             bail!(InvalidInput, "a record is still open for emission")
         }
+        if self.finalized {
+            bail!(InvalidInput, "the record table is already emitted")
+        }
         let Self {
             emitted,
             object,
@@ -194,6 +199,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             bail!(StorageFull, "the object buffer wrapped its own length")
         };
         *emitted = after;
+        self.finalized = true;
         Ok(written)
     }
 
@@ -467,6 +473,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
         }
+        if self.finalized {
+            bail!(InvalidInput, "a record opened after the record table")
+        }
+        if self.records().contains(&record) {
+            bail!(InvalidInput, "record {record} is already emitted")
+        }
         if self.opened_count == RECORDS {
             bail!(OutOfMemory, "this machine holds no further record")
         }
@@ -493,7 +505,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
 
     #[inline]
     fn close(&mut self) -> Result<usize> {
-        let Some(record) = self.open.take() else {
+        let Some(record) = self.open else {
             bail!(InvalidInput, "a record closed with none open")
         };
         let Self {
@@ -522,6 +534,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let Some(bytes) = self.emitted.checked_sub(self.opened_at) else {
             bail!(InvalidInput, "a record closed before it is opened")
         };
+        self.open = None;
         Ok(bytes)
     }
 

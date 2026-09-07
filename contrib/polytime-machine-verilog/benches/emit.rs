@@ -112,6 +112,40 @@ fn emit(criterion: &mut Criterion) {
             BatchSize::SmallInput,
         )
     });
+    group.bench_function("one-atomic-directive", |bencher| {
+        bencher.iter_batched_ref(
+            || {
+                (
+                    vec![0_u8; LINEAR_BYTES],
+                    vec![0_u8; OBJECT_BYTES],
+                    Some(options.clone()),
+                )
+            },
+            |(linear, object, options)| {
+                let mut design = VerilogMachine::<REGISTERS>::new(
+                    &[],
+                    ONE_EMPTY_BODY,
+                    linear,
+                    object,
+                    options.take().expect("the benchmark options are present"),
+                )
+                .expect("the benchmark design is valid");
+                Emitter::open(&mut design, 0).expect("the record opens");
+                black_box(Emitter::emit_AtomicAddI64Little(
+                    &mut design,
+                    black_box(&operands::AtomicAddI64Little {
+                        into: integer(Register::R1),
+                        base: integer(Register::R2),
+                        displacement: 0,
+                        operand: integer(Register::R3),
+                    }),
+                ))
+                .expect("the atomic directive emits");
+                Emitter::close(&mut design).expect("the record closes")
+            },
+            BatchSize::SmallInput,
+        )
+    });
     group.finish()
 }
 

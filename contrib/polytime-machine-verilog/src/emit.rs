@@ -927,7 +927,8 @@ pub fn module_open(
         "reg [XLEN-1:0] x [0:REGISTERS-1];",
         "reg [ALEN-1:0] pc;",
         "reg [ALEN-1:0] sp;",
-        "reg [15:0] phase;",
+        "reg [31:0] phase;",
+        "reg host_answered;",
     ] {
         sink.indent(1)?;
         sink.text(declaration)?;
@@ -972,7 +973,8 @@ pub fn module_open(
         "mem_wdata <= {XLEN{1'b0}};",
         "host_request <= 1'b0;",
         "host_ordinal <= 8'h00;",
-        "phase <= 16'd0;",
+        "host_answered <= 1'b0;",
+        "phase <= 32'd0;",
         "atomic_result <= {XLEN{1'b0}};",
         "pc <= {ALEN{1'b0}};",
         "sp <= STACK_TOP;",
@@ -1681,7 +1683,7 @@ pub fn load(
     let enables = strobe(shape.width)?;
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (phase == 16'd0) begin")?;
+    sink.text("if (phase == 32'd0) begin")?;
     sink.newline()?;
     address(sink, options, base, offset)?;
     sink.indent(ARM + 2)?;
@@ -1693,10 +1695,10 @@ pub fn load(
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd1;")?;
+    sink.text("phase <= 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("end else begin")?;
+    sink.text("end else if (phase + 32'd1 >= MEMORY_CYCLES) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.register(into)?;
@@ -1708,9 +1710,15 @@ pub fn load(
     sink.text("mem_read <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd0;")?;
+    sink.text("phase <= 32'd0;")?;
     sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= phase + 32'd1;")?;
+    sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
     sink.newline()?;
@@ -1748,7 +1756,7 @@ pub fn store(
     let enables = strobe(shape.width)?;
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (phase == 16'd0) begin")?;
+    sink.text("if (phase == 32'd0) begin")?;
     sink.newline()?;
     address(sink, options, base, offset)?;
     sink.indent(ARM + 2)?;
@@ -1765,8 +1773,18 @@ pub fn store(
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd1;")?;
+    sink.text("phase <= 32'd1;")?;
     sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else if (phase + 32'd1 >= MEMORY_CYCLES) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_write <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 32'd0;")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 2, position + 1)?;
     sink.indent(ARM + 1)?;
     sink.text("end else begin")?;
     sink.newline()?;
@@ -1774,9 +1792,8 @@ pub fn store(
     sink.text("mem_write <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd0;")?;
+    sink.text("phase <= phase + 32'd1;")?;
     sink.newline()?;
-    transfer(sink, options, ARM + 2, position + 1)?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
     sink.newline()?;
@@ -1800,7 +1817,9 @@ pub fn atomic_load(
     }
     let shape = ::polyasm_format::access::access(opcode)
         .filter(|shape| matches!(shape.atomic, Some(AtomicOperation::Load)))
-        .ok_or_else(|| error!(InvalidData, "{opcode:?} names no atomic load"))?;
+        .ok_or_else(|| {
+            error!(InvalidData, "{opcode:?} names no atomic load")
+        })?;
     let bits = shape.width.bits();
     if bits > options.register_bits {
         bail!(
@@ -1816,7 +1835,7 @@ pub fn atomic_load(
 
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (phase == 16'd0) begin")?;
+    sink.text("if (phase == 32'd0) begin")?;
     sink.newline()?;
     address(sink, options, base, offset)?;
     sink.indent(ARM + 2)?;
@@ -1831,10 +1850,10 @@ pub fn atomic_load(
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd1;")?;
+    sink.text("phase <= 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("end else if (phase == 16'd1) begin")?;
+    sink.text("end else if (phase == 32'd1) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.text("atomic_result <= ")?;
@@ -1845,10 +1864,10 @@ pub fn atomic_load(
     sink.text("mem_read <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd2;")?;
+    sink.text("phase <= 32'd2;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("end else if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.text("end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.register(into)?;
@@ -1858,14 +1877,14 @@ pub fn atomic_load(
     sink.text("mem_lock <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd0;")?;
+    sink.text("phase <= 32'd0;")?;
     sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
     sink.indent(ARM + 1)?;
     sink.text("end else begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= phase + 16'd1;")?;
+    sink.text("phase <= phase + 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
@@ -1890,7 +1909,9 @@ pub fn atomic_store(
     }
     let shape = ::polyasm_format::access::access(opcode)
         .filter(|shape| matches!(shape.atomic, Some(AtomicOperation::Store)))
-        .ok_or_else(|| error!(InvalidData, "{opcode:?} names no atomic store"))?;
+        .ok_or_else(|| {
+            error!(InvalidData, "{opcode:?} names no atomic store")
+        })?;
     let bits = shape.width.bits();
     if bits > options.register_bits {
         bail!(
@@ -1906,7 +1927,7 @@ pub fn atomic_store(
 
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (phase == 16'd0) begin")?;
+    sink.text("if (phase == 32'd0) begin")?;
     sink.newline()?;
     address(sink, options, base, offset)?;
     sink.indent(ARM + 2)?;
@@ -1916,7 +1937,7 @@ pub fn atomic_store(
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.text("mem_wdata <= ")?;
-    ordered(sink, "atomic_write", bits, order)?;
+    ordered_wide(sink, options, "atomic_write", bits, order)?;
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
@@ -1931,32 +1952,32 @@ pub fn atomic_store(
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd1;")?;
+    sink.text("phase <= 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("end else if (phase == 16'd1) begin")?;
+    sink.text("end else if (phase == 32'd1) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.text("mem_write <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd2;")?;
+    sink.text("phase <= 32'd2;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("end else if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.text("end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.text("mem_lock <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd0;")?;
+    sink.text("phase <= 32'd0;")?;
     sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
     sink.indent(ARM + 1)?;
     sink.text("end else begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= phase + 16'd1;")?;
+    sink.text("phase <= phase + 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
@@ -1982,7 +2003,9 @@ pub fn atomic(
     }
     let shape = ::polyasm_format::access::access(opcode)
         .filter(|shape| shape.atomic.is_some())
-        .ok_or_else(|| error!(InvalidData, "{opcode:?} names no atomic update"))?;
+        .ok_or_else(|| {
+            error!(InvalidData, "{opcode:?} names no atomic update")
+        })?;
     let operation = shape.atomic.ok_or_else(|| {
         error!(InvalidData, "{opcode:?} names no atomic operation")
     })?;
@@ -2005,7 +2028,7 @@ pub fn atomic(
 
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (phase == 16'd0) begin")?;
+    sink.text("if (phase == 32'd0) begin")?;
     sink.newline()?;
     address(sink, options, base, offset)?;
     sink.indent(ARM + 2)?;
@@ -2020,10 +2043,10 @@ pub fn atomic(
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd1;")?;
+    sink.text("phase <= 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("end else if (phase == 16'd1) begin")?;
+    sink.text("end else if (phase == 32'd1) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.text("atomic_write = ")?;
@@ -2034,7 +2057,9 @@ pub fn atomic(
     sink.text("atomic_result <= atomic_write;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("atomic_write = ")?;
+    sink.text("atomic_write[")?;
+    sink.decimal(u64::from(bits - 1))?;
+    sink.text(":0] = ")?;
     match operation {
         AtomicOperation::CompareAndSwap => {
             sink.text("(atomic_write[")?;
@@ -2051,22 +2076,46 @@ pub fn atomic(
             sink.decimal(u64::from(bits - 1))?;
             sink.text(":0]")?;
         }
-        AtomicOperation::Add
-        | AtomicOperation::Sub
-        | AtomicOperation::And
-        | AtomicOperation::Or
-        | AtomicOperation::Xor => {
+        AtomicOperation::Add => {
             sink.text("atomic_write[")?;
             sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] + ")?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
             sink.text(":0]")?;
-            sink.text(match operation {
-                AtomicOperation::Add => " + ",
-                AtomicOperation::Sub => " - ",
-                AtomicOperation::And => " & ",
-                AtomicOperation::Or => " | ",
-                AtomicOperation::Xor => " ^ ",
-                _ => "",
-            })?;
+        }
+        AtomicOperation::Sub => {
+            sink.text("atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] - ")?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+        }
+        AtomicOperation::And => {
+            sink.text("atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] & ")?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+        }
+        AtomicOperation::Or => {
+            sink.text("atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] | ")?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+        }
+        AtomicOperation::Xor => {
+            sink.text("atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] ^ ")?;
             sink.register(operand)?;
             sink.text("[")?;
             sink.decimal(u64::from(bits - 1))?;
@@ -2136,7 +2185,7 @@ pub fn atomic(
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.text("mem_wdata <= ")?;
-    ordered(sink, "atomic_write", bits, order)?;
+    ordered_wide(sink, options, "atomic_write", bits, order)?;
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
@@ -2146,10 +2195,10 @@ pub fn atomic(
     sink.text("mem_write <= 1'b1;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd2;")?;
+    sink.text("phase <= 32'd2;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("end else if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.text("end else if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.register(into)?;
@@ -2162,7 +2211,7 @@ pub fn atomic(
     sink.text("mem_lock <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd0;")?;
+    sink.text("phase <= 32'd0;")?;
     sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
     sink.indent(ARM + 1)?;
@@ -2172,7 +2221,7 @@ pub fn atomic(
     sink.text("mem_write <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= phase + 16'd1;")?;
+    sink.text("phase <= phase + 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
@@ -2188,17 +2237,17 @@ pub fn atomic_fence(
 ) -> Result<()> {
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.text("if (phase + 32'd1 >= ATOMIC_CYCLES) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 16'd0;")?;
+    sink.text("phase <= 32'd0;")?;
     sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
     sink.indent(ARM + 1)?;
     sink.text("end else begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= phase + 16'd1;")?;
+    sink.text("phase <= phase + 32'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
@@ -2588,13 +2637,40 @@ pub fn host_call(
     sink.text("if (host_ready) begin")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
+    sink.text("atomic_result <= host_answer;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("host_answered <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text(
+        "if ((host_ready || host_answered) && \
+         phase + 32'd1 >= CALL_CYCLES) begin",
+    )?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
     sink.register(0)?;
-    sink.text(" <= host_answer;")?;
+    sink.text(" <= host_ready ? host_answer : atomic_result;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
     sink.text("host_request <= 1'b0;")?;
     sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("host_answered <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 32'd0;")?;
+    sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= phase + 32'd1;")?;
+    sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
     sink.newline()?;
@@ -2711,8 +2787,36 @@ fn parameters(
         ("RECORDS", u64::from(records)),
         ("CLOCK_HZ", board.clock_hz()),
         (
+            "CONSTANT_CYCLES",
+            u64::from(board.cycles(InstructionClass::Constant)),
+        ),
+        (
+            "INTEGER_CYCLES",
+            u64::from(board.cycles(InstructionClass::Integer)),
+        ),
+        (
+            "FLOAT_CYCLES",
+            u64::from(board.cycles(InstructionClass::Float)),
+        ),
+        (
+            "COMPARE_CYCLES",
+            u64::from(board.cycles(InstructionClass::Compare)),
+        ),
+        (
+            "MEMORY_CYCLES",
+            u64::from(board.cycles(InstructionClass::Memory)),
+        ),
+        (
             "ATOMIC_CYCLES",
             u64::from(board.cycles(InstructionClass::Atomic)),
+        ),
+        (
+            "CONTROL_CYCLES",
+            u64::from(board.cycles(InstructionClass::Control)),
+        ),
+        (
+            "CALL_CYCLES",
+            u64::from(board.cycles(InstructionClass::Call)),
         ),
     ] {
         sink.indent(1)?;

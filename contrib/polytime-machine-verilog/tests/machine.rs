@@ -8,8 +8,8 @@
 //! Two kinds of assertion live here. One is behaviour: every record must
 //! answer what its fixture declares, leave the expected memory and retire the
 //! expected instructions. The other is cost: the cycle counter must charge
-//! exactly what the design's options say a port access, a taken transfer and
-//! a host handshake cost. No assertion reads a clock.
+//! exactly what the selected FPGA board's immutable instruction table says a
+//! port access, transfer and host handshake cost.
 
 #![feature(const_trait_impl)]
 
@@ -20,6 +20,7 @@ use wasm_direct_core::{
 
 use polyasm_format::{
     bank::{FloatFile, IntegerFile, SCHEMA_SLOTS, VectorFile},
+    board::InstructionClass,
     decode::{Fields as OperandFields, decoded},
     executable::{Opcode, PACKED_REGISTER_BITS, instructions},
     fault::Refusal,
@@ -54,11 +55,7 @@ const FILLER: u8 = 42;
 fn options() -> VerilogMachineOptions {
     VerilogMachineOptions {
         address_bits: 32,
-        branch_cycles: 0,
-        host_call_cycles: 0,
         identity: 7,
-        instruction_cycles: 1,
-        memory_cycles: 0,
         module_prefix: "polytime".into(),
         register_bits: 64,
         reset_active_high: true,
@@ -176,6 +173,37 @@ fn an_overflowing_add_stops_the_software_design() {
 }
 
 #[test]
+fn the_software_design_masks_every_write_to_the_synthesised_register_width() {
+    let stream = framed(&[
+        constant(1, u64::MAX),
+        constant(2, 2),
+        packed(Opcode::Xadd64, 0, 1, 2),
+        Built::Plain(Opcode::Ret, Vec::new()),
+    ]);
+    let code = stream.bytes().to_vec();
+    let bodies = [[
+        0,
+        u32::try_from_usize(code.len()).expect("the record fits"),
+        stream.code_size(),
+    ]];
+    let mut linear = vec![0_u8; 1 << 16];
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut configured = options();
+    configured.register_bits = 32;
+    let mut machine = VerilogMachine::<REGISTERS>::new(
+        &code,
+        &bodies,
+        &mut linear,
+        &mut object,
+        configured,
+    )
+    .expect("the design takes the record");
+    assert_eq!(machine.enter(0).expect("the record runs"), 1);
+    assert_eq!(Environment::registers(&mut machine)[0], 1);
+    assert_eq!(Environment::registers(&mut machine)[1], u64::from(u32::MAX));
+}
+
+#[test]
 fn a_narrow_in_place_operation_preserves_the_high_half() {
     let initial = 0xaabb_ccdd_ffff_fff0;
     let built = [
@@ -216,79 +244,36 @@ fn the_new_register_greater_branches_take_their_declared_relation() {
 }
 
 #[test]
-fn a_design_that_never_stalls_spends_one_cycle_for_each_instruction() {
+fn every_record_is_charged_by_the_selected_board_table() {
     let program = program();
+    let board = ::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ;
+    let scalar = u64::from(board.cycles(InstructionClass::Integer));
+    let memory = u64::from(board.cycles(InstructionClass::Memory));
+    let control = u64::from(board.cycles(InstructionClass::Control));
+    let call = u64::from(board.cycles(InstructionClass::Call));
     for named in program.named() {
         let (_, cycles, retired) = run(&program, named.name, options());
-        assert_eq!(cycles, retired, "{}", named.name);
+        let host = u64::from(named.name == "time-sleep-raw-call");
+        let ordinary = retired - named.accesses - named.taken - host;
+        let expected = ordinary * scalar
+            + named.accesses * memory
+            + named.taken * control
+            + host * call;
+        assert_eq!(cycles, expected, "{}", named.name);
     }
 }
 
 #[test]
-fn a_slower_clock_charges_every_instruction_the_same_multiple() {
+fn different_board_targets_charge_their_distinct_memory_and_call_tables() {
     let program = program();
+    let mut agilex = options();
+    agilex.target = "intel-agilex-300mhz".into();
     for named in program.named() {
-        let (_, cycles, retired) = run(
-            &program,
-            named.name,
-            VerilogMachineOptions {
-                instruction_cycles: 3,
-                ..options()
-            },
-        );
-        assert_eq!(cycles, 3 * retired, "{}", named.name);
-    }
-}
-
-#[test]
-fn memory_cycles_are_charged_once_for_each_port_access() {
-    let program = program();
-    for named in program.named() {
-        let accesses = named.accesses;
         let (_, quick, _) = run(&program, named.name, options());
-        let (_, slow, _) = run(
-            &program,
-            named.name,
-            VerilogMachineOptions {
-                memory_cycles: 5,
-                ..options()
-            },
-        );
-        assert_eq!(slow - quick, 5 * accesses, "{}", named.name);
+        let (_, slow, _) = run(&program, named.name, agilex.clone());
+        let host = u64::from(named.name == "time-sleep-raw-call");
+        assert_eq!(slow - quick, named.accesses + host, "{}", named.name);
     }
-}
-
-#[test]
-fn branch_cycles_are_charged_once_for_each_taken_transfer() {
-    let program = program();
-    for named in program.named() {
-        let taken = named.taken;
-        let (_, quick, _) = run(&program, named.name, options());
-        let (_, slow, _) = run(
-            &program,
-            named.name,
-            VerilogMachineOptions {
-                branch_cycles: 7,
-                ..options()
-            },
-        );
-        assert_eq!(slow - quick, 7 * taken, "{}", named.name);
-    }
-}
-
-#[test]
-fn the_handshake_is_charged_only_where_a_host_call_stands() {
-    let program = program();
-    let slower = VerilogMachineOptions {
-        host_call_cycles: 9,
-        ..options()
-    };
-    let (_, quick, _) = run(&program, "time-sleep-raw-call", options());
-    let (_, slow, _) = run(&program, "time-sleep-raw-call", slower.clone());
-    assert_eq!(slow - quick, 9);
-    let (_, quick, _) = run(&program, "constant-return", options());
-    let (_, slow, _) = run(&program, "constant-return", slower);
-    assert_eq!(slow, quick);
 }
 
 #[test]
@@ -815,7 +800,7 @@ fn a_load_drives_the_registered_port_in_two_phases() {
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
-    assert!(text.contains("if (phase == 16'd0) begin"));
+    assert!(text.contains("if (phase == 32'd0) begin"));
     assert!(text.contains("mem_address <= x[5][ALEN-1:0] + 32'd0;"));
     assert!(text.contains("mem_read <= 1'b1;"));
     assert!(text.contains("mem_strobe <= 8'hff;"));
@@ -903,7 +888,21 @@ fn a_host_call_names_the_ordinal_it_hands_the_host() {
         Id::TimeSleepRaw.to_byte()
     )));
     assert!(text.contains("if (host_ready) begin"));
-    assert!(text.contains("x[0] <= host_answer;"));
+    assert!(text.contains("atomic_result <= host_answer;"));
+    assert!(text.contains("x[0] <= host_ready ? host_answer : atomic_result;"));
+    assert!(text.contains("phase + 32'd1 >= CALL_CYCLES"));
+    let answer = elaborated(&text, "host-call");
+    assert!(
+        answer.status.success(),
+        "Icarus refused the host-call design:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
+    let answer = linted(&text, "host-call");
+    assert!(
+        answer.status.success(),
+        "Verilator refused the host-call design:\n{}",
+        String::from_utf8_lossy(&answer.stderr)
+    );
 }
 
 #[test]
@@ -1188,7 +1187,7 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     let program = program();
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
-    let design = VerilogMachine::<REGISTERS>::new(
+    let machine = VerilogMachine::<REGISTERS>::new(
         program.code(),
         program.bodies(),
         &mut linear,
@@ -1200,7 +1199,8 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
         },
     )
     .expect("the design takes the image");
-    let capabilities = design.capabilities();
+    let board = machine.board();
+    let capabilities = machine.capabilities();
     assert_eq!(capabilities.ground, Ground::Bare);
     assert!(!capabilities.hosted());
     assert_eq!(capabilities.page_bytes, None);
@@ -1216,16 +1216,11 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     let timing = capabilities.timing.expect("a design states its cycles");
     assert_eq!(
         timing.scalar,
-        options()
-            .instruction_cycles
-            .try_to_u32()
-            .expect("the cycle count fits")
+        u32::from(board.cycles(InstructionClass::Integer))
     );
     assert_eq!(
         timing.load,
-        (options().instruction_cycles + options().memory_cycles)
-            .try_to_u32()
-            .expect("the cycle count fits")
+        u32::from(board.cycles(InstructionClass::Memory))
     );
     assert!(capabilities.checked().is_ok());
     assert!(capabilities.needs_atomics());

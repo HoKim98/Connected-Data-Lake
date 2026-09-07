@@ -207,6 +207,13 @@ validate_conversion() {
     cmp "$EXPLICIT_DIR/$SOURCE_STEM.wasm" "$BUILT_WASM"
     cmp "$EXPLICIT_DIR/$SOURCE_STEM.cwasm" "$BUILT_CWASM"
 
+    # A native PolyASM image is tied to the fixed memory reservation made by
+    # the lane that emitted it and is deliberately refused as a bare `.so`.
+    # Enter the container so the lane emits, loads and executes that native
+    # image inside the reservation whose address it compiled.
+    validate_work_behavior \
+        "$SOURCE_ARTIFACT" \
+        "$LANE_NAME-$PROFILE-poly"
     validate_work_behavior \
         "$EXPLICIT_DIR/$SOURCE_STEM.wasm" \
         "$LANE_NAME-$PROFILE-wasm"

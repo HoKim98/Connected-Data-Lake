@@ -538,6 +538,9 @@ pub fn lower(
     banked(opcode)?;
     reached(opcode)?;
     admitted(registers, selected, opcode)?;
+    if opcode == Opcode::AtomicFence {
+        return emit::atomic_fence(sink, options);
+    }
     let held = selected.registers;
     let (Some(first), Some(second), Some(third)) =
         (held.first(), held.get(1), held.get(2))
@@ -561,13 +564,16 @@ pub fn lower(
         }
         return match shape.direction {
             Direction::ReadModifyWrite => emit::atomic(
-                sink,
-                options,
-                operation,
-                *first,
-                addressed,
-                *third,
+                sink, options, operation, *first, addressed, *third,
             ),
+            Direction::Read | Direction::Write if shape.atomic.is_some() => {
+                let register = if matches!(shape.direction, Direction::Read) {
+                    *first
+                } else {
+                    *third
+                };
+                emit::atomic_transfer(sink, operation, register, addressed)
+            }
             Direction::Read => {
                 let memory = emit::access(operation)?;
                 emit::load(sink, memory, *first, addressed)

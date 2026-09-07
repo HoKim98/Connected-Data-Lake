@@ -132,13 +132,16 @@ readonly -a REQUIRED_COMMANDS=(
     cargo
     clang
     iverilog
+    ip
     lli
     llvm-mc
     ptxas
     python3
     qemu-aarch64
     qemu-riscv64
+    riscv64-linux-gnu-as
     riscv64-linux-gnu-gcc
+    riscv64-linux-gnu-ld
     rustc
     rustup
     sudo
@@ -195,6 +198,100 @@ run_logged host-riscv64-runtime \
     --target riscv64gc-unknown-linux-gnu \
     --package polytime \
     --all-features
+run_logged machine-host-aarch64-runtime \
+    env \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target aarch64-unknown-linux-gnu \
+    --package polytime-machine-host \
+    --all-features
+run_logged machine-host-riscv64-runtime \
+    env \
+    CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc \
+    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUNNER=qemu-riscv64 -L /usr/riscv64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target riscv64gc-unknown-linux-gnu \
+    --package polytime-machine-host \
+    --all-features
+# Native instruction execution alone does not prove that the object boundary
+# preserves those instructions.  The dylib layer owns each target's ELF
+# machine identifier, relocations, TLS sequence and linker invocation, so run
+# its complete suite in the same foreign userspaces as the emitters.
+run_logged dylib-polytime-aarch64-runtime \
+    env \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target aarch64-unknown-linux-gnu \
+    --package wasm-direct-dylib-polytime \
+    --all-features
+run_logged dylib-polytime-aarch64-no-default-runtime \
+    env \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target aarch64-unknown-linux-gnu \
+    --package wasm-direct-dylib-polytime \
+    --no-default-features
+run_logged dylib-polytime-riscv64-runtime \
+    env \
+    CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc \
+    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUNNER=qemu-riscv64 -L /usr/riscv64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target riscv64gc-unknown-linux-gnu \
+    --package wasm-direct-dylib-polytime \
+    --all-features
+run_logged dylib-polytime-riscv64-no-default-runtime \
+    env \
+    CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc \
+    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUNNER=qemu-riscv64 -L /usr/riscv64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target riscv64gc-unknown-linux-gnu \
+    --package wasm-direct-dylib-polytime \
+    --no-default-features
+run_logged host-aarch64-filesystem \
+    env \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target aarch64-unknown-linux-gnu \
+    --package wasm-direct-core \
+    --features builtins-fs,edma-blocking,runtime,std \
+    --test fs
+run_logged host-riscv64-filesystem \
+    env \
+    CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc \
+    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUNNER=qemu-riscv64 -L /usr/riscv64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target riscv64gc-unknown-linux-gnu \
+    --package wasm-direct-core \
+    --features builtins-fs,edma-blocking,runtime,std \
+    --test fs
 grep -Fx 'target_abi="polyasm"' "$LOG_DIR/polyasm-toolchain.log" \
     >/dev/null || fail "$POLYASM_TARGET is not a PolyASM target"
 grep -Fx 'target_arch="polyasm"' "$LOG_DIR/polyasm-toolchain.log" \
@@ -475,6 +572,16 @@ run_test_group format-polyasm-core \
     polyasm-format \
     polyasm \
     polytime-core
+run_logged ebpf-xdp-kernel-attach \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --all-features \
+    --package polytime-machine-ebpf \
+    --test xdp \
+    -- \
+    --exact emitted_xdp_pass_canary_attaches_and_detaches_through_bpf_link
 run_test_group ebpf-ubpf-official \
     polytime-machine-ebpf \
     polytime-machine-ubpf
@@ -482,6 +589,15 @@ run_test_group host-polyasm-wasm \
     polytime-machine-host \
     polytime-machine-polyasm \
     polytime-machine-wasm
+run_test_group native-object-boundary \
+    wasm-direct-dylib-polytime
+run_logged tests-native-object-boundary-no-default \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --package wasm-direct-dylib-polytime \
+    --no-default-features
 run_test_group verilog-icarus-vvp-verilator-yosys \
     polytime-machine-verilog
 run_test_group gpu-ptx-dpu \

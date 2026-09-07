@@ -66,19 +66,6 @@ pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
 /// is why it is the lowercase letter and not the uppercase one.
 pub(crate) const ASCII_LOWER_A: u8 = b'a';
 
-/// How many cycles a taken transfer costs beyond the instruction itself.
-///
-/// Zero. The emitted arm writes the next program counter in the same clock it
-/// decided it, so a taken transfer costs nothing extra unless a caller's
-/// design fetches ahead and says so.
-pub(crate) const BRANCH_CYCLES: u64 = 0;
-
-/// How many cycles one record may run before it is given up on.
-///
-/// Sixteen billion, which is `1 << 34`. Nothing proves an emitted design
-/// halts, so a run that does not has to be stopped; the number is high enough
-/// that no body meant to finish reaches it.
-
 /// How many digits the decimal notation has.
 ///
 /// A hexadecimal letter's value is its distance from [`ASCII_LOWER_A`] plus
@@ -105,30 +92,10 @@ pub(crate) const DIGITS: usize = 20;
 /// goes through it.
 pub(crate) const HEXADECIMAL_RADIX: u64 = 16;
 
-/// How many cycles the handshake with the host costs.
-///
-/// One. The emitted arm drives `host_request` and waits for `host_ready`, so
-/// the fastest a host can answer is the next clock, and that is what a design
-/// with an eager host charges.
-pub(crate) const HOST_CALL_CYCLES: u64 = 1;
-
 /// The number this machine answers when a guest asks which one it is.
 ///
 /// Zero, because a design that is never told is the first one.
 pub(crate) const IDENTITY: u32 = 0;
-
-/// How many cycles one instruction takes when nothing stalls it.
-///
-/// One. Every arm of the emitted `case` settles in a single clock unless it
-/// drives a port, so this is the floor the design meets.
-pub(crate) const INSTRUCTION_CYCLES: u64 = 1;
-
-/// How many cycles a memory port access stalls the state machine.
-///
-/// One. The emitted port is registered (the address is driven on one clock and
-/// the answer taken on the next), so one stall cycle is what the emitted arm
-/// actually costs.
-pub(crate) const MEMORY_CYCLES: u64 = 1;
 
 /// What every emitted module name begins with.
 ///

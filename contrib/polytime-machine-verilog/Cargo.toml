@@ -23,14 +23,9 @@ harness = false
 
 [features]
 default = []
-# `std` gates no item of this crate: the options struct is a `clap` one, so
-# the crate reads `std` whether or not this is on. It stays for the
-# workspace's sake, and forwards to the crates below rather than deciding
-# anything here. `wasm-direct-core` is named with `std` in the dependency
-# itself and not only here, because `clap` links `std` unconditionally and a
-# `wasm-direct-core` without it defines `panic_impl` a second time, which is
-# an E0152 in every configuration the feature does not reach. A default build
-# reads the dependency and not this list, so the feature is named there.
+# The library needs no hosted facility. This compatibility feature only
+# forwards the choice to the crates below; the empty default remains the
+# complete emulator and emitter.
 std = ["polytime-core/std", "wasm-direct-core/std"]
 
 # Never on in a measured build. A subscriber that is linked is a subscriber
@@ -41,11 +36,10 @@ std = ["polytime-core/std", "wasm-direct-core/std"]
 tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 tracing = { workspace = true, optional = true, features = ["attributes"] }
-wasm-direct-core = { workspace = true, features = ["alloc", "std"] }
+wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 # The test harness links `std`, which owns `panic_impl`, while

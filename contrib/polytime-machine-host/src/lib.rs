@@ -84,6 +84,12 @@ pub use ::polytime_core::{
 #[cfg(target_arch = "x86_64")]
 pub type NativeEmitter<'lent> = self::arch::x86_64::Emitter<'lent>;
 
+#[cfg(target_arch = "aarch64")]
+pub type NativeEmitter<'lent> = self::arch::aarch64::Emitter<'lent>;
+
+#[cfg(target_arch = "riscv64")]
+pub type NativeEmitter<'lent> = self::arch::riscv64::Emitter<'lent>;
+
 /// The machine of the architecture this process runs on.
 ///
 /// One line beside [`NativeEmitter`], and the same type: a machine is an
@@ -99,6 +105,12 @@ pub type NativeEmitter<'lent> = self::arch::x86_64::Emitter<'lent>;
 /// chip's name.
 #[cfg(target_arch = "x86_64")]
 pub type NativeMachine<'lent> = self::arch::x86_64::Machine<'lent>;
+
+#[cfg(target_arch = "aarch64")]
+pub type NativeMachine<'lent> = self::arch::aarch64::Machine<'lent>;
+
+#[cfg(target_arch = "riscv64")]
+pub type NativeMachine<'lent> = self::arch::riscv64::Machine<'lent>;
 
 pub use self::{
     file::Region,

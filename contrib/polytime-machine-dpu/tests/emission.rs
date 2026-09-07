@@ -146,6 +146,34 @@ fn branches_and_calls_keep_their_named_operands() {
 }
 
 #[test]
+fn record_table_is_emitted_once_from_unique_record_symbols() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    for record in [7, 42] {
+        Emitter::open(&mut machine, record).expect("the named record opens");
+        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+            .expect("the named record returns");
+        Emitter::close(&mut machine).expect("the named record closes");
+    }
+
+    let duplicate = Emitter::open(&mut machine, 7)
+        .expect_err("a record symbol cannot be emitted twice");
+    machine.emit_table().expect("the table is emitted once");
+    let repeated = machine
+        .emit_table()
+        .expect_err("a second table would duplicate its symbol");
+    let after = Emitter::open(&mut machine, 9)
+        .expect_err("a record cannot follow the record table");
+
+    assert!(matches!(duplicate.kind(), ErrorKind::InvalidInput));
+    assert!(matches!(repeated.kind(), ErrorKind::InvalidInput));
+    assert!(matches!(after.kind(), ErrorKind::InvalidInput));
+    let text = written(&machine);
+    assert!(text.contains(".quad polytime_r7"));
+    assert!(text.contains(".quad polytime_r42"));
+}
+
+#[test]
 fn large_negative_offsets_are_materialised_before_the_access_or_branch() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
@@ -174,10 +202,71 @@ fn large_negative_offsets_are_materialised_before_the_access_or_branch() {
 
     let text = written(&machine);
     assert!(text.contains("movz x21, #43400"));
-    assert!(text.contains("add x20, x20, x21"));
+    assert!(text.contains("mov w20, w1"));
+    assert!(text.contains("add w20, w20, w21"));
+    assert!(text.contains("add x20, x19, x20"));
     assert!(text.contains("ldr x0, [x20]"));
     assert!(text.contains("cmp x2, x21"));
     assert!(!text.contains("cmp x2, \n"));
+}
+
+#[test]
+fn indexed_and_null_faulting_addresses_keep_every_operand() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    Emitter::emit_XLoad8U32X32(
+        &mut machine,
+        &carried::XLoad8U32X32 {
+            value: integer(Register::R1),
+            base: integer(Register::R2),
+            index: integer(Register::R3),
+            scale: 2,
+            displacement: 12,
+        },
+    )
+    .expect("the indexed access is emitted");
+    Emitter::emit_XLoad8U32Z(
+        &mut machine,
+        &carried::XLoad8U32Z {
+            value: integer(Register::R4),
+            base: integer(Register::R5),
+            displacement: 0,
+        },
+    )
+    .expect("the null-faulting access is emitted");
+    Emitter::emit_XLoad32LeS64O32(
+        &mut machine,
+        &carried::XLoad32LeS64O32 {
+            value: integer(Register::R6),
+            base: integer(Register::R7),
+            displacement: 0,
+        },
+    )
+    .expect("the signed word load is emitted");
+    let unsupported = Emitter::emit_XLoad8U32X32(
+        &mut machine,
+        &carried::XLoad8U32X32 {
+            value: integer(Register::R1),
+            base: integer(Register::R2),
+            index: integer(Register::R3),
+            scale: 32,
+            displacement: 0,
+        },
+    )
+    .expect_err("a word index cannot be shifted out of its width");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    assert!(matches!(unsupported.kind(), ErrorKind::Unsupported));
+    let text = written(&machine);
+    assert!(text.contains("mov w20, w2"));
+    assert!(text.contains("add w20, w20, w3, lsl #2"));
+    assert!(text.contains("add w20, w20, w21"));
+    assert!(text.contains("add x20, x19, x20"));
+    assert!(text.contains("ldrb w1, [x20]"));
+    assert!(text.contains("cbnz w20, 1f"));
+    assert!(text.contains("brk #1"));
+    assert!(text.contains("ldrsw x6, [x20]"));
 }
 
 #[test]
@@ -261,6 +350,37 @@ fn selected_unsigned_branches_zero_extend_their_immediate() {
 }
 
 #[test]
+fn divisions_fault_on_the_zero_operand_their_width_reads() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    Emitter::emit_XDiv32U(
+        &mut machine,
+        &carried::XDiv32U {
+            into: integer(Register::R0),
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+        },
+    )
+    .expect("the narrow division is emitted");
+    Emitter::emit_XRem64S(
+        &mut machine,
+        &carried::XRem64S {
+            into: integer(Register::R3),
+            lhs: integer(Register::R4),
+            rhs: integer(Register::R5),
+        },
+    )
+    .expect("the wide remainder is emitted");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    let text = written(&machine);
+    assert!(text.contains("cbnz w2, 1f"));
+    assert!(text.contains("cbnz x5, 1f"));
+    assert_eq!(text.matches("brk #1").count(), 2);
+}
+
+#[test]
 fn atomics_preserve_width_endian_and_operation_semantics() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
@@ -305,6 +425,26 @@ fn atomics_preserve_width_endian_and_operation_semantics() {
         },
     )
     .expect("the wide compare and swap is emitted");
+    Emitter::emit_AtomicLoadI16Little(
+        &mut machine,
+        &carried::AtomicLoadI16Little {
+            into: integer(Register::R12),
+            base: integer(Register::R13),
+            displacement: 2,
+        },
+    )
+    .expect("the atomic load is emitted");
+    Emitter::emit_AtomicStoreI64Little(
+        &mut machine,
+        &carried::AtomicStoreI64Little {
+            base: integer(Register::R13),
+            displacement: 8,
+            operand: integer(Register::R12),
+        },
+    )
+    .expect("the atomic store is emitted");
+    Emitter::emit_AtomicFence(&mut machine, &carried::AtomicFence {})
+        .expect("the atomic fence is emitted");
     let reversed = Emitter::emit_AtomicAddI32Big(
         &mut machine,
         &carried::AtomicAddI32Big {
@@ -325,6 +465,9 @@ fn atomics_preserve_width_endian_and_operation_semantics() {
     assert!(text.contains("neg x21, x8"));
     assert!(text.contains("ldaddal x21, x6, [x20]"));
     assert!(text.contains("casal x9, x11, [x20]"));
+    assert!(text.contains("ldrh w12, [x20]"));
+    assert!(text.contains("str x12, [x20]"));
+    assert!(text.contains("dmb ish"));
 }
 
 #[test]

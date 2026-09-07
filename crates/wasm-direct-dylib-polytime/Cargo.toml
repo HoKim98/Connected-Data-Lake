@@ -74,6 +74,7 @@ tracing-debug = [
 # Named here rather than as a feature of the library, because a measurement
 # build must keep leaving those symbols to its host.
 [dev-dependencies]
+tempfile = { workspace = true }
 wasm-direct-core = { workspace = true, features = [
     "builtins-full",
     "edma-blocking",

@@ -108,6 +108,7 @@ pub struct Emitted {
 /// all been closed and has to know what they are.
 pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     emitted: usize,
+    finalized: bool,
     frame_bytes: u32,
     linear: [u8; 0],
     object: &'a mut [u8],
@@ -185,6 +186,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         let emitted = sink.written();
         Ok(Self {
             emitted,
+            finalized: false,
             frame_bytes: 0,
             linear: [],
             object,
@@ -224,20 +226,21 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         if self.open.is_some() {
             bail!(InvalidInput, "a record is still open for emission")
         }
-        let Some(records) = u32::try_from_usize(self.opened_count) else {
-            bail!(
-                InvalidInput,
-                "more records are emitted than an entry can name"
-            )
-        };
+        if self.finalized {
+            bail!(InvalidInput, "the launch entry is already emitted")
+        }
         let Self {
             emitted,
             object,
+            opened,
+            opened_count,
             options,
             ..
         } = self;
         let before = *emitted;
-        let Some(rest) = object.get_mut(before..) else {
+        let (Some(rest), Some(records)) =
+            (object.get_mut(before..), opened.get(..*opened_count))
+        else {
             bail!(StorageFull, "the object buffer is already full")
         };
         let mut sink = Sink::new(rest);
@@ -247,6 +250,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             bail!(StorageFull, "the object buffer wrapped its own length")
         };
         *emitted = after;
+        self.finalized = true;
         Ok(written)
     }
 
@@ -509,6 +513,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
         }
+        if self.finalized {
+            bail!(InvalidInput, "a record opened after the launch entry")
+        }
+        if self
+            .records()
+            .iter()
+            .any(|emitted| emitted.record == record)
+        {
+            bail!(InvalidInput, "record {record} is already emitted")
+        }
         if self.opened_count == RECORDS {
             bail!(OutOfMemory, "this machine holds no further record")
         }
@@ -536,7 +550,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
 
     #[inline]
     fn close(&mut self) -> Result<usize> {
-        let Some(record) = self.open.take() else {
+        let Some(record) = self.open else {
             bail!(InvalidInput, "a record closed with none open")
         };
         let Self {
@@ -575,6 +589,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             bail!(OutOfMemory, "this machine holds no further record")
         };
         self.opened_count = opened;
+        self.open = None;
         Ok(bytes)
     }
 

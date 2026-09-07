@@ -516,6 +516,9 @@ pub enum Transfer {
     /// `ldrsh`, two bytes, sign extended.
     LoadSignedHalf,
 
+    /// `ldrsw`, four bytes, sign extended.
+    LoadSignedWord,
+
     /// `ldrb`, one byte, zero extended.
     LoadByte,
 
@@ -548,6 +551,7 @@ impl Transfer {
         match self {
             Self::LoadSignedByte => "ldrsb",
             Self::LoadSignedHalf => "ldrsh",
+            Self::LoadSignedWord => "ldrsw",
             Self::LoadByte => "ldrb",
             Self::LoadHalf => "ldrh",
             Self::LoadWord | Self::LoadDouble => "ldr",
@@ -564,6 +568,7 @@ impl Transfer {
             self,
             Self::LoadSignedByte
                 | Self::LoadSignedHalf
+                | Self::LoadSignedWord
                 | Self::LoadByte
                 | Self::LoadHalf
                 | Self::LoadWord
@@ -577,7 +582,7 @@ impl Transfer {
         match self {
             Self::LoadSignedByte | Self::LoadByte | Self::StoreByte => 1,
             Self::LoadSignedHalf | Self::LoadHalf | Self::StoreHalf => 2,
-            Self::LoadWord | Self::StoreWord => 4,
+            Self::LoadSignedWord | Self::LoadWord | Self::StoreWord => 4,
             Self::LoadDouble | Self::StoreDouble => 8,
         }
     }
@@ -595,6 +600,7 @@ impl Transfer {
         match self {
             Self::LoadSignedByte
             | Self::LoadSignedHalf
+            | Self::LoadSignedWord
             | Self::LoadDouble
             | Self::StoreDouble => Width::Wide,
             Self::LoadByte
@@ -635,6 +641,7 @@ pub struct Address {
 
 impl Address {
     /// Builds one address from a selected instruction's flat operands.
+    #[inline]
     pub fn selected(
         family: AddressFamily,
         base: u8,
@@ -667,11 +674,17 @@ impl Address {
                 "a guarded address carries a bound this convention checks nowhere"
             ),
         };
+        let Ok(displacement) = i32::try_from(displacement) else {
+            bail!(
+                InvalidData,
+                "an address displacement does not fit its signed word"
+            )
+        };
         Ok(Self {
             family,
             base,
             index,
-            displacement,
+            displacement: i64::from(displacement),
         })
     }
 }
@@ -708,6 +721,7 @@ pub fn access(operation: u32) -> Result<Transfer> {
     let answer = match (reads, signed, shape.width.bytes()) {
         (true, true, 1) => Transfer::LoadSignedByte,
         (true, true, 2) => Transfer::LoadSignedHalf,
+        (true, true, 4) => Transfer::LoadSignedWord,
         (true, false, 1) => Transfer::LoadByte,
         (true, false, 2) => Transfer::LoadHalf,
         (true, false, 4) => Transfer::LoadWord,
@@ -891,6 +905,20 @@ pub fn binary(
     left: u8,
     right: u8,
 ) -> Result<()> {
+    if matches!(
+        shape.form,
+        Form::Plain(Arithmetic::SignedDivide | Arithmetic::UnsignedDivide)
+            | Form::Remainder(_)
+    ) {
+        sink.indent(BODY)?;
+        sink.text("cbnz ")?;
+        operand(sink, right, shape.width)?;
+        sink.text(", 1f")?;
+        sink.newline()?;
+        trap(sink, crate::consts::REFUSED_STATUS)?;
+        sink.text("1:")?;
+        sink.newline()?;
+    }
     let arithmetic = match shape.form {
         Form::Compare(condition) => {
             sink.indent(BODY)?;
@@ -1049,6 +1077,56 @@ pub fn memory(
     sink.wide(SCRATCH)?;
     sink.text("]")?;
     sink.newline()
+}
+
+/// Writes one indivisible load or store.
+///
+/// PolyASM carries ordering as a separate fence row. Naturally aligned
+/// AArch64 transfers of these widths are single-copy atomic, so this spelling
+/// adds no ordering the row did not ask for.
+#[inline]
+pub fn atomic_transfer(
+    sink: &mut Sink<'_>,
+    operation: u32,
+    register: u8,
+    addressed: Address,
+) -> Result<()> {
+    let opcode = named(operation)?;
+    let Some(shape) = ::polyasm_format::access::access(opcode) else {
+        bail!(Unsupported, "{opcode:?} names no atomic transfer")
+    };
+    let Some(atomic) = shape.atomic else {
+        bail!(Unsupported, "{opcode:?} is not an atomic transfer")
+    };
+    if !matches!(atomic, AtomicOperation::Load | AtomicOperation::Store) {
+        bail!(Unsupported, "{opcode:?} is not an atomic load or store")
+    }
+    if matches!(shape.order, Some(ByteOrder::Big)) {
+        bail!(
+            Unsupported,
+            "this little-endian unit spells no big-endian atomic {opcode:?}"
+        )
+    }
+    let transfer = match (atomic, shape.width.bytes()) {
+        (AtomicOperation::Load, 1) => Transfer::LoadByte,
+        (AtomicOperation::Load, 2) => Transfer::LoadHalf,
+        (AtomicOperation::Load, 4) => Transfer::LoadWord,
+        (AtomicOperation::Load, 8) => Transfer::LoadDouble,
+        (AtomicOperation::Store, 1) => Transfer::StoreByte,
+        (AtomicOperation::Store, 2) => Transfer::StoreHalf,
+        (AtomicOperation::Store, 4) => Transfer::StoreWord,
+        (AtomicOperation::Store, 8) => Transfer::StoreDouble,
+        (_, bytes) => {
+            bail!(Unsupported, "this unit spells no {bytes}-byte atomic")
+        }
+    };
+    memory(sink, transfer, register, addressed)
+}
+
+/// Writes one ordering fence for the unit's shareable window.
+#[inline]
+pub fn atomic_fence(sink: &mut Sink<'_>) -> Result<()> {
+    instruction(sink, "dmb ish")
 }
 
 /// Writes one unconditional transfer.
@@ -1358,11 +1436,11 @@ pub fn atomic(
     input: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
+    if opcode == Opcode::AtomicFence {
+        return atomic_fence(sink);
+    }
     if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
         bail!(Unsupported, "{opcode:?} is not an atomic step")
-    }
-    if opcode == Opcode::AtomicFence {
-        return instruction(sink, "dmb ish");
     }
     let Some(access) = ::polyasm_format::access::access(opcode) else {
         bail!(Unsupported, "{opcode:?} names no atomic access")

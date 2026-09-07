@@ -15,7 +15,7 @@
 
 use wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
-use polyasm_format::executable::instructions;
+use polyasm_format::{board::InstructionClass, executable::instructions};
 use polytime_machine_verilog::{
     Environment, VerilogMachine, VerilogMachineOptions,
 };
@@ -36,11 +36,7 @@ const FILLER: u8 = 42;
 fn options() -> VerilogMachineOptions {
     VerilogMachineOptions {
         address_bits: 32,
-        branch_cycles: 0,
-        host_call_cycles: 0,
         identity: 7,
-        instruction_cycles: 1,
-        memory_cycles: 0,
         module_prefix: "polytime".into(),
         register_bits: 64,
         reset_active_high: true,
@@ -252,7 +248,7 @@ fn a_record_that_loops_retires_one_pass_of_instructions_for_each_pass() {
     );
 }
 
-/// The port accesses and the transfers each record makes are what it names.
+/// The port accesses and calls each record makes are what its board charges.
 ///
 /// The counts the fixtures carry are read off the bodies and never off the
 /// design, so this is where the two meet. A design charging for an access it
@@ -260,20 +256,31 @@ fn a_record_that_loops_retires_one_pass_of_instructions_for_each_pass() {
 #[test]
 fn what_each_record_costs_is_what_the_body_it_carries_names() {
     let program = program();
+    let zynq = ::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ;
+    let agilex = ::polyasm_format::board::INTEL_AGILEX_AT_300_MHZ;
+    let memory_difference = u64::from(
+        agilex.cycles(InstructionClass::Memory)
+            - zynq.cycles(InstructionClass::Memory),
+    );
+    let call_difference = u64::from(
+        agilex.cycles(InstructionClass::Call)
+            - zynq.cycles(InstructionClass::Call),
+    );
+    let control_difference = u64::from(
+        agilex.cycles(InstructionClass::Control)
+            - zynq.cycles(InstructionClass::Control),
+    );
     for named in program.named() {
         let quick = cost(&program, named.name, options());
-        let slow = cost(
-            &program,
-            named.name,
-            VerilogMachineOptions {
-                memory_cycles: 5,
-                branch_cycles: 7,
-                ..options()
-            },
-        );
+        let mut target = options();
+        target.target = agilex.target().into();
+        let slow = cost(&program, named.name, target);
+        let calls = u64::from(named.name == "time-sleep-raw-call");
         assert_eq!(
             slow - quick,
-            5 * named.accesses + 7 * named.taken,
+            memory_difference * named.accesses
+                + control_difference * named.taken
+                + call_difference * calls,
             "{}",
             named.name
         );

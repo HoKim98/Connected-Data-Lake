@@ -1,8 +1,8 @@
-//! Emitting PTX, one directive at a time.
+//! Emitting AArch64 assembly, one directive at a time.
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use polyasm_format::{
     bank::IntegerFile,
     operands::carried,
@@ -32,10 +32,10 @@ const fn integer(register: Register) -> Banked<IntegerFile> {
 
 fn emission(criterion: &mut Criterion) {
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let Ok(mut machine) = DpuMachine::<REGISTERS, RECORDS>::new(
-        &mut object,
-        DpuMachineOptions::default(),
-    ) else {
+    let options = DpuMachineOptions::default();
+    let Ok(mut machine) =
+        DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options.clone())
+    else {
         return;
     };
 
@@ -57,7 +57,7 @@ fn emission(criterion: &mut Criterion) {
             .expect("the record the loop above emitted into is closed");
     });
     group.bench_function("one-branch", |bencher| {
-        Emitter::open(&mut machine, 0)
+        Emitter::open(&mut machine, 1)
             .expect("the record the loop below emits into is opened");
         bencher.iter(|| {
             black_box(Emitter::emit_BrIfXult64(
@@ -73,19 +73,31 @@ fn emission(criterion: &mut Criterion) {
             .expect("the record the loop above emitted into is closed");
     });
     group.bench_function("one-record", |bencher| {
-        bencher.iter(|| {
-            let _measured = black_box(Emitter::open(&mut machine, 0));
-            for step in 0..DIRECTIVES {
-                let _measured = black_box(Emitter::emit_Xconst64(
-                    &mut machine,
-                    &carried::Xconst64 {
-                        into: integer(Register::R1),
-                        immediate: i64::from(step),
-                    },
-                ));
-            }
-            black_box(Emitter::close(&mut machine))
-        })
+        bencher.iter_batched(
+            || vec![0_u8; OBJECT_BYTES],
+            |mut image| {
+                let mut measured = DpuMachine::<REGISTERS, RECORDS>::new(
+                    &mut image,
+                    options.clone(),
+                )
+                .expect("the measured image buffer is accepted");
+                black_box(Emitter::open(&mut measured, 0))
+                    .expect("the measured record opens");
+                for step in 0..DIRECTIVES {
+                    black_box(Emitter::emit_Xconst64(
+                        &mut measured,
+                        &carried::Xconst64 {
+                            into: integer(Register::R1),
+                            immediate: i64::from(step),
+                        },
+                    ))
+                    .expect("the measured directive is emitted");
+                }
+                black_box(Emitter::close(&mut measured))
+                    .expect("the measured record closes")
+            },
+            BatchSize::SmallInput,
+        )
     });
     group.finish()
 }

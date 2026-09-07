@@ -181,6 +181,118 @@ fn a_complete_image_executes_on_aarch64_when_the_toolchain_is_available() {
 }
 
 #[test]
+fn indexed_address_wraps_at_32_bits_before_the_window_base() {
+    for tool in [
+        "aarch64-linux-gnu-as",
+        "aarch64-linux-gnu-ld",
+        "qemu-aarch64",
+    ] {
+        if Command::new(tool).arg("--version").output().is_err() {
+            return;
+        }
+    }
+
+    let options = DpuMachineOptions {
+        frame_bytes: 256,
+        module_prefix: "indexed".into(),
+        registered_window: true,
+        vector_registers: Some(8),
+    };
+    let mut image = vec![0_u8; OBJECT_BYTES];
+    let mut machine =
+        DpuMachine::<REGISTERS, RECORDS>::new(&mut image, options)
+            .expect("the machine takes the image buffer");
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    Emitter::emit_Xconst64(
+        &mut machine,
+        &carried::Xconst64 {
+            into: integer(Register::R1),
+            immediate: i64::from(u32::MAX),
+        },
+    )
+    .expect("the wrapping base is emitted");
+    Emitter::emit_Xconst64(
+        &mut machine,
+        &carried::Xconst64 {
+            into: integer(Register::R2),
+            immediate: 1,
+        },
+    )
+    .expect("the index is emitted");
+    Emitter::emit_XLoad8U32X32(
+        &mut machine,
+        &carried::XLoad8U32X32 {
+            value: integer(Register::R0),
+            base: integer(Register::R1),
+            index: integer(Register::R2),
+            scale: 0,
+            displacement: 2,
+        },
+    )
+    .expect("the indexed load is emitted");
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the record returns");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    let mut module = String::from(
+        ::std::str::from_utf8(machine.emitted())
+            .expect("emitted AArch64 assembly is text"),
+    );
+    module.push_str(
+        ".data\n.balign 8\nwindow:\n    .byte 0, 0, 42\n\
+         .text\n.globl _start\n.type _start, %function\n_start:\n\
+             adrp x19, window\n    add x19, x19, :lo12:window\n\
+             bl indexed_r0\n    mov x8, #93\n    svc #0\n\
+         .size _start, . - _start\n",
+    );
+
+    let directory = ::std::env::temp_dir();
+    let stem = format!("polytime-dpu-indexed-{}", ::std::process::id());
+    let source = directory.join(format!("{stem}.s"));
+    let object = directory.join(format!("{stem}.o"));
+    let executable = directory.join(stem);
+    fs::write(&source, module).expect("the indexed AArch64 fixture is written");
+    let assembled = Command::new("aarch64-linux-gnu-as")
+        .arg("-march=armv8.1-a+lse")
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .expect("the AArch64 assembler starts");
+    assert!(
+        assembled.status.success(),
+        "the AArch64 assembler refused the indexed image: {}",
+        String::from_utf8_lossy(&assembled.stderr)
+    );
+    let linked = Command::new("aarch64-linux-gnu-ld")
+        .arg("-e")
+        .arg("_start")
+        .arg(&object)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("the AArch64 linker starts");
+    assert!(
+        linked.status.success(),
+        "the AArch64 linker refused the indexed image: {}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let executed = Command::new("qemu-aarch64")
+        .arg(&executable)
+        .status()
+        .expect("the AArch64 emulator starts");
+    let _ = fs::remove_file(&source);
+    let _ = fs::remove_file(&object);
+    let _ = fs::remove_file(&executable);
+
+    assert_eq!(
+        executed.code(),
+        Some(42),
+        "the wrapped indexed address reads the expected byte"
+    );
+}
+
+#[test]
 fn a_saved_guest_register_survives_an_aarch64_record_call() {
     for tool in [
         "aarch64-linux-gnu-as",

@@ -14,7 +14,9 @@ use ::core::num::NonZeroU32;
 use ::polyasm_format::{
     access::Direction as MemoryDirection,
     board::{FpgaBoard, InstructionClass},
-    executable::{AtomicOperation, ByteOrder, Instruction, Opcode, OperandLayout},
+    executable::{
+        AtomicOperation, ByteOrder, Instruction, Opcode, OperandLayout,
+    },
     ir::Program,
     operands::carried,
     syscall::{self, Id, PointerWidth},
@@ -257,19 +259,16 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         self.stack
     }
 
-    /// Answers what one instruction costs on the port it drove.
+    /// Answers what one instruction costs on the board lane it drove.
     fn cost(&self, port: Port) -> u64 {
-        if matches!(port, Port::Atomic) {
-            return u64::from(self.board.cycles(InstructionClass::Atomic));
-        }
-        let stall = match port {
-            Port::None => 0,
-            Port::Memory => self.options.memory_cycles,
-            Port::Atomic => 0,
-            Port::Host => self.options.host_call_cycles,
-            Port::Taken => self.options.branch_cycles,
+        let class = match port {
+            Port::None => InstructionClass::Integer,
+            Port::Memory => InstructionClass::Memory,
+            Port::Atomic => InstructionClass::Atomic,
+            Port::Host => InstructionClass::Call,
+            Port::Taken => InstructionClass::Control,
         };
-        self.options.instruction_cycles.saturating_add(stall)
+        u64::from(self.board.cycles(class))
     }
 
     #[inline]
@@ -318,20 +317,19 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             .registers
             .get_mut(usize::from(index))
             .ok_or_else(|| error!(InvalidInput, "no register x{index}"))? =
-            value;
+            value & bit_mask(self.options.register_bits);
         Ok(())
     }
 
     /// Answers what the combinational block would drive on `mem_address`.
     fn port_address(&self, fields: Fields) -> Result<usize> {
-        let base = self.register(fields.regs[1])?;
-        i64::try_from(base)
-            .ok()
-            .and_then(|base| base.checked_add(fields.immediate))
-            .and_then(|address| usize::try_from(address).ok())
-            .ok_or_else(|| {
-                error!(InvalidInput, "the guest named an address it has not")
-            })
+        let address = self
+            .register(fields.regs[1])?
+            .wrapping_add(fields.immediate.cast_unsigned())
+            & bit_mask(self.options.address_bits);
+        usize::try_from(address).map_err(|_| {
+            error!(InvalidInput, "the guest named an address it has not")
+        })
     }
 
     fn port_read(
@@ -420,17 +418,19 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 self.port_write(fields, width, operand, order)?;
             }
             operation => {
-                if !matches!(
-                    shape.direction,
-                    MemoryDirection::ReadModifyWrite
-                ) {
+                if !matches!(shape.direction, MemoryDirection::ReadModifyWrite)
+                {
                     bail!(InvalidData, "{opcode:?} is not an atomic update")
                 }
                 let into = self.register(fields.regs[0])? & bit_mask(bits);
                 let operand = self.register(fields.regs[2])? & bit_mask(bits);
                 let written = match operation {
                     AtomicOperation::CompareAndSwap => {
-                        if old == into { operand } else { old }
+                        if old == into {
+                            operand
+                        } else {
+                            old
+                        }
                     }
                     AtomicOperation::Add => old.wrapping_add(operand),
                     AtomicOperation::Sub => old.wrapping_sub(operand),
@@ -530,9 +530,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 ))
             }
             Opcode::Trap => bail!(Interrupted, "the record trapped"),
-            Opcode::AtomicFence => {
-                Ok((Edge::Pc(next), Port::Atomic))
-            }
+            Opcode::AtomicFence => Ok((Edge::Pc(next), Port::Atomic)),
             Opcode::Xzero => {
                 self.set_register(first, 0)?;
                 Ok((Edge::Pc(next), Port::None))
@@ -707,11 +705,8 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                         error!(InvalidInput, "an access is wider than memory")
                     })?;
                     if shape.load {
-                        let read = self.port_read(
-                            fields,
-                            width,
-                            ByteOrder::Little,
-                        )?;
+                        let read =
+                            self.port_read(fields, width, ByteOrder::Little)?;
                         self.set_register(
                             first,
                             widen(read, shape.width * 8, shape.signed),
@@ -842,20 +837,22 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
     /// wide as the parameter it is built with, and no other design's width
     /// stands in for it.
     ///
-    /// The timing is not a second opinion about the design. It is the same
-    /// options the cycle counter charges, so what a backend schedules for and
-    /// what [`VerilogMachine::cycles`] answers cannot disagree.
+    /// The timing is not a second opinion about the design. It is the selected
+    /// board's immutable cycle table, which is also what the emitted state
+    /// machine and [`VerilogMachine::cycles`] consume.
     fn capabilities(&self) -> Capabilities {
-        let scalar = cycles_of(self.options.instruction_cycles);
-        let memory =
-            scalar.saturating_add(cycles_of(self.options.memory_cycles));
+        let scalar = u32::from(self.board.cycles(InstructionClass::Integer));
+        let memory = u32::from(self.board.cycles(InstructionClass::Memory));
+        let atomic = u32::from(self.board.cycles(InstructionClass::Atomic));
+        let control = u32::from(self.board.cycles(InstructionClass::Control));
+        let call = u32::from(self.board.cycles(InstructionClass::Call));
         Capabilities {
             context: Context::None,
             requires: crate::consts::REQUIRES,
             design: Some(VerilogDesign {
                 address_bits: self.options.address_bits,
                 data_bits: self.options.register_bits,
-                memory_latency: cycles_of(self.options.memory_cycles),
+                memory_latency: memory.saturating_sub(1),
                 reset_low: !self.options.reset_active_high,
                 clock_period_ps: Some(clock_period_ps(self.board.clock_hz())),
                 ..Capabilities::VERILOG.design.unwrap_or_default()
@@ -873,22 +870,16 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                 PointerWidth::Bits32
             },
             timing: Some(Timing {
-                call: 0,
+                call,
                 divide: scalar,
-                host: scalar
-                    .saturating_add(cycles_of(self.options.host_call_cycles)),
+                host: call,
                 load: memory,
                 multiply: scalar,
                 scalar,
                 store: memory,
-                atomic: u32::from(
-                    self.board.cycles(InstructionClass::Atomic),
-                ),
-                taken_branch: cycles_of(self.options.branch_cycles),
-                ..match Capabilities::VERILOG.timing {
-                    Some(timing) => timing,
-                    None => Timing::default(),
-                }
+                atomic,
+                taken_branch: control.saturating_sub(scalar),
+                ..Capabilities::VERILOG.timing.unwrap_or_default()
             }),
             word_bytes: self.options.register_bits / u8::BITS,
             ..Capabilities::VERILOG
@@ -1109,7 +1100,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         operands: &::polyasm_format::operands::carried::Nop<'_>,
     ) -> Result<()> {
         let carried::Nop { .. } = operands;
-        self.arm(|sink, options, position| emit::nop(sink, options, position))
+        self.arm(emit::nop)
     }
 
     #[inline]
@@ -1118,7 +1109,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         operands: &::polyasm_format::operands::carried::Ret<'_>,
     ) -> Result<()> {
         let carried::Ret { .. } = operands;
-        self.arm(|sink, options, position| emit::ret(sink, options, position))
+        self.arm(emit::ret)
     }
 
     #[inline]
@@ -2394,7 +2385,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 operands.into.register.number(),
-                i64::from(operands.immediate).cast_unsigned(),
+                operands.immediate.cast_unsigned(),
             )
         })
     }
@@ -10007,18 +9998,6 @@ fn clock_period_ps(clock_hz: u64) -> u32 {
     u32::try_from(picoseconds).unwrap_or(u32::MAX)
 }
 
-/// Answers a cycle count in the width [`Capabilities`] carries.
-///
-/// The options count cycles in a `u64` so that a limit can be set past what a
-/// timing field holds, and the capability's fields are `u32`. Saturating is
-/// right here and a refusal is not: a design that costs more cycles than the
-/// field names is still slower than every alternative, and the placement that
-/// reads it only ever compares.
-#[inline]
-fn cycles_of(cycles: u64) -> u32 {
-    u32::from_usize_or_max(cycles.to_usize_or_max())
-}
-
 /// Answers the guest's memory size as an address.
 ///
 /// Refuses rather than truncating: a stack top read from a truncated length
@@ -10046,9 +10025,9 @@ fn register_number(position: usize) -> Result<u8> {
 /// Answers this design's register-file width as [`Capabilities`] carries it.
 ///
 /// The width is a `const` parameter and so a `usize`, and the capability
-/// field is a `u32`. Saturating is right for the same reason [`cycles_of`]
-/// saturates: the field is only ever compared, and a design with more
-/// registers than the field names still has at least that many.
+/// field is a `u32`. Saturating is right because the field is only ever
+/// compared, and a design with more registers than the field names still has
+/// at least that many.
 #[inline]
 fn register_width<const REGISTERS: usize>() -> u32 {
     u32::from_usize_or_max(REGISTERS)

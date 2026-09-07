@@ -20,7 +20,7 @@
 
 #![no_std]
 
-extern crate std;
+extern crate alloc;
 
 mod consts;
 pub mod decode;

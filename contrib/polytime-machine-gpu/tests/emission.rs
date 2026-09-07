@@ -159,15 +159,65 @@ fn accesses_keep_named_values_bases_and_displacements() {
         },
     )
     .expect("the store is emitted");
+    Emitter::emit_XLoad8S32O32(
+        &mut machine,
+        &carried::XLoad8S32O32 {
+            value: integer(Register::R3),
+            base: integer(Register::R4),
+            displacement: 0,
+        },
+    )
+    .expect("the signed load is emitted");
+    Emitter::emit_XLoad8U32X32(
+        &mut machine,
+        &carried::XLoad8U32X32 {
+            value: integer(Register::R5),
+            base: integer(Register::R6),
+            index: integer(Register::R7),
+            scale: 2,
+            displacement: 12,
+        },
+    )
+    .expect("the indexed load is emitted");
+    Emitter::emit_XLoad8U32Z(
+        &mut machine,
+        &carried::XLoad8U32Z {
+            value: integer(Register::R8),
+            base: integer(Register::R9),
+            displacement: 0,
+        },
+    )
+    .expect("the null-faulting load is emitted");
+    let unsupported = Emitter::emit_XLoad8U32X32(
+        &mut machine,
+        &carried::XLoad8U32X32 {
+            value: integer(Register::R5),
+            base: integer(Register::R6),
+            index: integer(Register::R7),
+            scale: 32,
+            displacement: 0,
+        },
+    )
+    .expect_err("a word index cannot be shifted out of its width");
     Emitter::close(&mut machine).expect("the record closes");
 
+    assert!(matches!(unsupported.kind(), ErrorKind::Unsupported));
     let text = written(&machine);
-    assert!(text.contains("add.s64 %addr, %base, %r2;"));
-    assert!(text.contains("add.s64 %addr, %addr, 8;"));
+    assert!(text.contains("cvt.u32.u64 %word, %r2;"));
+    assert!(text.contains("add.s32 %word, %word, 8;"));
+    assert!(text.contains("cvt.u64.u32 %addr, %word;"));
+    assert!(text.contains("add.u64 %addr, %base, %addr;"));
     assert!(text.contains("ld.global.u64 %r1, [%addr];"));
-    assert!(text.contains("add.s64 %addr, %addr, -4;"));
+    assert!(text.contains("add.s32 %word, %word, -4;"));
     assert!(text.contains("cvt.u32.u64 %bits, %r1;"));
     assert!(text.contains("st.global.u16 [%addr], %bits;"));
+    assert!(text.contains("ld.global.s8 %bits, [%addr];"));
+    assert!(text.contains("cvt.s64.s32 %r3, %bits;"));
+    assert!(text.contains("cvt.u32.u64 %shift, %r7;"));
+    assert!(text.contains("shl.b32 %shift, %shift, 2;"));
+    assert!(text.contains("add.u32 %word, %word, %shift;"));
+    assert!(text.contains("setp.eq.u32 %p0, %word, 0;"));
+    assert!(text.contains("@%p0 trap;"));
 }
 
 #[test]
@@ -208,6 +258,38 @@ fn narrow_integer_rows_cross_a_word_register_and_compare_their_sources() {
 }
 
 #[test]
+fn divisions_fault_on_the_zero_operand_their_width_reads() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    Emitter::open(&mut machine, 0).expect("the record opens");
+    Emitter::emit_XDiv32U(
+        &mut machine,
+        &carried::XDiv32U {
+            into: integer(Register::R0),
+            lhs: integer(Register::R1),
+            rhs: integer(Register::R2),
+        },
+    )
+    .expect("the narrow division is emitted");
+    Emitter::emit_XRem64S(
+        &mut machine,
+        &carried::XRem64S {
+            into: integer(Register::R3),
+            lhs: integer(Register::R4),
+            rhs: integer(Register::R5),
+        },
+    )
+    .expect("the wide remainder is emitted");
+    Emitter::close(&mut machine).expect("the record closes");
+
+    let text = written(&machine);
+    assert!(text.contains("cvt.u32.u64 %shift, %r2;"));
+    assert!(text.contains("setp.eq.u32 %p0, %shift, 0;"));
+    assert!(text.contains("setp.eq.u64 %p0, %r5, 0;"));
+    assert_eq!(text.matches("@%p0 trap;").count(), 2);
+}
+
+#[test]
 fn atomics_keep_their_width_scope_and_compare_value_distinct() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
@@ -232,6 +314,46 @@ fn atomics_keep_their_width_scope_and_compare_value_distinct() {
         },
     )
     .expect("the wide compare and swap is emitted");
+    Emitter::emit_AtomicLoadI32Little(
+        &mut machine,
+        &carried::AtomicLoadI32Little {
+            into: integer(Register::R6),
+            base: integer(Register::R7),
+            displacement: 4,
+        },
+    )
+    .expect("the atomic load is emitted");
+    Emitter::emit_AtomicStoreI64Little(
+        &mut machine,
+        &carried::AtomicStoreI64Little {
+            base: integer(Register::R7),
+            displacement: 24,
+            operand: integer(Register::R6),
+        },
+    )
+    .expect("the atomic store is emitted");
+    Emitter::emit_AtomicSubI32Little(
+        &mut machine,
+        &carried::AtomicSubI32Little {
+            into: integer(Register::R8),
+            base: integer(Register::R9),
+            displacement: 0,
+            operand: integer(Register::R10),
+        },
+    )
+    .expect("the narrow atomic subtraction is emitted");
+    Emitter::emit_AtomicSubI64Little(
+        &mut machine,
+        &carried::AtomicSubI64Little {
+            into: integer(Register::R11),
+            base: integer(Register::R12),
+            displacement: 0,
+            operand: integer(Register::R13),
+        },
+    )
+    .expect("the wide atomic subtraction is emitted");
+    Emitter::emit_AtomicFence(&mut machine, &carried::AtomicFence {})
+        .expect("the atomic fence is emitted");
     let narrow = Emitter::emit_AtomicAddI16Little(
         &mut machine,
         &carried::AtomicAddI16Little {
@@ -259,6 +381,14 @@ fn atomics_keep_their_width_scope_and_compare_value_distinct() {
     let text = written(&machine);
     assert!(text.contains("atom.global.gpu.add.u32 %bits, [%addr], %word;"));
     assert!(text.contains("atom.global.gpu.cas.b64 %r3, [%addr], %r3, %r5;"));
+    assert!(text.contains("ld.global.u32 %bits, [%addr];"));
+    assert!(text.contains("cvt.u64.u32 %r6, %bits;"));
+    assert!(text.contains("st.global.u64 [%addr], %r6;"));
+    assert!(text.contains("neg.s32 %word, %word;"));
+    assert!(text.contains("atom.global.gpu.add.u32 %bits, [%addr], %word;"));
+    assert!(text.contains("neg.s64 %r11, %r13;"));
+    assert!(text.contains("atom.global.gpu.add.u64 %r11, [%addr], %r11;"));
+    assert!(text.contains("membar.gl;"));
 }
 
 #[test]
@@ -415,6 +545,37 @@ fn a_direct_call_can_only_name_a_closed_preceding_record() {
         written(&machine)
             .contains("call.uni (%answer), polytime_r0, (%given);")
     );
+}
+
+#[test]
+fn entry_dispatches_ordinals_to_the_records_actually_emitted() {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let mut machine = machine(&mut object);
+    for record in [7, 42] {
+        Emitter::open(&mut machine, record).expect("the named record opens");
+        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+            .expect("the named record returns");
+        Emitter::close(&mut machine).expect("the named record closes");
+    }
+
+    let duplicate = Emitter::open(&mut machine, 7)
+        .expect_err("a record symbol cannot be emitted twice");
+    machine.emit_entry().expect("the entry is emitted once");
+    let repeated = machine
+        .emit_entry()
+        .expect_err("a second entry would duplicate its symbol");
+    let after = Emitter::open(&mut machine, 9)
+        .expect_err("a record cannot follow the launch entry");
+
+    assert!(matches!(duplicate.kind(), ErrorKind::InvalidInput));
+    assert!(matches!(repeated.kind(), ErrorKind::InvalidInput));
+    assert!(matches!(after.kind(), ErrorKind::InvalidInput));
+    let text = written(&machine);
+    assert!(text.contains("setp.ne.u32 %q, %which, 0;"));
+    assert!(text.contains("call.uni (%answer), polytime_r7, (%given);"));
+    assert!(text.contains("setp.ne.u32 %q, %which, 1;"));
+    assert!(text.contains("call.uni (%answer), polytime_r42, (%given);"));
+    assert!(!text.contains("call.uni (%answer), polytime_r0, (%given);"));
 }
 
 #[test]

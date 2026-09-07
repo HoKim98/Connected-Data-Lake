@@ -137,11 +137,7 @@ fn instruction(opcode: Opcode) -> OpCode<'static> {
 fn options() -> VerilogMachineOptions {
     VerilogMachineOptions {
         address_bits: 32,
-        branch_cycles: 0,
-        host_call_cycles: 0,
         identity: 7,
-        instruction_cycles: 1,
-        memory_cycles: 0,
         module_prefix: "polytime".into(),
         register_bits: 64,
         reset_active_high: true,

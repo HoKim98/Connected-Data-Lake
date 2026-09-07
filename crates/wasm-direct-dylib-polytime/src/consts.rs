@@ -7,6 +7,7 @@
 //! symbol name. All three are constants like any other, so they are declared
 //! here and pointed at rather than written into the code as literals.
 
+use ::object::Architecture;
 use ::polyasm_format::syscall::Id;
 
 use crate::emitter::Emitter;
@@ -184,6 +185,26 @@ pub(crate) const LINKER_ARGUMENTS: &[&str] = &[
 /// what knows where this host's linker lives and which of its flavours it is.
 pub(crate) const LINKER_PROGRAM: &str = "cc";
 
+/// The Cargo target linker override inherited by a cross-run test process.
+///
+/// A native process ordinarily finds its own compiler driver as `cc`. A
+/// foreign process entered through QEMU still asks the surrounding kernel to
+/// execute that command, however, so `cc` there names the build host rather
+/// than the process architecture. Cargo already carries the exact driver in
+/// this target-scoped variable; honoring it makes the same writer native on a
+/// machine and cross-native under the repository's target authority.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const LINKER_ENVIRONMENT: &str =
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER";
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) const LINKER_ENVIRONMENT: &str =
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER";
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const LINKER_ENVIRONMENT: &str =
+    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER";
+
 /// Bytes of instruction room one directive can take.
 ///
 /// Derived rather than guessed: the widest directive this machine writes is a
@@ -318,38 +339,103 @@ pub(crate) const REFUSED_SYMBOL: &str = ".guest.record.refused";
 pub(crate) const REGISTER_FILE_SYMBOL: &str =
     "wasm-direct::polytime::register-file";
 
+/// The ELF machine written into every relocatable and shared object.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const OBJECT_ARCHITECTURE: Architecture = Architecture::X86_64;
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) const OBJECT_ARCHITECTURE: Architecture = Architecture::Aarch64;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const OBJECT_ARCHITECTURE: Architecture = Architecture::Riscv64;
+
+/// Architecture-specific ELF header flags for emitted native instructions.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) const OBJECT_ELF_FLAGS: u32 = 0;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const OBJECT_ELF_FLAGS: u32 =
+    ::object::elf::EF_RISCV_FLOAT_ABI_DOUBLE;
+
 /// The relocation that writes a symbol's own address into a field.
-///
-/// One, which is this host's `R_X86_64_64`. It is what fills a word of data
-/// with an address, and in a shared object the loader is what finishes it.
-pub(crate) const RELOCATION_ABSOLUTE: u32 = 1;
+#[cfg(target_arch = "x86_64")]
+pub(crate) const RELOCATION_ABSOLUTE: u32 = ::object::elf::R_X86_64_64;
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_ABSOLUTE: u32 = ::object::elf::R_AARCH64_ABS64;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const RELOCATION_ABSOLUTE: u32 = ::object::elf::R_RISCV_64;
 
 /// The relocation that writes a distance from the field to an entered symbol.
-///
-/// Four, which is this host's `R_X86_64_PLT32`. A call is bound by it rather
-/// than by [`RELOCATION_RELATIVE`] so that the linker may route the entry
-/// through a stub where it has to.
-pub(crate) const RELOCATION_ENTERED: u32 = 4;
+#[cfg(target_arch = "x86_64")]
+pub(crate) const RELOCATION_ENTERED: u32 = ::object::elf::R_X86_64_PLT32;
 
-/// The relocation that writes a distance from the field to a symbol.
-///
-/// Two, which is this host's `R_X86_64_PC32`. It is what an address formed
-/// relative to the instruction is bound by.
-pub(crate) const RELOCATION_RELATIVE: u32 = 2;
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_ENTERED: u32 = ::object::elf::R_AARCH64_CALL26;
 
-/// The relocation that names one thread-local symbol's descriptor.
-///
-/// Nineteen, which is this host's `R_X86_64_TLSGD`. A module opened after the
-/// program starts reaches a thread-local through a descriptor and a call, so
-/// this names the descriptor and [`RELOCATION_ENTERED`] names the call.
-///
-/// The call-free spelling — twenty-two, `R_X86_64_GOTTPOFF` — was built,
-/// linked, opened and driven, and it is what this becomes once the reading it
-/// cost on the thousand-times body is understood: it is worth two and a third
-/// nanoseconds off every entry and cost twenty-eight on that body, and the
-/// second number did not move when the file's alignment did, so it belongs to
-/// where the shorter stubs place the records after them.
-pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC: u32 = 19;
+#[cfg(target_arch = "riscv64")]
+pub(crate) const RELOCATION_ENTERED: u32 = ::object::elf::R_RISCV_JAL;
+
+/// The relocation that enters a symbol supplied by another ELF image.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const RELOCATION_EXTERNAL_ENTERED: u32 =
+    ::object::elf::R_X86_64_PLT32;
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_EXTERNAL_ENTERED: u32 =
+    ::object::elf::R_AARCH64_CALL26;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const RELOCATION_EXTERNAL_ENTERED: u32 =
+    ::object::elf::R_RISCV_CALL_PLT;
+
+/// The first relocation that forms an address relative to an instruction.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const RELOCATION_RELATIVE: u32 = ::object::elf::R_X86_64_PC32;
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_RELATIVE: u32 =
+    ::object::elf::R_AARCH64_ADR_PREL_LO21;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const RELOCATION_RELATIVE: u32 = ::object::elf::R_RISCV_PCREL_HI20;
+
+/// The page-relative first half of a native two-instruction address.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_RELATIVE_PAGE: u32 =
+    ::object::elf::R_AARCH64_ADR_PREL_PG_HI21;
+
+/// The second half of a native two-instruction address.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_RELATIVE_LOW: u32 =
+    ::object::elf::R_AARCH64_ADD_ABS_LO12_NC;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const RELOCATION_RELATIVE_LOW: u32 =
+    ::object::elf::R_RISCV_PCREL_LO12_I;
+
+/// The first relocation that names one thread-local symbol's descriptor.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC: u32 =
+    ::object::elf::R_X86_64_TLSGD;
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC: u32 =
+    ::object::elf::R_AARCH64_TLSGD_ADR_PAGE21;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC: u32 =
+    ::object::elf::R_RISCV_TLS_GD_HI20;
+
+/// The second half of a native general-dynamic TLS descriptor address.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC_LOW: u32 =
+    ::object::elf::R_AARCH64_TLSGD_ADD_LO12_NC;
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC_LOW: u32 =
+    ::object::elf::R_RISCV_PCREL_LO12_I;
 
 /// What separates the namespace from the name in one published work.
 ///
@@ -371,6 +457,7 @@ pub(crate) const TEST_MEMORY_BYTES: usize = 16;
 /// What resolves one thread-local address at run time.
 ///
 /// The dynamic loader answers this, so a library naming it needs nothing of a
-/// C library. It takes the descriptor a `R_X86_64_TLSGD` relocation named and
-/// answers the address that thread-local stands at in the calling thread.
+/// C library. It takes the descriptor a target general-dynamic TLS relocation
+/// named and answers the address that thread-local stands at in the calling
+/// thread.
 pub(crate) const TLS_RESOLVER_SYMBOL: &str = "__tls_get_addr";
