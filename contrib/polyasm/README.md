@@ -1,325 +1,88 @@
 # PolyASM
 
-PolyASM is a small, deterministic bytecode and a converged execution language
-for moving one program across CPUs, kernels, WebAssembly, FPGAs, GPUs, DPUs,
-and CXL devices.
+PolyASM은 Rust 코드를 여러 machine에서 실행하기 위한 바이트코드입니다.
+Rust 툴체인이 `.poly`를 만들고 `wasm-direct`가 실행·AOT 생성·측정을 담당합니다.
+사용자 함수는 일반 Rust 함수이며, 명령어를 직접 emit하는 함수로 작성하지 않습니다.
 
-Write the hardware-oriented subset of Rust, C, or C++, compile it to a `.poly`
-file, and run it with `polytime`. The compiler proves which control-flow graph
-regions are safe for each target, compares their cost, plans or emits eligible
-regions, and keeps an import- and export-free WebAssembly fallback for remaining
-Wasm-eligible regions.
+[예제 목록](../../examples/README.md)에서 짧은 `lib.rs` 하나씩 따라갈 수 있습니다.
+언어와 설계 원칙의 기준은 [LANG.md](../../LANG.md)입니다.
 
-## eBPF tutorials
+## 컴파일하고 실행하기
 
-- [Prove an eBPF-eligible function](docs/ebpf-eligible.md)
-- [Read a dedicated rejection](docs/ebpf-ineligible.md)
-- [Placement index](docs/ebpf-eligibility.md)
+저장소에 연결된 `polyasm-stage1` 툴체인은 Cranelift를,
+`polyasm-stage1-llvm`은 LLVM을 사용합니다. 다음 명령은 컴파일 backend도 명시합니다.
 
-## Quick start
-
-The workspace selects nightly Rust and declares Rust 1.98 as its minimum
-version. The repository vendors the `polyasm-unknown-unknown` target and its
-Cranelift code-generation backend in the Rust compiler tree; Cargo selects it
-through a linked stage1 toolchain, without a target JSON or compiler wrapper.
-
-Build the CLI:
-
-```bash
-cargo build \
-    -p polytime-cli \
-    --no-default-features \
-    --features hosted,jit,pinned-memory \
-    --bin polytime
+```sh
+cargo run -p polyasm-examples --features std -- gradient \
+  --toolchain polyasm-stage1 --backend cranelift
+cargo run -p wasm-direct -- run --machine shader \
+  --machine-float r0=0.5 --machine-expect-float r0=0.25 \
+  target/polyasm-examples/polyverse_gradient_example.poly
 ```
 
-The shortest complete smoke test is:
+툴체인은 `polyasm32-unknown-unknown`과 `polyasm64-unknown-unknown`을 내장
+타겟으로 제공합니다. `polyasm-examples`는 XDP에 64비트, 나머지 예제에 32비트
+타겟을 사용합니다. `--target`으로 명시할 수 있으며, 최종 `.poly`가 존재하고
+컨테이너를 읽을 수 있는지 확인합니다.
 
-```bash
-./target/debug/polytime hello -o target/hello.poly
-./target/debug/polytime run target/hello.poly --engine ebpf
-./target/debug/polytime run target/hello.poly --engine interpreter
-./target/debug/polytime run target/hello.poly --engine wasm
-just validate-polyasm
+## 컴파일 시점에 조건 요구하기
+
+함수 자체를 증명 대상으로 전달합니다.
+
+```rust
+use polyasm::property::{Accelerator, arch, require_always};
+
+require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
 ```
 
-The three executions print `Hello, PolyASM!`; the final command is the
-argument-free project gate for every Tier 1 backend, source recovery, external
-eBPF conformance, FPGA simulation, fixed-memory execution, `no_std`, format,
-and Clippy checks.
+`Always`는 사용자가 구현하는 trait이 아닙니다. 컴파일러가 지정된 함수·클로저의
+코드와 요청한 아키텍처를 검사합니다. `require_statement`는 하나의 식에 같은
+조건을 요구합니다. 지원 조건을 충족하지 못하면 컴파일 오류가 발생합니다.
 
-### Cargo target quickstart
+최종 monomorphization 검증도 실행되도록 예제의 증명 함수는 PolyASM 타겟에서
+실제 codegen 대상이 됩니다. `cargo check`나 `rlib` 생성만으로 최종 `.poly`
+생성과 실행까지 검증했다고 판단하지 않습니다.
 
-The repository's vendored rustc exposes `polyasm-unknown-unknown` as a built-in
-target; do not try to install it with `rustup`. The independently checked
-bootstrap boundary builds the target core and compiler builtins with
-the vendored Cranelift backend:
+[eBPF 증명 설명](docs/ebpf-eligibility.md),
+[승인되는 코드 읽기](docs/ebpf-eligible.md),
+[거부 원인 읽기](docs/ebpf-ineligible.md)에서 이어집니다.
 
-```bash
-POLYASM_HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
-cd 3rd/contrib/rust
-./x build src/tools/cargo \
-    --src "$PWD" \
-    --stage 1 \
-    --target "$POLYASM_HOST_TRIPLE" \
-    --set 'rust.codegen-backends=["cranelift"]' \
-    --set "target.$POLYASM_HOST_TRIPLE.codegen-backends=[\"cranelift\"]" \
-    --set rust.lld=false \
-    --set rust.llvm-tools=false \
-    --set rust.llvm-bitcode-linker=false \
-    --set llvm.download-ci-llvm=false \
-    --set build.submodules=false \
-    --set build.locked-deps=true \
-    --set build.vendor=true \
-    --set rust.omit-git-hash=true
-./x build \
-    library/std \
-    library/proc_macro \
-    library/core \
-    library/alloc \
-    library/compiler-builtins \
-    --src "$PWD" \
-    --stage 1 \
-    --target "$POLYASM_HOST_TRIPLE,polyasm-unknown-unknown" \
-    --set 'rust.codegen-backends=["cranelift"]' \
-    --set "target.$POLYASM_HOST_TRIPLE.codegen-backends=[\"cranelift\"]" \
-    --set target.polyasm-unknown-unknown.optimized-compiler-builtins=false \
-    --set rust.lld=false \
-    --set rust.llvm-tools=false \
-    --set rust.llvm-bitcode-linker=false \
-    --set llvm.download-ci-llvm=false \
-    --set build.submodules=false \
-    --set build.locked-deps=true \
-    --set build.vendor=true \
-    --set rust.omit-git-hash=true
-./x test tests/ui/polyasm \
-    --force-rerun \
-    --src "$PWD" \
-    --stage 1 \
-    --target polyasm-unknown-unknown \
-    --set 'rust.codegen-backends=["cranelift"]' \
-    --set "target.$POLYASM_HOST_TRIPLE.codegen-backends=[\"cranelift\"]" \
-    --set target.polyasm-unknown-unknown.optimized-compiler-builtins=false \
-    --set rust.lld=false \
-    --set rust.llvm-tools=false \
-    --set rust.llvm-bitcode-linker=false \
-    --set llvm.download-ci-llvm=false \
-    --set build.submodules=false \
-    --set build.locked-deps=true \
-    --set build.vendor=true \
-    --set rust.omit-git-hash=true
-cd ../../..
+## Machine과 산출물
+
+`wasm-direct build --machine TARGET input.poly`가 타겟 산출물을 만듭니다.
+`run`은 실행하며, `bench`는 측정값을 `PERF.csv`에 기록합니다. 타겟 선택과
+실제 실행 가능한 명령 범위는 각 machine의 구현에 따릅니다.
+
+| 구성 | 담당 |
+| --- | --- |
+| `polyasm-format` | 명령·operand·레지스터·컨테이너 형식 |
+| `polyasm` | 바이트코드 모델과 컴파일러 증명 API |
+| `polytime-core` | Emitter, Machine, Plugin, Guard 계약 |
+| `polytime-backend-jit` | 분석한 명령을 해당 machine으로 전달 |
+| `polytime-machine-ebpf`, `polytime-machine-linux` | eBPF 생성과 Linux verifier·XDP 실행 |
+| `polytime-machine-ubpf` | 독립 Rust eBPF 실행기 |
+| `polytime-machine-verilog` | FPGA 보드별 HDL과 원자적 연산 실행 |
+| `polytime-machine-host` | CPU별 네이티브 코드 생성 |
+| [polytime-machine-qemu](../polytime-machine-qemu/README.md) | CPU VM·Linux·베어메탈 구동 |
+| [polytime-machine-shader](../polytime-machine-shader/README.md) | WGSL 생성과 native/web wgpu 실행 |
+| [polyverse](../polyverse/README.md) | wgpu 렌더링과 창·canvas 표시 |
+
+GPU 화면은 다음 명령으로 표시합니다. `--gui-engine polyverse`도 같은 엔진을
+선택합니다. `wasm-direct`의 `polyverse` feature는 기본 활성화되어 있습니다.
+
+```sh
+cargo run -p wasm-direct -- run --gui \
+  target/polyasm-examples/polyverse_gradient_example.poly
 ```
 
-The compiler-owned Cargo is built first. Every bootstrap invocation uses the
-compiler-owned lock and the checksum-verified local vendor while offline. The
-combined library invocation then
-prepares host `std` and `proc_macro` together with target `core`, `alloc`, and
-`compiler_builtins`; the complete PolyASM UI suite is the final `x` invocation.
-Bootstrap installs Cargo whenever it assembles a stage1 sysroot with PolyASM
-among the configured targets, so a subsequent PolyASM reconstruction preserves
-a complete linked Rust toolchain without a wrapper, runner, or manual copy. Build
-scripts observe the real
-`polyasm-unknown-unknown` target and cfg set. Cargo does not invent a Wasm
-target identity or native endianness, and native C artifacts cannot silently
-link into PolyASM bytecode. Supported C and C++ sources instead enter through
-the explicit `polytime compile-c` and `polytime compile-cpp` frontends shown
-below. Link that exact toolchain as a normal Rust toolchain, then exercise
-Cargo's build, the canonical unhashed artifact, and the actual-target test
-suite. The host build preserves `std` and `proc_macro` for build scripts and
-procedural macros. The separate PolyASM build produces only target `core`,
-`alloc`, and Rust `compiler_builtins`: PolyASM is a `no_std` target and does not
-ship target `std` or `proc_macro`. Only the custom target disables optimized
-compiler-builtins because clang has no PolyASM triple. The target reports
-`getrandom_backend="custom"` itself, so unchanged Wasm-oriented dependencies
-need no PolyASM entry in `.cargo/config.toml`:
+## 실행 근거
 
-```bash
-rustup toolchain link polyasm-stage1 \
-    "$PWD/3rd/contrib/rust/build/$POLYASM_HOST_TRIPLE/stage1"
-rustup override set polyasm-stage1 --path "$PWD"
+Linux와 독립 uBPF 공식 테스트의 검증 범위는
+[CONFORMANCE.md](../polytime-machine-ubpf/tests/CONFORMANCE.md)에 있습니다.
+전체 공식 suite가 통과한 상태는 아닙니다. 커널 통과, 독립 VM 통과, 미구현,
+skip을 각각 기록합니다.
 
-cargo build --locked \
-    --package polyasm-cargo-example \
-    --no-default-features \
-    --target polyasm-unknown-unknown
-cargo build --locked \
-    --package polytime-cli \
-    --no-default-features \
-    --features hosted,jit,pinned-memory \
-    --bin polytime
-
-POLYASM_MODULE='target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly'
-./target/debug/polytime validate "$POLYASM_MODULE"
-./target/debug/polytime disassemble "$POLYASM_MODULE"
-./target/debug/polytime inspect "$POLYASM_MODULE"
-./target/debug/polytime run "$POLYASM_MODULE" --show-placement
-
-cargo test --locked \
-    --package polytime-cli \
-    --no-default-features \
-    --features hosted,jit,pinned-memory \
-    --test cargo_recovery \
-    -- --nocapture --test-threads=1
-```
-
-`disassemble` prints the AI-readable instruction stream; `inspect` is the
-debugger view of retained source records, source locations, signatures, and
-fixed-memory metadata from that same Cargo-produced `.poly`.
-
-The checked-in root `Cargo.lock` is accepted unchanged by the fresh-source
-Cargo gates. Both the current-architecture selector test and the complete mixed
-artifact test run with `--locked --offline`; neither uses an auxiliary lock or
-allows resolver refresh. The outer host harness uses the ordinary LLVM nightly
-only because its x86_64 assembly entry is outside the PolyASM target, while the
-nested guest builds use the linked `polyasm-stage1` Cranelift toolchain.
-
-The cfg- and macro-free source contains 14 workloads with full CFG provenance.
-The entry checks every workload against its own exact value and or-s the
-differences, so the run returns `0` if and only if all fourteen are bit-exact,
-and it exercises function, zero-capture closure, and capturing-closure tick
-APIs with `(2,5)` and `(5,2)` pairs.
-
-The commands above supply no external timing, so that run measures its own
-regions and prints an `ExhaustiveFixedCharge` placement with `optimal=true`.
-`87,718,000,000 ns` stays on `paper-reference:` as the generation-1
-reference-Wasm equation value the measured optimum is compared against, never
-as the optimum itself. Kernel-eBPF, user-eBPF, Verilog-emulator, and
-internal-Wasm candidates can all remain visible, and visibility is still not
-execution evidence: the run executes only the lanes its own objective selected,
-which on this workload are one offload lane and the Wasm fallback. The
-deterministic mixed-artifact integration test instead supplies all three exact
-metrics, asks the
-exhaustive solver to select all four lanes in one run, and requires a one-to-one
-join between every reached preparation, route receipt, and completed backend
-event. Those supplied values are an algorithmic contract fixture scoped to
-`supplied-bound-metric-snapshot`, not a physical-device benchmark. With a fresh
-current-source compiler, the checked-in lock, and a throwaway source shadow,
-the unchanged debug artifact discharges its local pointer's alignment and null
-assertions. Release preserves the signed `i32` body without
-`PortableFallback`, retains the positive zero-capture closure evidence, and
-passes the exact Cargo-artifact one-run gate. That run selects `EbpfKernel`,
-`EbpfUser`, `VerilogEmulator`, and internal `Wasm`, joins each lane's unique
-preparation, route, and completed backend receipt, and returns `0`,
-identical to the interpreter oracle. This is execution evidence for the
-deterministic mixed-artifact contract; it is not a physical-device wall-clock
-benchmark or a paper-scenario performance result.
-
-The equivalent convenience recipes are `just polyasm-target-build`,
-`just polyasm-target-run`, and `just polyasm-target-test`; they do not install a
-runner or wrapper. `just validate-polyasm` is the repository's broader gate.
-The [eligible](docs/ebpf-eligible.md) and
-[ineligible](docs/ebpf-ineligible.md) eBPF tutorials independently cover
-accepted panic-free examples, the working local raw-pointer proof and artifact,
-and rejected proof paths; the [placement
-index](docs/ebpf-eligibility.md) relates those results to runtime selection.
-
-The standalone source frontend is demonstrated with C; Rust goes through the
-built-in Cargo target above. Use this minimal addition example:
-
-```c
-long add(long lhs, long rhs) {
-    return lhs + rhs;
-}
-```
-
-Save it as `target/add.c`, then compile and execute it:
-
-```bash
-./target/debug/polytime compile-c \
-    target/add.c \
-    -o target/add.poly
-
-./target/debug/polytime target/add.poly 19 23
-```
-
-The result is:
-
-```text
-42
-```
-
-Automatic execution builds one guest-wide plan. `Always` proofs determine which
-candidates are legal; exact host- and region-bound timing determines which
-non-reference candidates can participate in the cost comparison. Depending on
-that evidence, a region can run in strict kernel eBPF, the internally
-implemented user eBPF machine, the local Verilog emulator, a registered
-prepared-DRA device runtime, telemetry-selected Cranelift native code, or the
-internal Wasm engine. Without complete timing evidence, the whole guest uses
-the non-optimal portable bootstrap. An advertised external device without a
-registered runtime remains unavailable rather than being silently emulated.
-Use the interpreter when deterministic step-by-step execution is more useful:
-
-```bash
-./target/debug/polytime run target/add.poly --interpreter -- 19 23
-```
-
-## Command reference
-
-| Command                                                                                                                   | Purpose                                                      |
-| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `polytime <module.poly> [args...]`                                                                                        | Execute a module directly                                    |
-| `polytime run <module.poly>`                                                                                              | Execute with the hybrid runtime                              |
-| `polytime compile-c <input.c>`                                                                                            | Compile the supported C subset                               |
-| `polytime compile-cpp <input.cpp>`                                                                                        | Compile the supported C++ subset                             |
-| `polytime hello [-o <output.poly>]`                                                                                       | Generate the eDMA-to-ePipe Hello module                      |
-| `polytime validate <module.poly>`                                                                                         | Decode and verify bytecode                                   |
-| `polytime inspect <module.poly>`                                                                                          | Show module metadata and signatures                          |
-| `polytime disassemble <module.poly>`                                                                                      | Show instructions and source locations                       |
-| `polytime recover-rust <module.poly>`                                                                                     | Recover exact or structural Rust                             |
-| `polytime recover-source <module.poly>`                                                                                   | Recover exact debug Rust, C, or C++ source                   |
-| `polytime plan <module.poly> [--queries <positive-u64>] [--input-bytes-per-query <u64>] [--output-bytes-per-query <u64>]` | Explain proofs, complete workload cost, and region placement |
-| `polytime emit <module.poly> --target <target>`                                                                           | Emit a target artifact                                       |
-
-Run `polytime --help` for the authoritative target and option list.
-
-Execution engines are selected with `--engine auto|ebpf|interpreter|wasm`.
-`auto` is the per-region eBPF kernel/user, Verilog emulator/device, Cranelift,
-and internal-Wasm cost-planned runtime; `ebpf` forces the user-space eBPF
-runtime described above. `--interpreter` remains a compatibility alias.
-
-The hosted `polytime` binary requires Linux on `x86_64`, `aarch64`, or `riscv64`:
-its required JIT and pinned-memory features deliberately fail to compile outside
-that set. On another OS or architecture, embed the no-std
-`polytime::Interpreter` library; `polytime --interpreter` is not an
-available escape hatch when the binary itself cannot be built. `wasm-tools`,
-`llvm-readelf`, `llvm-objdump`, `bpftool`, and `clang` are not generation-time
-dependencies, but the complete repository validation requires them as
-independent validators. It also requires Icarus Verilog so every board target is
-elaborated and simulated.
-
-## Crates
-
-| Crate                   | Responsibility                                                                                                                                           |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `polyasm-format`        | The `.poly` v6 container, checksums, public PolyASM executable, compiler-private interchange translation model, board ABI, and closed syscall/work namespaces |
-| `polyasm`               | Bytecode model, fixed encoding, verifier, disassembler, and `Always` proof types                                                                         |
-| `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency                                                     |
-| `polytime-frontend`      | Rust, C, and C++ subset parsers and bytecode lowering                                                                                                    |
-| `polytime-compiler`      | CFG lowering, capability proofs, Cost planning, telemetry/DRA, and target emitters                                                                       |
-| `polytime`       | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI                                                                  |
-| `polytime-host`          | The numeric core host ABI bridging the runtime onto the linked `wasm-direct-core` builtins                                                               |
-| `polytime-cli`           | The `polytime` compiler, inspector, planner, emitter, and runner                                                                                         |
-
-Those eight are every crate under `contrib/polyasm*`, and every one of them
-declares `default = []`. Exactly one third-party crate is declared by any of
-their production manifests: `cranelift-codegen`, which LANG requires as the only
-code generator. None of the eight declares a `[build-dependencies]` table, a
-parser generator, or a generated parser runtime (the Rust, C, and C++ frontend
-and the Verilog emulator both parse with their own recursive descent), and
-`object` and `dynstat` are dev dependencies of `polyasm` and `polytime-host`;
-every other directly declared production dependency is `wasm-direct-core` or
-another PolyASM crate. No PolyASM manifest declares `libc` and no PolyASM source
-file calls it.
-
-Every PolyASM library base edge resolves `wasm-direct-core` with
-`alloc,foreign-lang-items`; Host `runtime` adds only `runtime` and the clock,
-filesystem, pipe and socket builtins by name. The CLI uses the base pair and its
-freestanding binary owns the allocator, `panic_impl` and personality. Host
-`runtime` has no parser generator; explicit `epipe-runtime` adds only core's
-parser boundary. A target allocator may add the permitted
-`wasm-direct-core -> dlmalloc -> libc` chain. Host dev tests additionally add
-core's blocking eDMA backend, parser, and mmap boundary.
-`wasm-direct-core` stays the only boundary permitted to call the operating
-system.
-
+GPU 예제의 [검증 도구](../polyasm-examples/README.md)는 실제 게스트 컴파일,
+compute 결과, fragment 픽셀, 브라우저 WebGPU와 canvas를 검사합니다.
+소프트웨어 GPU나 CPU QEMU에서 통과한 결과를 물리 CUDA·DPA·FPGA·P4 장치의
+실행 또는 성능 근거로 사용하지 않습니다.

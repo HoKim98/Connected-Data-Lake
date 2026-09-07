@@ -51,6 +51,10 @@ pub(super) struct Builder {
     #[arg(value_name = "PATH")]
     files: Vec<::std::path::PathBuf>,
 
+    #[cfg(feature = "machine-targets")]
+    #[command(flatten)]
+    machine: crate::machine::Selection,
+
     /// Target module package
     #[arg(short = 'p', long, value_name = "PACKAGE")]
     package: Vec<String>,
@@ -204,6 +208,8 @@ impl Builder {
             emit,
             features,
             mut files,
+            #[cfg(feature = "machine-targets")]
+            machine,
             package,
             #[cfg(feature = "dylib-polytime")]
             polytime,
@@ -223,6 +229,22 @@ impl Builder {
             toolchain: toolchain.as_deref(),
         }
         .compile(&mut files)?;
+
+        #[cfg(feature = "machine-targets")]
+        if machine.selected() {
+            if !emit.is_empty() {
+                ::wasm_direct_core::error::bail!(
+                    InvalidInput,
+                    "--machine selects its artifact; --emit selects host and Wasm artifacts"
+                )
+            }
+            let result = machine.build(crate::machine::Building {
+                files: &files,
+                directory: artifact_dir.as_deref(),
+            });
+            drop(temp);
+            return result;
+        }
 
         if let Some(dir) = artifact_dir.as_deref() {
             ::std::fs::create_dir_all(dir)?;

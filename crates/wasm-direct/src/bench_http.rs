@@ -426,7 +426,8 @@ impl Expectation {
         if let Some(expected) = self.status
             && status != expected
         {
-            eprintln!(
+            #[cfg(feature = "tracing")]
+            tracing::error!(
                 "bench-http: expected status {expected} but got {status}",
             );
             bail!(InvalidData, "unexpected HTTP status: {status}")
@@ -438,7 +439,8 @@ impl Expectation {
                 .iter()
                 .zip(expected)
                 .position(|(actual, expected)| actual != expected);
-            eprintln!(
+            #[cfg(feature = "tracing")]
+            tracing::error!(
                 "bench-http: expected {expected} response bytes but got \
                  {body}, first differing at {offset:?}",
                 expected = expected.len(),
@@ -713,7 +715,8 @@ impl Builder {
             .collect::<Vec<_>>()
             .join(",");
         elapsed.sort_unstable();
-        println!(
+        #[cfg(feature = "tracing")]
+        tracing::info!(
             "method={method} path={path} body_bytes={body_bytes} \
              body_chunk_bytes={body_chunk_bytes} \
              chunk_header_byte_delay_ms={delay} warmup={warmup} \

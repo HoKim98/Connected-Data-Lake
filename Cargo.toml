@@ -46,11 +46,15 @@ members = [
     "contrib/polytime-frontend-c",
     "contrib/polytime-frontend-cranelift",
     "contrib/polytime-frontend-llvm",
+    "contrib/polytime-machine-device",
     "contrib/polytime-machine-dpu",
     "contrib/polytime-machine-ebpf",
     "contrib/polytime-machine-gpu",
     "contrib/polytime-machine-host",
+    "contrib/polytime-machine-linux",
     "contrib/polytime-machine-polyasm",
+    "contrib/polytime-machine-qemu",
+    "contrib/polytime-machine-shader",
     "contrib/polytime-machine-ubpf",
     "contrib/polytime-machine-verilog",
     "contrib/polytime-machine-wasm",
@@ -144,12 +148,17 @@ polytime-backend-interpret = { path = "contrib/polytime-backend-interpret" }
 polytime-backend-jit = { path = "contrib/polytime-backend-jit" }
 polytime-core = { path = "contrib/polytime-core" }
 polytime-frontend-c = { path = "contrib/polytime-frontend-c" }
+polytime-machine-device = { path = "contrib/polytime-machine-device" }
 polytime-machine-dpu = { path = "contrib/polytime-machine-dpu" }
 polytime-machine-ebpf = { path = "contrib/polytime-machine-ebpf" }
 polytime-machine-gpu = { path = "contrib/polytime-machine-gpu" }
 polytime-machine-host = { path = "contrib/polytime-machine-host" }
+polytime-machine-linux = { path = "contrib/polytime-machine-linux" }
 polytime-machine-polyasm = { path = "contrib/polytime-machine-polyasm" }
+polytime-machine-qemu = { path = "contrib/polytime-machine-qemu" }
+polytime-machine-shader = { path = "contrib/polytime-machine-shader" }
 polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
+polytime-machine-verilog = { path = "contrib/polytime-machine-verilog" }
 polytime-machine-wasm = { path = "contrib/polytime-machine-wasm" }
 polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }

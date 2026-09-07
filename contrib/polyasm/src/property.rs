@@ -375,10 +375,18 @@ properties!(
     /// Statically bounded memory behavior.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_memory_upper")]
     StaticMemoryUpper,
-    /// Verilog eligibility.
+    /// Verilog eligibility with compiler-verified linear-memory accesses.
+    ///
+    /// Sized Rust references provide their pointee's alignment and extent.
+    /// Integer atomics retain this evidence through their `UnsafeCell`
+    /// storage. An unproven raw pointer provides no such memory guarantee.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_verilog")]
     Verilog,
-    /// Wasm eligibility.
+    /// Wasm eligibility with ordinary runtime linear-memory checks.
+    ///
+    /// This property admits dynamic loops and indexing; it does not imply
+    /// [`StaticMemory`] or authorize removing a memory check. Concrete
+    /// iterator and method bodies are checked after MIR normalization.
     #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_wasm")]
     Wasm,
     /// XDP eligibility.

@@ -647,6 +647,15 @@ pub(super) struct Builder {
     #[arg(value_name = "PATH")]
     files: Vec<::std::path::PathBuf>,
 
+    #[cfg(feature = "machine-targets")]
+    #[command(flatten)]
+    machine: crate::machine::Selection,
+
+    /// Machine benchmark measurements, written without plot artifacts.
+    #[cfg(feature = "machine-targets")]
+    #[arg(long, default_value = "PERF.csv", value_name = "PERF.csv")]
+    machine_perf: ::std::path::PathBuf,
+
     /// Target module package
     #[arg(short = 'p', long, value_name = "PACKAGE")]
     package: Vec<String>,
@@ -664,8 +673,8 @@ pub(super) struct Builder {
     toolchain: Option<String>,
 
     /// Target wasm module runtime
-    #[arg(long, value_name = "RUNTIME", default_value = "wasmtime")]
-    wasm: WasmRuntimeType,
+    #[arg(long, value_name = "RUNTIME")]
+    wasm: Option<WasmRuntimeType>,
 }
 
 impl Builder {
@@ -674,6 +683,10 @@ impl Builder {
             engine,
             features,
             mut files,
+            #[cfg(feature = "machine-targets")]
+            machine,
+            #[cfg(feature = "machine-targets")]
+            machine_perf,
             package,
             profile,
             target,
@@ -693,6 +706,32 @@ impl Builder {
                 toolchain: toolchain.as_deref(),
             }
             .run(&mut files)?
+        }
+
+        #[cfg(feature = "machine-targets")]
+        if machine.selected() {
+            #[cfg(feature = "tracing")]
+            ::wasm_direct_core::edma::EDMABuilder::observe(rt.edma.openark);
+            if engine.name.is_some()
+                || engine.namespace.is_some()
+                || wasm.is_some()
+            {
+                bail!(
+                    InvalidInput,
+                    "machine benchmarks use --machine-record and its register ABI"
+                )
+            }
+            let result = machine.bench(crate::machine::Benchmarking {
+                files: &files,
+                output: &machine_perf,
+                samples: if engine.oneshot {
+                    1
+                } else {
+                    engine.criterion.sample_size
+                },
+            });
+            drop(temp);
+            return result;
         }
 
         // create engines
@@ -726,7 +765,17 @@ impl Builder {
                 ty,
                 engine.bench_native(filename)?,
                 engine.bench_polytime(filename)?,
-                engine.bench_wasm(filename, wasm)?,
+                match wasm {
+                    Some(wasm) => engine.bench_wasm(filename, wasm)?,
+                    #[cfg(feature = "dylib-wasm-wasmtime")]
+                    None => engine
+                        .bench_wasm(filename, WasmRuntimeType::Wasmtime)?,
+                    #[cfg(not(feature = "dylib-wasm-wasmtime"))]
+                    None => bail!(
+                        Unsupported,
+                        "a WebAssembly runtime must be selected"
+                    ),
+                },
             )
         }
         drop(temp);

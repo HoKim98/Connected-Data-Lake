@@ -1,5 +1,6 @@
 #![feature(decl_macro)]
 #![feature(option_get_or_try_insert_with)]
+#![feature(const_trait_impl)]
 
 #[cfg(feature = "bench")]
 mod bench;
@@ -8,6 +9,8 @@ mod bench_http;
 mod build;
 mod gateway;
 mod guest;
+#[cfg(feature = "machine-targets")]
+mod machine;
 mod pipe;
 mod run;
 mod say;
@@ -61,22 +64,11 @@ fn main() {
     }
 }
 
-/// Answers one failed command on the stream a caller always reads.
-///
-/// A tracing event alone reaches whoever installed a subscriber and admitted
-/// this level, so a run under no subscriber, or under a filter that declines
-/// `error`, exits with a bare status and states nothing. A build driver reads
-/// that as a silent failure and has to guess. Standard error is the one stream
-/// every caller of this program captures, so the text goes there first
-/// and the tracing event stays for whoever collects structured records.
+/// Records a failed command through the configured tracing subscriber.
 fn report(error: &impl ::std::fmt::Display) -> ! {
-    cfg_select! {
-        feature = "tracing" => {
-                ::tracing::error!("{error}");
-        }
-        _ => {
-            eprintln!("wasm-direct: {error}");
-        }
-    }
+    #[cfg(feature = "tracing")]
+    ::tracing::error!("{error}");
+    #[cfg(not(feature = "tracing"))]
+    let _ = error;
     ::std::process::exit(101)
 }

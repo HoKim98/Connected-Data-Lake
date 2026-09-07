@@ -357,7 +357,7 @@ impl EngineSet {
     fn run(
         &self,
         filename: ::std::path::PathBuf,
-        wasm: WasmRuntimeType,
+        wasm: Option<WasmRuntimeType>,
     ) -> Result<()> {
         let display = filename.display().to_string();
 
@@ -374,8 +374,11 @@ impl EngineSet {
             self.run_polytime(filename)?,
             match wasm {
                 #[cfg(feature = "dylib-wasm-wasmtime")]
-                WasmRuntimeType::Wasmtime =>
+                Some(WasmRuntimeType::Wasmtime) | None =>
                     self.run_wasmtime(filename, false)?,
+                #[cfg(not(feature = "dylib-wasm-wasmtime"))]
+                _ =>
+                    bail!(Unsupported, "this build has no WebAssembly runtime"),
             },
         );
         Self::ran(ran, &display)
@@ -406,6 +409,10 @@ pub(super) struct Builder {
     /// Target module path
     #[arg(value_name = "PATH")]
     files: Vec<::std::path::PathBuf>,
+
+    #[cfg(feature = "machine-targets")]
+    #[command(flatten)]
+    machine: crate::machine::Selection,
 
     /// Target module name
     #[arg(long)]
@@ -440,8 +447,8 @@ pub(super) struct Builder {
     toolchain: Option<String>,
 
     /// Target wasm module runtime
-    #[arg(long, value_name = "RUNTIME", default_value = "wasmtime")]
-    wasm: WasmRuntimeType,
+    #[arg(long, value_name = "RUNTIME")]
+    wasm: Option<WasmRuntimeType>,
 
     #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
@@ -472,6 +479,8 @@ impl Builder {
             artifact_dir,
             features,
             mut files,
+            #[cfg(feature = "machine-targets")]
+            machine,
             name,
             namespace,
             package,
@@ -495,6 +504,25 @@ impl Builder {
             toolchain: toolchain.as_deref(),
         }
         .compile(&mut files)?;
+
+        #[cfg(feature = "machine-targets")]
+        if machine.selected() {
+            #[cfg(feature = "tracing")]
+            ::wasm_direct_core::edma::EDMABuilder::observe(rt.edma.openark);
+            if name.is_some()
+                || namespace.is_some()
+                || threads.is_some()
+                || wasm.is_some()
+            {
+                bail!(
+                    InvalidInput,
+                    "machine record execution uses --machine-record and its register ABI"
+                )
+            }
+            let result = machine.run(&files);
+            drop(temp);
+            return result;
+        }
 
         #[cfg(feature = "dylib-wasm-wasmtime")]
         if let Some(dir) = artifact_dir.as_deref() {
