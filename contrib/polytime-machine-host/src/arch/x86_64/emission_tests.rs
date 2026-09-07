@@ -1515,12 +1515,12 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
         &[
             0x48, 0x8b, 0x47, 0x20, 0x48, 0x8b, 0x4f, 0x28, 0x48, 0x8b, 0x57,
             0x30, 0x57, 0x56, 0x48, 0x03, 0xc6, 0x48, 0x03, 0xce, 0x48, 0x8b,
-            0xf8, 0x48, 0x8b, 0xf1, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x8b, 0xc0,
-            0x48, 0x89, 0x47, 0x38, 0x57, 0x56, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f,
-            0x8b, 0xc0, 0x48, 0x89, 0x47, 0x40, 0x8b, 0x47, 0x48, 0x57, 0x56,
-            0x8b, 0xf8, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x8b, 0x47, 0x50, 0x57,
-            0x56, 0x8b, 0xf8, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x57, 0x56, 0xe8,
-            0, 0, 0, 0, 0x5e, 0x5f,
+            0xf8, 0x48, 0x8b, 0xf1, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x48, 0x89,
+            0x47, 0x38, 0x57, 0x56, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f,
+            0x48, 0x89, 0x47, 0x40, 0x8b, 0x47, 0x48, 0x57, 0x56, 0x8b, 0xf8,
+            0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x8b, 0x47, 0x50, 0x57, 0x56, 0x8b,
+            0xf8, 0xe8, 0, 0, 0, 0, 0x5e, 0x5f, 0x57, 0x56, 0xe8, 0, 0, 0, 0,
+            0x5e, 0x5f,
         ],
         "mov the ePipe/runtime operands; enter five distinct native calls; \
          store only the two answered identities",
@@ -1537,29 +1537,29 @@ fn epipe_and_runtime_rows_emit_distinct_native_entries() {
             }),
             Some(Pending {
                 transfer: Transfer {
-                    patch: 42,
-                    after: 46,
+                    patch: 40,
+                    after: 44,
                 },
                 entered: Entered::RuntimeWorkRead,
             }),
             Some(Pending {
                 transfer: Transfer {
-                    patch: 62,
-                    after: 66,
+                    patch: 58,
+                    after: 62,
                 },
                 entered: Entered::RuntimeWorkAbort,
             }),
             Some(Pending {
                 transfer: Transfer {
-                    patch: 76,
-                    after: 80,
+                    patch: 72,
+                    after: 76,
                 },
                 entered: Entered::RuntimeWorkWake,
             }),
             Some(Pending {
                 transfer: Transfer {
-                    patch: 85,
-                    after: 89,
+                    patch: 81,
+                    after: 85,
                 },
                 entered: Entered::RuntimeWorkWakeCurrent,
             }),

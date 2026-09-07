@@ -166,9 +166,8 @@ fn unrelated_indirect_host_call_remains_an_ebpf_helper_call() {
     assert_eq!(machine.instructions()[0].opcode, JMP | OP_CALL);
     assert_eq!(machine.instructions()[0].immediate, i32::from(HELPER));
 
-    let opcode = OpCode::CallIndirectHost(carried::CallIndirectHost {
-        syscall: HELPER,
-    });
+    let opcode =
+        OpCode::CallIndirectHost(carried::CallIndirectHost { syscall: HELPER });
     let mut selected = [Default::default(); 1];
     let count = Emitter::select(
         &machine,

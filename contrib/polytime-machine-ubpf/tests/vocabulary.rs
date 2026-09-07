@@ -3,7 +3,7 @@
 //! # A shared encoder says nothing about a decoder
 //!
 //! The census beside this file makes three claims and all three are about the
-//! delegation: that the two machines answer every opcode alike, that a policy
+//! vocabulary: that the two machines answer every opcode alike, that a policy
 //! is the only thing between them, and that every word the shared encoder
 //! writes is a word `run::shape` reads. Each of the three is bounded by what
 //! the encoder writes.

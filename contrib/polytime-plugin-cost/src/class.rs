@@ -5,10 +5,9 @@
 //! comes from [`::polyasm_format::executable::Opcode`]: the bytecode spec owns
 //! the registry and this crate imports it rather than restating a tag.
 //!
-//! An opcode the registry adds after this table is written prices as
-//! [`CostClass::Scalar`], which is the cheapest class a body can be charged
-//! for, so a new instruction can never make a body look more expensive than
-//! it is.
+//! Every opcode is named explicitly. Adding one to the registry therefore
+//! makes this table fail to compile until the new instruction is assigned its
+//! own class, instead of silently pricing unfamiliar work as a scalar.
 
 use ::polyasm_format::executable::Opcode;
 
@@ -58,6 +57,7 @@ impl CostClass {
     }
 
     /// Answers the class one decoded instruction is priced under.
+    #[inline]
     pub const fn of_opcode(opcode: Opcode) -> Self {
         match opcode {
             Opcode::Call
@@ -68,9 +68,14 @@ impl CostClass {
             | Opcode::CallIndirect
             | Opcode::CallIndirectHost => CostClass::Call,
 
+            Opcode::EpipeRunHost => CostClass::Call,
+            Opcode::RuntimeWorkRead => CostClass::Call,
+            Opcode::RuntimeWorkAbort => CostClass::Call,
+            Opcode::RuntimeWorkWake => CostClass::Call,
+            Opcode::RuntimeWorkWakeCurrent => CostClass::Call,
+
             Opcode::Ret
             | Opcode::Jump
-            | Opcode::XJump
             | Opcode::BrIf
             | Opcode::BrIfNot
             | Opcode::BrIfXeq32
@@ -125,6 +130,16 @@ impl CostClass {
             | Opcode::BrIfXugt64U32
             | Opcode::BrIfXugteq64U8
             | Opcode::BrIfXugteq64U32
+            | Opcode::BrIfXsgt32
+            | Opcode::BrIfXsgteq32
+            | Opcode::BrIfXugt32
+            | Opcode::BrIfXugteq32
+            | Opcode::BrIfXsgt64
+            | Opcode::BrIfXsgteq64
+            | Opcode::BrIfXugt64
+            | Opcode::BrIfXugteq64
+            | Opcode::XaddBrIfXneq32I32
+            | Opcode::XaddBrIfXneq64I32
             | Opcode::BrTable32
             | Opcode::Trap => CostClass::Control,
 
@@ -209,6 +224,61 @@ impl CostClass {
             | Opcode::VLoad16x4LeUZ
             | Opcode::VLoad32x2LeSZ
             | Opcode::VLoad32x2LeUZ
+            | Opcode::XLoad8U32O64
+            | Opcode::XLoad8S32O64
+            | Opcode::XLoad16LeU32O64
+            | Opcode::XLoad16LeS32O64
+            | Opcode::XLoad32LeO64
+            | Opcode::XLoad64LeO64
+            | Opcode::XStore8O64
+            | Opcode::XStore16LeO64
+            | Opcode::XStore32LeO64
+            | Opcode::XStore64LeO64
+            | Opcode::XLoad8U32G64
+            | Opcode::XLoad8S32G64
+            | Opcode::XLoad16LeU32G64
+            | Opcode::XLoad16LeS32G64
+            | Opcode::XLoad32LeG64
+            | Opcode::XLoad64LeG64
+            | Opcode::XStore8G64
+            | Opcode::XStore16LeG64
+            | Opcode::XStore32LeG64
+            | Opcode::XStore64LeG64
+            | Opcode::XLoad32LeS64O32
+            | Opcode::XLoad32LeS64Z
+            | Opcode::XLoad32LeS64G32
+            | Opcode::XLoad32LeS64G32Bne
+            | Opcode::XLoad32LeS64O64
+            | Opcode::XLoad32LeS64G64
+            | Opcode::XLoad32BeS64O32
+            | Opcode::XLoad8U32X32
+            | Opcode::XLoad8S32X32
+            | Opcode::XLoad16LeU32X32
+            | Opcode::XLoad16LeS32X32
+            | Opcode::XLoad32LeX32
+            | Opcode::XLoad64LeX32
+            | Opcode::XLoad32LeS64X32
+            | Opcode::XStore8X32
+            | Opcode::XStore16LeX32
+            | Opcode::XStore32LeX32
+            | Opcode::XStore64LeX32
+            | Opcode::XLoad8U32X64
+            | Opcode::XLoad8S32X64
+            | Opcode::XLoad16LeU32X64
+            | Opcode::XLoad16LeS32X64
+            | Opcode::XLoad32LeX64
+            | Opcode::XLoad64LeX64
+            | Opcode::XLoad32LeS64X64
+            | Opcode::XStore8X64
+            | Opcode::XStore16LeX64
+            | Opcode::XStore32LeX64
+            | Opcode::XStore64LeX64
+            | Opcode::MemoryCopy
+            | Opcode::MemoryMove
+            | Opcode::MemorySet
+            | Opcode::MemoryCompare
+            | Opcode::MemoryCopy8
+            | Opcode::MemoryCopy64
             | Opcode::AtomicLoadI8
             | Opcode::AtomicLoadI16Little
             | Opcode::AtomicLoadI16Big
@@ -239,9 +309,7 @@ impl CostClass {
             | Opcode::XRem32U
             | Opcode::XRem64U
             | Opcode::Fdiv32
-            | Opcode::Vdivf32x4
-            | Opcode::Fdiv64
-            | Opcode::VDivF64x2 => CostClass::Division,
+            | Opcode::Fdiv64 => CostClass::Division,
 
             Opcode::AtomicCompareAndSwapI8
             | Opcode::AtomicCompareAndSwapI16Little
@@ -330,112 +398,7 @@ impl CostClass {
             | Opcode::AtomicFence => CostClass::Atomic,
 
             Opcode::Vmov
-            | Opcode::Vsubf32x4
-            | Opcode::Vmulf32x4
-            | Opcode::Vtrunc32x4
-            | Opcode::Vtrunc64x2
-            | Opcode::Vfloor32x4
-            | Opcode::Vfloor64x2
-            | Opcode::Vceil32x4
-            | Opcode::Vceil64x2
-            | Opcode::Vsqrt32x4
-            | Opcode::Vsqrt64x2
-            | Opcode::Vnegf32x4
-            | Opcode::Vnearest32x4
-            | Opcode::Vnearest64x2
             | Opcode::Vconst128
-            | Opcode::VAddI8x16
-            | Opcode::VAddI16x8
-            | Opcode::VAddI32x4
-            | Opcode::VAddI64x2
-            | Opcode::VAddF32x4
-            | Opcode::VAddF64x2
-            | Opcode::VAddI8x16Sat
-            | Opcode::VAddU8x16Sat
-            | Opcode::VAddI16x8Sat
-            | Opcode::VAddU16x8Sat
-            | Opcode::VAddpairwiseI16x8S
-            | Opcode::VAddpairwiseI32x4S
-            | Opcode::VShlI8x16
-            | Opcode::VShlI16x8
-            | Opcode::VShlI32x4
-            | Opcode::VShlI64x2
-            | Opcode::VShrI8x16S
-            | Opcode::VShrI16x8S
-            | Opcode::VShrI32x4S
-            | Opcode::VShrI64x2S
-            | Opcode::VShrI8x16U
-            | Opcode::VShrI16x8U
-            | Opcode::VShrI32x4U
-            | Opcode::VShrI64x2U
-            | Opcode::VSplatX8
-            | Opcode::VSplatX16
-            | Opcode::VSplatX32
-            | Opcode::VSplatX64
-            | Opcode::VSplatF32
-            | Opcode::VSplatF64
-            | Opcode::VBand128
-            | Opcode::VBor128
-            | Opcode::VBxor128
-            | Opcode::VBnot128
-            | Opcode::VBitselect128
-            | Opcode::Vbitmask8x16
-            | Opcode::Vbitmask16x8
-            | Opcode::Vbitmask32x4
-            | Opcode::Vbitmask64x2
-            | Opcode::Valltrue8x16
-            | Opcode::Valltrue16x8
-            | Opcode::Valltrue32x4
-            | Opcode::Valltrue64x2
-            | Opcode::Vanytrue8x16
-            | Opcode::Vanytrue16x8
-            | Opcode::Vanytrue32x4
-            | Opcode::Vanytrue64x2
-            | Opcode::VF32x4FromI32x4S
-            | Opcode::VF32x4FromI32x4U
-            | Opcode::VF64x2FromI64x2S
-            | Opcode::VF64x2FromI64x2U
-            | Opcode::VI32x4FromF32x4S
-            | Opcode::VI32x4FromF32x4U
-            | Opcode::VI64x2FromF64x2S
-            | Opcode::VI64x2FromF64x2U
-            | Opcode::VWidenLow8x16S
-            | Opcode::VWidenLow8x16U
-            | Opcode::VWidenLow16x8S
-            | Opcode::VWidenLow16x8U
-            | Opcode::VWidenLow32x4S
-            | Opcode::VWidenLow32x4U
-            | Opcode::VWidenHigh8x16S
-            | Opcode::VWidenHigh8x16U
-            | Opcode::VWidenHigh16x8S
-            | Opcode::VWidenHigh16x8U
-            | Opcode::VWidenHigh32x4S
-            | Opcode::VWidenHigh32x4U
-            | Opcode::Vnarrow16x8S
-            | Opcode::Vnarrow16x8U
-            | Opcode::Vnarrow32x4S
-            | Opcode::Vnarrow32x4U
-            | Opcode::Vnarrow64x2S
-            | Opcode::Vnarrow64x2U
-            | Opcode::Vunarrow64x2U
-            | Opcode::VFpromoteLow
-            | Opcode::VFdemote
-            | Opcode::VSubI8x16
-            | Opcode::VSubI16x8
-            | Opcode::VSubI32x4
-            | Opcode::VSubI64x2
-            | Opcode::VSubF64x2
-            | Opcode::VSubI8x16Sat
-            | Opcode::VSubU8x16Sat
-            | Opcode::VSubI16x8Sat
-            | Opcode::VSubU16x8Sat
-            | Opcode::VMulI8x16
-            | Opcode::VMulI16x8
-            | Opcode::VMulI32x4
-            | Opcode::VMulI64x2
-            | Opcode::VMulF64x2
-            | Opcode::VQmulrsI16x8
-            | Opcode::VPopcnt8x16
             | Opcode::XExtractV8x16
             | Opcode::XExtractV16x8
             | Opcode::XExtractV32x4
@@ -448,72 +411,7 @@ impl CostClass {
             | Opcode::VInsertX64
             | Opcode::VInsertF32
             | Opcode::VInsertF64
-            | Opcode::Veq8x16
-            | Opcode::Vneq8x16
-            | Opcode::Vslt8x16
-            | Opcode::Vslteq8x16
-            | Opcode::Vult8x16
-            | Opcode::Vulteq8x16
-            | Opcode::Veq16x8
-            | Opcode::Vneq16x8
-            | Opcode::Vslt16x8
-            | Opcode::Vslteq16x8
-            | Opcode::Vult16x8
-            | Opcode::Vulteq16x8
-            | Opcode::Veq32x4
-            | Opcode::Vneq32x4
-            | Opcode::Vslt32x4
-            | Opcode::Vslteq32x4
-            | Opcode::Vult32x4
-            | Opcode::Vulteq32x4
-            | Opcode::Veq64x2
-            | Opcode::Vneq64x2
-            | Opcode::Vslt64x2
-            | Opcode::Vslteq64x2
-            | Opcode::Vult64x2
-            | Opcode::Vulteq64x2
-            | Opcode::Vneg8x16
-            | Opcode::Vneg16x8
-            | Opcode::Vneg32x4
-            | Opcode::Vneg64x2
-            | Opcode::VnegF64x2
-            | Opcode::Vmin8x16S
-            | Opcode::Vmin8x16U
-            | Opcode::Vmin16x8S
-            | Opcode::Vmin16x8U
-            | Opcode::Vmax8x16S
-            | Opcode::Vmax8x16U
-            | Opcode::Vmax16x8S
-            | Opcode::Vmax16x8U
-            | Opcode::Vmin32x4S
-            | Opcode::Vmin32x4U
-            | Opcode::Vmax32x4S
-            | Opcode::Vmax32x4U
-            | Opcode::Vabs8x16
-            | Opcode::Vabs16x8
-            | Opcode::Vabs32x4
-            | Opcode::Vabs64x2
-            | Opcode::Vabsf32x4
-            | Opcode::Vabsf64x2
-            | Opcode::Vmaximumf32x4
-            | Opcode::Vmaximumf64x2
-            | Opcode::Vminimumf32x4
-            | Opcode::Vminimumf64x2
             | Opcode::VShuffle
-            | Opcode::Vswizzlei8x16
-            | Opcode::Vavground8x16
-            | Opcode::Vavground16x8
-            | Opcode::VeqF32x4
-            | Opcode::VneqF32x4
-            | Opcode::VltF32x4
-            | Opcode::VlteqF32x4
-            | Opcode::VeqF64x2
-            | Opcode::VneqF64x2
-            | Opcode::VltF64x2
-            | Opcode::VlteqF64x2
-            | Opcode::Vfma32x4
-            | Opcode::Vfma64x2
-            | Opcode::Vselect
             | Opcode::VectorSplat8X128
             | Opcode::VectorCompareEq8X128
             | Opcode::VectorCompareSlt8X128
@@ -620,7 +518,139 @@ impl CostClass {
             | Opcode::Fneg64
             | Opcode::Fabs64 => CostClass::Float,
 
-            _ => CostClass::Scalar,
+            Opcode::Nop
+            | Opcode::Xmov
+            | Opcode::Xzero
+            | Opcode::Xone
+            | Opcode::Xconst8
+            | Opcode::Xconst16
+            | Opcode::Xconst32
+            | Opcode::Xconst64
+            | Opcode::Xadd32
+            | Opcode::Xadd32U8
+            | Opcode::Xadd32U32
+            | Opcode::Xadd64
+            | Opcode::Xadd64U8
+            | Opcode::Xadd64U32
+            | Opcode::Xmadd32
+            | Opcode::Xmadd64
+            | Opcode::Xsub32
+            | Opcode::Xsub32U8
+            | Opcode::Xsub32U32
+            | Opcode::Xsub64
+            | Opcode::Xsub64U8
+            | Opcode::Xsub64U32
+            | Opcode::XMul32
+            | Opcode::Xmul32S8
+            | Opcode::Xmul32S32
+            | Opcode::XMul64
+            | Opcode::Xmul64S8
+            | Opcode::Xmul64S32
+            | Opcode::Xctz32
+            | Opcode::Xctz64
+            | Opcode::Xclz32
+            | Opcode::Xclz64
+            | Opcode::Xpopcnt32
+            | Opcode::Xpopcnt64
+            | Opcode::Xrotl32
+            | Opcode::Xrotl64
+            | Opcode::Xrotr32
+            | Opcode::Xrotr64
+            | Opcode::Xshl32
+            | Opcode::Xshr32S
+            | Opcode::Xshr32U
+            | Opcode::Xshl64
+            | Opcode::Xshr64S
+            | Opcode::Xshr64U
+            | Opcode::Xshl32U6
+            | Opcode::Xshr32SU6
+            | Opcode::Xshr32UU6
+            | Opcode::Xshl64U6
+            | Opcode::Xshr64SU6
+            | Opcode::Xshr64UU6
+            | Opcode::Xneg32
+            | Opcode::Xneg64
+            | Opcode::Xeq64
+            | Opcode::Xneq64
+            | Opcode::Xslt64
+            | Opcode::Xslteq64
+            | Opcode::Xult64
+            | Opcode::Xulteq64
+            | Opcode::Xeq32
+            | Opcode::Xneq32
+            | Opcode::Xslt32
+            | Opcode::Xslteq32
+            | Opcode::Xult32
+            | Opcode::Xulteq32
+            | Opcode::Zext8
+            | Opcode::Zext16
+            | Opcode::Zext32
+            | Opcode::Sext8
+            | Opcode::Sext16
+            | Opcode::Sext32
+            | Opcode::XAbs32
+            | Opcode::XAbs64
+            | Opcode::XBand32
+            | Opcode::Xband32S8
+            | Opcode::Xband32S32
+            | Opcode::XBand64
+            | Opcode::Xband64S8
+            | Opcode::Xband64S32
+            | Opcode::XBor32
+            | Opcode::Xbor32S8
+            | Opcode::Xbor32S32
+            | Opcode::XBor64
+            | Opcode::Xbor64S8
+            | Opcode::Xbor64S32
+            | Opcode::XBxor32
+            | Opcode::Xbxor32S8
+            | Opcode::Xbxor32S32
+            | Opcode::XBxor64
+            | Opcode::Xbxor64S8
+            | Opcode::Xbxor64S32
+            | Opcode::XBnot32
+            | Opcode::XBnot64
+            | Opcode::Xmin32U
+            | Opcode::Xmin32S
+            | Opcode::Xmax32U
+            | Opcode::Xmax32S
+            | Opcode::Xmin64U
+            | Opcode::Xmin64S
+            | Opcode::Xmax64U
+            | Opcode::Xmax64S
+            | Opcode::XSelect32
+            | Opcode::XSelect64
+            | Opcode::Xpcadd
+            | Opcode::XmovFp
+            | Opcode::XmovLr
+            | Opcode::Bswap32
+            | Opcode::Bswap64
+            | Opcode::Xadd32UoverflowTrap
+            | Opcode::Xadd64UoverflowTrap
+            | Opcode::XMulHi64S
+            | Opcode::XMulHi64U
+            | Opcode::Xbmask32
+            | Opcode::Xbmask64
+            | Opcode::Xadd128
+            | Opcode::Xsub128
+            | Opcode::Xwidemul64S
+            | Opcode::Xwidemul64U
+            | Opcode::Xsgt32
+            | Opcode::Xsgteq32
+            | Opcode::Xugt32
+            | Opcode::Xugteq32
+            | Opcode::Xsgt64
+            | Opcode::Xsgteq64
+            | Opcode::Xugt64
+            | Opcode::Xugteq64
+            | Opcode::DataAddress
+            | Opcode::FunctionAddress
+            | Opcode::Xlowbits32U6
+            | Opcode::Xlowbits64U6
+            | Opcode::Xacc32U32
+            | Opcode::Xacc64U32
+            | Opcode::Xand32U32
+            | Opcode::Xand64U32 => CostClass::Scalar,
         }
     }
 

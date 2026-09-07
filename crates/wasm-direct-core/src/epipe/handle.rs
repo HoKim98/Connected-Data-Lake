@@ -1,4 +1,5 @@
 use core::{
+    future::Future,
     pin::{Pin, pin},
     ptr,
     task::{Context, Poll},
@@ -348,19 +349,21 @@ pub struct EPipeCommand;
 impl EPipeCommand {
     /// Creates a new [`EPipeCommand`].
     #[inline]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self
     }
 
     /// Runs an `ePipe` with the given host-owned `command`.
     #[inline]
-    pub async fn eval(self, command: &str) -> Result<()> {
+    pub fn eval<'a>(
+        self,
+        command: &'a str,
+    ) -> impl Future<Output = Result<()>> + 'a {
         unsafe {
             crate::builtins::epipe::run_host_raw(
                 command.as_ptr(),
                 command.len().to_u64(),
             )
         }
-        .await
     }
 }

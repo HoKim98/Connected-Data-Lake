@@ -60727,20 +60727,6 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.returns()?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: scratch().field(),
-            memory: scratch().field(),
-        })?;
-        self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
             index: Extended::Low,
@@ -60834,20 +60820,6 @@ impl Emitter for Emission<'_> {
             }),
         })?;
         self.assembler.returns()?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: scratch().field(),
-            memory: scratch().field(),
-        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),

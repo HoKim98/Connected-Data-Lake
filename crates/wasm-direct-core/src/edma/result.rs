@@ -134,7 +134,10 @@ where
     /// Waits until the task with the corresponding `work_id` is completed, and
     /// receives the result.
     #[inline]
-    pub async fn wait(&self, work_id: WorkId) -> crate::result::Result<T> {
+    pub fn wait(
+        &self,
+        work_id: WorkId,
+    ) -> impl Future<Output = crate::result::Result<T>> + '_ {
         struct JoinHandle<'a, T>
         where
             T: Copy,
@@ -206,7 +209,7 @@ where
             }
         }
 
-        JoinHandle { ret: self, work_id }.await
+        JoinHandle { ret: self, work_id }
     }
 
     /// Sets the value of the [`Result<T>`].

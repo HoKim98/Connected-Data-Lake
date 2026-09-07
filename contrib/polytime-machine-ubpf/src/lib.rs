@@ -3,10 +3,10 @@
 //! One instruction set, two machines. `polytime-machine-ebpf` writes the
 //! words; this crate writes the same words and then runs them, in this
 //! process, with no verifier above it and no external runtime beneath it.
-//! Every instruction it executes is emitted by
-//! [`::polytime_machine_ebpf::BpfMachine`] and decoded by [`run`] out of the
-//! encodings that crate publishes, so there is one specification of eBPF in
-//! this tree and not two.
+//! Every instruction it executes is emitted directly into this machine's own
+//! arena and decoded by [`run`] from the encodings
+//! `polytime-machine-ebpf` publishes, so there is one instruction vocabulary
+//! in this tree and not two.
 //!
 //! # What it is here to answer
 //!

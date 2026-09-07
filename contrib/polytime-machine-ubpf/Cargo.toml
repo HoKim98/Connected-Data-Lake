@@ -17,10 +17,6 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-[[bench]]
-name = "emission"
-harness = false
-
 [features]
 default = []
 # `std` gates no item: the options struct is a `clap` one, so the crate reads
@@ -53,6 +49,3 @@ tracing = { workspace = true, features = ["attributes"], optional = true }
 # here rather than behind a feature because a feature would leave the empty
 # default this crate declares refusing to compile with E0152.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
-
-[dev-dependencies]
-criterion = { workspace = true }

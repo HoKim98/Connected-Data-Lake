@@ -48,6 +48,7 @@ use ::polyasm_format::{
     bank::{Bank, SCHEMA_SLOTS},
     executable::{ByteOrder, Opcode},
     operands::OpCode,
+    register::Register,
     transfer::calls_direct,
 };
 use ::polytime_core::{
@@ -90,7 +91,14 @@ type Walked = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
 /// happens to equal an operand is not what a refusal is about. Slot zero
 /// takes register one rather than register zero for the same reason: a
 /// destination of zero and an unnamed slot of zero read alike.
-const SLOTS: [u8; SCHEMA_SLOTS] = [1, 2, 3, 4, 5, 6];
+const SLOTS: [Register; SCHEMA_SLOTS] = [
+    Register::R1,
+    Register::R2,
+    Register::R3,
+    Register::R4,
+    Register::R5,
+    Register::R6,
+];
 
 /// The immediate every step carries.
 ///
@@ -121,8 +129,7 @@ fn registry() -> Vec<Opcode> {
 /// Answers one step naming this opcode, filled so nothing is refused for the
 /// shape of its operands.
 fn step_of(opcode: Opcode) -> OpCode<'static> {
-    common::instruction(u32::from(opcode.tag()), carried())
-        .expect("a registry row has a typed operand structure")
+    common::instruction(opcode, carried())
 }
 
 /// Answers whether one opcode names a given register file in any slot.
@@ -1096,7 +1103,7 @@ fn carried() -> Operands {
 fn directed(simd: bool, opcode: Opcode) -> Result<()> {
     let mut machine = Box::new(Walked::new(policy(simd)));
     Emitter::open(&mut machine, 0)?;
-    common::directed(&mut machine, u32::from(opcode.tag()), carried())
+    common::directed(&mut machine, opcode, carried())
 }
 
 /// Not one directive writes a step naming the file this module declares none

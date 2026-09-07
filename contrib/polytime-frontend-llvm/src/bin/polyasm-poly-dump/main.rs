@@ -223,7 +223,12 @@ fn dumped(arguments: &Arguments) -> Result<(usize, usize, String)> {
                 continue;
             }
             matched += 1;
-            let mut written = writeln!(held, "=== {name} ===").map_err(|_| ());
+            let mut written = writeln!(
+                held,
+                "=== {name} code_size={} ===",
+                function.code_size
+            )
+            .map_err(|_| ());
             let mut promise = Promised {
                 preserved: RegisterSet::EMPTY,
                 named: RegisterSet::EMPTY,

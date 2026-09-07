@@ -148,12 +148,5 @@ pub const SIZE: u8 = 0x18;
 /// it is the instruction's own immediate.
 pub const SOURCE: u8 = 0x08;
 
-/// The register a program answers its status in.
-///
-/// Zero, `r0`. It is the register an exit reads and the register a call
-/// leaves its answer in, which is the whole of the calling convention eBPF
-/// has.
-pub const STATUS: u8 = 0;
-
 /// How many bits one word byte-order conversion turns.
 pub const WORD_BITS: u32 = u32::BITS;

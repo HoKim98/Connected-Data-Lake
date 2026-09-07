@@ -118,12 +118,11 @@ impl UbpfMachineOptions {
         }
     }
 
-    /// Answers the emission policy these choices ask the shared emitter for.
+    /// Answers the canonical eBPF lowering policy these choices select.
     ///
     /// This is the seam the whole crate turns on. The instruction set is one
-    /// crate's, so emission is one crate's too, and what this machine does is
-    /// hand that emitter a different set of numbers. Nothing else about the
-    /// lowering differs.
+    /// crate's, and this machine lowers directly under the same policy shape.
+    /// Nothing else about the instruction spelling differs.
     #[inline]
     pub const fn emission(&self) -> ::polytime_machine_ebpf::BpfMachineOptions {
         ::polytime_machine_ebpf::BpfMachineOptions {

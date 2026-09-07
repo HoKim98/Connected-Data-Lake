@@ -5,10 +5,13 @@
 //! anything private. They price bodies; they never time one.
 
 use ::clap::Parser;
-use ::polyasm_format::{executable::Opcode, limits::MAX_EXECUTABLE_FUNCTIONS};
+use ::polyasm_format::{
+    access::Span, executable::Opcode, limits::MAX_EXECUTABLE_FUNCTIONS,
+};
+use ::polytime_core::portable::site::Site;
 use ::polytime_plugin_cost::{
     ChainPlugin, CostClass, CostOptions, CostPlugin, CostRefusal, Guard,
-    Refusal,
+    Refusal, Refused, Stretch, Touched,
     options::{
         DEFAULT_ATOMIC_PRICE, DEFAULT_CALL_PRICE, DEFAULT_CONTROL_PRICE,
         DEFAULT_DIVISION_PRICE, DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE,
@@ -69,7 +72,6 @@ fn an_opcode_is_priced_under_the_class_it_belongs_to() {
         CostClass::of_opcode(Opcode::VectorAndX256),
         CostClass::Vector
     );
-    assert_eq!(CostClass::of_opcode(Opcode::VBand128), CostClass::Vector);
     assert_eq!(
         CostClass::of_opcode(Opcode::XExtractV32x4),
         CostClass::Vector,
@@ -81,6 +83,27 @@ fn an_opcode_is_priced_under_the_class_it_belongs_to() {
     );
     assert_eq!(CostClass::of_opcode(Opcode::BrIf), CostClass::Control);
     assert_eq!(CostClass::of_opcode(Opcode::Trap), CostClass::Control);
+}
+
+#[test]
+fn every_dedicated_runtime_opcode_is_priced_as_its_own_call() {
+    assert_eq!(CostClass::of_opcode(Opcode::EpipeRunHost), CostClass::Call,);
+    assert_eq!(
+        CostClass::of_opcode(Opcode::RuntimeWorkRead),
+        CostClass::Call,
+    );
+    assert_eq!(
+        CostClass::of_opcode(Opcode::RuntimeWorkAbort),
+        CostClass::Call,
+    );
+    assert_eq!(
+        CostClass::of_opcode(Opcode::RuntimeWorkWake),
+        CostClass::Call,
+    );
+    assert_eq!(
+        CostClass::of_opcode(Opcode::RuntimeWorkWakeCurrent),
+        CostClass::Call,
+    );
 }
 
 #[test]
@@ -108,7 +131,7 @@ fn entering_a_record_charges_the_entry_price_and_clears_the_ledger() {
 
     assert!(plugin.admits_record(0));
     assert_eq!(plugin.spent(), DEFAULT_ENTRY_PRICE);
-    assert!(plugin.admits_opcode(tag(Opcode::XDiv64S)));
+    assert!(plugin.admits_opcode(Opcode::XDiv64S));
     assert_eq!(plugin.spent(), DEFAULT_ENTRY_PRICE + DEFAULT_DIVISION_PRICE);
 
     assert!(plugin.admits_record(1));
@@ -126,7 +149,17 @@ fn a_record_the_spec_cannot_name_is_refused_rather_than_priced() {
     assert_eq!(plugin.spent(), 0);
     assert!(plugin.within_budget());
     assert_eq!(plugin.refusal(), Some(CostRefusal::Record(record)));
-    assert!(plugin.refuse(record, 0, Refusal::Record).is_err());
+    assert!(
+        plugin
+            .refuse(Refused {
+                site: Site {
+                    function: record,
+                    pc: 0,
+                },
+                refusal: Refusal::Record,
+            })
+            .is_err()
+    );
 }
 
 #[test]
@@ -138,12 +171,19 @@ fn a_body_is_refused_once_it_has_spent_its_budget() {
     let plugin = CostPlugin::new(options);
 
     assert!(plugin.admits_record(7));
-    assert!(plugin.admits_opcode(tag(Opcode::Call)));
+    assert!(plugin.admits_opcode(Opcode::Call));
     assert!(plugin.within_budget());
     assert_eq!(plugin.refusal(), None);
-    assert!(plugin.refuse(7, 0, Refusal::Opcode).is_ok());
+    assert!(
+        plugin
+            .refuse(Refused {
+                site: Site { function: 7, pc: 0 },
+                refusal: Refusal::Opcode,
+            })
+            .is_ok()
+    );
 
-    assert!(!plugin.admits_opcode(tag(Opcode::Nop)));
+    assert!(!plugin.admits_opcode(Opcode::Nop));
     assert!(!plugin.within_budget());
     assert_eq!(
         plugin.refusal(),
@@ -151,21 +191,14 @@ fn a_body_is_refused_once_it_has_spent_its_budget() {
             DEFAULT_ENTRY_PRICE + DEFAULT_CALL_PRICE + DEFAULT_SCALAR_PRICE,
         )),
     );
-    assert!(plugin.refuse(7, 4, Refusal::Opcode).is_err());
-}
-
-#[test]
-fn an_opcode_without_a_price_is_refused_and_named_in_the_refusal() {
-    let plugin = CostPlugin::default();
-
-    assert!(plugin.admits_record(0));
-    assert!(!plugin.admits_opcode(0));
-    assert_eq!(plugin.refusal(), Some(CostRefusal::Opcode(0)));
-    assert!(plugin.refuse(0, 12, Refusal::Opcode).is_err());
-
-    plugin.reset();
-    assert_eq!(plugin.refusal(), None);
-    assert!(plugin.refuse(0, 12, Refusal::Opcode).is_ok());
+    assert!(
+        plugin
+            .refuse(Refused {
+                site: Site { function: 7, pc: 4 },
+                refusal: Refusal::Opcode,
+            })
+            .is_err()
+    );
 }
 
 #[test]
@@ -174,11 +207,19 @@ fn an_access_is_priced_by_the_bytes_it_names() {
     let options = *plugin.options();
 
     plugin.reset();
-    assert!(plugin.admits_access(-64, 8));
+    assert!(plugin.admits_access(Touched {
+        offset: -64,
+        stretch: Stretch::Fixed(Span::Eight),
+        atomic: None,
+    }));
     assert_eq!(plugin.spent(), options.access_byte_price * 8);
 
     plugin.reset();
-    assert!(plugin.admits_access(1 << 20, 8));
+    assert!(plugin.admits_access(Touched {
+        offset: 1 << 20,
+        stretch: Stretch::Fixed(Span::Eight),
+        atomic: None,
+    }));
     assert_eq!(
         plugin.spent(),
         options.access_byte_price * 8,
@@ -186,7 +227,11 @@ fn an_access_is_priced_by_the_bytes_it_names() {
     );
 
     plugin.reset();
-    assert!(plugin.admits_write(0, 8));
+    assert!(plugin.admits_write(Touched {
+        offset: 0,
+        stretch: Stretch::Fixed(Span::Eight),
+        atomic: None,
+    }));
     assert_eq!(
         plugin.spent(),
         options.write_price + options.access_byte_price * 8,
@@ -216,7 +261,7 @@ fn a_division_is_charged_whether_it_is_read_as_an_opcode_or_a_check() {
     let checked = plugin.spent();
 
     plugin.reset();
-    assert!(plugin.admits_opcode(tag(Opcode::XDiv32U)));
+    assert!(plugin.admits_opcode(Opcode::XDiv32U));
     assert_eq!(plugin.spent(), checked);
     assert_eq!(checked, DEFAULT_DIVISION_PRICE);
 }
@@ -293,11 +338,22 @@ fn a_price_saturates_rather_than_wrapping_back_under_budget() {
         ..Default::default()
     });
 
-    assert!(!plugin.admits_access(0, u32::MAX));
+    assert!(!plugin.admits_access(Touched {
+        offset: 0,
+        stretch: Stretch::Fixed(Span::SixtyFour),
+        atomic: None,
+    }));
     assert_eq!(plugin.spent(), u64::MAX);
     assert!(!plugin.within_budget());
     assert_eq!(plugin.refusal(), Some(CostRefusal::Budget(u64::MAX)));
-    assert!(plugin.refuse(0, 0, Refusal::Access).is_err());
+    assert!(
+        plugin
+            .refuse(Refused {
+                site: Site { function: 0, pc: 0 },
+                refusal: Refusal::Access,
+            })
+            .is_err()
+    );
 }
 
 #[test]
@@ -306,12 +362,22 @@ fn chaining_with_the_core_no_op_decides_what_the_price_alone_decides() {
         budget: Some(DEFAULT_ENTRY_PRICE),
         ..Default::default()
     };
-    let chain = ChainPlugin::new(CostPlugin::new(options), ());
+    let chain = ChainPlugin {
+        first: CostPlugin::new(options),
+        second: (),
+    };
 
     assert_eq!(chain.name(), ::polyasm_format::plugin::Role::Cost);
     assert!(chain.admits_record(0));
-    assert!(!chain.admits_opcode(tag(Opcode::Nop)));
-    assert!(chain.refuse(0, 0, Refusal::Opcode).is_err());
+    assert!(!chain.admits_opcode(Opcode::Nop));
+    assert!(
+        chain
+            .refuse(Refused {
+                site: Site { function: 0, pc: 0 },
+                refusal: Refusal::Opcode,
+            })
+            .is_err()
+    );
 }
 
 #[test]

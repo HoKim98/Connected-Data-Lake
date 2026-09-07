@@ -12,15 +12,15 @@
 //!
 //! Read through [`Guard`] and not through
 //! [`::polytime_core::plugin::Plugin`]: a price is charged at sites that hand
-//! over an opcode tag, a width and a depth, and nothing here rewrites the IR
-//! those sites came from.
+//! over a typed opcode, a complete memory touch and a depth, and nothing here
+//! rewrites the IR those sites came from.
 
 use core::cell::Cell;
 
 use ::polyasm_format::limits::MAX_EXECUTABLE_FUNCTIONS;
 use ::polytime_core::{
     Result,
-    plugin::{Guard, Refusal},
+    plugin::{Guard, Refused, Stretch, Touched},
 };
 use ::wasm_direct_core::error::bail;
 
@@ -212,6 +212,7 @@ impl Guard for CostPlugin {
     ///
     /// A record the spec cannot name is refused rather than priced, since a
     /// price for it would be a price for something no image holds.
+    #[inline]
     fn admits_record(&self, record: u32) -> bool {
         self.record.set(record);
         self.reset();
@@ -233,28 +234,30 @@ impl Guard for CostPlugin {
     }
 
     /// Charges one instruction at the price of the class it falls in.
-    fn admits_opcode(&self, opcode: u32) -> bool {
-        match CostClass::of_tag(opcode) {
-            Some(class) => self.charge_class(class),
-            None => {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!("cost: opcode {opcode} has no price");
-
-                self.refused(CostRefusal::Opcode(opcode));
-                false
-            }
-        }
+    #[inline]
+    fn admits_opcode(
+        &self,
+        opcode: ::polyasm_format::executable::Opcode,
+    ) -> bool {
+        self.charge_class(CostClass::of_opcode(opcode))
     }
 
-    /// Charges one access for the bytes it names.
+    /// Charges one fixed access for the bytes its span names.
     ///
-    /// Where a body reads is not what it pays for; how much it reads is.
+    /// Where a body reads is not what it pays for; how much it reads is. A
+    /// counted run has no compile-time byte count, so its opcode pays the
+    /// fixed memory price and this per-byte part charges nothing invented.
     #[inline]
-    fn admits_access(&self, _offset: i64, width: u32) -> bool {
-        self.charge(self.options.access_price(width))
+    fn admits_access(&self, touched: Touched) -> bool {
+        let bytes = match touched.stretch {
+            Stretch::Fixed(span) => u32::from(span.bytes()),
+            Stretch::Run(_) => 0,
+        };
+        self.charge(self.options.access_price(bytes))
     }
 
     /// Answers whether a body may take its turn without being charged.
+    #[inline]
     fn admits_unmetered(&self, _record: u32) -> bool {
         #[cfg(feature = "tracing")]
         ::tracing::trace!(
@@ -271,10 +274,17 @@ impl Guard for CostPlugin {
         self.charge(self.options.frame_price(depth))
     }
 
-    /// Charges one store for the bytes it names, and for being a store.
+    /// Charges one store for its fixed span, and for being a store.
+    ///
+    /// A counted run still pays the store surcharge, but no per-byte price is
+    /// fabricated for a count that exists only in a runtime register.
     #[inline]
-    fn admits_write(&self, _offset: i64, width: u32) -> bool {
-        self.charge(self.options.store_price(width))
+    fn admits_write(&self, touched: Touched) -> bool {
+        let bytes = match touched.stretch {
+            Stretch::Fixed(span) => u32::from(span.bytes()),
+            Stretch::Run(_) => 0,
+        };
+        self.charge(self.options.store_price(bytes))
     }
 
     /// Charges one division.
@@ -290,7 +300,10 @@ impl Guard for CostPlugin {
         skip(self),
         err(Display),
     ))]
-    fn refuse(&self, record: u32, pc: u32, _refusal: Refusal) -> Result<()> {
+    #[inline]
+    fn refuse(&self, refused: Refused) -> Result<()> {
+        let record = refused.site.function;
+        let pc = refused.site.pc;
         match self.refusal.get() {
             Some(CostRefusal::Record(named)) => bail!(
                 InvalidInput,

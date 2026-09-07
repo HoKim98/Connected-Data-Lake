@@ -73,6 +73,10 @@ const FOLDED_HEAP_BOUNDARY: &str =
 const NARROW_CONSTANT_TAGS: &str =
     include_str!("fixtures/narrow-constant-tags.ll");
 
+/// Switch arms whose constants exercise both immediate widths, the wide
+/// fallback, and a taken edge that has to enter through a phi landing.
+const SWITCH_IMMEDIATE: &str = include_str!("fixtures/switch-immediate.ll");
+
 /// Bytes of linear memory a run is lent.
 const LINEAR_WIDTH: u64 = 4096;
 
@@ -295,6 +299,38 @@ fn a_narrow_unsigned_product_is_the_low_half_of_the_wide_one() {
             expected,
             "{left} times {right} is {expected} in thirty-two bits"
         );
+    }
+}
+
+#[test]
+fn immediate_switch_arms_choose_the_same_answers_as_llvm() {
+    for (entry, cases) in [
+        (
+            "switch_i32",
+            &[
+                (7_u64, 7_u64),
+                (1000, 1000),
+                (u32::MAX.into(), u64::MAX),
+                (8, 55),
+            ][..],
+        ),
+        (
+            "switch_i8",
+            &[(7_u64, 7_u64), (u8::MAX.into(), 255), (8, 55)][..],
+        ),
+        (
+            "switch_i64",
+            &[(7_u64, 7_u64), (1000, 1000), (2_147_483_648, 33), (8, 55)][..],
+        ),
+        ("switch_phi", &[(7_u64, 77_u64), (1000, 77), (8, 99)][..]),
+    ] {
+        for (argument, expected) in cases {
+            assert_eq!(
+                answered(SWITCH_IMMEDIATE, entry, &[*argument]),
+                *expected,
+                "{entry}({argument})"
+            );
+        }
     }
 }
 

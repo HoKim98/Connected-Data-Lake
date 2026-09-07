@@ -31,7 +31,9 @@ mod global;
 pub mod options;
 pub mod plugin;
 
-pub use ::polytime_core::plugin::{ChainPlugin, Guard, Refusal};
+pub use ::polytime_core::plugin::{
+    ChainPlugin, Guard, Refusal, Refused, Stretch, Touched,
+};
 
 pub use self::{
     class::CostClass,

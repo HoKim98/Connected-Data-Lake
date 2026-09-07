@@ -38982,7 +38982,6 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
         let wide = self.width(tested)? > 32;
-        let compare = if wide { Opcode::Xeq64 } else { Opcode::Xeq32 };
         let Some(default) = instruction
             .basic_operand(1)
             .and_then(|operand| operand.block())
@@ -39004,67 +39003,148 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             else {
                 bail!(Unsupported, "a switch arm names no block");
             };
-            let mut scratch = Vec::new();
-            let held = self.value(value, &mut scratch)?;
-            let answer = self.take()?;
-            match compare {
-                Opcode::Xeq32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Xeq32(operands::Xeq32 {
-                        into: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        lhs: Banked {
-                            register: condition,
-                            file: IntegerFile,
-                        },
-                        rhs: Banked {
-                            register: held,
-                            file: IntegerFile,
-                        },
-                    }),
-                ),
-                Opcode::Xeq64 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::Xeq64(operands::Xeq64 {
-                        into: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        lhs: Banked {
-                            register: condition,
-                            file: IntegerFile,
-                        },
-                        rhs: Banked {
-                            register: held,
-                            file: IntegerFile,
-                        },
-                    }),
-                ),
-                other => bail!(
-                    InvalidData,
-                    "no typed PolyASM emission row was selected for {other:?}"
-                ),
-            }?;
             let landing = self.arrive(target)?;
-            Emitter::emit(
-                &mut self.body,
-                &OpCode::BrIf(operands::BrIf {
-                    condition: Banked {
-                        register: answer,
-                        file: IntegerFile,
+            let branch_target = u32::try_from(landing.label).map_err(|_| {
+                error!(
+                    InvalidData,
+                    "a branch target is outside the PolyASM body"
+                )
+            })?;
+            let immediate = match value {
+                BasicValueEnum::IntValue(integer)
+                    if integer.is_const()
+                        && !integer.is_undef()
+                        && !integer.is_poison() =>
+                {
+                    seated(integer)
+                }
+                _ => None,
+            };
+            let fused = match immediate {
+                Some(immediate) if wide => match i8::try_from(immediate) {
+                    Ok(rhs) => {
+                        Emitter::emit(
+                            &mut self.body,
+                            &OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 {
+                                lhs: Banked {
+                                    register: condition,
+                                    file: IntegerFile,
+                                },
+                                rhs: u8::from_ne_bytes(rhs.to_ne_bytes()),
+                                target: branch_target,
+                            }),
+                        )?;
+                        true
+                    }
+                    Err(_) => match i32::try_from(immediate) {
+                        Ok(rhs) => {
+                            Emitter::emit(
+                                &mut self.body,
+                                &OpCode::BrIfXeq64I32(operands::BrIfXeq64I32 {
+                                    lhs: Banked {
+                                        register: condition,
+                                        file: IntegerFile,
+                                    },
+                                    rhs: u32::from_ne_bytes(rhs.to_ne_bytes()),
+                                    target: branch_target,
+                                }),
+                            )?;
+                            true
+                        }
+                        Err(_) => false,
                     },
-                    target: u32::try_from(landing.label).map_err(|_| {
-                        error!(
-                            InvalidData,
-                            "a branch target is outside the PolyASM body"
-                        )
-                    })?,
-                }),
-            )?;
-            self.registers.release(answer);
-            self.discard(scratch);
+                },
+                Some(immediate) => match i8::try_from(immediate) {
+                    Ok(rhs) => {
+                        Emitter::emit(
+                            &mut self.body,
+                            &OpCode::BrIfXeq32I8(operands::BrIfXeq32I8 {
+                                lhs: Banked {
+                                    register: condition,
+                                    file: IntegerFile,
+                                },
+                                rhs: u8::from_ne_bytes(rhs.to_ne_bytes()),
+                                target: branch_target,
+                            }),
+                        )?;
+                        true
+                    }
+                    Err(_) => match i32::try_from(immediate) {
+                        Ok(rhs) => {
+                            Emitter::emit(
+                                &mut self.body,
+                                &OpCode::BrIfXeq32I32(operands::BrIfXeq32I32 {
+                                    lhs: Banked {
+                                        register: condition,
+                                        file: IntegerFile,
+                                    },
+                                    rhs: u32::from_ne_bytes(rhs.to_ne_bytes()),
+                                    target: branch_target,
+                                }),
+                            )?;
+                            true
+                        }
+                        Err(_) => false,
+                    },
+                },
+                None => false,
+            };
+            if fused {
+                self.read_once(key_basic(value));
+            } else {
+                let mut scratch = Vec::new();
+                let held = self.value(value, &mut scratch)?;
+                let answer = self.take()?;
+                if wide {
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Xeq64(operands::Xeq64 {
+                            into: Banked {
+                                register: answer,
+                                file: IntegerFile,
+                            },
+                            lhs: Banked {
+                                register: condition,
+                                file: IntegerFile,
+                            },
+                            rhs: Banked {
+                                register: held,
+                                file: IntegerFile,
+                            },
+                        }),
+                    )?;
+                } else {
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Xeq32(operands::Xeq32 {
+                            into: Banked {
+                                register: answer,
+                                file: IntegerFile,
+                            },
+                            lhs: Banked {
+                                register: condition,
+                                file: IntegerFile,
+                            },
+                            rhs: Banked {
+                                register: held,
+                                file: IntegerFile,
+                            },
+                        }),
+                    )?;
+                }
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BrIf(operands::BrIf {
+                        condition: Banked {
+                            register: answer,
+                            file: IntegerFile,
+                        },
+                        target: branch_target,
+                    }),
+                )?;
+                self.registers.release(answer);
+                self.discard(scratch);
+            }
             arms.push(Settling {
                 crossed: Crossed {
                     from: block,

@@ -58,6 +58,7 @@ use ::polyasm_format::{
     bank::{Bank, SCHEMA_SLOTS},
     executable::Opcode,
     operands::OpCode,
+    register::Register,
     transfer::{calls, calls_direct},
 };
 use ::polytime_core::{
@@ -87,7 +88,14 @@ const STEPS: usize = 64;
 type Walked = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
 
 /// The registers a step's slots are filled with, distinct and inside the file.
-const SLOTS: [u8; SCHEMA_SLOTS] = [1, 2, 3, 4, 5, 6];
+const SLOTS: [Register; SCHEMA_SLOTS] = [
+    Register::R1,
+    Register::R2,
+    Register::R3,
+    Register::R4,
+    Register::R5,
+    Register::R6,
+];
 
 /// The immediate every step and every directive carries.
 const IMMEDIATE: i64 = 1;
@@ -114,8 +122,7 @@ fn policy(simd: bool) -> WasmMachineOptions {
 /// Answers one step naming this opcode, filled so nothing is refused for the
 /// shape of its operands.
 fn step_of(opcode: Opcode) -> OpCode<'static> {
-    common::instruction(u32::from(opcode.tag()), carried())
-        .expect("a registry row has a typed operand structure")
+    common::instruction(opcode, carried())
 }
 
 /// Answers what the selection road says when it is put one opcode.
@@ -180,7 +187,7 @@ fn carried() -> Operands {
 fn directed(simd: bool, opcode: Opcode) -> Result<()> {
     let mut machine = Box::new(Walked::new(policy(simd)));
     Emitter::open(&mut machine, 0)?;
-    common::directed(&mut machine, u32::from(opcode.tag()), carried())
+    common::directed(&mut machine, opcode, carried())
 }
 
 /// Nothing the selection road refuses for the target is written by any

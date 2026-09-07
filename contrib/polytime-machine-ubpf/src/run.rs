@@ -68,6 +68,16 @@ pub enum Order {
     Reversed,
 }
 
+/// Where an eBPF host-call word carries the helper ordinal it invokes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum HostCallSource {
+    /// The signed immediate field carries the ordinal.
+    Immediate,
+
+    /// The source register carries the ordinal.
+    Register,
+}
+
 /// What one instruction word asks the runtime to do.
 ///
 /// Named rather than left as an opcode byte, so the fetch-execute loop reads
@@ -138,6 +148,12 @@ pub enum Shape {
 
     /// An answer, and the end of this frame.
     Leave,
+
+    /// A call through the host-operation boundary.
+    HostCall {
+        /// Which typed field carries the operation's ordinal.
+        source: HostCallSource,
+    },
 
     /// An arithmetic or logical step.
     Operate {
@@ -286,7 +302,13 @@ pub fn shape(insn: Insn) -> Result<Shape> {
                 insn.opcode
             ),
             OP_CALL if insn.source() == CALL_PSEUDO => Shape::Call,
-            OP_CALL => Shape::HostCall { register },
+            OP_CALL => Shape::HostCall {
+                source: if register {
+                    HostCallSource::Register
+                } else {
+                    HostCallSource::Immediate
+                },
+            },
             _ => Shape::Transfer {
                 operation,
                 register,

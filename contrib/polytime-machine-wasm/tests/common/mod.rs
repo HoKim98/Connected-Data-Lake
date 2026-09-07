@@ -38,7 +38,6 @@ use ::polyasm_format::{
     register::{Banked, Register},
 };
 use ::polytime_core::{Result, machine::Emitter};
-use ::wasm_direct_core::error::bail;
 
 /// The operands one walk hands whichever row it is asking about.
 ///
@@ -51,7 +50,7 @@ use ::wasm_direct_core::error::bail;
 #[derive(Copy, Clone, Debug)]
 pub struct Operands {
     /// The registers a schema names, in schema order.
-    pub registers: [u8; 6],
+    pub registers: [Register; 6],
 
     /// The signed constant a schema names.
     pub immediate: i64,
@@ -95,7 +94,7 @@ impl Default for Operands {
     #[inline]
     fn default() -> Self {
         Self {
-            registers: [0; 6],
+            registers: [Register::R0; 6],
             immediate: 0,
             word: 0,
             byte: 0,
@@ -116,8 +115,8 @@ impl Operands {
     /// the fallback exists because a slice read answers an `Option` and this
     /// walk has nothing to say about a slot no row has.
     #[inline]
-    fn at(&self, slot: usize) -> u8 {
-        self.registers.get(slot).copied().unwrap_or_default()
+    fn at(&self, slot: usize) -> Register {
+        self.registers.get(slot).copied().unwrap_or(Register::R0)
     }
 
     /// Answers the signed byte one schema reads out of its constant.
@@ -143,22 +142,18 @@ impl Operands {
 
     /// Names one fixture slot in the integer register file.
     #[inline]
-    fn register<F: File>(&self, slot: usize) -> Result<Banked<F>> {
-        let number = self.at(slot);
-        let Some(register) = Register::named(number) else {
-            bail!(InvalidInput, "{number} names no PolyASM register")
-        };
-        Ok(Banked {
-            register,
+    fn register<F: File>(&self, slot: usize) -> Banked<F> {
+        Banked {
+            register: self.at(slot),
             file: F::FILE,
-        })
+        }
     }
 }
 
 /// Builds one fixture value for a named typed operand source.
 macro_rules! fixture {
     ($held:ident, (register $slot:literal), $kind:ty) => {
-        $held.register($slot)?
+        $held.register($slot)
     };
     ($held:ident, (signed), $kind:ty) => {
         <$kind>::try_from($held.immediate).unwrap_or_default()
@@ -221,15 +216,10 @@ macro_rules! walked_rows {
     ) => {
         /// Builds one typed instruction from one walk's operands.
         pub fn instruction(
-            operation: u32,
+            opcode: Opcode,
             held: Operands,
-        ) -> Result<OpCode<'static>> {
-            let Some(opcode) =
-                u16::try_from(operation).ok().and_then(Opcode::from_tag)
-            else {
-                bail!(InvalidInput, "{operation} names no PolyASM opcode")
-            };
-            Ok(match opcode {
+        ) -> OpCode<'static> {
+            match opcode {
                 $(
                     Opcode::$name => {
                         ::polyasm_format::operand_signature! {
@@ -239,16 +229,16 @@ macro_rules! walked_rows {
                         }
                     }
                 )+
-            })
+            }
         }
 
         /// Puts one walk's operands to the method the named row carries.
         pub fn directed<M: Emitter>(
             machine: &mut M,
-            operation: u32,
+            opcode: Opcode,
             held: Operands,
         ) -> Result<()> {
-            let opcode = instruction(operation, held)?;
+            let opcode = instruction(opcode, held);
             Emitter::emit(machine, &opcode)
         }
     };
@@ -259,8 +249,8 @@ macro_rules! walked_rows {
 /// Puts one row the constant it places.
 pub fn constant<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    register: u8,
+    operation: Opcode,
+    register: Register,
     value: u128,
 ) -> Result<()> {
     let Ok(held) = u64::try_from(value) else {
@@ -268,7 +258,14 @@ pub fn constant<M: Emitter>(
             machine,
             operation,
             Operands {
-                registers: [register, 0, 0, 0, 0, 0],
+                registers: [
+                    register,
+                    Register::R0,
+                    Register::R0,
+                    Register::R0,
+                    Register::R0,
+                    Register::R0,
+                ],
                 mask: value,
                 ..Operands::default()
             },
@@ -278,7 +275,14 @@ pub fn constant<M: Emitter>(
         machine,
         operation,
         Operands {
-            registers: [register, 0, 0, 0, 0, 0],
+            registers: [
+                register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: held.cast_signed(),
             word: u32::try_from(held & u64::from(u32::MAX)).unwrap_or_default(),
             mask: value,
@@ -290,15 +294,22 @@ pub fn constant<M: Emitter>(
 /// Puts one row the two registers a carry names.
 pub fn moved<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    into: u8,
-    from: u8,
+    operation: Opcode,
+    into: Register,
+    from: Register,
 ) -> Result<()> {
     directed(
         machine,
         operation,
         Operands {
-            registers: [into, from, 0, 0, 0, 0],
+            registers: [
+                into,
+                from,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             ..Operands::default()
         },
     )
@@ -307,9 +318,9 @@ pub fn moved<M: Emitter>(
 /// Puts one row the two registers a one-operand step names.
 pub fn unary<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    into: u8,
-    from: u8,
+    operation: Opcode,
+    into: Register,
+    from: Register,
 ) -> Result<()> {
     moved(machine, operation, into, from)
 }
@@ -317,16 +328,23 @@ pub fn unary<M: Emitter>(
 /// Puts one row the three registers a two-operand step names.
 pub fn binary<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    into: u8,
-    left: u8,
-    right: u8,
+    operation: Opcode,
+    into: Register,
+    left: Register,
+    right: Register,
 ) -> Result<()> {
     directed(
         machine,
         operation,
         Operands {
-            registers: [into, left, right, 0, 0, 0],
+            registers: [
+                into,
+                left,
+                right,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             ..Operands::default()
         },
     )
@@ -335,16 +353,23 @@ pub fn binary<M: Emitter>(
 /// Puts one row the two registers and the constant it folds.
 pub fn binary_constant<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    into: u8,
-    left: u8,
+    operation: Opcode,
+    into: Register,
+    left: Register,
     immediate: i64,
 ) -> Result<()> {
     directed(
         machine,
         operation,
         Operands {
-            registers: [into, left, 0, 0, 0, 0],
+            registers: [
+                into,
+                left,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate,
             word: u32::try_from(immediate).unwrap_or_default(),
             byte: u8::try_from(immediate).unwrap_or_default(),
@@ -356,9 +381,9 @@ pub fn binary_constant<M: Emitter>(
 /// Puts one row the register, base and displacement an access names.
 pub fn access<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    register: u8,
-    base: u8,
+    operation: Opcode,
+    register: Register,
+    base: Register,
     offset: i64,
 ) -> Result<()> {
     let displacement =
@@ -367,7 +392,14 @@ pub fn access<M: Emitter>(
         machine,
         operation,
         Operands {
-            registers: [register, base, 0, 0, 0, 0],
+            registers: [
+                register,
+                base,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: offset,
             displacement,
             ..Operands::default()
@@ -378,9 +410,9 @@ pub fn access<M: Emitter>(
 /// Puts one row the operands and the landing a transfer names.
 pub fn branch<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    left: u8,
-    right: u8,
+    operation: Opcode,
+    left: Register,
+    right: Register,
     immediate: i64,
     target: u32,
 ) -> Result<()> {
@@ -388,7 +420,14 @@ pub fn branch<M: Emitter>(
         machine,
         operation,
         Operands {
-            registers: [left, right, 0, 0, 0, 0],
+            registers: [
+                left,
+                right,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate,
             word: u32::try_from(immediate).unwrap_or_default(),
             byte: u8::try_from(immediate).unwrap_or_default(),
@@ -401,17 +440,24 @@ pub fn branch<M: Emitter>(
 /// Puts one row the four registers a conditional move names.
 pub fn quartet<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    first: u8,
-    second: u8,
-    third: u8,
-    fourth: u8,
+    operation: Opcode,
+    first: Register,
+    second: Register,
+    third: Register,
+    fourth: Register,
 ) -> Result<()> {
     directed(
         machine,
         operation,
         Operands {
-            registers: [first, second, third, fourth, 0, 0],
+            registers: [
+                first,
+                second,
+                third,
+                fourth,
+                Register::R0,
+                Register::R0,
+            ],
             ..Operands::default()
         },
     )
@@ -425,13 +471,13 @@ pub fn quartet<M: Emitter>(
 )]
 pub fn sextet<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    first: u8,
-    second: u8,
-    third: u8,
-    fourth: u8,
-    fifth: u8,
-    sixth: u8,
+    operation: Opcode,
+    first: Register,
+    second: Register,
+    third: Register,
+    fourth: Register,
+    fifth: Register,
+    sixth: Register,
 ) -> Result<()> {
     directed(
         machine,
@@ -446,17 +492,24 @@ pub fn sextet<M: Emitter>(
 /// Puts one row the operands and the lane constant a shuffle names.
 pub fn shuffle<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    into: u8,
-    left: u8,
-    right: u8,
+    operation: Opcode,
+    into: Register,
+    left: Register,
+    right: Register,
     mask: u128,
 ) -> Result<()> {
     directed(
         machine,
         operation,
         Operands {
-            registers: [into, left, right, 0, 0, 0],
+            registers: [
+                into,
+                left,
+                right,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             mask,
             ..Operands::default()
         },
@@ -466,17 +519,24 @@ pub fn shuffle<M: Emitter>(
 /// Puts one row the registers and the lane index a lane access names.
 pub fn lane<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    into: u8,
-    vector: u8,
-    value: u8,
+    operation: Opcode,
+    into: Register,
+    vector: Register,
+    value: Register,
     index: u32,
 ) -> Result<()> {
     directed(
         machine,
         operation,
         Operands {
-            registers: [into, vector, value, 0, 0, 0],
+            registers: [
+                into,
+                vector,
+                value,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(index),
             byte: u8::try_from(index).unwrap_or_default(),
             word: index,
@@ -488,11 +548,11 @@ pub fn lane<M: Emitter>(
 /// Puts one row the registers, displacement and operand an atomic names.
 pub fn atomic<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    into: u8,
-    base: u8,
+    operation: Opcode,
+    into: Register,
+    base: Register,
     offset: i64,
-    operand: u8,
+    operand: Register,
 ) -> Result<()> {
     let displacement =
         i32::try_from(offset).expect("a walk's offset is a displacement");
@@ -500,7 +560,14 @@ pub fn atomic<M: Emitter>(
         machine,
         operation,
         Operands {
-            registers: [into, base, operand, 0, 0, 0],
+            registers: [
+                into,
+                base,
+                operand,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: offset,
             displacement,
             ..Operands::default()
@@ -511,10 +578,10 @@ pub fn atomic<M: Emitter>(
 /// Puts one row the registers a counted run names, in schema order.
 pub fn counted<M: Emitter>(
     machine: &mut M,
-    operation: u32,
-    carried: &[u8],
+    operation: Opcode,
+    carried: &[Register],
 ) -> Result<()> {
-    let mut registers = [0_u8; 6];
+    let mut registers = [Register::R0; 6];
     for (slot, held) in registers.iter_mut().zip(carried) {
         *slot = *held;
     }
@@ -531,7 +598,7 @@ pub fn counted<M: Emitter>(
 /// Puts one row the extent a frame directive names.
 pub fn framed<M: Emitter>(
     machine: &mut M,
-    operation: u32,
+    operation: Opcode,
     word: u32,
 ) -> Result<()> {
     directed(

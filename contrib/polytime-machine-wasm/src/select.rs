@@ -1,886 +1,1029 @@
-//! What one PolyASM step is selected as, and how a selection becomes bytes.
+//! Owned row selections used by the byte-emission road.
 //!
-//! [`Selected`] carries names and not positions. An operation tag, the guest
-//! registers, the two immediates, the step a transfer names and the guest's own
-//! program counter; no offset, no length, no global index. What a step costs in
-//! bytes is not knowable while it is being looked at on its own, and on this
-//! target it never has to be: WebAssembly has no transfer that names a distance
-//! at all. A transfer here writes a segment number into a local and re-enters
-//! the dispatch, and the segment is patched once the record is whole, which is
-//! what [`crate::emit::Assembler::close`] does for the directive road.
-//!
-//! The lowering lives on that assembler and nowhere else. Both roads into this
-//! machine (the directive family a backend walks, and the selection the design
-//! names) run the same bodies over the same instruction vocabulary, so a
-//! spelling this target forced is chosen once. The two differ only in what they
-//! write into: a directive writes into the machine's own arena, and a selection
-//! writes into the caller's bytes.
-//!
-//! Nothing here owns a second classification of the instruction set. Which
-//! register file a slot names is [`Opcode::banks`], what an opcode does to
-//! memory is [`::polyasm_format::access::access`], whether it transfers is
-//! [`::polyasm_format::transfer`], and what shape its operands have is
-//! [`Opcode::operand_layout`].
+//! Each variant retains its row-specific typed operand structure. The only
+//! borrowed registry row, `BrTable32`, is refused during selection and keeps
+//! a payload-free marker solely so the enum remains exhaustive by name.
 
-use ::polyasm_format::{
-    SCHEMA_SLOTS,
-    access::{Direction, RunExtent, access, run},
-    bank::Bank,
-    executable::{Opcode, OperandLayout},
-    frame::frames_by_schema,
-    immediate::Immediate,
-    operands::OpCode,
-    place::{Placement, moves, placement, places_constant},
-    register::Register,
-    saved,
-    transfer::{branches, calls_direct},
-};
-use ::polytime_core::Result;
-use ::wasm_direct_core::{
-    error::bail,
-    primitive::{Primitive, ShortPrimitive, SignedPrimitive},
-};
-
-use crate::{
-    consts::{
-        LOCAL_SCRATCH_LEFT, OP_I32_ADD, OP_I32_AND, OP_I32_NE, OP_I32_WRAP_I64,
-        OP_I64_ADD, OP_I64_AND, OP_I64_EXTEND_I32_U, OP_I64_NE, OP_LOCAL_GET,
-        OP_LOCAL_SET, REFUSED_KIND, SAVES_NOTHING,
-    },
-    emit::{Assembler, VectorReads, lane_of, shuffling, vector_reads},
-};
-
-/// One PolyASM step this machine has decided to write.
-///
-/// `Default` is required of every [`::polytime_core::machine::Machine::Emit`]
-/// because the caller has to create the buffer it lends before anything is
-/// selected into it. The default value is that empty buffer slot and never an
-/// instruction: every element up to the length `select` answers is written
-/// before it is read.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Selected {
-    /// The operation this step performs, as the opcode tag it came from.
-    ///
-    /// The tag and not a decoded enum, so this crate never owns a second
-    /// spelling of the instruction set: an opcode added to `polyasm-format`
-    /// needs no change here.
-    pub operation: u32,
-
-    /// The guest registers the step's schema named, in schema order.
-    ///
-    /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
-    /// whole. A schema naming fewer leaves the rest zero, and the opcode's
-    /// own banks say which of them are live.
-    pub registers: [Register; SCHEMA_SLOTS],
-
-    /// The signed immediate the step's schema named.
-    pub immediate: i64,
-
-    /// The unsigned immediate the step's schema named.
-    pub auxiliary: u32,
-
-    /// The hundred-and-twenty-eight-bit immediate the step's schema named.
-    ///
-    /// [`Selected::immediate`] and [`Selected::auxiliary`] hold ninety-six
-    /// bits between them, and three rows carry more: a vector constant is
-    /// sixteen bytes and a byte shuffle names one source lane per output
-    /// lane over the same sixteen. A selection with nowhere to hold them
-    /// refuses all three, and that refusal states a fact about the step and
-    /// never about WebAssembly, which spells `v128.const` and
-    /// `i8x16.shuffle` for as long as the proposal stands.
-    ///
-    /// Spelled the way the directive road spells it, so the two roads into
-    /// this machine hand [`crate::emit::Assembler::write_shuffle`] the same
-    /// value under the same name.
-    pub mask: u128,
-
-    /// The step index a transfer reaches, absent where this is no transfer.
-    ///
-    /// An index into the selection and not a byte offset, because a
-    /// WebAssembly transfer names a segment of the dispatch, with no distance
-    /// in it, and which segment that is is known only once every landing
-    /// in the record is marked.
-    pub target: Option<u32>,
-
-    /// The program counter the guest's own image gave the step.
-    ///
-    /// Carried so a refusal can name where in the guest's own body it
-    /// happened rather than in this machine's numbering, and so a trap can
-    /// show the guest the site it refused at.
-    pub pc: u32,
+/// One selected PolyASM row with its typed operands kept intact.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[allow(non_camel_case_types)]
+pub enum Selected {
+    Nop(::polyasm_format::operands::carried::Nop<'static>),
+    Ret(::polyasm_format::operands::carried::Ret<'static>),
+    Call(::polyasm_format::operands::carried::Call<'static>),
+    Call1(::polyasm_format::operands::carried::Call1<'static>),
+    Call2(::polyasm_format::operands::carried::Call2<'static>),
+    Call3(::polyasm_format::operands::carried::Call3<'static>),
+    Call4(::polyasm_format::operands::carried::Call4<'static>),
+    CallIndirect(::polyasm_format::operands::carried::CallIndirect<'static>),
+    Jump(::polyasm_format::operands::carried::Jump<'static>),
+    BrIf(::polyasm_format::operands::carried::BrIf<'static>),
+    BrIfNot(::polyasm_format::operands::carried::BrIfNot<'static>),
+    BrIfXeq32(::polyasm_format::operands::carried::BrIfXeq32<'static>),
+    BrIfXneq32(::polyasm_format::operands::carried::BrIfXneq32<'static>),
+    BrIfXslt32(::polyasm_format::operands::carried::BrIfXslt32<'static>),
+    BrIfXslteq32(::polyasm_format::operands::carried::BrIfXslteq32<'static>),
+    BrIfXult32(::polyasm_format::operands::carried::BrIfXult32<'static>),
+    BrIfXulteq32(::polyasm_format::operands::carried::BrIfXulteq32<'static>),
+    BrIfXeq64(::polyasm_format::operands::carried::BrIfXeq64<'static>),
+    BrIfXneq64(::polyasm_format::operands::carried::BrIfXneq64<'static>),
+    BrIfXslt64(::polyasm_format::operands::carried::BrIfXslt64<'static>),
+    BrIfXslteq64(::polyasm_format::operands::carried::BrIfXslteq64<'static>),
+    BrIfXult64(::polyasm_format::operands::carried::BrIfXult64<'static>),
+    BrIfXulteq64(::polyasm_format::operands::carried::BrIfXulteq64<'static>),
+    BrIfXeq32I8(::polyasm_format::operands::carried::BrIfXeq32I8<'static>),
+    BrIfXeq32I32(::polyasm_format::operands::carried::BrIfXeq32I32<'static>),
+    BrIfXneq32I8(::polyasm_format::operands::carried::BrIfXneq32I8<'static>),
+    BrIfXneq32I32(::polyasm_format::operands::carried::BrIfXneq32I32<'static>),
+    BrIfXslt32I8(::polyasm_format::operands::carried::BrIfXslt32I8<'static>),
+    BrIfXslt32I32(::polyasm_format::operands::carried::BrIfXslt32I32<'static>),
+    BrIfXsgt32I8(::polyasm_format::operands::carried::BrIfXsgt32I8<'static>),
+    BrIfXsgt32I32(::polyasm_format::operands::carried::BrIfXsgt32I32<'static>),
+    BrIfXslteq32I8(
+        ::polyasm_format::operands::carried::BrIfXslteq32I8<'static>,
+    ),
+    BrIfXslteq32I32(
+        ::polyasm_format::operands::carried::BrIfXslteq32I32<'static>,
+    ),
+    BrIfXsgteq32I8(
+        ::polyasm_format::operands::carried::BrIfXsgteq32I8<'static>,
+    ),
+    BrIfXsgteq32I32(
+        ::polyasm_format::operands::carried::BrIfXsgteq32I32<'static>,
+    ),
+    BrIfXult32U8(::polyasm_format::operands::carried::BrIfXult32U8<'static>),
+    BrIfXult32U32(::polyasm_format::operands::carried::BrIfXult32U32<'static>),
+    BrIfXulteq32U8(
+        ::polyasm_format::operands::carried::BrIfXulteq32U8<'static>,
+    ),
+    BrIfXulteq32U32(
+        ::polyasm_format::operands::carried::BrIfXulteq32U32<'static>,
+    ),
+    BrIfXugt32U8(::polyasm_format::operands::carried::BrIfXugt32U8<'static>),
+    BrIfXugt32U32(::polyasm_format::operands::carried::BrIfXugt32U32<'static>),
+    BrIfXugteq32U8(
+        ::polyasm_format::operands::carried::BrIfXugteq32U8<'static>,
+    ),
+    BrIfXugteq32U32(
+        ::polyasm_format::operands::carried::BrIfXugteq32U32<'static>,
+    ),
+    BrIfXeq64I8(::polyasm_format::operands::carried::BrIfXeq64I8<'static>),
+    BrIfXeq64I32(::polyasm_format::operands::carried::BrIfXeq64I32<'static>),
+    BrIfXneq64I8(::polyasm_format::operands::carried::BrIfXneq64I8<'static>),
+    BrIfXneq64I32(::polyasm_format::operands::carried::BrIfXneq64I32<'static>),
+    BrIfXslt64I8(::polyasm_format::operands::carried::BrIfXslt64I8<'static>),
+    BrIfXslt64I32(::polyasm_format::operands::carried::BrIfXslt64I32<'static>),
+    BrIfXsgt64I8(::polyasm_format::operands::carried::BrIfXsgt64I8<'static>),
+    BrIfXsgt64I32(::polyasm_format::operands::carried::BrIfXsgt64I32<'static>),
+    BrIfXslteq64I8(
+        ::polyasm_format::operands::carried::BrIfXslteq64I8<'static>,
+    ),
+    BrIfXslteq64I32(
+        ::polyasm_format::operands::carried::BrIfXslteq64I32<'static>,
+    ),
+    BrIfXsgteq64I8(
+        ::polyasm_format::operands::carried::BrIfXsgteq64I8<'static>,
+    ),
+    BrIfXsgteq64I32(
+        ::polyasm_format::operands::carried::BrIfXsgteq64I32<'static>,
+    ),
+    BrIfXult64U8(::polyasm_format::operands::carried::BrIfXult64U8<'static>),
+    BrIfXult64U32(::polyasm_format::operands::carried::BrIfXult64U32<'static>),
+    BrIfXulteq64U8(
+        ::polyasm_format::operands::carried::BrIfXulteq64U8<'static>,
+    ),
+    BrIfXulteq64U32(
+        ::polyasm_format::operands::carried::BrIfXulteq64U32<'static>,
+    ),
+    BrIfXugt64U8(::polyasm_format::operands::carried::BrIfXugt64U8<'static>),
+    BrIfXugt64U32(::polyasm_format::operands::carried::BrIfXugt64U32<'static>),
+    BrIfXugteq64U8(
+        ::polyasm_format::operands::carried::BrIfXugteq64U8<'static>,
+    ),
+    BrIfXugteq64U32(
+        ::polyasm_format::operands::carried::BrIfXugteq64U32<'static>,
+    ),
+    BrTable32,
+    Xmov(::polyasm_format::operands::carried::Xmov<'static>),
+    Xzero(::polyasm_format::operands::carried::Xzero<'static>),
+    Xone(::polyasm_format::operands::carried::Xone<'static>),
+    Xconst8(::polyasm_format::operands::carried::Xconst8<'static>),
+    Xconst16(::polyasm_format::operands::carried::Xconst16<'static>),
+    Xconst32(::polyasm_format::operands::carried::Xconst32<'static>),
+    Xconst64(::polyasm_format::operands::carried::Xconst64<'static>),
+    Xadd32(::polyasm_format::operands::carried::Xadd32<'static>),
+    Xadd32U8(::polyasm_format::operands::carried::Xadd32U8<'static>),
+    Xadd32U32(::polyasm_format::operands::carried::Xadd32U32<'static>),
+    Xadd64(::polyasm_format::operands::carried::Xadd64<'static>),
+    Xadd64U8(::polyasm_format::operands::carried::Xadd64U8<'static>),
+    Xadd64U32(::polyasm_format::operands::carried::Xadd64U32<'static>),
+    Xmadd32(::polyasm_format::operands::carried::Xmadd32<'static>),
+    Xmadd64(::polyasm_format::operands::carried::Xmadd64<'static>),
+    Xsub32(::polyasm_format::operands::carried::Xsub32<'static>),
+    Xsub32U8(::polyasm_format::operands::carried::Xsub32U8<'static>),
+    Xsub32U32(::polyasm_format::operands::carried::Xsub32U32<'static>),
+    Xsub64(::polyasm_format::operands::carried::Xsub64<'static>),
+    Xsub64U8(::polyasm_format::operands::carried::Xsub64U8<'static>),
+    Xsub64U32(::polyasm_format::operands::carried::Xsub64U32<'static>),
+    XMul32(::polyasm_format::operands::carried::XMul32<'static>),
+    Xmul32S8(::polyasm_format::operands::carried::Xmul32S8<'static>),
+    Xmul32S32(::polyasm_format::operands::carried::Xmul32S32<'static>),
+    XMul64(::polyasm_format::operands::carried::XMul64<'static>),
+    Xmul64S8(::polyasm_format::operands::carried::Xmul64S8<'static>),
+    Xmul64S32(::polyasm_format::operands::carried::Xmul64S32<'static>),
+    Xctz32(::polyasm_format::operands::carried::Xctz32<'static>),
+    Xctz64(::polyasm_format::operands::carried::Xctz64<'static>),
+    Xclz32(::polyasm_format::operands::carried::Xclz32<'static>),
+    Xclz64(::polyasm_format::operands::carried::Xclz64<'static>),
+    Xpopcnt32(::polyasm_format::operands::carried::Xpopcnt32<'static>),
+    Xpopcnt64(::polyasm_format::operands::carried::Xpopcnt64<'static>),
+    Xrotl32(::polyasm_format::operands::carried::Xrotl32<'static>),
+    Xrotl64(::polyasm_format::operands::carried::Xrotl64<'static>),
+    Xrotr32(::polyasm_format::operands::carried::Xrotr32<'static>),
+    Xrotr64(::polyasm_format::operands::carried::Xrotr64<'static>),
+    Xshl32(::polyasm_format::operands::carried::Xshl32<'static>),
+    Xshr32S(::polyasm_format::operands::carried::Xshr32S<'static>),
+    Xshr32U(::polyasm_format::operands::carried::Xshr32U<'static>),
+    Xshl64(::polyasm_format::operands::carried::Xshl64<'static>),
+    Xshr64S(::polyasm_format::operands::carried::Xshr64S<'static>),
+    Xshr64U(::polyasm_format::operands::carried::Xshr64U<'static>),
+    Xshl32U6(::polyasm_format::operands::carried::Xshl32U6<'static>),
+    Xshr32SU6(::polyasm_format::operands::carried::Xshr32SU6<'static>),
+    Xshr32UU6(::polyasm_format::operands::carried::Xshr32UU6<'static>),
+    Xshl64U6(::polyasm_format::operands::carried::Xshl64U6<'static>),
+    Xshr64SU6(::polyasm_format::operands::carried::Xshr64SU6<'static>),
+    Xshr64UU6(::polyasm_format::operands::carried::Xshr64UU6<'static>),
+    Xneg32(::polyasm_format::operands::carried::Xneg32<'static>),
+    Xneg64(::polyasm_format::operands::carried::Xneg64<'static>),
+    Xeq64(::polyasm_format::operands::carried::Xeq64<'static>),
+    Xneq64(::polyasm_format::operands::carried::Xneq64<'static>),
+    Xslt64(::polyasm_format::operands::carried::Xslt64<'static>),
+    Xslteq64(::polyasm_format::operands::carried::Xslteq64<'static>),
+    Xult64(::polyasm_format::operands::carried::Xult64<'static>),
+    Xulteq64(::polyasm_format::operands::carried::Xulteq64<'static>),
+    Xeq32(::polyasm_format::operands::carried::Xeq32<'static>),
+    Xneq32(::polyasm_format::operands::carried::Xneq32<'static>),
+    Xslt32(::polyasm_format::operands::carried::Xslt32<'static>),
+    Xslteq32(::polyasm_format::operands::carried::Xslteq32<'static>),
+    Xult32(::polyasm_format::operands::carried::Xult32<'static>),
+    Xulteq32(::polyasm_format::operands::carried::Xulteq32<'static>),
+    XLoad8U32O32(::polyasm_format::operands::carried::XLoad8U32O32<'static>),
+    XLoad8S32O32(::polyasm_format::operands::carried::XLoad8S32O32<'static>),
+    XLoad16LeU32O32(
+        ::polyasm_format::operands::carried::XLoad16LeU32O32<'static>,
+    ),
+    XLoad16LeS32O32(
+        ::polyasm_format::operands::carried::XLoad16LeS32O32<'static>,
+    ),
+    XLoad32LeO32(::polyasm_format::operands::carried::XLoad32LeO32<'static>),
+    XLoad64LeO32(::polyasm_format::operands::carried::XLoad64LeO32<'static>),
+    XStore8O32(::polyasm_format::operands::carried::XStore8O32<'static>),
+    XStore16LeO32(::polyasm_format::operands::carried::XStore16LeO32<'static>),
+    XStore32LeO32(::polyasm_format::operands::carried::XStore32LeO32<'static>),
+    XStore64LeO32(::polyasm_format::operands::carried::XStore64LeO32<'static>),
+    XLoad8U32Z(::polyasm_format::operands::carried::XLoad8U32Z<'static>),
+    XLoad8S32Z(::polyasm_format::operands::carried::XLoad8S32Z<'static>),
+    XLoad16LeU32Z(::polyasm_format::operands::carried::XLoad16LeU32Z<'static>),
+    XLoad16LeS32Z(::polyasm_format::operands::carried::XLoad16LeS32Z<'static>),
+    XLoad32LeZ(::polyasm_format::operands::carried::XLoad32LeZ<'static>),
+    XLoad64LeZ(::polyasm_format::operands::carried::XLoad64LeZ<'static>),
+    XStore8Z(::polyasm_format::operands::carried::XStore8Z<'static>),
+    XStore16LeZ(::polyasm_format::operands::carried::XStore16LeZ<'static>),
+    XStore32LeZ(::polyasm_format::operands::carried::XStore32LeZ<'static>),
+    XStore64LeZ(::polyasm_format::operands::carried::XStore64LeZ<'static>),
+    XLoad8U32G32(::polyasm_format::operands::carried::XLoad8U32G32<'static>),
+    XLoad8S32G32(::polyasm_format::operands::carried::XLoad8S32G32<'static>),
+    XLoad16LeU32G32(
+        ::polyasm_format::operands::carried::XLoad16LeU32G32<'static>,
+    ),
+    XLoad16LeS32G32(
+        ::polyasm_format::operands::carried::XLoad16LeS32G32<'static>,
+    ),
+    XLoad32LeG32(::polyasm_format::operands::carried::XLoad32LeG32<'static>),
+    XLoad64LeG32(::polyasm_format::operands::carried::XLoad64LeG32<'static>),
+    XStore8G32(::polyasm_format::operands::carried::XStore8G32<'static>),
+    XStore16LeG32(::polyasm_format::operands::carried::XStore16LeG32<'static>),
+    XStore32LeG32(::polyasm_format::operands::carried::XStore32LeG32<'static>),
+    XStore64LeG32(::polyasm_format::operands::carried::XStore64LeG32<'static>),
+    XLoad8U32G32Bne(
+        ::polyasm_format::operands::carried::XLoad8U32G32Bne<'static>,
+    ),
+    XLoad8S32G32Bne(
+        ::polyasm_format::operands::carried::XLoad8S32G32Bne<'static>,
+    ),
+    XLoad16LeU32G32Bne(
+        ::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'static>,
+    ),
+    XLoad16LeS32G32Bne(
+        ::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'static>,
+    ),
+    XLoad32LeG32Bne(
+        ::polyasm_format::operands::carried::XLoad32LeG32Bne<'static>,
+    ),
+    XLoad64LeG32Bne(
+        ::polyasm_format::operands::carried::XLoad64LeG32Bne<'static>,
+    ),
+    XStore8G32Bne(::polyasm_format::operands::carried::XStore8G32Bne<'static>),
+    XStore16LeG32Bne(
+        ::polyasm_format::operands::carried::XStore16LeG32Bne<'static>,
+    ),
+    XStore32LeG32Bne(
+        ::polyasm_format::operands::carried::XStore32LeG32Bne<'static>,
+    ),
+    XStore64LeG32Bne(
+        ::polyasm_format::operands::carried::XStore64LeG32Bne<'static>,
+    ),
+    PushFrame(::polyasm_format::operands::carried::PushFrame<'static>),
+    PopFrame(::polyasm_format::operands::carried::PopFrame<'static>),
+    PushFrameSave(::polyasm_format::operands::carried::PushFrameSave<'static>),
+    PopFrameRestore(
+        ::polyasm_format::operands::carried::PopFrameRestore<'static>,
+    ),
+    StackAlloc32(::polyasm_format::operands::carried::StackAlloc32<'static>),
+    StackFree32(::polyasm_format::operands::carried::StackFree32<'static>),
+    Zext8(::polyasm_format::operands::carried::Zext8<'static>),
+    Zext16(::polyasm_format::operands::carried::Zext16<'static>),
+    Zext32(::polyasm_format::operands::carried::Zext32<'static>),
+    Sext8(::polyasm_format::operands::carried::Sext8<'static>),
+    Sext16(::polyasm_format::operands::carried::Sext16<'static>),
+    Sext32(::polyasm_format::operands::carried::Sext32<'static>),
+    XAbs32(::polyasm_format::operands::carried::XAbs32<'static>),
+    XAbs64(::polyasm_format::operands::carried::XAbs64<'static>),
+    XDiv32S(::polyasm_format::operands::carried::XDiv32S<'static>),
+    XDiv64S(::polyasm_format::operands::carried::XDiv64S<'static>),
+    XDiv32U(::polyasm_format::operands::carried::XDiv32U<'static>),
+    XDiv64U(::polyasm_format::operands::carried::XDiv64U<'static>),
+    XRem32S(::polyasm_format::operands::carried::XRem32S<'static>),
+    XRem64S(::polyasm_format::operands::carried::XRem64S<'static>),
+    XRem32U(::polyasm_format::operands::carried::XRem32U<'static>),
+    XRem64U(::polyasm_format::operands::carried::XRem64U<'static>),
+    XBand32(::polyasm_format::operands::carried::XBand32<'static>),
+    Xband32S8(::polyasm_format::operands::carried::Xband32S8<'static>),
+    Xband32S32(::polyasm_format::operands::carried::Xband32S32<'static>),
+    XBand64(::polyasm_format::operands::carried::XBand64<'static>),
+    Xband64S8(::polyasm_format::operands::carried::Xband64S8<'static>),
+    Xband64S32(::polyasm_format::operands::carried::Xband64S32<'static>),
+    XBor32(::polyasm_format::operands::carried::XBor32<'static>),
+    Xbor32S8(::polyasm_format::operands::carried::Xbor32S8<'static>),
+    Xbor32S32(::polyasm_format::operands::carried::Xbor32S32<'static>),
+    XBor64(::polyasm_format::operands::carried::XBor64<'static>),
+    Xbor64S8(::polyasm_format::operands::carried::Xbor64S8<'static>),
+    Xbor64S32(::polyasm_format::operands::carried::Xbor64S32<'static>),
+    XBxor32(::polyasm_format::operands::carried::XBxor32<'static>),
+    Xbxor32S8(::polyasm_format::operands::carried::Xbxor32S8<'static>),
+    Xbxor32S32(::polyasm_format::operands::carried::Xbxor32S32<'static>),
+    XBxor64(::polyasm_format::operands::carried::XBxor64<'static>),
+    Xbxor64S8(::polyasm_format::operands::carried::Xbxor64S8<'static>),
+    Xbxor64S32(::polyasm_format::operands::carried::Xbxor64S32<'static>),
+    XBnot32(::polyasm_format::operands::carried::XBnot32<'static>),
+    XBnot64(::polyasm_format::operands::carried::XBnot64<'static>),
+    Xmin32U(::polyasm_format::operands::carried::Xmin32U<'static>),
+    Xmin32S(::polyasm_format::operands::carried::Xmin32S<'static>),
+    Xmax32U(::polyasm_format::operands::carried::Xmax32U<'static>),
+    Xmax32S(::polyasm_format::operands::carried::Xmax32S<'static>),
+    Xmin64U(::polyasm_format::operands::carried::Xmin64U<'static>),
+    Xmin64S(::polyasm_format::operands::carried::Xmin64S<'static>),
+    Xmax64U(::polyasm_format::operands::carried::Xmax64U<'static>),
+    Xmax64S(::polyasm_format::operands::carried::Xmax64S<'static>),
+    XSelect32(::polyasm_format::operands::carried::XSelect32<'static>),
+    XSelect64(::polyasm_format::operands::carried::XSelect64<'static>),
+    Trap(::polyasm_format::operands::carried::Trap<'static>),
+    CallIndirectHost(
+        ::polyasm_format::operands::carried::CallIndirectHost<'static>,
+    ),
+    Xpcadd(::polyasm_format::operands::carried::Xpcadd<'static>),
+    XmovFp(::polyasm_format::operands::carried::XmovFp<'static>),
+    XmovLr(::polyasm_format::operands::carried::XmovLr<'static>),
+    Bswap32(::polyasm_format::operands::carried::Bswap32<'static>),
+    Bswap64(::polyasm_format::operands::carried::Bswap64<'static>),
+    Xadd32UoverflowTrap(
+        ::polyasm_format::operands::carried::Xadd32UoverflowTrap<'static>,
+    ),
+    Xadd64UoverflowTrap(
+        ::polyasm_format::operands::carried::Xadd64UoverflowTrap<'static>,
+    ),
+    XMulHi64S(::polyasm_format::operands::carried::XMulHi64S<'static>),
+    XMulHi64U(::polyasm_format::operands::carried::XMulHi64U<'static>),
+    Xbmask32(::polyasm_format::operands::carried::Xbmask32<'static>),
+    Xbmask64(::polyasm_format::operands::carried::Xbmask64<'static>),
+    XLoad16BeU32O32(
+        ::polyasm_format::operands::carried::XLoad16BeU32O32<'static>,
+    ),
+    XLoad16BeS32O32(
+        ::polyasm_format::operands::carried::XLoad16BeS32O32<'static>,
+    ),
+    XLoad32BeO32(::polyasm_format::operands::carried::XLoad32BeO32<'static>),
+    XLoad64BeO32(::polyasm_format::operands::carried::XLoad64BeO32<'static>),
+    XStore16BeO32(::polyasm_format::operands::carried::XStore16BeO32<'static>),
+    XStore32BeO32(::polyasm_format::operands::carried::XStore32BeO32<'static>),
+    XStore64BeO32(::polyasm_format::operands::carried::XStore64BeO32<'static>),
+    Fload32BeO32(::polyasm_format::operands::carried::Fload32BeO32<'static>),
+    Fload64BeO32(::polyasm_format::operands::carried::Fload64BeO32<'static>),
+    Fstore32BeO32(::polyasm_format::operands::carried::Fstore32BeO32<'static>),
+    Fstore64BeO32(::polyasm_format::operands::carried::Fstore64BeO32<'static>),
+    Fload32LeO32(::polyasm_format::operands::carried::Fload32LeO32<'static>),
+    Fload64LeO32(::polyasm_format::operands::carried::Fload64LeO32<'static>),
+    Fstore32LeO32(::polyasm_format::operands::carried::Fstore32LeO32<'static>),
+    Fstore64LeO32(::polyasm_format::operands::carried::Fstore64LeO32<'static>),
+    Fload32LeZ(::polyasm_format::operands::carried::Fload32LeZ<'static>),
+    Fload64LeZ(::polyasm_format::operands::carried::Fload64LeZ<'static>),
+    Fstore32LeZ(::polyasm_format::operands::carried::Fstore32LeZ<'static>),
+    Fstore64LeZ(::polyasm_format::operands::carried::Fstore64LeZ<'static>),
+    Fload32LeG32(::polyasm_format::operands::carried::Fload32LeG32<'static>),
+    Fload64LeG32(::polyasm_format::operands::carried::Fload64LeG32<'static>),
+    Fstore32LeG32(::polyasm_format::operands::carried::Fstore32LeG32<'static>),
+    Fstore64LeG32(::polyasm_format::operands::carried::Fstore64LeG32<'static>),
+    VLoad128O32(::polyasm_format::operands::carried::VLoad128O32<'static>),
+    Vstore128LeO32(
+        ::polyasm_format::operands::carried::Vstore128LeO32<'static>,
+    ),
+    VLoad128Z(::polyasm_format::operands::carried::VLoad128Z<'static>),
+    Vstore128LeZ(::polyasm_format::operands::carried::Vstore128LeZ<'static>),
+    VLoad128G32(::polyasm_format::operands::carried::VLoad128G32<'static>),
+    Vstore128LeG32(
+        ::polyasm_format::operands::carried::Vstore128LeG32<'static>,
+    ),
+    Fmov(::polyasm_format::operands::carried::Fmov<'static>),
+    Vmov(::polyasm_format::operands::carried::Vmov<'static>),
+    BitcastIntFromFloat32(
+        ::polyasm_format::operands::carried::BitcastIntFromFloat32<'static>,
+    ),
+    BitcastIntFromFloat64(
+        ::polyasm_format::operands::carried::BitcastIntFromFloat64<'static>,
+    ),
+    BitcastFloatFromInt32(
+        ::polyasm_format::operands::carried::BitcastFloatFromInt32<'static>,
+    ),
+    BitcastFloatFromInt64(
+        ::polyasm_format::operands::carried::BitcastFloatFromInt64<'static>,
+    ),
+    FConst32(::polyasm_format::operands::carried::FConst32<'static>),
+    FConst64(::polyasm_format::operands::carried::FConst64<'static>),
+    Feq32(::polyasm_format::operands::carried::Feq32<'static>),
+    Fneq32(::polyasm_format::operands::carried::Fneq32<'static>),
+    Flt32(::polyasm_format::operands::carried::Flt32<'static>),
+    Flteq32(::polyasm_format::operands::carried::Flteq32<'static>),
+    Feq64(::polyasm_format::operands::carried::Feq64<'static>),
+    Fneq64(::polyasm_format::operands::carried::Fneq64<'static>),
+    Flt64(::polyasm_format::operands::carried::Flt64<'static>),
+    Flteq64(::polyasm_format::operands::carried::Flteq64<'static>),
+    FSelect32(::polyasm_format::operands::carried::FSelect32<'static>),
+    FSelect64(::polyasm_format::operands::carried::FSelect64<'static>),
+    F32FromF64(::polyasm_format::operands::carried::F32FromF64<'static>),
+    F64FromF32(::polyasm_format::operands::carried::F64FromF32<'static>),
+    F32FromX32S(::polyasm_format::operands::carried::F32FromX32S<'static>),
+    F32FromX32U(::polyasm_format::operands::carried::F32FromX32U<'static>),
+    F32FromX64S(::polyasm_format::operands::carried::F32FromX64S<'static>),
+    F32FromX64U(::polyasm_format::operands::carried::F32FromX64U<'static>),
+    F64FromX32S(::polyasm_format::operands::carried::F64FromX32S<'static>),
+    F64FromX32U(::polyasm_format::operands::carried::F64FromX32U<'static>),
+    F64FromX64S(::polyasm_format::operands::carried::F64FromX64S<'static>),
+    F64FromX64U(::polyasm_format::operands::carried::F64FromX64U<'static>),
+    X32FromF32S(::polyasm_format::operands::carried::X32FromF32S<'static>),
+    X32FromF32U(::polyasm_format::operands::carried::X32FromF32U<'static>),
+    X32FromF64S(::polyasm_format::operands::carried::X32FromF64S<'static>),
+    X32FromF64U(::polyasm_format::operands::carried::X32FromF64U<'static>),
+    X64FromF32S(::polyasm_format::operands::carried::X64FromF32S<'static>),
+    X64FromF32U(::polyasm_format::operands::carried::X64FromF32U<'static>),
+    X64FromF64S(::polyasm_format::operands::carried::X64FromF64S<'static>),
+    X64FromF64U(::polyasm_format::operands::carried::X64FromF64U<'static>),
+    X32FromF32SSat(
+        ::polyasm_format::operands::carried::X32FromF32SSat<'static>,
+    ),
+    X32FromF32USat(
+        ::polyasm_format::operands::carried::X32FromF32USat<'static>,
+    ),
+    X32FromF64SSat(
+        ::polyasm_format::operands::carried::X32FromF64SSat<'static>,
+    ),
+    X32FromF64USat(
+        ::polyasm_format::operands::carried::X32FromF64USat<'static>,
+    ),
+    X64FromF32SSat(
+        ::polyasm_format::operands::carried::X64FromF32SSat<'static>,
+    ),
+    X64FromF32USat(
+        ::polyasm_format::operands::carried::X64FromF32USat<'static>,
+    ),
+    X64FromF64SSat(
+        ::polyasm_format::operands::carried::X64FromF64SSat<'static>,
+    ),
+    X64FromF64USat(
+        ::polyasm_format::operands::carried::X64FromF64USat<'static>,
+    ),
+    FCopySign32(::polyasm_format::operands::carried::FCopySign32<'static>),
+    FCopySign64(::polyasm_format::operands::carried::FCopySign64<'static>),
+    Fadd32(::polyasm_format::operands::carried::Fadd32<'static>),
+    Fsub32(::polyasm_format::operands::carried::Fsub32<'static>),
+    Fmul32(::polyasm_format::operands::carried::Fmul32<'static>),
+    Fdiv32(::polyasm_format::operands::carried::Fdiv32<'static>),
+    Fmaximum32(::polyasm_format::operands::carried::Fmaximum32<'static>),
+    Fminimum32(::polyasm_format::operands::carried::Fminimum32<'static>),
+    Ftrunc32(::polyasm_format::operands::carried::Ftrunc32<'static>),
+    Ffloor32(::polyasm_format::operands::carried::Ffloor32<'static>),
+    Fceil32(::polyasm_format::operands::carried::Fceil32<'static>),
+    Fnearest32(::polyasm_format::operands::carried::Fnearest32<'static>),
+    Fsqrt32(::polyasm_format::operands::carried::Fsqrt32<'static>),
+    Fneg32(::polyasm_format::operands::carried::Fneg32<'static>),
+    Fabs32(::polyasm_format::operands::carried::Fabs32<'static>),
+    Fadd64(::polyasm_format::operands::carried::Fadd64<'static>),
+    Fsub64(::polyasm_format::operands::carried::Fsub64<'static>),
+    Fmul64(::polyasm_format::operands::carried::Fmul64<'static>),
+    Fdiv64(::polyasm_format::operands::carried::Fdiv64<'static>),
+    Fmaximum64(::polyasm_format::operands::carried::Fmaximum64<'static>),
+    Fminimum64(::polyasm_format::operands::carried::Fminimum64<'static>),
+    Ftrunc64(::polyasm_format::operands::carried::Ftrunc64<'static>),
+    Ffloor64(::polyasm_format::operands::carried::Ffloor64<'static>),
+    Fceil64(::polyasm_format::operands::carried::Fceil64<'static>),
+    Fnearest64(::polyasm_format::operands::carried::Fnearest64<'static>),
+    Fsqrt64(::polyasm_format::operands::carried::Fsqrt64<'static>),
+    Fneg64(::polyasm_format::operands::carried::Fneg64<'static>),
+    Fabs64(::polyasm_format::operands::carried::Fabs64<'static>),
+    Vconst128(::polyasm_format::operands::carried::Vconst128<'static>),
+    VLoad8x8SZ(::polyasm_format::operands::carried::VLoad8x8SZ<'static>),
+    VLoad8x8UZ(::polyasm_format::operands::carried::VLoad8x8UZ<'static>),
+    VLoad16x4LeSZ(::polyasm_format::operands::carried::VLoad16x4LeSZ<'static>),
+    VLoad16x4LeUZ(::polyasm_format::operands::carried::VLoad16x4LeUZ<'static>),
+    VLoad32x2LeSZ(::polyasm_format::operands::carried::VLoad32x2LeSZ<'static>),
+    VLoad32x2LeUZ(::polyasm_format::operands::carried::VLoad32x2LeUZ<'static>),
+    XExtractV8x16(::polyasm_format::operands::carried::XExtractV8x16<'static>),
+    XExtractV16x8(::polyasm_format::operands::carried::XExtractV16x8<'static>),
+    XExtractV32x4(::polyasm_format::operands::carried::XExtractV32x4<'static>),
+    XExtractV64x2(::polyasm_format::operands::carried::XExtractV64x2<'static>),
+    FExtractV32x4(::polyasm_format::operands::carried::FExtractV32x4<'static>),
+    FExtractV64x2(::polyasm_format::operands::carried::FExtractV64x2<'static>),
+    VInsertX8(::polyasm_format::operands::carried::VInsertX8<'static>),
+    VInsertX16(::polyasm_format::operands::carried::VInsertX16<'static>),
+    VInsertX32(::polyasm_format::operands::carried::VInsertX32<'static>),
+    VInsertX64(::polyasm_format::operands::carried::VInsertX64<'static>),
+    VInsertF32(::polyasm_format::operands::carried::VInsertF32<'static>),
+    VInsertF64(::polyasm_format::operands::carried::VInsertF64<'static>),
+    VShuffle(::polyasm_format::operands::carried::VShuffle<'static>),
+    Xadd128(::polyasm_format::operands::carried::Xadd128<'static>),
+    Xsub128(::polyasm_format::operands::carried::Xsub128<'static>),
+    Xwidemul64S(::polyasm_format::operands::carried::Xwidemul64S<'static>),
+    Xwidemul64U(::polyasm_format::operands::carried::Xwidemul64U<'static>),
+    AtomicLoadI8(::polyasm_format::operands::carried::AtomicLoadI8<'static>),
+    AtomicLoadI16Little(
+        ::polyasm_format::operands::carried::AtomicLoadI16Little<'static>,
+    ),
+    AtomicLoadI16Big(
+        ::polyasm_format::operands::carried::AtomicLoadI16Big<'static>,
+    ),
+    AtomicLoadI32Little(
+        ::polyasm_format::operands::carried::AtomicLoadI32Little<'static>,
+    ),
+    AtomicLoadI32Big(
+        ::polyasm_format::operands::carried::AtomicLoadI32Big<'static>,
+    ),
+    AtomicLoadI64Little(
+        ::polyasm_format::operands::carried::AtomicLoadI64Little<'static>,
+    ),
+    AtomicLoadI64Big(
+        ::polyasm_format::operands::carried::AtomicLoadI64Big<'static>,
+    ),
+    AtomicStoreI8(::polyasm_format::operands::carried::AtomicStoreI8<'static>),
+    AtomicStoreI16Little(
+        ::polyasm_format::operands::carried::AtomicStoreI16Little<'static>,
+    ),
+    AtomicStoreI16Big(
+        ::polyasm_format::operands::carried::AtomicStoreI16Big<'static>,
+    ),
+    AtomicStoreI32Little(
+        ::polyasm_format::operands::carried::AtomicStoreI32Little<'static>,
+    ),
+    AtomicStoreI32Big(
+        ::polyasm_format::operands::carried::AtomicStoreI32Big<'static>,
+    ),
+    AtomicStoreI64Little(
+        ::polyasm_format::operands::carried::AtomicStoreI64Little<'static>,
+    ),
+    AtomicStoreI64Big(
+        ::polyasm_format::operands::carried::AtomicStoreI64Big<'static>,
+    ),
+    AtomicCompareAndSwapI8(
+        ::polyasm_format::operands::carried::AtomicCompareAndSwapI8<'static>,
+    ),
+    AtomicCompareAndSwapI16Little(
+        ::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<
+            'static,
+        >,
+    ),
+    AtomicCompareAndSwapI16Big(
+        ::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<
+            'static,
+        >,
+    ),
+    AtomicCompareAndSwapI32Little(
+        ::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<
+            'static,
+        >,
+    ),
+    AtomicCompareAndSwapI32Big(
+        ::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<
+            'static,
+        >,
+    ),
+    AtomicCompareAndSwapI64Little(
+        ::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<
+            'static,
+        >,
+    ),
+    AtomicCompareAndSwapI64Big(
+        ::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<
+            'static,
+        >,
+    ),
+    AtomicAddI8(::polyasm_format::operands::carried::AtomicAddI8<'static>),
+    AtomicAddI16Little(
+        ::polyasm_format::operands::carried::AtomicAddI16Little<'static>,
+    ),
+    AtomicAddI16Big(
+        ::polyasm_format::operands::carried::AtomicAddI16Big<'static>,
+    ),
+    AtomicAddI32Little(
+        ::polyasm_format::operands::carried::AtomicAddI32Little<'static>,
+    ),
+    AtomicAddI32Big(
+        ::polyasm_format::operands::carried::AtomicAddI32Big<'static>,
+    ),
+    AtomicAddI64Little(
+        ::polyasm_format::operands::carried::AtomicAddI64Little<'static>,
+    ),
+    AtomicAddI64Big(
+        ::polyasm_format::operands::carried::AtomicAddI64Big<'static>,
+    ),
+    AtomicSubI8(::polyasm_format::operands::carried::AtomicSubI8<'static>),
+    AtomicSubI16Little(
+        ::polyasm_format::operands::carried::AtomicSubI16Little<'static>,
+    ),
+    AtomicSubI16Big(
+        ::polyasm_format::operands::carried::AtomicSubI16Big<'static>,
+    ),
+    AtomicSubI32Little(
+        ::polyasm_format::operands::carried::AtomicSubI32Little<'static>,
+    ),
+    AtomicSubI32Big(
+        ::polyasm_format::operands::carried::AtomicSubI32Big<'static>,
+    ),
+    AtomicSubI64Little(
+        ::polyasm_format::operands::carried::AtomicSubI64Little<'static>,
+    ),
+    AtomicSubI64Big(
+        ::polyasm_format::operands::carried::AtomicSubI64Big<'static>,
+    ),
+    AtomicAndI8(::polyasm_format::operands::carried::AtomicAndI8<'static>),
+    AtomicAndI16Little(
+        ::polyasm_format::operands::carried::AtomicAndI16Little<'static>,
+    ),
+    AtomicAndI16Big(
+        ::polyasm_format::operands::carried::AtomicAndI16Big<'static>,
+    ),
+    AtomicAndI32Little(
+        ::polyasm_format::operands::carried::AtomicAndI32Little<'static>,
+    ),
+    AtomicAndI32Big(
+        ::polyasm_format::operands::carried::AtomicAndI32Big<'static>,
+    ),
+    AtomicAndI64Little(
+        ::polyasm_format::operands::carried::AtomicAndI64Little<'static>,
+    ),
+    AtomicAndI64Big(
+        ::polyasm_format::operands::carried::AtomicAndI64Big<'static>,
+    ),
+    AtomicNandI8(::polyasm_format::operands::carried::AtomicNandI8<'static>),
+    AtomicNandI16Little(
+        ::polyasm_format::operands::carried::AtomicNandI16Little<'static>,
+    ),
+    AtomicNandI16Big(
+        ::polyasm_format::operands::carried::AtomicNandI16Big<'static>,
+    ),
+    AtomicNandI32Little(
+        ::polyasm_format::operands::carried::AtomicNandI32Little<'static>,
+    ),
+    AtomicNandI32Big(
+        ::polyasm_format::operands::carried::AtomicNandI32Big<'static>,
+    ),
+    AtomicNandI64Little(
+        ::polyasm_format::operands::carried::AtomicNandI64Little<'static>,
+    ),
+    AtomicNandI64Big(
+        ::polyasm_format::operands::carried::AtomicNandI64Big<'static>,
+    ),
+    AtomicOrI8(::polyasm_format::operands::carried::AtomicOrI8<'static>),
+    AtomicOrI16Little(
+        ::polyasm_format::operands::carried::AtomicOrI16Little<'static>,
+    ),
+    AtomicOrI16Big(
+        ::polyasm_format::operands::carried::AtomicOrI16Big<'static>,
+    ),
+    AtomicOrI32Little(
+        ::polyasm_format::operands::carried::AtomicOrI32Little<'static>,
+    ),
+    AtomicOrI32Big(
+        ::polyasm_format::operands::carried::AtomicOrI32Big<'static>,
+    ),
+    AtomicOrI64Little(
+        ::polyasm_format::operands::carried::AtomicOrI64Little<'static>,
+    ),
+    AtomicOrI64Big(
+        ::polyasm_format::operands::carried::AtomicOrI64Big<'static>,
+    ),
+    AtomicXorI8(::polyasm_format::operands::carried::AtomicXorI8<'static>),
+    AtomicXorI16Little(
+        ::polyasm_format::operands::carried::AtomicXorI16Little<'static>,
+    ),
+    AtomicXorI16Big(
+        ::polyasm_format::operands::carried::AtomicXorI16Big<'static>,
+    ),
+    AtomicXorI32Little(
+        ::polyasm_format::operands::carried::AtomicXorI32Little<'static>,
+    ),
+    AtomicXorI32Big(
+        ::polyasm_format::operands::carried::AtomicXorI32Big<'static>,
+    ),
+    AtomicXorI64Little(
+        ::polyasm_format::operands::carried::AtomicXorI64Little<'static>,
+    ),
+    AtomicXorI64Big(
+        ::polyasm_format::operands::carried::AtomicXorI64Big<'static>,
+    ),
+    AtomicExchangeI8(
+        ::polyasm_format::operands::carried::AtomicExchangeI8<'static>,
+    ),
+    AtomicExchangeI16Little(
+        ::polyasm_format::operands::carried::AtomicExchangeI16Little<'static>,
+    ),
+    AtomicExchangeI16Big(
+        ::polyasm_format::operands::carried::AtomicExchangeI16Big<'static>,
+    ),
+    AtomicExchangeI32Little(
+        ::polyasm_format::operands::carried::AtomicExchangeI32Little<'static>,
+    ),
+    AtomicExchangeI32Big(
+        ::polyasm_format::operands::carried::AtomicExchangeI32Big<'static>,
+    ),
+    AtomicExchangeI64Little(
+        ::polyasm_format::operands::carried::AtomicExchangeI64Little<'static>,
+    ),
+    AtomicExchangeI64Big(
+        ::polyasm_format::operands::carried::AtomicExchangeI64Big<'static>,
+    ),
+    AtomicSignedMinI8(
+        ::polyasm_format::operands::carried::AtomicSignedMinI8<'static>,
+    ),
+    AtomicSignedMinI16Little(
+        ::polyasm_format::operands::carried::AtomicSignedMinI16Little<'static>,
+    ),
+    AtomicSignedMinI16Big(
+        ::polyasm_format::operands::carried::AtomicSignedMinI16Big<'static>,
+    ),
+    AtomicSignedMinI32Little(
+        ::polyasm_format::operands::carried::AtomicSignedMinI32Little<'static>,
+    ),
+    AtomicSignedMinI32Big(
+        ::polyasm_format::operands::carried::AtomicSignedMinI32Big<'static>,
+    ),
+    AtomicSignedMinI64Little(
+        ::polyasm_format::operands::carried::AtomicSignedMinI64Little<'static>,
+    ),
+    AtomicSignedMinI64Big(
+        ::polyasm_format::operands::carried::AtomicSignedMinI64Big<'static>,
+    ),
+    AtomicSignedMaxI8(
+        ::polyasm_format::operands::carried::AtomicSignedMaxI8<'static>,
+    ),
+    AtomicSignedMaxI16Little(
+        ::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'static>,
+    ),
+    AtomicSignedMaxI16Big(
+        ::polyasm_format::operands::carried::AtomicSignedMaxI16Big<'static>,
+    ),
+    AtomicSignedMaxI32Little(
+        ::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'static>,
+    ),
+    AtomicSignedMaxI32Big(
+        ::polyasm_format::operands::carried::AtomicSignedMaxI32Big<'static>,
+    ),
+    AtomicSignedMaxI64Little(
+        ::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'static>,
+    ),
+    AtomicSignedMaxI64Big(
+        ::polyasm_format::operands::carried::AtomicSignedMaxI64Big<'static>,
+    ),
+    AtomicUnsignedMinI8(
+        ::polyasm_format::operands::carried::AtomicUnsignedMinI8<'static>,
+    ),
+    AtomicUnsignedMinI16Little(
+        ::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<
+            'static,
+        >,
+    ),
+    AtomicUnsignedMinI16Big(
+        ::polyasm_format::operands::carried::AtomicUnsignedMinI16Big<'static>,
+    ),
+    AtomicUnsignedMinI32Little(
+        ::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<
+            'static,
+        >,
+    ),
+    AtomicUnsignedMinI32Big(
+        ::polyasm_format::operands::carried::AtomicUnsignedMinI32Big<'static>,
+    ),
+    AtomicUnsignedMinI64Little(
+        ::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<
+            'static,
+        >,
+    ),
+    AtomicUnsignedMinI64Big(
+        ::polyasm_format::operands::carried::AtomicUnsignedMinI64Big<'static>,
+    ),
+    AtomicUnsignedMaxI8(
+        ::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'static>,
+    ),
+    AtomicUnsignedMaxI16Little(
+        ::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<
+            'static,
+        >,
+    ),
+    AtomicUnsignedMaxI16Big(
+        ::polyasm_format::operands::carried::AtomicUnsignedMaxI16Big<'static>,
+    ),
+    AtomicUnsignedMaxI32Little(
+        ::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<
+            'static,
+        >,
+    ),
+    AtomicUnsignedMaxI32Big(
+        ::polyasm_format::operands::carried::AtomicUnsignedMaxI32Big<'static>,
+    ),
+    AtomicUnsignedMaxI64Little(
+        ::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<
+            'static,
+        >,
+    ),
+    AtomicUnsignedMaxI64Big(
+        ::polyasm_format::operands::carried::AtomicUnsignedMaxI64Big<'static>,
+    ),
+    AtomicFence(::polyasm_format::operands::carried::AtomicFence<'static>),
+    VectorSplat8X128(
+        ::polyasm_format::operands::carried::VectorSplat8X128<'static>,
+    ),
+    VectorLoadX128(
+        ::polyasm_format::operands::carried::VectorLoadX128<'static>,
+    ),
+    VectorStoreX128(
+        ::polyasm_format::operands::carried::VectorStoreX128<'static>,
+    ),
+    VectorCompareEq8X128(
+        ::polyasm_format::operands::carried::VectorCompareEq8X128<'static>,
+    ),
+    VectorAndX128(::polyasm_format::operands::carried::VectorAndX128<'static>),
+    VectorOrX128(::polyasm_format::operands::carried::VectorOrX128<'static>),
+    VectorBitmask8X128(
+        ::polyasm_format::operands::carried::VectorBitmask8X128<'static>,
+    ),
+    VectorSwizzle8X128(
+        ::polyasm_format::operands::carried::VectorSwizzle8X128<'static>,
+    ),
+    VectorShiftLeft8X128(
+        ::polyasm_format::operands::carried::VectorShiftLeft8X128<'static>,
+    ),
+    VectorShiftRightUnsigned8X128(
+        ::polyasm_format::operands::carried::VectorShiftRightUnsigned8X128<
+            'static,
+        >,
+    ),
+    VectorShiftRightSigned8X128(
+        ::polyasm_format::operands::carried::VectorShiftRightSigned8X128<
+            'static,
+        >,
+    ),
+    VectorShuffle8X128(
+        ::polyasm_format::operands::carried::VectorShuffle8X128<'static>,
+    ),
+    VectorCompareSlt8X128(
+        ::polyasm_format::operands::carried::VectorCompareSlt8X128<'static>,
+    ),
+    VectorCompareSlteq8X128(
+        ::polyasm_format::operands::carried::VectorCompareSlteq8X128<'static>,
+    ),
+    VectorCompareUlt8X128(
+        ::polyasm_format::operands::carried::VectorCompareUlt8X128<'static>,
+    ),
+    VectorCompareUlteq8X128(
+        ::polyasm_format::operands::carried::VectorCompareUlteq8X128<'static>,
+    ),
+    VectorSplat8X256(
+        ::polyasm_format::operands::carried::VectorSplat8X256<'static>,
+    ),
+    VectorLoadX256(
+        ::polyasm_format::operands::carried::VectorLoadX256<'static>,
+    ),
+    VectorStoreX256(
+        ::polyasm_format::operands::carried::VectorStoreX256<'static>,
+    ),
+    VectorCompareEq8X256(
+        ::polyasm_format::operands::carried::VectorCompareEq8X256<'static>,
+    ),
+    VectorAndX256(::polyasm_format::operands::carried::VectorAndX256<'static>),
+    VectorOrX256(::polyasm_format::operands::carried::VectorOrX256<'static>),
+    VectorBitmask8X256(
+        ::polyasm_format::operands::carried::VectorBitmask8X256<'static>,
+    ),
+    VectorSwizzle8X256(
+        ::polyasm_format::operands::carried::VectorSwizzle8X256<'static>,
+    ),
+    VectorShiftLeft8X256(
+        ::polyasm_format::operands::carried::VectorShiftLeft8X256<'static>,
+    ),
+    VectorShiftRightUnsigned8X256(
+        ::polyasm_format::operands::carried::VectorShiftRightUnsigned8X256<
+            'static,
+        >,
+    ),
+    VectorShiftRightSigned8X256(
+        ::polyasm_format::operands::carried::VectorShiftRightSigned8X256<
+            'static,
+        >,
+    ),
+    VectorShuffle8X256(
+        ::polyasm_format::operands::carried::VectorShuffle8X256<'static>,
+    ),
+    VectorSplat8X512(
+        ::polyasm_format::operands::carried::VectorSplat8X512<'static>,
+    ),
+    VectorLoadX512(
+        ::polyasm_format::operands::carried::VectorLoadX512<'static>,
+    ),
+    VectorStoreX512(
+        ::polyasm_format::operands::carried::VectorStoreX512<'static>,
+    ),
+    VectorCompareEq8X512(
+        ::polyasm_format::operands::carried::VectorCompareEq8X512<'static>,
+    ),
+    VectorAndX512(::polyasm_format::operands::carried::VectorAndX512<'static>),
+    VectorOrX512(::polyasm_format::operands::carried::VectorOrX512<'static>),
+    VectorBitmask8X512(
+        ::polyasm_format::operands::carried::VectorBitmask8X512<'static>,
+    ),
+    VectorSwizzle8X512(
+        ::polyasm_format::operands::carried::VectorSwizzle8X512<'static>,
+    ),
+    VectorShiftLeft8X512(
+        ::polyasm_format::operands::carried::VectorShiftLeft8X512<'static>,
+    ),
+    VectorShiftRightUnsigned8X512(
+        ::polyasm_format::operands::carried::VectorShiftRightUnsigned8X512<
+            'static,
+        >,
+    ),
+    VectorShiftRightSigned8X512(
+        ::polyasm_format::operands::carried::VectorShiftRightSigned8X512<
+            'static,
+        >,
+    ),
+    VectorShuffle8X512(
+        ::polyasm_format::operands::carried::VectorShuffle8X512<'static>,
+    ),
+    XLoad8U32O64(::polyasm_format::operands::carried::XLoad8U32O64<'static>),
+    XLoad8S32O64(::polyasm_format::operands::carried::XLoad8S32O64<'static>),
+    XLoad16LeU32O64(
+        ::polyasm_format::operands::carried::XLoad16LeU32O64<'static>,
+    ),
+    XLoad16LeS32O64(
+        ::polyasm_format::operands::carried::XLoad16LeS32O64<'static>,
+    ),
+    XLoad32LeO64(::polyasm_format::operands::carried::XLoad32LeO64<'static>),
+    XLoad64LeO64(::polyasm_format::operands::carried::XLoad64LeO64<'static>),
+    XStore8O64(::polyasm_format::operands::carried::XStore8O64<'static>),
+    XStore16LeO64(::polyasm_format::operands::carried::XStore16LeO64<'static>),
+    XStore32LeO64(::polyasm_format::operands::carried::XStore32LeO64<'static>),
+    XStore64LeO64(::polyasm_format::operands::carried::XStore64LeO64<'static>),
+    XLoad8U32G64(::polyasm_format::operands::carried::XLoad8U32G64<'static>),
+    XLoad8S32G64(::polyasm_format::operands::carried::XLoad8S32G64<'static>),
+    XLoad16LeU32G64(
+        ::polyasm_format::operands::carried::XLoad16LeU32G64<'static>,
+    ),
+    XLoad16LeS32G64(
+        ::polyasm_format::operands::carried::XLoad16LeS32G64<'static>,
+    ),
+    XLoad32LeG64(::polyasm_format::operands::carried::XLoad32LeG64<'static>),
+    XLoad64LeG64(::polyasm_format::operands::carried::XLoad64LeG64<'static>),
+    XStore8G64(::polyasm_format::operands::carried::XStore8G64<'static>),
+    XStore16LeG64(::polyasm_format::operands::carried::XStore16LeG64<'static>),
+    XStore32LeG64(::polyasm_format::operands::carried::XStore32LeG64<'static>),
+    XStore64LeG64(::polyasm_format::operands::carried::XStore64LeG64<'static>),
+    XLoad32LeS64O32(
+        ::polyasm_format::operands::carried::XLoad32LeS64O32<'static>,
+    ),
+    XLoad32LeS64Z(::polyasm_format::operands::carried::XLoad32LeS64Z<'static>),
+    XLoad32LeS64G32(
+        ::polyasm_format::operands::carried::XLoad32LeS64G32<'static>,
+    ),
+    XLoad32LeS64G32Bne(
+        ::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'static>,
+    ),
+    XLoad32LeS64O64(
+        ::polyasm_format::operands::carried::XLoad32LeS64O64<'static>,
+    ),
+    XLoad32LeS64G64(
+        ::polyasm_format::operands::carried::XLoad32LeS64G64<'static>,
+    ),
+    XLoad32BeS64O32(
+        ::polyasm_format::operands::carried::XLoad32BeS64O32<'static>,
+    ),
+    VectorXorX128(::polyasm_format::operands::carried::VectorXorX128<'static>),
+    XLoad8U32X32(::polyasm_format::operands::carried::XLoad8U32X32<'static>),
+    XLoad8S32X32(::polyasm_format::operands::carried::XLoad8S32X32<'static>),
+    XLoad16LeU32X32(
+        ::polyasm_format::operands::carried::XLoad16LeU32X32<'static>,
+    ),
+    XLoad16LeS32X32(
+        ::polyasm_format::operands::carried::XLoad16LeS32X32<'static>,
+    ),
+    XLoad32LeX32(::polyasm_format::operands::carried::XLoad32LeX32<'static>),
+    XLoad64LeX32(::polyasm_format::operands::carried::XLoad64LeX32<'static>),
+    XLoad32LeS64X32(
+        ::polyasm_format::operands::carried::XLoad32LeS64X32<'static>,
+    ),
+    XStore8X32(::polyasm_format::operands::carried::XStore8X32<'static>),
+    XStore16LeX32(::polyasm_format::operands::carried::XStore16LeX32<'static>),
+    XStore32LeX32(::polyasm_format::operands::carried::XStore32LeX32<'static>),
+    XStore64LeX32(::polyasm_format::operands::carried::XStore64LeX32<'static>),
+    XLoad8U32X64(::polyasm_format::operands::carried::XLoad8U32X64<'static>),
+    XLoad8S32X64(::polyasm_format::operands::carried::XLoad8S32X64<'static>),
+    XLoad16LeU32X64(
+        ::polyasm_format::operands::carried::XLoad16LeU32X64<'static>,
+    ),
+    XLoad16LeS32X64(
+        ::polyasm_format::operands::carried::XLoad16LeS32X64<'static>,
+    ),
+    XLoad32LeX64(::polyasm_format::operands::carried::XLoad32LeX64<'static>),
+    XLoad64LeX64(::polyasm_format::operands::carried::XLoad64LeX64<'static>),
+    XLoad32LeS64X64(
+        ::polyasm_format::operands::carried::XLoad32LeS64X64<'static>,
+    ),
+    XStore8X64(::polyasm_format::operands::carried::XStore8X64<'static>),
+    XStore16LeX64(::polyasm_format::operands::carried::XStore16LeX64<'static>),
+    XStore32LeX64(::polyasm_format::operands::carried::XStore32LeX64<'static>),
+    XStore64LeX64(::polyasm_format::operands::carried::XStore64LeX64<'static>),
+    Xsgt32(::polyasm_format::operands::carried::Xsgt32<'static>),
+    Xsgteq32(::polyasm_format::operands::carried::Xsgteq32<'static>),
+    Xugt32(::polyasm_format::operands::carried::Xugt32<'static>),
+    Xugteq32(::polyasm_format::operands::carried::Xugteq32<'static>),
+    Xsgt64(::polyasm_format::operands::carried::Xsgt64<'static>),
+    Xsgteq64(::polyasm_format::operands::carried::Xsgteq64<'static>),
+    Xugt64(::polyasm_format::operands::carried::Xugt64<'static>),
+    Xugteq64(::polyasm_format::operands::carried::Xugteq64<'static>),
+    BrIfXsgt32(::polyasm_format::operands::carried::BrIfXsgt32<'static>),
+    BrIfXsgteq32(::polyasm_format::operands::carried::BrIfXsgteq32<'static>),
+    BrIfXugt32(::polyasm_format::operands::carried::BrIfXugt32<'static>),
+    BrIfXugteq32(::polyasm_format::operands::carried::BrIfXugteq32<'static>),
+    BrIfXsgt64(::polyasm_format::operands::carried::BrIfXsgt64<'static>),
+    BrIfXsgteq64(::polyasm_format::operands::carried::BrIfXsgteq64<'static>),
+    BrIfXugt64(::polyasm_format::operands::carried::BrIfXugt64<'static>),
+    BrIfXugteq64(::polyasm_format::operands::carried::BrIfXugteq64<'static>),
+    MemoryCopy(::polyasm_format::operands::carried::MemoryCopy<'static>),
+    MemoryMove(::polyasm_format::operands::carried::MemoryMove<'static>),
+    MemorySet(::polyasm_format::operands::carried::MemorySet<'static>),
+    MemoryCompare(::polyasm_format::operands::carried::MemoryCompare<'static>),
+    MemoryCopy8(::polyasm_format::operands::carried::MemoryCopy8<'static>),
+    MemoryCopy64(::polyasm_format::operands::carried::MemoryCopy64<'static>),
+    DataAddress(::polyasm_format::operands::carried::DataAddress<'static>),
+    FunctionAddress(
+        ::polyasm_format::operands::carried::FunctionAddress<'static>,
+    ),
+    Xlowbits32U6(::polyasm_format::operands::carried::Xlowbits32U6<'static>),
+    Xlowbits64U6(::polyasm_format::operands::carried::Xlowbits64U6<'static>),
+    XaddBrIfXneq32I32(
+        ::polyasm_format::operands::carried::XaddBrIfXneq32I32<'static>,
+    ),
+    XaddBrIfXneq64I32(
+        ::polyasm_format::operands::carried::XaddBrIfXneq64I32<'static>,
+    ),
+    Xacc32U32(::polyasm_format::operands::carried::Xacc32U32<'static>),
+    Xacc64U32(::polyasm_format::operands::carried::Xacc64U32<'static>),
+    Xand32U32(::polyasm_format::operands::carried::Xand32U32<'static>),
+    Xand64U32(::polyasm_format::operands::carried::Xand64U32<'static>),
+    EpipeRunHost(::polyasm_format::operands::carried::EpipeRunHost<'static>),
+    RuntimeWorkRead(
+        ::polyasm_format::operands::carried::RuntimeWorkRead<'static>,
+    ),
+    RuntimeWorkAbort(
+        ::polyasm_format::operands::carried::RuntimeWorkAbort<'static>,
+    ),
+    RuntimeWorkWake(
+        ::polyasm_format::operands::carried::RuntimeWorkWake<'static>,
+    ),
+    RuntimeWorkWakeCurrent(
+        ::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<'static>,
+    ),
 }
 
 impl Default for Selected {
     #[inline]
     fn default() -> Self {
-        Self {
-            operation: 0,
-            registers: [Register::R0; SCHEMA_SLOTS],
-            immediate: 0,
-            auxiliary: 0,
-            mask: 0,
-            target: None,
-            pc: 0,
-        }
-    }
-}
-
-/// Places one named typed operand into this machine's flat selection.
-macro_rules! carried {
-    ($selected:ident, $value:expr, (register $slot:literal)) => {
-        $selected.registers[$slot] = $value.register;
-    };
-    ($selected:ident, $value:expr, (signed)) => {
-        $selected.immediate = i64::from($value);
-    };
-    ($selected:ident, $value:expr, (unsigned)) => {
-        $selected.auxiliary = u32::from($value);
-    };
-    ($selected:ident, $value:expr, (wide)) => {
-        $selected.mask = u128::from($value);
-    };
-    ($selected:ident, $value:expr, (step)) => {
-        $selected.immediate = i64::from($value);
-    };
-    ($selected:ident, $value:expr, (extent)) => {
-        $selected.auxiliary =
-            $value.map(::core::num::NonZeroU32::get).unwrap_or(0);
-    };
-    ($selected:ident, $value:expr, (target)) => {
-        $selected.target = Some($value);
-    };
-    ($selected:ident, $value:expr, (record)) => {
-        let _ = $value;
-    };
-    ($selected:ident, $value:expr, (address)) => {
-        $selected.auxiliary = $value;
-    };
-    ($selected:ident, $value:expr, (target_index)) => {
-        let _ = $value;
-    };
-    ($selected:ident, $value:expr, (target_offset)) => {
-        let _ = $value;
-    };
-    ($selected:ident, $value:expr, (pc)) => {
-        $selected.pc = $value;
-    };
-    ($selected:ident, $value:expr, (arms)) => {
-        let _ = $value;
-    };
-}
-
-/// Flattens one row-specific operand structure into this machine's selection.
-macro_rules! flattened {
-    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*] []) => {{
-        let ::polyasm_format::operands::$name { .. } = $row;
-        Selected {
-            operation: u32::from(Opcode::$name.tag()),
-            ..Selected::default()
-        }
-    }};
-
-    ([$row:ident] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
-        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
-        #[allow(unused_mut)]
-        let mut selected = Selected {
-            operation: u32::from(Opcode::$name.tag()),
-            ..Selected::default()
-        };
-        $(carried!(selected, $row.$parameter, $source);)*
-        selected
-    }};
-}
-
-/// Derives the exhaustive typed-operand distribution from the registry.
-macro_rules! flattened_rows {
-    (
-        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
-            => [$($banks:tt)*] => $immediate:expr
-            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
-    ) => {
-        #[inline]
-        pub(crate) fn flattened(opcode: &OpCode<'_>) -> Selected {
-            match opcode {
-                $(
-                    OpCode::$name(row) => {
-                        ::polyasm_format::operand_signature! {
-                            [flattened] [row] [] $name $layout $(($named))?
-                            $([$family $($declared)*])?
-                        }
-                    }
-                )+
-            }
-        }
-    };
-}
-
-::polyasm_format::opcode_registry!(flattened_rows);
-
-impl Selected {
-    /// Answers the opcode this step is selected as.
-    ///
-    /// A `Result` and not an `Option`, because a tag that names no opcode is
-    /// a selection this machine cannot have made and the caller has to hear
-    /// which one it is.
-    #[inline]
-    pub fn opcode(&self) -> Result<Opcode> {
-        let Some(tag) = u16::try_from_usize(self.operation.to_usize()) else {
-            bail!(
-                InvalidData,
-                "{} is wider than a PolyASM opcode tag",
-                self.operation
-            )
-        };
-        let Some(opcode) = Opcode::from_tag(tag) else {
-            bail!(InvalidData, "{tag} names no PolyASM opcode")
-        };
-        Ok(opcode)
-    }
-}
-
-/// Refuses a step whose operands name a register file this module has none of.
-///
-/// One of the two refusals made from the opcode alone, and part of the reason
-/// [`::polytime_core::machine::Emitter::select`] weighs anything at all. Two
-/// of the three banks are always here, integer and float, and both are `i64`
-/// globals. The third is the module's own decision: a `v128` global is refused
-/// *whole* by an engine without the simd proposal, taking every record with it
-/// and not only the vector steps, so a module written for such an engine
-/// declares no vector file and every step naming one is refused here.
-///
-/// Read off [`Opcode::banks`], where the registry declares it, so a machine
-/// never reads the file off the opcode's name. Every named slot is weighed
-/// and not only the destination: `Vbitmask8x16` reads a vector and writes an
-/// integer, and a check that looked at what a step writes would have admitted
-/// it into a module holding no vector global at all.
-///
-/// # Every entry point asks, and none of them delegates the question
-///
-/// Two roads reach this machine's lowering. [`crate::lower`] is the selection
-/// road and asks here at its head; the directive road hands each registry
-/// row's own method on [`crate::emit::WasmMachine`] straight to
-/// [`crate::emit::Assembler`] without passing through a selection, so every
-/// one of the `write_*` entry points asks here too, before any table of this
-/// crate's is consulted.
-///
-/// [`crate::emit::Assembler::global`] refusing to name a `v128` global is a
-/// cover and not a check, so it stands beside this question and never in
-/// place of it: it reads as true only for a lowering that touches a vector
-/// global, and twenty-one rows touch none. `Vbitmask8x16`, `Valltrue32x4`,
-/// `XExtractV8x16` and the eighteen beside them name the vector file in a
-/// *source* slot and the integer file in their destination, so a constant
-/// written for one of them lands in an integer global and answers a module
-/// with no vector file in it. The module validates, an engine runs it, and
-/// the answer is the immediate the directive carried.
-///
-/// The check narrows and never widens: a step naming no vector slot reaches
-/// exactly the lowering it reaches without this, and under a module that
-/// declares the vector bank nothing here refuses at all.
-pub fn banked(opcode: Opcode, simd: bool) -> Result<()> {
-    for bank in opcode.banks().slots().iter().flatten() {
-        match bank {
-            Bank::Float | Bank::Integer => {}
-            Bank::Vector if simd => {}
-            Bank::Vector => bail!(
-                Unsupported,
-                "{opcode:?} names the vector file, and this module declares \
-                 none: an engine without the simd proposal refuses a module \
-                 carrying a v128 global whole"
-            ),
-        }
-    }
-    Ok(())
-}
-
-/// Refuses a step this module reaches through something it has not got.
-///
-/// A direct call names the record it enters through
-/// [`::polyasm_format::ir::Program::callee`] and never through the step, so a
-/// selection (which sees one step and no program) has no function index to
-/// write after `call`. The indirect call and the host call are both spelled,
-/// because both name what they reach out of the step's own operands. And the
-/// transfer that names a register as its landing has no spelling at all:
-/// WebAssembly's branches leave structured blocks and reach nothing a value
-/// chose.
-pub fn reached(opcode: Opcode) -> Result<()> {
-    if calls_direct(opcode) {
-        bail!(
-            Unsupported,
-            "{opcode:?} enters the record `Program::callee` answers, which a \
-             step does not carry; this machine spells a direct call from the \
-             directive that names the record"
-        )
-    }
-    Ok(())
-}
-
-/// Answers the value one constant-placing step names.
-///
-/// Where the value is written down is [`placement`]'s answer and never this
-/// module's. Three rows carry theirs somewhere other than an immediate field
-/// and each of them is a place a lowering here went wrong: `Xzero` and `Xone`
-/// name theirs in the opcode and have no immediate field at all, so reading
-/// the field answered zero for both and turned every `Xone` into an `Xzero`;
-/// `Xpcadd` carries the address a relocation resolved in the field a branch
-/// spends on a landing, and this machine has no register that names an
-/// address of the image, so it is refused rather than placed.
-///
-/// Which of the immediate fields the rest carry is the schema's answer. The
-/// integer constants are signed schemas and are read out of
-/// [`Selected::immediate`]; `FConst32` is a `RegisterU32` and carries the
-/// thirty-two bits of a single-precision pattern in [`Selected::auxiliary`],
-/// which is where `polytime-machine-polyasm` writes it and therefore where a
-/// record encoded back into `.poly` reads it. A machine that read the signed
-/// field for it would place zero into every float register a constant names.
-///
-/// `Vconst128` is the third field, because sixteen bytes fit in neither of the
-/// other two. Its schema names the width, so this reads the schema for it the
-/// way it reads the schema for the other two and never the opcode's name.
-#[inline]
-fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u128> {
-    let value = match placement(opcode) {
-        Some(Placement::Opcode(named)) => named,
-        Some(Placement::Immediate) => match opcode.operand_layout() {
-            OperandLayout::RegisterU128 => selected.mask,
-            OperandLayout::RegisterU32 => u128::from(selected.auxiliary),
-            _ => u128::from(selected.immediate.to_unsigned()),
-        },
-        Some(Placement::Relocation) => bail!(
-            Unsupported,
-            "{opcode:?} places the address a relocation resolved in the \
-             linked image, and no register of this module names one: a record \
-             is reached by table index and memory is this module's own"
-        ),
-        None => bail!(
-            InvalidData,
-            "{opcode:?} places no constant and this step is directed as one"
-        ),
-    };
-    Ok(value)
-}
-
-/// Answers the constant one immediate-carrying step combines.
-///
-/// Read off the schema the way `polytime-machine-polyasm` writes it, so a
-/// record this machine lowers and the same record encoded back into `.poly`
-/// read the same field: a byte-wide signed operand is the step's `immediate`,
-/// and every word-wide schema is its `auxiliary`.
-///
-/// How the word-wide field reaches sixty-four bits is the opcode's own
-/// answer. `Xadd64U32` and `Xband64S32` are one schema, one field width and
-/// two readings, and the registry declares which reading each row takes, so
-/// this widens by the declaration and refuses nothing.
-///
-/// The `PackedU6` shift carries its amount as the schema's unsigned field,
-/// never as a register: treating it as a register would keep an unrelated
-/// value live and read its register number as the shift amount.
-fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
-    let answer = match opcode.operand_layout() {
-        OperandLayout::PackedU6 => i64::from(selected.auxiliary),
-        OperandLayout::TwoRegistersI8 => selected.immediate,
-        OperandLayout::TwoRegistersU8 => selected.immediate,
-        OperandLayout::TwoRegistersU32 => match opcode.immediate() {
-            Some(Immediate::Signed) => {
-                i64::from(selected.auxiliary.cast_signed())
-            }
-            Some(Immediate::Unsigned) => i64::from(selected.auxiliary),
-            None => bail!(
-                InvalidData,
-                "{opcode:?} folds a constant its row declares none of"
-            ),
-        },
-        layout => bail!(
-            InvalidData,
-            "{opcode:?} carries a {layout:?} operand and folds no constant"
-        ),
-    };
-    Ok(answer)
-}
-
-/// Answers the constant one branch compares against.
-///
-/// A branch whose schema carries no constant compares against none, which is
-/// an ordinary zero and not an absence: the comparison against a register
-/// reads no immediate at all.
-#[inline]
-fn compared(selected: &Selected, opcode: Opcode) -> i64 {
-    match opcode.operand_layout() {
-        OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => selected.immediate,
-        _ => 0,
-    }
-}
-
-/// The frame width one frame step reserves or releases.
-///
-/// The word is not halved here. Which rows pack a callee-saved bank into
-/// their one operand and where the extent sits inside it are the registry's
-/// answers, [`::polyasm_format::saved::halves`] and
-/// [`::polyasm_format::saved::extent`]; four machines each halved it
-/// themselves and a fifth reader halved it the other way round, which is five
-/// statements of the packing one function performs. A row whose schema
-/// carries no word at all reserves nothing, and
-/// [`::polyasm_format::frame::frames_by_schema`] is what separates those.
-///
-/// A guest register here is a module global that no call disturbs, so there
-/// is no bank to save and only the width is read.
-fn framed(selected: &Selected, opcode: Opcode) -> u32 {
-    if !frames_by_schema(opcode) {
-        return 0;
-    }
-    if opcode.operand_layout() == OperandLayout::TwoU16 {
-        return saved::extent(selected.auxiliary);
-    }
-    selected.auxiliary
-}
-
-/// Answers whether one lane row fills a lane rather than empties one.
-///
-/// Read off the registry's own bank declaration for the row's destination
-/// slot, because that is the whole difference between the two shapes: a row
-/// answering the vector file writes one lane of it out of a scalar register
-/// and names that register, and a row answering a scalar file reads one lane
-/// down and names no third register at all. A machine that read the row's
-/// name for it would have to keep a list of fourteen spellings beside the
-/// declaration that already separates them.
-pub fn filling(opcode: Opcode) -> bool {
-    matches!(
-        opcode.banks().slots().first().copied().flatten(),
-        Some(Bank::Vector)
-    )
-}
-
-/// Answers whether some transfer in the selection lands on one index.
-///
-/// What decides where a landing is marked. Read off the targets the selection
-/// carries rather than out of a second list beside it, so a segment
-/// of the dispatch opens exactly where a transfer names one and the record
-/// never holds a segment nothing reaches or a transfer to none.
-///
-/// A target and a transfer are not the same fact, and reading the field alone
-/// is the thing this guards against: `Xpcadd` carries `BrIf`'s own schema and
-/// takes no branch, so the four bytes a branch spends on a landing hold an
-/// address a relocation resolved. A walk that took every filled target for a
-/// transfer would open a segment of the dispatch wherever such an address
-/// happened to number one of this record's own steps. The registry is asked
-/// which rows transfer, and only their targets are read.
-pub fn landed(emits: &[Selected], index: u32) -> bool {
-    emits.iter().any(|emit| {
-        emit.target == Some(index)
-            && emit
-                .opcode()
-                .is_ok_and(|opcode| branches(opcode) || opcode == Opcode::Jump)
-    })
-}
-
-/// Writes the instructions one selected step becomes.
-///
-/// The dispatch a directive stream does above this machine, done here instead,
-/// because a selection is one step and not one directive: what kind of step an
-/// opcode is is read off `polyasm-format`'s own registry (its bank table, its
-/// access table, its transfer table and its operand schema), and never off a
-/// second classification this crate would have to keep agreeing with it.
-pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
-    let opcode = selected.opcode()?;
-    banked(opcode, assembler.simd())?;
-    reached(opcode)?;
-    let held = selected.registers;
-    let (
-        Some(first),
-        Some(second),
-        Some(third),
-        Some(fourth),
-        Some(fifth),
-        Some(sixth),
-    ) = (
-        held.first(),
-        held.get(1),
-        held.get(2),
-        held.get(3),
-        held.get(4),
-        held.get(5),
-    )
-    else {
-        bail!(
-            InvalidData,
-            "a selection carries fewer registers than a step names"
-        )
-    };
-    if let Some(shape) = access(opcode) {
-        return match shape.direction {
-            Direction::Read => assembler.write_load(
-                opcode,
-                *first,
-                *second,
-                selected.immediate,
-            ),
-            Direction::Write => assembler.write_store(
-                opcode,
-                *first,
-                *second,
-                selected.immediate,
-            ),
-            Direction::ReadModifyWrite => bail!(
-                Unsupported,
-                "{opcode:?} reads and writes the same bytes indivisibly, and \
-                 this machine writes no threads-proposal instruction"
-            ),
-        };
-    }
-    if let Some(shape) = run(opcode) {
-        return match (opcode.operand_layout(), shape.extent, shape.disjoint) {
-            (OperandLayout::CountedFill, RunExtent::Counted, None) => {
-                assembler.write_memory_set(*first, *second, *third)
-            }
-            (OperandLayout::CountedCopy, RunExtent::Counted, Some(_)) => {
-                assembler.write_memory_copy(*first, *second, *third)
-            }
-            (OperandLayout::TwoRegisters, RunExtent::Fixed(bytes), Some(_)) => {
-                assembler.write_memory_copy_fixed(
-                    *first,
-                    *second,
-                    u64::from(bytes.bytes()),
-                )
-            }
-            (OperandLayout::CountedCompare, RunExtent::Counted, _) => bail!(
-                Unsupported,
-                "{opcode:?} compares two runs, and WebAssembly copies and \
-                 fills memory in one instruction and compares it in none"
-            ),
-            (layout, extent, _) => bail!(
-                InvalidData,
-                "{opcode:?} moves a {extent:?} run and carries a {layout:?} \
-                 operand, which names no supported run operation"
-            ),
-        };
-    }
-    match opcode {
-        Opcode::Xlowbits32U6 => {
-            let surviving = selected.auxiliary % u32::BITS;
-            let mask = 1_u32.wrapping_shl(surviving).wrapping_sub(1);
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *second,
-                crate::emit::Kind::I32,
-            )?;
-            assembler.constant(
-                i64::from(mask.cast_signed()),
-                crate::emit::Kind::I32,
-            )?;
-            assembler.put(OP_I32_AND)?;
-            return assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I32,
-            );
-        }
-        Opcode::Xlowbits64U6 => {
-            let surviving = selected.auxiliary % u64::BITS;
-            let mask = 1_u64.wrapping_shl(surviving).wrapping_sub(1);
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *second,
-                crate::emit::Kind::I64,
-            )?;
-            assembler.constant(mask.cast_signed(), crate::emit::Kind::I64)?;
-            assembler.put(OP_I64_AND)?;
-            return assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            );
-        }
-        Opcode::XaddBrIfXneq32I32 => {
-            let Some(landing) = selected.target else {
-                bail!(InvalidData, "XaddBrIfXneq32I32 names no landing")
-            };
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I32,
-            )?;
-            assembler.constant(selected.immediate, crate::emit::Kind::I32)?;
-            assembler.put(OP_I32_ADD)?;
-            assembler.put(OP_I64_EXTEND_I32_U)?;
-            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
-            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
-            assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            )?;
-            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
-            assembler.put(OP_I32_WRAP_I64)?;
-            assembler.constant(
-                i64::from(selected.auxiliary.cast_signed()),
-                crate::emit::Kind::I32,
-            )?;
-            assembler.put(OP_I32_NE)?;
-            return assembler.transfer(landing, true);
-        }
-        Opcode::XaddBrIfXneq64I32 => {
-            let Some(landing) = selected.target else {
-                bail!(InvalidData, "XaddBrIfXneq64I32 names no landing")
-            };
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            )?;
-            assembler.constant(selected.immediate, crate::emit::Kind::I64)?;
-            assembler.put(OP_I64_ADD)?;
-            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
-            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
-            assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            )?;
-            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LEFT)?;
-            assembler.constant(
-                i64::from(selected.auxiliary.cast_signed()),
-                crate::emit::Kind::I64,
-            )?;
-            assembler.put(OP_I64_NE)?;
-            return assembler.transfer(landing, true);
-        }
-        Opcode::Xacc32U32 => {
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I32,
-            )?;
-            assembler.constant(
-                i64::from(selected.auxiliary.cast_signed()),
-                crate::emit::Kind::I32,
-            )?;
-            assembler.put(OP_I32_ADD)?;
-            return assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I32,
-            );
-        }
-        Opcode::Xacc64U32 => {
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            )?;
-            assembler.constant(
-                i64::from(selected.auxiliary),
-                crate::emit::Kind::I64,
-            )?;
-            assembler.put(OP_I64_ADD)?;
-            return assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            );
-        }
-        Opcode::Xand32U32 => {
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I32,
-            )?;
-            assembler.constant(
-                i64::from(selected.auxiliary.cast_signed()),
-                crate::emit::Kind::I32,
-            )?;
-            assembler.put(OP_I32_AND)?;
-            return assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I32,
-            );
-        }
-        Opcode::Xand64U32 => {
-            assembler.push(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            )?;
-            assembler.constant(
-                i64::from(selected.auxiliary),
-                crate::emit::Kind::I64,
-            )?;
-            assembler.put(OP_I64_AND)?;
-            return assembler.pop(
-                crate::emit::Bank::Integer,
-                *first,
-                crate::emit::Kind::I64,
-            );
-        }
-        _ => {}
-    }
-    if branches(opcode) {
-        let Some(target) = selected.target else {
-            bail!(
-                InvalidData,
-                "a branch at pc {} names no step to reach",
-                selected.pc
-            )
-        };
-        return assembler.write_branch(
-            opcode,
-            *first,
-            Some(*second),
-            Some(compared(selected, opcode)),
-            target,
-        );
-    }
-    if let Some(reads) = vector_reads(opcode) {
-        return match reads {
-            VectorReads::One => assembler.write_unary(opcode, *first, *second),
-            VectorReads::Two => {
-                assembler.write_binary(opcode, *first, *second, *third)
-            }
-        };
-    }
-    if lane_of(opcode).is_some() {
-        let lane = match opcode.operand_layout() {
-            OperandLayout::TwoRegistersU8 => {
-                let Ok(lane) = u32::try_from(selected.immediate) else {
-                    bail!(
-                        InvalidData,
-                        "{opcode:?} carries a lane outside the unsigned-byte range"
-                    )
-                };
-                lane
-            }
-            OperandLayout::ThreeRegistersU8 => selected.auxiliary,
-            layout => bail!(
-                InvalidData,
-                "{opcode:?} carries a {layout:?} operand, which names no lane"
-            ),
-        };
-        return assembler.write_lane(
-            opcode,
-            *first,
-            *second,
-            filling(opcode).then_some(*third),
-            lane,
-        );
-    }
-    if shuffling(opcode) {
-        return assembler.write_shuffle(
-            opcode,
-            *first,
-            *second,
-            *third,
-            selected.mask,
-        );
-    }
-    match opcode {
-        Opcode::Nop => Ok(()),
-        Opcode::CallIndirect => assembler.write_call_indirect(*first),
-        Opcode::CallIndirectHost => {
-            assembler.write_host_call(selected.auxiliary)
-        }
-        Opcode::EpipeRunHost => bail!(
-            Unsupported,
-            "EpipeRunHost requires the host ePipe ABI, which a standalone \
-             WebAssembly module does not import"
-        ),
-        Opcode::RuntimeWorkRead => bail!(
-            Unsupported,
-            "RuntimeWorkRead requires the runtime work-result ABI, which a \
-             standalone WebAssembly module does not import"
-        ),
-        Opcode::RuntimeWorkAbort => bail!(
-            Unsupported,
-            "RuntimeWorkAbort requires the runtime work-abort ABI, which a \
-             standalone WebAssembly module does not import"
-        ),
-        Opcode::RuntimeWorkWake => bail!(
-            Unsupported,
-            "RuntimeWorkWake requires the runtime work-wake ABI, which a \
-             standalone WebAssembly module does not import"
-        ),
-        Opcode::RuntimeWorkWakeCurrent => bail!(
-            Unsupported,
-            "RuntimeWorkWakeCurrent requires the current-work wake ABI, \
-             which a standalone WebAssembly module does not import"
-        ),
-        Opcode::Jump => {
-            let Some(target) = selected.target else {
-                bail!(
-                    InvalidData,
-                    "a jump at pc {} names no step to reach",
-                    selected.pc
-                )
-            };
-            assembler.write_jump(target)
-        }
-        Opcode::Ret => assembler.write_return(),
-        Opcode::Trap => assembler.write_trap(REFUSED_KIND, selected.pc),
-        Opcode::XmovFp => assembler.write_frame_pointer(*first),
-        Opcode::DataAddress => bail!(
-            Unsupported,
-            "DataAddress materializes a linked-image data address, which a \
-             standalone WebAssembly module does not possess"
-        ),
-        Opcode::FunctionAddress => bail!(
-            Unsupported,
-            "FunctionAddress materializes a linked-image function address, \
-             which a standalone WebAssembly module does not possess"
-        ),
-        _ if moves(opcode) => assembler.write_move(opcode, *first, *second),
-        _ if places_constant(opcode) => assembler.write_constant(
-            opcode,
-            *first,
-            constant_of(selected, opcode)?,
-        ),
-        Opcode::PushFrame | Opcode::PushFrameSave | Opcode::StackAlloc32 => {
-            assembler.write_frame_open(framed(selected, opcode), SAVES_NOTHING)
-        }
-        Opcode::PopFrame | Opcode::PopFrameRestore | Opcode::StackFree32 => {
-            assembler.write_frame_close(framed(selected, opcode), SAVES_NOTHING)
-        }
-        _ => match opcode.operand_layout() {
-            OperandLayout::TwoRegisters => {
-                assembler.write_unary(opcode, *first, *second)
-            }
-            OperandLayout::PackedRegisters | OperandLayout::ThreeRegisters => {
-                assembler.write_binary(opcode, *first, *second, *third)
-            }
-            OperandLayout::Atomic => bail!(
-                Unsupported,
-                "{opcode:?} orders one access against the ones beside it, and \
-                 this module orders everything singly"
-            ),
-            OperandLayout::PackedU6
-            | OperandLayout::TwoRegistersI8
-            | OperandLayout::TwoRegistersU8
-            | OperandLayout::TwoRegistersU32 => assembler
-                .write_binary_constant(
-                    opcode,
-                    *first,
-                    *second,
-                    folded(selected, opcode)?,
-                ),
-            OperandLayout::SelectRegisters => {
-                assembler.write_select(opcode, *first, *second, *third, *fourth)
-            }
-            OperandLayout::AccumulateRegisters => assembler
-                .write_multiply_add(opcode, *first, *second, *third, *fourth),
-            OperandLayout::WideMultiply => assembler
-                .write_multiply_wide(opcode, *first, *second, *third, *fourth),
-            OperandLayout::SixRegisters => assembler.write_add_wide(
-                opcode, *first, *second, *third, *fourth, *fifth, *sixth,
-            ),
-            OperandLayout::ThreeRegistersU128 => bail!(
-                Unsupported,
-                "{opcode:?} permutes a register wider than the one \
-                 `simd128` has, and the sixteen lanes its constant names are \
-                 not the lanes it would permute"
-            ),
-            layout => bail!(
-                Unsupported,
-                "{opcode:?} carries a {layout:?} operand, which this machine \
-                 does not spell"
-            ),
-        },
+        Self::Nop(::polyasm_format::operands::Nop {})
     }
 }

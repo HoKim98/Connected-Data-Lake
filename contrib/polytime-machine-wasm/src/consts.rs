@@ -105,13 +105,6 @@ pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
 /// as it found it, so this is the only block type it spells.
 pub(crate) const BLOCK_TYPE_EMPTY: u8 = 0x40;
 
-/// The operand slot a step names the register it writes in.
-///
-/// The first. Every schema in the registry that writes a register names it
-/// there, which is what lets one reader ask [`::polyasm_format::bank::banks`]
-/// which file a destination belongs to without knowing the schema.
-pub(crate) const DESTINATION_SLOT: usize = 0;
-
 /// The radix a record ordinal is spelled in.
 ///
 /// Ten, by the definition of the notation rather than by any choice here.
@@ -123,15 +116,6 @@ pub(crate) const DECIMAL_RADIX: u32 = 10;
 /// [`LINEAR_BYTES`] reads as a page count times a page size, with no bare
 /// factor in the product.
 pub(crate) const DEFAULT_LINEAR_PAGES: u64 = 16;
-
-/// How many bytes a single-precision float occupies.
-///
-/// The width `f32.load` and `f32.store` move, so a floating-point access the
-/// registry declares at this width is the one they spell.
-pub(crate) const FLOAT_NARROW_BYTES: u8 = 4;
-
-/// How many bytes a double-precision float occupies.
-pub(crate) const FLOAT_WIDE_BYTES: u8 = 8;
 
 /// The export kind that names a function.
 pub(crate) const EXPORT_FUNC: u8 = 0x00;
@@ -214,21 +198,6 @@ pub(crate) const IMPORT_TRAP: &str = "trap";
 /// holds at entry. Written out as bytes because a `v128` constant carries its
 /// hundred and twenty-eight bits literally and has no shorter spelling.
 pub(crate) const INITIAL_VECTOR: [u8; 16] = [0; 16];
-
-/// The operand slot a byte shuffle names its right operand in.
-///
-/// The third. A shuffle names three registers and a constant, and the constant
-/// is not one of the slots, so the right operand is where a three-register step
-/// puts it.
-pub(crate) const SHUFFLE_RIGHT_SLOT: usize = 2;
-
-/// The operand slot a lane insert names the value it writes into a lane.
-///
-/// The third. An insert names the vector it answers, the vector it starts
-/// from and the scalar it puts into one lane, and only the last of those is
-/// read out of a file the destination does not name: `VInsertF64` writes the
-/// vector file and reads the float one here.
-pub(crate) const INSERT_VALUE_SLOT: usize = 2;
 
 /// The value every register global is initialised to.
 ///
@@ -385,27 +354,6 @@ pub(crate) const HALF_WORD_MASK: i64 = (1 << HALF_WORD_BITS) - 1;
 /// answers all ones for a negative value and zero otherwise. That is the mask
 /// a signed widening multiply subtracts the other operand under.
 pub(crate) const SIGN_SHIFT: i64 = 63;
-
-/// The operand slot a conditional move names its condition in.
-///
-/// The second. `FSelect64` names the float file in its other three slots and
-/// the integer file here, which is why the slot is named rather than the
-/// step's bank being taken for the whole of it.
-pub(crate) const SELECT_CONDITION_SLOT: usize = 1;
-
-/// The operand slot a conditional move names the value it answers when the
-/// condition is nonzero.
-pub(crate) const SELECT_TRUE_SLOT: usize = 2;
-
-/// The operand slot a conditional move names the value it answers when the
-/// condition is zero.
-pub(crate) const SELECT_FALSE_SLOT: usize = 3;
-
-/// The operand slot a one-operand step names the register it reads in.
-///
-/// The second, for the same reason [`DESTINATION_SLOT`] is the first: a
-/// schema that reads one register names it after the one it writes.
-pub(crate) const SOURCE_SLOT: usize = 1;
 
 /// The mutability flag of a global something writes.
 pub(crate) const MUTABLE: u8 = 0x01;
@@ -768,14 +716,6 @@ pub(crate) const OP_I64_EXTEND8_S: u8 = 0xc2;
 /// The instruction that answers a thirty-two-bit integer widened with zeroes.
 pub(crate) const OP_I64_EXTEND_I32_U: u8 = 0xad;
 
-/// The instruction that widens a thirty-two-bit integer, carrying its sign.
-///
-/// The twin of [`OP_I64_EXTEND_I32_U`], and the one a step whose registry row
-/// declares a signed narrow lane needs: a lane extracted with its sign
-/// arrives as a negative `i32`, and widening it without the sign would put a
-/// number above four thousand million into the register instead.
-pub(crate) const OP_I64_EXTEND_I32_S: u8 = 0xac;
-
 /// The instruction that answers a signed sixty-four-bit greater-or-equal.
 pub(crate) const OP_I64_GE_S: u8 = 0x59;
 
@@ -983,13 +923,6 @@ pub(crate) const REGISTER_BANKS_VECTOR_NARROW: u32 = 3;
 /// ask for is one whole register.
 pub(crate) const REGISTER_BYTES: u32 = 8;
 
-/// The callee-saved bank one frame step preserves.
-///
-/// Always empty. It is a parameter of the directive and of this target: a
-/// guest register here is a module global, and nothing a call does disturbs
-/// one, so there is no bank to write to memory and read back.
-pub(crate) const SAVES_NOTHING: u32 = 0;
-
 /// The section that carries every function body.
 pub(crate) const SECTION_CODE: u8 = 0x0a;
 
@@ -1091,22 +1024,11 @@ pub(crate) const VECTOR_I8X16_SWIZZLE: u32 = 14;
 /// sixteen lanes.
 pub(crate) const VECTOR_I8X16_SPLAT: u32 = 15;
 
-/// The selector that reads one of sixteen byte lanes, carrying its sign.
-pub(crate) const VECTOR_I8X16_EXTRACT_LANE_S: u32 = 21;
-
 /// The selector that reads one of sixteen byte lanes, carrying no sign.
-///
-/// The twin of [`VECTOR_I8X16_EXTRACT_LANE_S`], and which of the two a step
-/// is written as is `polyasm-format`'s answer and not a name's: the registry
-/// declares the sign a narrow lane crosses with, and both spellings are one
-/// row.
 pub(crate) const VECTOR_I8X16_EXTRACT_LANE_U: u32 = 22;
 
 /// The selector that writes one of sixteen byte lanes.
 pub(crate) const VECTOR_I8X16_REPLACE_LANE: u32 = 23;
-
-/// The selector that reads one of eight halfword lanes, carrying its sign.
-pub(crate) const VECTOR_I16X8_EXTRACT_LANE_S: u32 = 24;
 
 /// The selector that reads one of eight halfword lanes, carrying no sign.
 pub(crate) const VECTOR_I16X8_EXTRACT_LANE_U: u32 = 25;
@@ -1180,13 +1102,6 @@ pub(crate) const VECTOR_I8X16_SHR_U: u32 = 109;
 
 /// How many bytes one vector register holds.
 pub const VECTOR_BYTES: u32 = 16;
-
-/// How many lanes a byte shuffle names.
-///
-/// Sixteen, one per byte of the answer. Each is an index into the two operands
-/// laid end to end, so an index below sixteen reads the left and one from
-/// sixteen up reads the right.
-pub(crate) const SHUFFLE_LANES: u32 = 16;
 
 /// How many lanes a byte shuffle may index into.
 ///
