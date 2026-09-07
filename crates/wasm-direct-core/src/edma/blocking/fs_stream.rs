@@ -1,4 +1,5 @@
 use core::{
+    ffi::c_char,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -16,7 +17,7 @@ impl crate::builtins::fs_stream::FilesystemStreamModule for super::Blocking {
     unsafe fn __listdir_raw(
         &self,
         ret: &'static IntoReturn<Result<DirEntry>>,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> crate::runtime::WorkId {
         self::listdir_raw(ret, path_ptr, path_len)
@@ -25,7 +26,7 @@ impl crate::builtins::fs_stream::FilesystemStreamModule for super::Blocking {
 
 pub(crate) fn listdir_raw(
     ret: &'static IntoReturn<Result<DirEntry>>,
-    path_ptr: *const i8,
+    path_ptr: *const c_char,
     path_len: u64,
 ) -> WorkId {
     // Validate path

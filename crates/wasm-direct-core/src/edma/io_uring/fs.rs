@@ -1,4 +1,4 @@
-use core::mem;
+use core::{ffi::c_char, mem};
 
 use io_uring::{opcode, types};
 
@@ -36,7 +36,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
     async unsafe fn mkdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         mode: u32,
         recursive: bool,
@@ -71,7 +71,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
     async unsafe fn open_file_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<RawFd> {
@@ -101,7 +101,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
     async unsafe fn open_file_with_statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<File<RawFd>> {
@@ -144,9 +144,9 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
     async unsafe fn read_link_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
-        dst_ptr: *mut i8,
+        dst_ptr: *mut c_char,
         dst_len: u64,
     ) -> Result<u64> {
         unsafe {
@@ -164,7 +164,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
     async unsafe fn rmdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()> {
         // Validate path
@@ -188,7 +188,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
     async unsafe fn statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<FileMetadata> {
         // Validate path
@@ -221,7 +221,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
     async unsafe fn unlink_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()> {
         // Validate path

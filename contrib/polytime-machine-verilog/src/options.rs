@@ -8,6 +8,9 @@
 use std::string::String;
 
 use ::clap::Parser;
+use ::polyasm_format::board::{FpgaBoard, from_target};
+use ::polytime_core::Result;
+use ::wasm_direct_core::error::error;
 
 /// What the Verilog machine is told about the design it emits and runs.
 ///
@@ -103,6 +106,18 @@ pub struct VerilogMachineOptions {
         default_value_t = crate::consts::STACK_BYTES
     )]
     pub stack_bytes: u64,
+
+    /// The exact FPGA board this design is synthesized for.
+    ///
+    /// A generic FPGA is deliberately not a target: each board has its own
+    /// clock table and mandatory atomic implementation in the shared PolyASM
+    /// board ABI.
+    #[arg(
+        long = "machine-verilog-target",
+        env = "POLYTIME_MACHINE_VERILOG_TARGET",
+        default_value = crate::consts::TARGET
+    )]
+    pub target: String,
 }
 
 impl Default for VerilogMachineOptions {
@@ -115,6 +130,18 @@ impl Default for VerilogMachineOptions {
 }
 
 impl VerilogMachineOptions {
+    /// Resolves the exact board ABI this option names.
+    #[inline]
+    pub fn board(&self) -> Result<&'static FpgaBoard> {
+        from_target(&self.target).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "{} is not a registered FPGA target",
+                self.target
+            )
+        })
+    }
+
     /// Reads every option from the environment alone.
     #[inline]
     pub fn from_env() -> Self {

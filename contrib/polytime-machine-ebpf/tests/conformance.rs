@@ -16,10 +16,11 @@ use ::polytime_machine_ebpf::Insn;
 #[path = "support/ubpf.rs"]
 mod fixture;
 
-const CASES: usize = 46;
+const CASES: usize = 48;
 const RAW_CASES: usize = 6;
-const EXECUTABLE_CASES: usize = 40;
+const EXECUTABLE_CASES: usize = 41;
 const MEMORY_CASES: usize = 7;
+const RELOAD_CASES: usize = 1;
 const UNLOAD_CASES: usize = 1;
 const NEGATIVE_CASES: usize = 45;
 const NEGATIVE_SOURCE_CASES: usize = 15;
@@ -54,6 +55,11 @@ fn the_complete_official_suite_is_present_once() {
         cases.iter().filter(|case| !case.memory.is_empty()).count(),
         MEMORY_CASES,
         "the official memory-bearing suite changed size",
+    );
+    assert_eq!(
+        cases.iter().filter(|case| case.reload).count(),
+        RELOAD_CASES,
+        "the official refused-reload suite changed size",
     );
     assert_eq!(
         cases.iter().filter(|case| case.unload).count(),

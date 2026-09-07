@@ -1,4 +1,7 @@
-use core::{ffi::CStr, mem};
+use core::{
+    ffi::{CStr, c_char},
+    mem,
+};
 
 use crate::{
     dylib::abi::CURRENT_GUEST,
@@ -24,7 +27,10 @@ pub(crate) const fn statx_mask() -> u32 {
 }
 
 #[inline]
-pub(crate) fn validate_path<'a>(ptr: *const i8, len: u64) -> Result<&'a CStr> {
+pub(crate) fn validate_path<'a>(
+    ptr: *const c_char,
+    len: u64,
+) -> Result<&'a CStr> {
     // validate the guest memory boundary
     // SAFETY: impl u8: Copy
     let data = ptr.cast::<u8>();
@@ -80,7 +86,7 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
     ))]
     async unsafe fn mkdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         mode: u32,
         recursive: bool,
@@ -116,7 +122,7 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
     ))]
     async unsafe fn open_file_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<RawFd> {
@@ -161,7 +167,7 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
     ))]
     async unsafe fn open_file_with_statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<File<RawFd>> {
@@ -203,9 +209,9 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
     ))]
     async unsafe fn read_link_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
-        dst_ptr: *mut i8,
+        dst_ptr: *mut c_char,
         dst_len: u64,
     ) -> Result<u64> {
         // Validate path
@@ -232,7 +238,7 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
     ))]
     async unsafe fn rmdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()> {
         // Validate path
@@ -257,7 +263,7 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
     ))]
     async unsafe fn statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<FileMetadata> {
         // Validate path
@@ -292,7 +298,7 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
     ))]
     async unsafe fn unlink_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()> {
         // Validate path

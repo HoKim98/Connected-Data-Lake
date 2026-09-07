@@ -146,6 +146,7 @@ fn options() -> VerilogMachineOptions {
         register_bits: 64,
         reset_active_high: true,
         stack_bytes: 8 * 1024 * 1024,
+        target: "xilinx-zynq-7000-100mhz".into(),
     }
 }
 

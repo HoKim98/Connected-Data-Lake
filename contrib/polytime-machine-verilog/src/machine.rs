@@ -12,7 +12,9 @@
 use ::core::num::NonZeroU32;
 
 use ::polyasm_format::{
-    executable::{Instruction, Opcode, OperandLayout},
+    access::Direction as MemoryDirection,
+    board::{FpgaBoard, InstructionClass},
+    executable::{AtomicOperation, ByteOrder, Instruction, Opcode, OperandLayout},
     ir::Program,
     operands::carried,
     syscall::{self, Id, PointerWidth},
@@ -22,7 +24,7 @@ use ::polytime_core::{
     Result,
     capability::{
         Capabilities, Context, Design as VerilogDesign,
-        Instructions as Available, Timing,
+        Instructions as Available, Ordering as MemoryOrdering, Timing,
     },
     environment::{Calling, Environment},
     machine::{
@@ -71,6 +73,8 @@ enum Port {
     None,
     /// The memory port is driven.
     Memory,
+    /// The memory port is held for one indivisible transaction.
+    Atomic,
     /// The host handshake is driven.
     Host,
     /// A transfer is taken, so the fetch ahead of it is thrown away.
@@ -88,6 +92,7 @@ enum Port {
 /// pointer to the top of memory and the cycle counter to nothing, so what
 /// the counter answers is the cost of that record alone.
 pub struct VerilogMachine<'a, const REGISTERS: usize> {
+    board: &'static FpgaBoard,
     bodies: &'a [Body],
     code: &'a [u8],
     cycles: u64,
@@ -137,8 +142,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 "a design drives an address of one to sixty-four bits"
             )
         }
+        let board = options.board()?;
         let stack = linear_length(linear)?;
         Ok(Self {
+            board,
             bodies,
             code,
             cycles: 0,
@@ -160,6 +167,12 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     #[inline]
     pub fn emitted(&self) -> &[u8] {
         self.object.get(..self.emitted).unwrap_or_default()
+    }
+
+    /// Answers the exact FPGA board ABI this design targets.
+    #[inline]
+    pub const fn board(&self) -> &'static FpgaBoard {
+        self.board
     }
 
     /// Answers how many records are emitted.
@@ -246,9 +259,13 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
 
     /// Answers what one instruction costs on the port it drove.
     fn cost(&self, port: Port) -> u64 {
+        if matches!(port, Port::Atomic) {
+            return u64::from(self.board.cycles(InstructionClass::Atomic));
+        }
         let stall = match port {
             Port::None => 0,
             Port::Memory => self.options.memory_cycles,
+            Port::Atomic => 0,
             Port::Host => self.options.host_call_cycles,
             Port::Taken => self.options.branch_cycles,
         };
@@ -317,7 +334,12 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             })
     }
 
-    fn port_read(&self, fields: Fields, width: usize) -> Result<u64> {
+    fn port_read(
+        &self,
+        fields: Fields,
+        width: usize,
+        order: ByteOrder,
+    ) -> Result<u64> {
         let address = self.port_address(fields)?;
         let cell = self
             .linear
@@ -327,7 +349,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             })?;
         let mut value = 0;
         for (index, byte) in cell.iter().enumerate() {
-            value |= u64::from(*byte) << (index * 8);
+            let place = match order {
+                ByteOrder::Little => index,
+                ByteOrder::Big => width - index - 1,
+            };
+            value |= u64::from(*byte) << (place * 8);
         }
         Ok(value)
     }
@@ -337,6 +363,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         fields: Fields,
         width: usize,
         value: u64,
+        order: ByteOrder,
     ) -> Result<()> {
         let address = self.port_address(fields)?;
         let cell = self
@@ -346,8 +373,95 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 error!(InvalidInput, "the guest addressed past its memory")
             })?;
         let written = value.to_le_bytes();
-        for (byte, value) in cell.iter_mut().zip(written) {
-            *byte = value;
+        for (index, byte) in cell.iter_mut().enumerate() {
+            let place = match order {
+                ByteOrder::Little => index,
+                ByteOrder::Big => width - index - 1,
+            };
+            *byte = written[place];
+        }
+        Ok(())
+    }
+
+    /// Performs one indivisible memory step in the software evaluation of
+    /// this design.
+    fn atomically(&mut self, opcode: Opcode, fields: Fields) -> Result<()> {
+        let shape = ::polyasm_format::access::access(opcode)
+            .filter(|shape| shape.atomic.is_some())
+            .ok_or_else(|| {
+                error!(InvalidData, "{opcode:?} names no atomic access")
+            })?;
+        let operation = shape.atomic.ok_or_else(|| {
+            error!(InvalidData, "{opcode:?} names no atomic operation")
+        })?;
+        let width = usize::from(shape.width.bytes());
+        let bits = shape.width.bits();
+        if bits > self.options.register_bits {
+            bail!(
+                Unsupported,
+                "a {}-bit design cannot carry {bits}-bit {opcode:?}",
+                self.options.register_bits
+            )
+        }
+        let order = shape.order.unwrap_or(ByteOrder::Little);
+        let old = self.port_read(fields, width, order)? & bit_mask(bits);
+        match operation {
+            AtomicOperation::Load => {
+                if !matches!(shape.direction, MemoryDirection::Read) {
+                    bail!(InvalidData, "{opcode:?} is not an atomic load")
+                }
+                self.set_register(fields.regs[0], old)?;
+            }
+            AtomicOperation::Store => {
+                if !matches!(shape.direction, MemoryDirection::Write) {
+                    bail!(InvalidData, "{opcode:?} is not an atomic store")
+                }
+                let operand = self.register(fields.regs[2])? & bit_mask(bits);
+                self.port_write(fields, width, operand, order)?;
+            }
+            operation => {
+                if !matches!(
+                    shape.direction,
+                    MemoryDirection::ReadModifyWrite
+                ) {
+                    bail!(InvalidData, "{opcode:?} is not an atomic update")
+                }
+                let into = self.register(fields.regs[0])? & bit_mask(bits);
+                let operand = self.register(fields.regs[2])? & bit_mask(bits);
+                let written = match operation {
+                    AtomicOperation::CompareAndSwap => {
+                        if old == into { operand } else { old }
+                    }
+                    AtomicOperation::Add => old.wrapping_add(operand),
+                    AtomicOperation::Sub => old.wrapping_sub(operand),
+                    AtomicOperation::And => old & operand,
+                    AtomicOperation::Nand => !(old & operand),
+                    AtomicOperation::Or => old | operand,
+                    AtomicOperation::Xor => old ^ operand,
+                    AtomicOperation::Exchange => operand,
+                    AtomicOperation::SignedMin => {
+                        if signed(old, bits) < signed(operand, bits) {
+                            old
+                        } else {
+                            operand
+                        }
+                    }
+                    AtomicOperation::SignedMax => {
+                        if signed(old, bits) > signed(operand, bits) {
+                            old
+                        } else {
+                            operand
+                        }
+                    }
+                    AtomicOperation::UnsignedMin => old.min(operand),
+                    AtomicOperation::UnsignedMax => old.max(operand),
+                    AtomicOperation::Load | AtomicOperation::Store => {
+                        bail!(InvalidData, "{opcode:?} has the wrong direction")
+                    }
+                } & bit_mask(bits);
+                self.port_write(fields, width, written, order)?;
+                self.set_register(fields.regs[0], old)?;
+            }
         }
         Ok(())
     }
@@ -416,6 +530,9 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 ))
             }
             Opcode::Trap => bail!(Interrupted, "the record trapped"),
+            Opcode::AtomicFence => {
+                Ok((Edge::Pc(next), Port::Atomic))
+            }
             Opcode::Xzero => {
                 self.set_register(first, 0)?;
                 Ok((Edge::Pc(next), Port::None))
@@ -579,19 +696,34 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 Ok((Edge::Pc(next), Port::None))
             }
             opcode => {
+                if ::polyasm_format::access::access(opcode)
+                    .is_some_and(|shape| shape.atomic.is_some())
+                {
+                    self.atomically(opcode, fields)?;
+                    return Ok((Edge::Pc(next), Port::Atomic));
+                }
                 if let Some(shape) = access(opcode) {
                     let width = usize::try_from(shape.width).map_err(|_| {
                         error!(InvalidInput, "an access is wider than memory")
                     })?;
                     if shape.load {
-                        let read = self.port_read(fields, width)?;
+                        let read = self.port_read(
+                            fields,
+                            width,
+                            ByteOrder::Little,
+                        )?;
                         self.set_register(
                             first,
                             widen(read, shape.width * 8, shape.signed),
                         )?;
                     } else {
                         let value = self.register(first)?;
-                        self.port_write(fields, width, value)?;
+                        self.port_write(
+                            fields,
+                            width,
+                            value,
+                            ByteOrder::Little,
+                        )?;
                     }
                     return Ok((Edge::Pc(next), Port::Memory));
                 }
@@ -653,6 +785,22 @@ const fn widen(value: u64, bits: u32, signed: bool) -> u64 {
     }
 }
 
+/// Answers the low-bit mask one memory width occupies.
+#[inline]
+const fn bit_mask(bits: u32) -> u64 {
+    if bits >= u64::BITS {
+        u64::MAX
+    } else {
+        (1_u64 << bits) - 1
+    }
+}
+
+/// Reads a width-bounded integer through its own sign bit.
+#[inline]
+const fn signed(value: u64, bits: u32) -> i64 {
+    widen(value, bits, true).cast_signed()
+}
+
 /// Answers whether one comparison holds of two register words.
 ///
 /// The width and the signedness are the tag's rather than the file's, so a
@@ -709,13 +857,16 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                 data_bits: self.options.register_bits,
                 memory_latency: cycles_of(self.options.memory_cycles),
                 reset_low: !self.options.reset_active_high,
+                clock_period_ps: Some(clock_period_ps(self.board.clock_hz())),
                 ..Capabilities::VERILOG.design.unwrap_or_default()
             }),
             held_registers: NonZeroU32::new(register_width::<REGISTERS>()),
             instructions: Capabilities::VERILOG
                 .instructions
                 .difference(Available::FUSED_BRANCH)
-                .union(Available::INTEGER_DIVIDE),
+                .union(Available::INTEGER_DIVIDE)
+                .union(Available::ATOMIC),
+            ordering: MemoryOrdering::Sequential,
             pointer_width: if self.options.address_bits > 32 {
                 PointerWidth::Bits64
             } else {
@@ -730,6 +881,9 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                 multiply: scalar,
                 scalar,
                 store: memory,
+                atomic: u32::from(
+                    self.board.cycles(InstructionClass::Atomic),
+                ),
                 taken_branch: cycles_of(self.options.branch_cycles),
                 ..match Capabilities::VERILOG.timing {
                     Some(timing) => timing,
@@ -6234,8 +6388,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicLoadI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic_load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicLoadI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
     }
 
     #[inline]
@@ -6243,11 +6407,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicLoadI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicLoadI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
     }
 
     #[inline]
@@ -6255,11 +6426,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicLoadI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicLoadI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
     }
 
     #[inline]
@@ -6267,11 +6445,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicLoadI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicLoadI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
     }
 
     #[inline]
@@ -6279,11 +6464,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicLoadI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicLoadI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
     }
 
     #[inline]
@@ -6291,11 +6483,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicLoadI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicLoadI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
     }
 
     #[inline]
@@ -6303,11 +6502,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicLoadI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_load(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicLoadI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+            )
+        })
     }
 
     #[inline]
@@ -6315,8 +6521,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicStoreI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic_store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicStoreI8.tag()),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6326,11 +6542,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicStoreI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicStoreI16Little.tag()),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6338,11 +6561,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicStoreI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicStoreI16Big.tag()),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6352,11 +6582,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicStoreI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicStoreI32Little.tag()),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6364,11 +6601,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicStoreI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicStoreI32Big.tag()),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6378,11 +6622,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicStoreI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicStoreI64Little.tag()),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6390,11 +6641,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicStoreI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic_store(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicStoreI64Big.tag()),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6404,11 +6662,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicCompareAndSwapI8 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicCompareAndSwapI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6416,11 +6682,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicCompareAndSwapI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicCompareAndSwapI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6428,11 +6702,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicCompareAndSwapI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicCompareAndSwapI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6440,11 +6722,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicCompareAndSwapI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicCompareAndSwapI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6452,11 +6742,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicCompareAndSwapI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicCompareAndSwapI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6464,11 +6762,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicCompareAndSwapI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicCompareAndSwapI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6476,11 +6782,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicCompareAndSwapI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicCompareAndSwapI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6488,8 +6802,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicAddI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAddI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6497,11 +6822,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAddI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAddI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6509,11 +6842,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAddI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAddI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6521,11 +6862,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAddI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAddI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6533,11 +6882,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAddI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAddI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6545,11 +6902,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAddI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAddI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6557,11 +6922,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAddI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAddI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6569,8 +6942,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicSubI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSubI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6578,11 +6962,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSubI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSubI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6590,11 +6982,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSubI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSubI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6602,11 +7002,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSubI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSubI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6614,11 +7022,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSubI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSubI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6626,11 +7042,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSubI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSubI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6638,11 +7062,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSubI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSubI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6650,8 +7082,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicAndI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAndI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6659,11 +7102,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAndI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAndI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6671,11 +7122,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAndI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAndI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6683,11 +7142,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAndI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAndI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6695,11 +7162,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAndI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAndI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6707,11 +7182,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAndI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAndI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6719,11 +7202,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicAndI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicAndI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6731,8 +7222,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicNandI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicNandI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6740,11 +7242,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicNandI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicNandI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6752,11 +7262,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicNandI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicNandI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6764,11 +7282,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicNandI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicNandI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6776,11 +7302,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicNandI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicNandI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6788,11 +7322,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicNandI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicNandI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6800,11 +7342,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicNandI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicNandI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6812,8 +7362,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicOrI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicOrI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6821,11 +7382,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicOrI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicOrI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6833,11 +7402,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicOrI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicOrI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6845,11 +7422,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicOrI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicOrI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6857,11 +7442,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicOrI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicOrI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6869,11 +7462,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicOrI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicOrI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6881,11 +7482,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicOrI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicOrI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6893,8 +7502,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicXorI8 unit")
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicXorI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6902,11 +7522,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicXorI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicXorI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6914,11 +7542,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicXorI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicXorI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6926,11 +7562,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicXorI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicXorI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6938,11 +7582,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicXorI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicXorI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6950,11 +7602,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicXorI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicXorI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6962,11 +7622,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicXorI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicXorI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6974,11 +7642,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicExchangeI8 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicExchangeI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -6988,11 +7664,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicExchangeI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicExchangeI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7002,11 +7686,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicExchangeI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicExchangeI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7016,11 +7708,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicExchangeI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicExchangeI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7030,11 +7730,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicExchangeI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicExchangeI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7044,11 +7752,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicExchangeI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicExchangeI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7058,11 +7774,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicExchangeI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicExchangeI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7070,11 +7794,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMinI8 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMinI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7082,11 +7814,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMinI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMinI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7096,11 +7836,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMinI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMinI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7108,11 +7856,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMinI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMinI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7122,11 +7878,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMinI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMinI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7134,11 +7898,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMinI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMinI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7148,11 +7920,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMinI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMinI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7160,11 +7940,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMaxI8 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMaxI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7172,11 +7960,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMaxI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMaxI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7186,11 +7982,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMaxI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMaxI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7198,11 +8002,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMaxI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMaxI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7212,11 +8024,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMaxI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMaxI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7224,11 +8044,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMaxI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMaxI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7238,11 +8066,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicSignedMaxI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicSignedMaxI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7250,11 +8086,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMinI8 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMinI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7262,11 +8106,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMinI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMinI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7276,11 +8128,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMinI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMinI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7288,11 +8148,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMinI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMinI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7302,11 +8170,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMinI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMinI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7314,11 +8190,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMinI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMinI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7328,11 +8212,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMinI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMinI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7340,11 +8232,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMaxI8 unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMaxI8.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7352,11 +8252,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMaxI16Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMaxI16Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7366,11 +8274,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMaxI16Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMaxI16Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7378,11 +8294,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMaxI32Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMaxI32Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7392,11 +8316,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMaxI32Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMaxI32Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7404,11 +8336,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMaxI64Little unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMaxI64Little.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7418,11 +8358,19 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             '_,
         >,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this Verilog design has no AtomicUnsignedMaxI64Big unit"
-        )
+        self.arm(|sink, options, position| {
+            emit::atomic(
+                sink,
+                options,
+                position,
+                register_width::<REGISTERS>(),
+                u32::from(Opcode::AtomicUnsignedMaxI64Big.tag()),
+                operands.into.register.number(),
+                operands.base.register.number(),
+                i64::from(operands.displacement),
+                operands.operand.register.number(),
+            )
+        })
     }
 
     #[inline]
@@ -7430,8 +8378,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no AtomicFence unit")
+        let carried::AtomicFence { .. } = operands;
+        self.arm(|sink, options, position| {
+            emit::atomic_fence(sink, options, position)
+        })
     }
 
     #[inline]
@@ -9047,6 +9997,14 @@ impl<P: Program + ?Sized, const REGISTERS: usize> Machine<P>
         let Bounding { program, record } = bounding;
         program.length(record).to_usize()
     }
+}
+
+/// Answers the integral picoseconds that conservatively cover one board
+/// clock period.
+#[inline]
+fn clock_period_ps(clock_hz: u64) -> u32 {
+    let picoseconds = 1_000_000_000_000_u64.div_ceil(clock_hz);
+    u32::try_from(picoseconds).unwrap_or(u32::MAX)
 }
 
 /// Answers a cycle count in the width [`Capabilities`] carries.

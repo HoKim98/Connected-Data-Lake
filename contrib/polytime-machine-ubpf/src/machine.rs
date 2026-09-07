@@ -397,6 +397,9 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         if self.open.is_some() {
             bail!(InvalidInput, "words arrived while a record stands open")
         }
+        if self.opened().iter().any(|opened| opened.record == record) {
+            bail!(InvalidInput, "record {record} has already been adopted")
+        }
         let first = self.written;
         let Some(slots) = self
             .code

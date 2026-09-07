@@ -25,8 +25,8 @@ const DEPTH: usize = 8;
 const LINEAR: usize = 1 << 16;
 const CONTEXT: usize = 1;
 const ANSWER: usize = 0;
-const CASES: usize = 46;
-const EXECUTABLE: usize = 40;
+const CASES: usize = 48;
+const EXECUTABLE: usize = 41;
 const NEGATIVE_CASES: usize = 45;
 const NEGATIVE_SOURCE_CASES: usize = 15;
 
@@ -171,13 +171,43 @@ fn every_official_executable_says_what_it_expects() {
     let cases = fixture::cases();
     let absent: Vec<String> = cases
         .iter()
-        .filter(|case| case.raw.is_none() && case.expected.is_none())
+        .filter(|case| {
+            case.raw.is_none() && case.expected.is_none() && !case.reload
+        })
         .map(|case| case.id.clone())
         .collect();
     assert!(
         absent.is_empty(),
         "fixtures with neither raw words nor an answer escaped both judges: {absent:?}",
     );
+}
+
+#[test]
+fn every_official_reload_without_unload_is_refused() {
+    let cases = fixture::cases();
+    let reloads: Vec<&fixture::Case> =
+        cases.iter().filter(|case| case.reload).collect();
+    assert_eq!(
+        reloads.len(),
+        1,
+        "the official refused-reload suite changed size",
+    );
+    for case in reloads {
+        let mut linear = vec![0_u8; LINEAR];
+        let mut machine =
+            Box::new(UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+                &mut linear,
+                UbpfMachineOptions::default(),
+            ));
+        machine.adopt(0, &case.words).unwrap_or_else(|error| {
+            panic!("{} cannot be adopted once: {error}", case.id)
+        });
+        assert!(
+            machine.adopt(0, &case.words).is_err(),
+            "{} loaded twice without an intervening unload",
+            case.id,
+        );
+    }
 }
 
 #[test]

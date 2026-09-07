@@ -131,6 +131,7 @@ fn options() -> VerilogMachineOptions {
         register_bits: 64,
         reset_active_high: true,
         stack_bytes: 1 << 16,
+        target: "xilinx-zynq-7000-100mhz".into(),
     }
 }
 
@@ -439,10 +440,10 @@ fn the_rows_this_design_writes_and_does_not_walk_are_these() {
 /// transfer whose landing is a register rather than an arm number.
 ///
 /// [`::polyasm_format::access::access`] is the memory, and it separates two
-/// answers this design gives for different reasons. A row whose access is
-/// indivisible is refused because there is no atomic lane on the port, and a
-/// row whose access is ordinary and still unwritten is one whose address
-/// family or byte order the emitted port does not drive.
+/// answers this design gives for different reasons. Every indivisible row is
+/// written through the board target's mandatory atomic lane, and an ordinary
+/// access still unwritten is one whose address family or byte order the
+/// emitted port does not drive.
 ///
 /// [`::polyasm_format::access::run`] is the other half of the memory column
 /// and states two answers. Four rows receive a byte count from their own
@@ -459,7 +460,7 @@ fn the_rows_this_design_writes_and_does_not_walk_are_these() {
 /// above is written in: a row that starts being written leaves this list and
 /// turns the file red.
 ///
-/// Six families and a fence. A jump table, whose landings are a table of arm
+/// Six families. A jump table, whose landings are a table of arm
 /// numbers inside a `case` whose arms are already the landings; the counting
 /// networks (`ctz`, `clz`, `popcnt`); the conditional move; the two rows that
 /// read the program counter and the link register, neither of which is a
@@ -467,11 +468,7 @@ fn the_rows_this_design_writes_and_does_not_walk_are_these() {
 /// the bit mask; and the multi-word arithmetic (`madd`, the high multiply,
 /// the doubled-width sum and difference, the widening multiply), every one of
 /// which answers more bits than one `XLEN` register holds or needs a second
-/// destination the arm has no port for. `AtomicFence` is here rather than
-/// with the atomics because it addresses nothing, so
-/// [`::polyasm_format::access::access`] answers nothing for it: it is an
-/// ordering barrier, and a single-issue `case (pc)` with one memory port
-/// reorders nothing to bar.
+/// destination the arm has no port for.
 #[test]
 fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
     let rows = registry();
@@ -586,7 +583,6 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
             Opcode::Xsub128,
             Opcode::Xwidemul64S,
             Opcode::Xwidemul64U,
-            Opcode::AtomicFence,
             Opcode::DataAddress,
             Opcode::FunctionAddress,
         ],

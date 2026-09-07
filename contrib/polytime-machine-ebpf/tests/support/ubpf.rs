@@ -64,6 +64,9 @@ pub struct Case {
     /// The answer the fixture requires, absent for encoding-only cases.
     pub expected: Option<u64>,
 
+    /// Whether the upstream harness requires a second load to be refused.
+    pub reload: bool,
+
     /// Whether the upstream harness asks for an unload and reload first.
     pub unload: bool,
 }
@@ -246,6 +249,7 @@ fn read(path: &Path) -> Case {
     let mut memory = Vec::new();
     let mut raw = Vec::new();
     let mut expected = None;
+    let mut reload = false;
     let mut unload = false;
 
     for (index, source) in text.lines().enumerate() {
@@ -259,6 +263,10 @@ fn read(path: &Path) -> Case {
                 "mem" => Section::Memory,
                 "raw" => Section::Raw,
                 "result" => Section::Result,
+                "reload" => {
+                    reload = true;
+                    Section::Other
+                }
                 "unload" => {
                     unload = true;
                     Section::Other
@@ -311,6 +319,7 @@ fn read(path: &Path) -> Case {
         raw: (!raw.is_empty()).then_some(raw),
         memory,
         expected,
+        reload,
         unload,
     }
 }

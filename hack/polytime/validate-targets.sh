@@ -127,6 +127,7 @@ cd -- "$REPO_ROOT"
 
 readonly -a REQUIRED_COMMANDS=(
     aarch64-linux-gnu-as
+    aarch64-linux-gnu-gcc
     aarch64-linux-gnu-ld
     cargo
     clang
@@ -136,6 +137,8 @@ readonly -a REQUIRED_COMMANDS=(
     ptxas
     python3
     qemu-aarch64
+    qemu-riscv64
+    riscv64-linux-gnu-gcc
     rustc
     rustup
     sudo
@@ -165,6 +168,33 @@ run_logged polyasm-proof-toolchain \
     rustup run "$POLYASM_PROOF_TOOLCHAIN" rustc \
     --target "$POLYASM_TARGET" \
     --print cfg
+
+# The compiler is a host program as well as a producer of target programs.
+# Cross-checking only type-checks the foreign half and leaves every syscall,
+# allocator and portable runtime path unentered, so both non-x86 hosts run the
+# facade's complete test set under their own Linux userspace here.
+run_logged host-aarch64-runtime \
+    env \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target aarch64-unknown-linux-gnu \
+    --package polytime \
+    --all-features
+run_logged host-riscv64-runtime \
+    env \
+    CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc \
+    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUNNER=qemu-riscv64 -L /usr/riscv64-linux-gnu" \
+    "$CARGO_COMMAND" test \
+    --manifest-path "$REPO_ROOT/Cargo.toml" \
+    --locked \
+    --offline \
+    --target riscv64gc-unknown-linux-gnu \
+    --package polytime \
+    --all-features
 grep -Fx 'target_abi="polyasm"' "$LOG_DIR/polyasm-toolchain.log" \
     >/dev/null || fail "$POLYASM_TARGET is not a PolyASM target"
 grep -Fx 'target_arch="polyasm"' "$LOG_DIR/polyasm-toolchain.log" \

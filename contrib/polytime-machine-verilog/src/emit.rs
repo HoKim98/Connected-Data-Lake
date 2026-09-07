@@ -13,7 +13,8 @@
 //! pass could not reach back into.
 
 use ::polyasm_format::{
-    executable::Opcode,
+    board::{AtomicImplementation, InstructionClass},
+    executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
     fault::{Fault, fault},
     width::{Extension, Width, extension, width},
 };
@@ -926,12 +927,28 @@ pub fn module_open(
         "reg [XLEN-1:0] x [0:REGISTERS-1];",
         "reg [ALEN-1:0] pc;",
         "reg [ALEN-1:0] sp;",
-        "reg phase;",
+        "reg [15:0] phase;",
     ] {
         sink.indent(1)?;
         sink.text(declaration)?;
         sink.newline()?;
     }
+    match options.board()?.atomic() {
+        AtomicImplementation::Serialized => sink.indent(1)?,
+        AtomicImplementation::InferredDualPort => {
+            sink.indent(1)?;
+            sink.text("(* ram_style = \"block\" *) ")?;
+        }
+        AtomicImplementation::InferredM20k => {
+            sink.indent(1)?;
+            sink.text("(* ramstyle = \"M20K\" *) ")?;
+        }
+    }
+    sink.text("reg [XLEN-1:0] atomic_result;")?;
+    sink.newline()?;
+    sink.indent(1)?;
+    sink.text("reg [XLEN-1:0] atomic_write;")?;
+    sink.newline()?;
     sink.newline()?;
     sink.indent(1)?;
     sink.text("always @(posedge clk) begin")?;
@@ -947,6 +964,7 @@ pub fn module_open(
         "done <= 1'b0;",
         "trapped <= 1'b0;",
         "trap_kind <= 8'h00;",
+        "mem_lock <= 1'b0;",
         "mem_read <= 1'b0;",
         "mem_write <= 1'b0;",
         "mem_strobe <= 8'h00;",
@@ -954,7 +972,8 @@ pub fn module_open(
         "mem_wdata <= {XLEN{1'b0}};",
         "host_request <= 1'b0;",
         "host_ordinal <= 8'h00;",
-        "phase <= 1'b0;",
+        "phase <= 16'd0;",
+        "atomic_result <= {XLEN{1'b0}};",
         "pc <= {ALEN{1'b0}};",
         "sp <= STACK_TOP;",
         "status <= {XLEN{1'b0}};",
@@ -1577,6 +1596,57 @@ fn address(
     sink.newline()
 }
 
+/// Writes the low `bits` of one memory-port word in the byte order an opcode
+/// names.
+fn ordered(
+    sink: &mut Sink<'_>,
+    source: &str,
+    bits: u32,
+    order: ByteOrder,
+) -> Result<()> {
+    if matches!(order, ByteOrder::Little) || bits == u8::BITS {
+        sink.text(source)?;
+        sink.text("[")?;
+        sink.decimal(u64::from(bits - 1))?;
+        sink.text(":0]")?;
+        return Ok(());
+    }
+    sink.text("{")?;
+    let bytes = bits / u8::BITS;
+    for byte in 0..bytes {
+        if byte != 0 {
+            sink.text(", ")?;
+        }
+        let low = byte * u8::BITS;
+        sink.text(source)?;
+        sink.text("[")?;
+        sink.decimal(u64::from(low + u8::BITS - 1))?;
+        sink.text(":")?;
+        sink.decimal(u64::from(low))?;
+        sink.text("]")?;
+    }
+    sink.text("}")
+}
+
+/// Writes one ordered memory value zero-extended to the design word.
+fn ordered_wide(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    source: &str,
+    bits: u32,
+    order: ByteOrder,
+) -> Result<()> {
+    if bits < options.register_bits {
+        sink.text("{{(XLEN-")?;
+        sink.decimal(u64::from(bits))?;
+        sink.text("){1'b0}}, ")?;
+        ordered(sink, source, bits, order)?;
+        sink.text("}")
+    } else {
+        ordered(sink, source, bits, order)
+    }
+}
+
 /// Writes the arm one load becomes.
 ///
 /// The tag names the width and the signedness together, so a signed narrow
@@ -1600,10 +1670,18 @@ pub fn load(
     };
     admits(registers, into)?;
     admits(registers, base)?;
+    if shape.width * u8::BITS > options.register_bits {
+        bail!(
+            Unsupported,
+            "a {}-bit design cannot carry a {}-bit {opcode:?}",
+            options.register_bits,
+            shape.width * u8::BITS
+        )
+    }
     let enables = strobe(shape.width)?;
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (!phase) begin")?;
+    sink.text("if (phase == 16'd0) begin")?;
     sink.newline()?;
     address(sink, options, base, offset)?;
     sink.indent(ARM + 2)?;
@@ -1615,7 +1693,7 @@ pub fn load(
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 1'b1;")?;
+    sink.text("phase <= 16'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end else begin")?;
@@ -1630,7 +1708,7 @@ pub fn load(
     sink.text("mem_read <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 1'b0;")?;
+    sink.text("phase <= 16'd0;")?;
     sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
     sink.indent(ARM + 1)?;
@@ -1659,10 +1737,18 @@ pub fn store(
     };
     admits(registers, from)?;
     admits(registers, base)?;
+    if shape.width * u8::BITS > options.register_bits {
+        bail!(
+            Unsupported,
+            "a {}-bit design cannot carry a {}-bit {opcode:?}",
+            options.register_bits,
+            shape.width * u8::BITS
+        )
+    }
     let enables = strobe(shape.width)?;
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text("if (!phase) begin")?;
+    sink.text("if (phase == 16'd0) begin")?;
     sink.newline()?;
     address(sink, options, base, offset)?;
     sink.indent(ARM + 2)?;
@@ -1679,7 +1765,7 @@ pub fn store(
     sink.text(";")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 1'b1;")?;
+    sink.text("phase <= 16'd1;")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end else begin")?;
@@ -1688,9 +1774,432 @@ pub fn store(
     sink.text("mem_write <= 1'b0;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.text("phase <= 1'b0;")?;
+    sink.text("phase <= 16'd0;")?;
     sink.newline()?;
     transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end")?;
+    sink.newline()?;
+    arm_end(sink)
+}
+
+/// Writes one indivisible load through the board's serialized atomic lane.
+pub fn atomic_load(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    into: u8,
+    base: u8,
+    offset: i64,
+) -> Result<()> {
+    let opcode = named(operation)?;
+    if !matches!(opcode.operand_layout(), OperandLayout::AtomicLoad) {
+        bail!(Unsupported, "{opcode:?} is not an atomic load")
+    }
+    let shape = ::polyasm_format::access::access(opcode)
+        .filter(|shape| matches!(shape.atomic, Some(AtomicOperation::Load)))
+        .ok_or_else(|| error!(InvalidData, "{opcode:?} names no atomic load"))?;
+    let bits = shape.width.bits();
+    if bits > options.register_bits {
+        bail!(
+            Unsupported,
+            "a {}-bit design cannot carry a {bits}-bit {opcode:?}",
+            options.register_bits
+        )
+    }
+    admits(registers, into)?;
+    admits(registers, base)?;
+    let enables = strobe(u32::from(shape.width.bytes()))?;
+    let order = shape.order.unwrap_or(ByteOrder::Little);
+
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.text("if (phase == 16'd0) begin")?;
+    sink.newline()?;
+    address(sink, options, base, offset)?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_lock <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_read <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_strobe <= ")?;
+    sink.sized_hexadecimal(8, enables)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else if (phase == 16'd1) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("atomic_result <= ")?;
+    ordered_wide(sink, options, "mem_rdata", bits, order)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_read <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd2;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.register(into)?;
+    sink.text(" <= atomic_result;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_lock <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd0;")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= phase + 16'd1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end")?;
+    sink.newline()?;
+    arm_end(sink)
+}
+
+/// Writes one indivisible store through the board's serialized atomic lane.
+pub fn atomic_store(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    base: u8,
+    offset: i64,
+    operand: u8,
+) -> Result<()> {
+    let opcode = named(operation)?;
+    if !matches!(opcode.operand_layout(), OperandLayout::AtomicStore) {
+        bail!(Unsupported, "{opcode:?} is not an atomic store")
+    }
+    let shape = ::polyasm_format::access::access(opcode)
+        .filter(|shape| matches!(shape.atomic, Some(AtomicOperation::Store)))
+        .ok_or_else(|| error!(InvalidData, "{opcode:?} names no atomic store"))?;
+    let bits = shape.width.bits();
+    if bits > options.register_bits {
+        bail!(
+            Unsupported,
+            "a {}-bit design cannot carry a {bits}-bit {opcode:?}",
+            options.register_bits
+        )
+    }
+    admits(registers, base)?;
+    admits(registers, operand)?;
+    let enables = strobe(u32::from(shape.width.bytes()))?;
+    let order = shape.order.unwrap_or(ByteOrder::Little);
+
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.text("if (phase == 16'd0) begin")?;
+    sink.newline()?;
+    address(sink, options, base, offset)?;
+    sink.indent(ARM + 2)?;
+    sink.text("atomic_write = ")?;
+    sink.register(operand)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_wdata <= ")?;
+    ordered(sink, "atomic_write", bits, order)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_lock <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_write <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_strobe <= ")?;
+    sink.sized_hexadecimal(8, enables)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else if (phase == 16'd1) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_write <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd2;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_lock <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd0;")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= phase + 16'd1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end")?;
+    sink.newline()?;
+    arm_end(sink)
+}
+
+/// Writes one indivisible read-modify-write through the board's atomic lane.
+pub fn atomic(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+    registers: u32,
+    operation: u32,
+    into: u8,
+    base: u8,
+    offset: i64,
+    operand: u8,
+) -> Result<()> {
+    let opcode = named(operation)?;
+    if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
+        bail!(Unsupported, "{opcode:?} is not an atomic update")
+    }
+    let shape = ::polyasm_format::access::access(opcode)
+        .filter(|shape| shape.atomic.is_some())
+        .ok_or_else(|| error!(InvalidData, "{opcode:?} names no atomic update"))?;
+    let operation = shape.atomic.ok_or_else(|| {
+        error!(InvalidData, "{opcode:?} names no atomic operation")
+    })?;
+    if matches!(operation, AtomicOperation::Load | AtomicOperation::Store) {
+        bail!(InvalidData, "{opcode:?} has no read-modify-write operation")
+    }
+    let bits = shape.width.bits();
+    if bits > options.register_bits {
+        bail!(
+            Unsupported,
+            "a {}-bit design cannot carry a {bits}-bit {opcode:?}",
+            options.register_bits
+        )
+    }
+    admits(registers, into)?;
+    admits(registers, base)?;
+    admits(registers, operand)?;
+    let enables = strobe(u32::from(shape.width.bytes()))?;
+    let order = shape.order.unwrap_or(ByteOrder::Little);
+
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.text("if (phase == 16'd0) begin")?;
+    sink.newline()?;
+    address(sink, options, base, offset)?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_lock <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_read <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_strobe <= ")?;
+    sink.sized_hexadecimal(8, enables)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else if (phase == 16'd1) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("atomic_write = ")?;
+    ordered_wide(sink, options, "mem_rdata", bits, order)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("atomic_result <= atomic_write;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("atomic_write = ")?;
+    match operation {
+        AtomicOperation::CompareAndSwap => {
+            sink.text("(atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] == ")?;
+            sink.register(into)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]) ? ")?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] : atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+        }
+        AtomicOperation::Add
+        | AtomicOperation::Sub
+        | AtomicOperation::And
+        | AtomicOperation::Or
+        | AtomicOperation::Xor => {
+            sink.text("atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+            sink.text(match operation {
+                AtomicOperation::Add => " + ",
+                AtomicOperation::Sub => " - ",
+                AtomicOperation::And => " & ",
+                AtomicOperation::Or => " | ",
+                AtomicOperation::Xor => " ^ ",
+                _ => "",
+            })?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+        }
+        AtomicOperation::Nand => {
+            sink.text("~(atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] & ")?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0])")?;
+        }
+        AtomicOperation::Exchange => {
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+        }
+        AtomicOperation::SignedMin
+        | AtomicOperation::SignedMax
+        | AtomicOperation::UnsignedMin
+        | AtomicOperation::UnsignedMax => {
+            let signed = matches!(
+                operation,
+                AtomicOperation::SignedMin | AtomicOperation::SignedMax
+            );
+            let minimum = matches!(
+                operation,
+                AtomicOperation::SignedMin | AtomicOperation::UnsignedMin
+            );
+            sink.text("(")?;
+            if signed {
+                sink.text("$signed(")?;
+            }
+            sink.text("atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+            if signed {
+                sink.text(")")?;
+            }
+            sink.text(if minimum { " < " } else { " > " })?;
+            if signed {
+                sink.text("$signed(")?;
+            }
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+            if signed {
+                sink.text(")")?;
+            }
+            sink.text(") ? atomic_write[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0] : ")?;
+            sink.register(operand)?;
+            sink.text("[")?;
+            sink.decimal(u64::from(bits - 1))?;
+            sink.text(":0]")?;
+        }
+        AtomicOperation::Load | AtomicOperation::Store => {
+            bail!(InvalidData, "{opcode:?} has the wrong atomic operation")
+        }
+    }
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_wdata <= ")?;
+    ordered(sink, "atomic_write", bits, order)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_read <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_write <= 1'b1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd2;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.register(into)?;
+    sink.text(" <= atomic_result;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_write <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_lock <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd0;")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("mem_write <= 1'b0;")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= phase + 16'd1;")?;
+    sink.newline()?;
+    sink.indent(ARM + 1)?;
+    sink.text("end")?;
+    sink.newline()?;
+    arm_end(sink)
+}
+
+/// Writes one ordering barrier for the board's single issued atomic lane.
+pub fn atomic_fence(
+    sink: &mut Sink<'_>,
+    options: &VerilogMachineOptions,
+    position: u32,
+) -> Result<()> {
+    arm(sink, options, position)?;
+    sink.indent(ARM + 1)?;
+    sink.text("if (phase + 16'd1 >= ATOMIC_CYCLES) begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= 16'd0;")?;
+    sink.newline()?;
+    transfer(sink, options, ARM + 2, position + 1)?;
+    sink.indent(ARM + 1)?;
+    sink.text("end else begin")?;
+    sink.newline()?;
+    sink.indent(ARM + 2)?;
+    sink.text("phase <= phase + 16'd1;")?;
+    sink.newline()?;
     sink.indent(ARM + 1)?;
     sink.text("end")?;
     sink.newline()?;
@@ -2193,12 +2702,18 @@ fn parameters(
     stack_top: u64,
     records: u32,
 ) -> Result<()> {
+    let board = options.board()?;
     sink.text(" #(\n")?;
     for (name, value) in [
         ("REGISTERS", u64::from(registers)),
         ("XLEN", u64::from(options.register_bits)),
         ("ALEN", u64::from(options.address_bits)),
         ("RECORDS", u64::from(records)),
+        ("CLOCK_HZ", board.clock_hz()),
+        (
+            "ATOMIC_CYCLES",
+            u64::from(board.cycles(InstructionClass::Atomic)),
+        ),
     ] {
         sink.indent(1)?;
         sink.text("parameter integer ")?;

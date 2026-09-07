@@ -1,3 +1,5 @@
+use core::ffi::c_char;
+
 use crate::{
     fd::{FromRawFd, OwnedFd, RawFd},
     fs::{File, FileMetadata, FileOptions},
@@ -34,7 +36,7 @@ pub trait Filesystem {
     /// environment, unexpected behavior will occur.
     async unsafe fn mkdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         mode: u32,
         recursive: bool,
@@ -65,7 +67,7 @@ pub trait Filesystem {
     /// environment, unexpected behavior will occur.
     async unsafe fn open_file_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<RawFd>;
@@ -101,7 +103,7 @@ pub trait Filesystem {
     /// environment, unexpected behavior will occur.
     async unsafe fn open_file_with_statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<File<RawFd>>;
@@ -123,7 +125,7 @@ pub trait Filesystem {
 
         // Create a buffer
         let mut dst = Vec::<u8>::with_capacity(256);
-        let dst_ptr = dst.as_mut_ptr().cast::<i8>();
+        let dst_ptr = dst.as_mut_ptr().cast::<c_char>();
         let dst_len = dst.capacity().to_u64();
 
         loop {
@@ -160,9 +162,9 @@ pub trait Filesystem {
     /// environment, unexpected behavior will occur.
     async unsafe fn read_link_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
-        dst_ptr: *mut i8,
+        dst_ptr: *mut c_char,
         dst_len: u64,
     ) -> Result<u64>;
 
@@ -183,7 +185,7 @@ pub trait Filesystem {
     /// environment, unexpected behavior will occur.
     async unsafe fn rmdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()>;
 
@@ -204,7 +206,7 @@ pub trait Filesystem {
     /// environment, unexpected behavior will occur.
     async unsafe fn statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<FileMetadata>;
 
@@ -225,7 +227,7 @@ pub trait Filesystem {
     /// environment, unexpected behavior will occur.
     async unsafe fn unlink_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()>;
 }

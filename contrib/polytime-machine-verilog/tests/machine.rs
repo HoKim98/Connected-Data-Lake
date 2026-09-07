@@ -63,6 +63,7 @@ fn options() -> VerilogMachineOptions {
         register_bits: 64,
         reset_active_high: true,
         stack_bytes: 8 * 1024 * 1024,
+        target: "xilinx-zynq-7000-100mhz".into(),
     }
 }
 
@@ -814,7 +815,7 @@ fn a_load_drives_the_registered_port_in_two_phases() {
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
-    assert!(text.contains("if (!phase) begin"));
+    assert!(text.contains("if (phase == 16'd0) begin"));
     assert!(text.contains("mem_address <= x[5][ALEN-1:0] + 32'd0;"));
     assert!(text.contains("mem_read <= 1'b1;"));
     assert!(text.contains("mem_strobe <= 8'hff;"));
@@ -1227,7 +1228,7 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
             .expect("the cycle count fits")
     );
     assert!(capabilities.checked().is_ok());
-    assert!(!capabilities.needs_atomics());
+    assert!(capabilities.needs_atomics());
     assert_eq!(capabilities.vector_bytes(), None);
     assert!(!capabilities.vectorises_search());
     assert!(!capabilities.expands_copy(1));

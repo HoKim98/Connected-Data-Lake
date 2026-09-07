@@ -492,6 +492,47 @@ pub(crate) fn lower(
             "a selection carries fewer registers than a step names"
         )
     };
+    if ::polyasm_format::access::access(opcode)
+        .is_some_and(|shape| shape.atomic.is_some())
+    {
+        return match opcode.operand_layout() {
+            OperandLayout::AtomicLoad => emit::atomic_load(
+                sink,
+                options,
+                position,
+                registers,
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+            ),
+            OperandLayout::AtomicStore => emit::atomic_store(
+                sink,
+                options,
+                position,
+                registers,
+                operation,
+                *second,
+                selected.immediate,
+                *third,
+            ),
+            OperandLayout::Atomic => emit::atomic(
+                sink,
+                options,
+                position,
+                registers,
+                operation,
+                *first,
+                *second,
+                selected.immediate,
+                *third,
+            ),
+            layout => bail!(
+                InvalidData,
+                "{opcode:?} names an atomic access with {layout:?} operands"
+            ),
+        };
+    }
     if let Some(shape) = access(opcode) {
         return if shape.load {
             emit::load(
@@ -542,6 +583,7 @@ pub(crate) fn lower(
     }
     match opcode {
         Opcode::Nop => emit::nop(sink, options, position),
+        Opcode::AtomicFence => emit::atomic_fence(sink, options, position),
         Opcode::Jump => {
             let Some(target) = selected.target else {
                 bail!(

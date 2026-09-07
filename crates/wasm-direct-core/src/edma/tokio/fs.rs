@@ -1,3 +1,5 @@
+use core::ffi::c_char;
+
 use crate::{
     fd::RawFd,
     fs::{File, FileMetadata, FileOptions},
@@ -18,7 +20,7 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     #[inline]
     async unsafe fn mkdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         mode: u32,
         recursive: bool,
@@ -34,7 +36,7 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     #[inline]
     async unsafe fn open_file_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<RawFd> {
@@ -49,7 +51,7 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     #[inline]
     async unsafe fn open_file_with_statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
         options: FileOptions,
     ) -> Result<File<RawFd>> {
@@ -64,9 +66,9 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     #[inline]
     async unsafe fn read_link_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
-        dst_ptr: *mut i8,
+        dst_ptr: *mut c_char,
         dst_len: u64,
     ) -> Result<u64> {
         super::spawn_local(unsafe {
@@ -80,7 +82,7 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     #[inline]
     async unsafe fn rmdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()> {
         super::spawn_local(unsafe {
@@ -92,7 +94,7 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     #[inline]
     async unsafe fn statx_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<FileMetadata> {
         super::spawn_local(unsafe {
@@ -104,7 +106,7 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     #[inline]
     async unsafe fn unlink_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<()> {
         super::spawn_local(unsafe {

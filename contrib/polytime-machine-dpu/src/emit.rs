@@ -607,6 +607,75 @@ impl Transfer {
     }
 }
 
+/// The scaled register an indexed address adds to its base.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ScaledIndex {
+    /// The guest register that supplies the index.
+    pub register: u8,
+
+    /// How far its low word is shifted before it is added.
+    pub shift: u8,
+}
+
+/// The complete address one memory step carries.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Address {
+    /// Which address family supplied the operands.
+    pub family: AddressFamily,
+
+    /// The guest register that supplies the base.
+    pub base: u8,
+
+    /// The scaled index, present only for an indexed family.
+    pub index: Option<ScaledIndex>,
+
+    /// The signed displacement added in the guest's address width.
+    pub displacement: i64,
+}
+
+impl Address {
+    /// Builds one address from a selected instruction's flat operands.
+    pub fn selected(
+        family: AddressFamily,
+        base: u8,
+        index: u8,
+        scale: u32,
+        displacement: i64,
+    ) -> Result<Self> {
+        let index = match family {
+            AddressFamily::Indexed => {
+                let Ok(shift) = u8::try_from(scale) else {
+                    bail!(
+                        InvalidData,
+                        "an indexed address carries a scale wider than one byte"
+                    )
+                };
+                if shift >= 32 {
+                    bail!(
+                        Unsupported,
+                        "a 32-bit indexed address cannot shift by {shift}"
+                    )
+                }
+                Some(ScaledIndex {
+                    register: index,
+                    shift,
+                })
+            }
+            AddressFamily::Offset | AddressFamily::Zero => None,
+            AddressFamily::Guarded => bail!(
+                Unsupported,
+                "a guarded address carries a bound this convention checks nowhere"
+            ),
+        };
+        Ok(Self {
+            family,
+            base,
+            index,
+            displacement,
+        })
+    }
+}
+
 /// Answers the access one load or store tag names.
 ///
 /// What an opcode touches is `polyasm_format`'s answer and is read from it
@@ -709,21 +778,9 @@ pub fn float_transfer(
     sink: &mut Sink<'_>,
     shape: FloatAccess,
     register: u8,
-    base: u8,
-    offset: i64,
+    addressed: Address,
 ) -> Result<()> {
-    address(sink, base)?;
-    if offset != 0 {
-        constant(sink, SECOND, offset.to_unsigned())?;
-        sink.indent(BODY)?;
-        sink.text("add ")?;
-        sink.wide(SCRATCH)?;
-        sink.text(", ")?;
-        sink.wide(SCRATCH)?;
-        sink.text(", ")?;
-        sink.wide(SECOND)?;
-        sink.newline()?;
-    }
+    address(sink, addressed)?;
     float::transfer(sink, shape.width, shape.load, register, SCRATCH, 0)
 }
 
@@ -924,14 +981,55 @@ pub fn binary_constant(
 }
 
 /// Writes the address one access is driven with.
-fn address(sink: &mut Sink<'_>, base: u8) -> Result<()> {
+fn address(sink: &mut Sink<'_>, addressed: Address) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("mov ")?;
+    sink.narrow(SCRATCH)?;
+    sink.text(", ")?;
+    sink.narrow(addressed.base)?;
+    sink.newline()?;
+    if matches!(addressed.family, AddressFamily::Zero) {
+        sink.indent(BODY)?;
+        sink.text("cbnz ")?;
+        sink.narrow(SCRATCH)?;
+        sink.text(", 1f")?;
+        sink.newline()?;
+        trap(sink, crate::consts::REFUSED_STATUS)?;
+        sink.text("1:")?;
+        sink.newline()?;
+    }
+    if let Some(index) = addressed.index {
+        sink.indent(BODY)?;
+        sink.text("add ")?;
+        sink.narrow(SCRATCH)?;
+        sink.text(", ")?;
+        sink.narrow(SCRATCH)?;
+        sink.text(", ")?;
+        sink.narrow(index.register)?;
+        if index.shift != 0 {
+            sink.text(", lsl #")?;
+            sink.decimal(u64::from(index.shift))?;
+        }
+        sink.newline()?;
+    }
+    if addressed.displacement != 0 {
+        constant(sink, SECOND, addressed.displacement.to_unsigned())?;
+        sink.indent(BODY)?;
+        sink.text("add ")?;
+        sink.narrow(SCRATCH)?;
+        sink.text(", ")?;
+        sink.narrow(SCRATCH)?;
+        sink.text(", ")?;
+        sink.narrow(SECOND)?;
+        sink.newline()?;
+    }
     sink.indent(BODY)?;
     sink.text("add ")?;
     sink.wide(SCRATCH)?;
     sink.text(", ")?;
     sink.wide(BASE)?;
     sink.text(", ")?;
-    sink.wide(base)?;
+    sink.wide(SCRATCH)?;
     sink.newline()
 }
 
@@ -940,21 +1038,9 @@ pub fn memory(
     sink: &mut Sink<'_>,
     shape: Transfer,
     register: u8,
-    base: u8,
-    offset: i64,
+    addressed: Address,
 ) -> Result<()> {
-    address(sink, base)?;
-    if offset != 0 {
-        constant(sink, SECOND, offset.to_unsigned())?;
-        sink.indent(BODY)?;
-        sink.text("add ")?;
-        sink.wide(SCRATCH)?;
-        sink.text(", ")?;
-        sink.wide(SCRATCH)?;
-        sink.text(", ")?;
-        sink.wide(SECOND)?;
-        sink.newline()?;
-    }
+    address(sink, addressed)?;
     sink.indent(BODY)?;
     sink.text(shape.mnemonic())?;
     sink.text(" ")?;
@@ -1268,8 +1354,7 @@ pub fn atomic(
     sink: &mut Sink<'_>,
     operation: u32,
     into: u8,
-    base: u8,
-    offset: i64,
+    addressed: Address,
     input: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -1311,18 +1396,7 @@ pub fn atomic(
         AtomicOperation::Xor => "ldeoral",
         atomic => bail!(Unsupported, "this unit spells no atomic {atomic:?}"),
     };
-    address(sink, base)?;
-    if offset != 0 {
-        constant(sink, SECOND, offset.to_unsigned())?;
-        sink.indent(BODY)?;
-        sink.text("add ")?;
-        sink.wide(SCRATCH)?;
-        sink.text(", ")?;
-        sink.wide(SCRATCH)?;
-        sink.text(", ")?;
-        sink.wide(SECOND)?;
-        sink.newline()?;
-    }
+    address(sink, addressed)?;
     let atomic_operand = if matches!(atomic, AtomicOperation::Sub) {
         sink.indent(BODY)?;
         sink.text("neg ")?;

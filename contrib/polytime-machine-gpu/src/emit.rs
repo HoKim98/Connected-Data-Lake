@@ -297,6 +297,10 @@ pub struct Access {
     /// Whether the step reads memory rather than writing it.
     pub load: bool,
 
+    /// Whether a narrow load fills the rest of the guest register with its
+    /// sign rather than zeroes.
+    pub signed: bool,
+
     /// The PTX type the access moves, with its sign.
     pub kind: &'static str,
 
@@ -345,9 +349,79 @@ pub fn access(operation: u32) -> Result<Access> {
     };
     Ok(Access {
         load: matches!(shape.direction, Direction::Read),
+        signed,
         kind,
         width: u32::from(shape.width.bytes()),
     })
+}
+
+/// The scaled register an indexed address adds to its base.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ScaledIndex {
+    /// The guest register that supplies the index.
+    pub register: u8,
+
+    /// How far its low word is shifted before it is added.
+    pub shift: u8,
+}
+
+/// The complete address one memory step carries.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Address {
+    /// Which address family supplied the operands.
+    pub family: AddressFamily,
+
+    /// The guest register that supplies the base.
+    pub base: u8,
+
+    /// The scaled index, present only for an indexed family.
+    pub index: Option<ScaledIndex>,
+
+    /// The signed displacement added in the guest's address width.
+    pub displacement: i64,
+}
+
+impl Address {
+    /// Builds one address from a selected instruction's flat operands.
+    pub fn selected(
+        family: AddressFamily,
+        base: u8,
+        index: u8,
+        scale: u32,
+        displacement: i64,
+    ) -> Result<Self> {
+        let index = match family {
+            AddressFamily::Indexed => {
+                let Ok(shift) = u8::try_from(scale) else {
+                    bail!(
+                        InvalidData,
+                        "an indexed address carries a scale wider than one byte"
+                    )
+                };
+                if shift >= 32 {
+                    bail!(
+                        Unsupported,
+                        "a 32-bit indexed address cannot shift by {shift}"
+                    )
+                }
+                Some(ScaledIndex {
+                    register: index,
+                    shift,
+                })
+            }
+            AddressFamily::Offset | AddressFamily::Zero => None,
+            AddressFamily::Guarded => bail!(
+                Unsupported,
+                "a guarded address carries a bound no PTX instruction checks"
+            ),
+        };
+        Ok(Self {
+            family,
+            base,
+            index,
+            displacement,
+        })
+    }
 }
 
 /// The float access one memory opcode names.
@@ -404,10 +478,9 @@ pub fn float_transfer(
     sink: &mut Sink<'_>,
     shape: FloatAccess,
     register: u8,
-    base: u8,
-    offset: i64,
+    addressed: Address,
 ) -> Result<()> {
-    address(sink, base, offset)?;
+    address(sink, addressed)?;
     float::transfer(sink, shape.width, shape.load, register, ADDRESS)
 }
 
@@ -722,28 +795,84 @@ fn compared(
 }
 
 /// Writes the address one access is driven with.
-fn address(sink: &mut Sink<'_>, base: u8, offset: i64) -> Result<()> {
+fn address(sink: &mut Sink<'_>, addressed: Address) -> Result<()> {
     sink.indent(BODY)?;
-    sink.text("add.s64 ")?;
+    sink.text("cvt.u32.u64 ")?;
+    sink.text(WORD)?;
+    sink.text(", ")?;
+    sink.register(addressed.base)?;
+    sink.text(";")?;
+    sink.newline()?;
+    if matches!(addressed.family, AddressFamily::Zero) {
+        sink.indent(BODY)?;
+        sink.text("setp.eq.u32 ")?;
+        sink.predicate(0)?;
+        sink.text(", ")?;
+        sink.text(WORD)?;
+        sink.text(", 0;")?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("@")?;
+        sink.predicate(0)?;
+        sink.text(" trap;")?;
+        sink.newline()?;
+    }
+    if let Some(index) = addressed.index {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(NARROW)?;
+        sink.text(", ")?;
+        sink.register(index.register)?;
+        sink.text(";")?;
+        sink.newline()?;
+        if index.shift != 0 {
+            sink.indent(BODY)?;
+            sink.text("shl.b32 ")?;
+            sink.text(NARROW)?;
+            sink.text(", ")?;
+            sink.text(NARROW)?;
+            sink.text(", ")?;
+            sink.decimal(u64::from(index.shift))?;
+            sink.text(";")?;
+            sink.newline()?;
+        }
+        sink.indent(BODY)?;
+        sink.text("add.u32 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.text(NARROW)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    if addressed.displacement != 0 {
+        sink.indent(BODY)?;
+        sink.text("add.s32 ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.text(WORD)?;
+        sink.text(", ")?;
+        sink.signed(addressed.displacement)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    sink.indent(BODY)?;
+    sink.text("cvt.u64.u32 ")?;
+    sink.text(ADDRESS)?;
+    sink.text(", ")?;
+    sink.text(WORD)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(BODY)?;
+    sink.text("add.u64 ")?;
     sink.text(ADDRESS)?;
     sink.text(", ")?;
     sink.text(BASE)?;
     sink.text(", ")?;
-    sink.register(base)?;
+    sink.text(ADDRESS)?;
     sink.text(";")?;
-    sink.newline()?;
-    if offset != 0 {
-        sink.indent(BODY)?;
-        sink.text("add.s64 ")?;
-        sink.text(ADDRESS)?;
-        sink.text(", ")?;
-        sink.text(ADDRESS)?;
-        sink.text(", ")?;
-        sink.signed(offset)?;
-        sink.text(";")?;
-        sink.newline()?;
-    }
-    Ok(())
+    sink.newline()
 }
 
 /// Writes one load out of the global window.
@@ -751,10 +880,9 @@ pub fn load(
     sink: &mut Sink<'_>,
     shape: Access,
     into: u8,
-    base: u8,
-    offset: i64,
+    addressed: Address,
 ) -> Result<()> {
-    address(sink, base, offset)?;
+    address(sink, addressed)?;
     sink.indent(BODY)?;
     sink.text("ld.global.")?;
     sink.text(shape.kind)?;
@@ -770,7 +898,11 @@ pub fn load(
     sink.newline()?;
     if shape.width < 8 {
         sink.indent(BODY)?;
-        sink.text("cvt.u64.u32 ")?;
+        if shape.signed {
+            sink.text("cvt.s64.s32 ")?;
+        } else {
+            sink.text("cvt.u64.u32 ")?;
+        }
         sink.register(into)?;
         sink.text(", ")?;
         sink.text(BITS)?;
@@ -785,10 +917,9 @@ pub fn store(
     sink: &mut Sink<'_>,
     shape: Access,
     from: u8,
-    base: u8,
-    offset: i64,
+    addressed: Address,
 ) -> Result<()> {
-    address(sink, base, offset)?;
+    address(sink, addressed)?;
     if shape.width < 8 {
         sink.indent(BODY)?;
         sink.text("cvt.u32.u64 ")?;
@@ -957,8 +1088,7 @@ pub fn atomic(
     options: &GpuMachineOptions,
     operation: u32,
     into: u8,
-    base: u8,
-    offset: i64,
+    addressed: Address,
     operand: u8,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -1001,7 +1131,7 @@ pub fn atomic(
         AtomicOperation::Xor => "xor.b",
         atomic => bail!(Unsupported, "PTX has no atomic {atomic:?}"),
     };
-    address(sink, base, offset)?;
+    address(sink, addressed)?;
     if bits == 32 {
         if matches!(atomic, AtomicOperation::CompareAndSwap) {
             sink.indent(BODY)?;

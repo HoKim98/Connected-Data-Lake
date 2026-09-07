@@ -99,10 +99,10 @@ const impl From<&::libc::dirent> for DirEntry {
         use core::mem;
 
         Self {
-            // SAFETY: Safe casting
-            name: unsafe {
-                mem::transmute::<[i8; 256], [u8; 256]>(value.d_name)
-            },
+            // SAFETY: `dirent::d_name` is 256 one-byte `c_char` values on
+            // every supported Linux target. `c_char` is signed on x86_64 and
+            // unsigned on aarch64, while the bytes and array layout agree.
+            name: unsafe { mem::transmute_copy(&value.d_name) },
             ty: value.d_type,
         }
     }
@@ -189,15 +189,15 @@ impl DirEntry {
                 debug_assert!(self.is_bdev());
                 FileType::BlockDevice
             }
-            10 => {
+            8 => {
                 debug_assert!(self.is_file());
                 FileType::File
             }
-            12 => {
+            10 => {
                 debug_assert!(self.is_symlink());
                 FileType::Symlink
             }
-            14 => {
+            12 => {
                 debug_assert!(self.is_socket());
                 FileType::Socket
             }
@@ -656,7 +656,13 @@ impl FileOptions {
     pub const fn direct(self) -> Self {
         let Self { flags } = self;
         Self {
-            flags: flags | libc!(O_DIRECT = 0x4000),
+            flags: flags
+                | libc!(
+                    O_DIRECT = cfg_select! {
+                        target_arch = "aarch64" => 0x10000,
+                        _ => 0x4000,
+                    }
+                ),
         }
     }
 
@@ -664,7 +670,13 @@ impl FileOptions {
     pub const fn directory(self) -> Self {
         let Self { flags } = self;
         Self {
-            flags: flags | libc!(O_DIRECTORY = 0x10000),
+            flags: flags
+                | libc!(
+                    O_DIRECTORY = cfg_select! {
+                        target_arch = "aarch64" => 0x4000,
+                        _ => 0x10000,
+                    }
+                ),
         }
     }
 

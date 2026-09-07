@@ -548,15 +548,16 @@ pub fn lower(
         )
     };
     if let Some(shape) = access(opcode) {
+        let addressed = emit::Address::selected(
+            shape.family,
+            *second,
+            *third,
+            selected.auxiliary,
+            selected.immediate,
+        )?;
         if float::accessed(opcode).is_some() {
             let memory = emit::float_accessed(operation)?;
-            return emit::float_transfer(
-                sink,
-                memory,
-                *first,
-                *second,
-                selected.immediate,
-            );
+            return emit::float_transfer(sink, memory, *first, addressed);
         }
         return match shape.direction {
             Direction::ReadModifyWrite => emit::atomic(
@@ -564,17 +565,16 @@ pub fn lower(
                 options,
                 operation,
                 *first,
-                *second,
-                selected.immediate,
+                addressed,
                 *third,
             ),
             Direction::Read => {
                 let memory = emit::access(operation)?;
-                emit::load(sink, memory, *first, *second, selected.immediate)
+                emit::load(sink, memory, *first, addressed)
             }
             Direction::Write => {
                 let memory = emit::access(operation)?;
-                emit::store(sink, memory, *first, *second, selected.immediate)
+                emit::store(sink, memory, *first, addressed)
             }
         };
     }
@@ -736,8 +736,13 @@ pub fn lower(
                 options,
                 operation,
                 *first,
-                *second,
-                selected.immediate,
+                emit::Address::selected(
+                    ::polyasm_format::access::AddressFamily::Offset,
+                    *second,
+                    *third,
+                    0,
+                    selected.immediate,
+                )?,
                 *third,
             )
         }

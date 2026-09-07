@@ -161,6 +161,7 @@ pub(crate) const PORTS: &[&str] = &[
     "output reg [7:0] trap_kind,",
     "output reg [XLEN-1:0] status,",
     "output reg [ALEN-1:0] mem_address,",
+    "output reg mem_lock,",
     "output reg mem_read,",
     "output reg mem_write,",
     "output reg [7:0] mem_strobe,",
@@ -211,6 +212,7 @@ pub(crate) const SELECTED: &[(&str, &str)] = &[
     ("trap_kind", "[7:0]"),
     ("status", "[XLEN-1:0]"),
     ("mem_address", "[ALEN-1:0]"),
+    ("mem_lock", ""),
     ("mem_read", ""),
     ("mem_write", ""),
     ("mem_strobe", "[7:0]"),
@@ -225,6 +227,13 @@ pub(crate) const SELECTED: &[(&str, &str)] = &[
 /// with less block RAM than that is held to what it has by the length of the
 /// memory it is lent, so this is a ceiling and nothing is reserved.
 pub(crate) const STACK_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The exact FPGA board a design is emitted for by default.
+///
+/// Taken from the shared board ABI rather than restated here, so the compiler
+/// and this machine cannot silently accept different target names.
+pub(crate) const TARGET: &str =
+    ::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ.target();
 
 /// The kind a refused body reports on its trap port.
 ///

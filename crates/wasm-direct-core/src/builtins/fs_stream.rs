@@ -1,3 +1,5 @@
+use core::ffi::c_char;
+
 use crate::{fs::DirEntry, result::Result};
 
 #[::wasm_direct_bindgen::attribute_interface_internal]
@@ -9,7 +11,7 @@ pub trait FilesystemStream {
     /// environment, unexpected behavior will occur.
     async unsafe fn listdir_raw(
         &self,
-        path_ptr: *const i8,
+        path_ptr: *const c_char,
         path_len: u64,
     ) -> Result<DirEntry>;
 }

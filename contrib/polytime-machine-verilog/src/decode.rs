@@ -356,6 +356,22 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[0] = operands.register()?;
         }
         OperandLayout::RuntimeWorkWakeCurrent => {}
+        OperandLayout::AtomicLoad => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.immediate = i64::from(operands.i32()?);
+        }
+        OperandLayout::AtomicStore => {
+            fields.regs[1] = operands.register()?;
+            fields.immediate = i64::from(operands.i32()?);
+            fields.regs[2] = operands.register()?;
+        }
+        OperandLayout::Atomic => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.immediate = i64::from(operands.i32()?);
+            fields.regs[2] = operands.register()?;
+        }
         layout => bail!(Unsupported, "this design has no {layout:?} operand"),
     }
     Ok(fields)

@@ -15,7 +15,7 @@ use tempfile::tempdir;
 use wasm_direct_core::{
     builtins,
     fd::{AsRawFd, IntoRawFd},
-    fs::FileOptions,
+    fs::{FileOptions, FileType},
     path::PathBuf,
     primitive::{ShortPrimitive, U64Primitive, UnsignedPrimitive},
 };
@@ -69,6 +69,7 @@ fn test_builtins_fs_open() {
             listdir
                 .try_any(|entry| async move {
                     entry.name().unwrap().to_str().unwrap() == name
+                        && matches!(entry.ty(), FileType::File)
                 })
                 .await?
         );
