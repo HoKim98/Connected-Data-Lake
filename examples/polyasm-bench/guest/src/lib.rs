@@ -290,7 +290,7 @@ pub async fn regex_stage_2() -> Result<()> {
     // check performance regressions of `3rd/contrib/regex-*`
     let re = black_box(::regex::Regex::new(r"polytime")?);
 
-    const SRC: &str = include_str!("../../../Cargo.toml");
+    const SRC: &str = include_str!("../../../../Cargo.toml");
     let count = black_box(re.captures_iter(black_box(SRC)).count());
     let _ = count;
     Ok(())

@@ -4,10 +4,10 @@
 //! because that is what a [`::polytime_core::machine::Machine`] is asked for. A
 //! module is the other half: the sections that say what those instructions
 //! stand on, the register file as globals, the linear memory, the table an
-//! indirect call reads, and the closed seams that refuse operations needing a
-//! Polytime host. It also publishes every record through the `wasm-direct`
-//! work ABI, so the bytes it answers are a standalone artifact rather than a
-//! fragment needing a private linker.
+//! indirect call reads, the standard `wasm-direct` runtime work imports, and
+//! the closed seams that refuse every other operation needing a Polytime host.
+//! It also publishes every record through the `wasm-direct` work ABI, so the
+//! bytes it answers may be handed straight back to that runtime.
 //!
 //! It is written into a slice the caller lends, so nothing here allocates
 //! either. Every section length and every function body length is written at a
@@ -25,6 +25,7 @@
 //! placed program a module the engine loads.
 
 use ::polyasm_format::{
+    executable::STACK_POINTER,
     syscall::PointerWidth,
     work::{Role, Table, Work},
 };
@@ -36,10 +37,11 @@ use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
     consts::{
-        ANSWER_REGISTER, ASCII_DIGIT_ZERO, DECIMAL_RADIX, EXPORT_ALLOC_NAME,
-        EXPORT_ANSWER_NAME, EXPORT_DEALLOC_NAME, EXPORT_FUNC, EXPORT_GLOBAL,
-        EXPORT_MEMORY, EXPORT_MEMORY_NAME, EXPORT_RECORD_PREFIX,
-        EXPORTED_WORK_FUNCTIONS, INITIAL_REGISTER, INITIAL_VECTOR, LIMITS_MIN,
+        ANSWER_REGISTER, ASCII_DIGIT_ZERO, CLOSED_FUNCTIONS, DECIMAL_RADIX,
+        EXPORT_ALLOC_NAME, EXPORT_ANSWER_NAME, EXPORT_DEALLOC_NAME,
+        EXPORT_FUNC, EXPORT_GLOBAL, EXPORT_MEMORY, EXPORT_MEMORY_NAME,
+        EXPORT_RECORD_PREFIX, EXPORTED_WORK_FUNCTIONS, IMPORT_FUNC,
+        IMPORTED_FUNCTIONS, INITIAL_REGISTER, INITIAL_VECTOR, LIMITS_MIN,
         LIMITS_MIN_64, LOCAL_GROUPS, MISC_MEMORY_COPY, MUTABLE, OP_CALL,
         OP_END, OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD, OP_I32_CONST,
         OP_I32_EQZ, OP_I32_SHL, OP_I32_STORE, OP_I32_STORE8, OP_I32_WRAP_I64,
@@ -47,10 +49,13 @@ use crate::{
         OP_I64_STORE, OP_LOCAL_GET, OP_LOCAL_SET, OP_MEMORY_GROW,
         OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_UNREACHABLE, ORDINAL_DIGITS,
         PADDED_LEB_BYTES, PAGE_BYTES_SHIFT, REGISTER_BANKS, RUNTIME_FUNCTIONS,
-        SCRATCH_LOCALS, SECTION_CODE, SECTION_ELEMENT, SECTION_EXPORT,
-        SECTION_FUNCTION, SECTION_GLOBAL, SECTION_MEMORY, SECTION_TABLE,
-        SECTION_TYPE, SIGNATURE_ALLOC, SIGNATURE_DEALLOC, SIGNATURE_FOREIGN,
-        SIGNATURE_HOST, SIGNATURE_RECORD, SIGNATURE_WORK_ALLOC,
+        RUNTIME_IMPORT_MODULE, RUNTIME_WORK_ABORT_SYMBOL,
+        RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
+        RUNTIME_WORK_WAKE_SYMBOL, SCRATCH_LOCALS, SECTION_CODE,
+        SECTION_ELEMENT, SECTION_EXPORT, SECTION_FUNCTION, SECTION_GLOBAL,
+        SECTION_IMPORT, SECTION_MEMORY, SECTION_TABLE, SECTION_TYPE,
+        SIGNATURE_ALLOC, SIGNATURE_DEALLOC, SIGNATURE_FOREIGN, SIGNATURE_HOST,
+        SIGNATURE_RECORD, SIGNATURE_RUNTIME_WORK_READ, SIGNATURE_WORK_ALLOC,
         SIGNATURE_WORK_RELEASE, SIGNATURE_WORK_STATUS, SIGNATURES,
         STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION, TYPE_I32,
         TYPE_I64, TYPE_V128, VECTOR_V128_CONST, WASM_MAGIC, WASM_VERSION,
@@ -86,7 +91,7 @@ pub struct LinkedModule<'a> {
 const SECTION_DATA: u8 = 0x0b;
 
 /// The type index of a manifest reader, after the standalone signatures.
-const SIGNATURE_MANIFEST: u32 = 8;
+const SIGNATURE_MANIFEST: u32 = 9;
 
 /// Two manifest readers follow every linked work's five lifecycle entries.
 const LINKED_WORK_FUNCTIONS: u32 = EXPORTED_WORK_FUNCTIONS + 2;
@@ -123,6 +128,7 @@ impl<
         let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
         at = leb::bytes(into, at, &WASM_VERSION)?;
         at = self.types(into, at, false)?;
+        at = self.imports(into, at)?;
         at = self.functions(into, at)?;
         at = self.table(into, at)?;
         at = self.memory(into, at)?;
@@ -154,6 +160,7 @@ impl<
         let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
         at = leb::bytes(into, at, &WASM_VERSION)?;
         at = self.types(into, at, true)?;
+        at = self.imports(into, at)?;
         at = self.linked_functions(into, at, linked)?;
         at = self.table(into, at)?;
         at = self.memory(into, at)?;
@@ -267,12 +274,36 @@ impl<
         at = leb::unsigned(into, at, 1)?;
         at = leb::byte(into, at, pointer)?;
         at = leb::unsigned(into, at, 0)?;
+
+        // Current runtime work reader: () -> i32.
+        at = leb::byte(into, at, TYPE_FUNCTION)?;
+        at = leb::unsigned(into, at, 0)?;
+        at = leb::unsigned(into, at, 1)?;
+        at = leb::byte(into, at, TYPE_I32)?;
         if manifests {
             // Manifest pointer and length: () -> pointer.
             at = leb::byte(into, at, TYPE_FUNCTION)?;
             at = leb::unsigned(into, at, 0)?;
             at = leb::unsigned(into, at, 1)?;
             at = leb::byte(into, at, pointer)?;
+        }
+        self.sealed(into, at, length)
+    }
+
+    /// Names the runtime work operations supplied by `wasm-direct`.
+    fn imports(&self, into: &mut [u8], at: usize) -> Result<usize> {
+        let (mut at, length) = self.section(into, at, SECTION_IMPORT)?;
+        at = leb::unsigned(into, at, u64::from(IMPORTED_FUNCTIONS))?;
+        for (name, signature) in [
+            (RUNTIME_WORK_READ_SYMBOL, SIGNATURE_RUNTIME_WORK_READ),
+            (RUNTIME_WORK_ABORT_SYMBOL, SIGNATURE_HOST),
+            (RUNTIME_WORK_WAKE_SYMBOL, SIGNATURE_HOST),
+            (RUNTIME_WORK_WAKE_CURRENT_SYMBOL, SIGNATURE_RECORD),
+        ] {
+            at = self.name(into, at, RUNTIME_IMPORT_MODULE)?;
+            at = self.name(into, at, name)?;
+            at = leb::byte(into, at, IMPORT_FUNC)?;
+            at = leb::unsigned(into, at, u64::from(signature))?;
         }
         self.sealed(into, at, length)
     }
@@ -370,11 +401,15 @@ impl<
         self.sealed(into, at, length)
     }
 
-    /// Declares the register file and the stack pointer.
+    /// Declares the register file and its fallback stack pointer.
     ///
-    /// The guest file once per bank and the stack pointer above all of them:
-    /// the integer bank, the float bank, the vector bank where the module has
-    /// one, and the pointer last. Every one is mutable.
+    /// The guest file once per bank and one fallback pointer above all of
+    /// them: the integer bank, the float bank, the vector bank where the
+    /// module has one, and the fallback last. Every one is mutable. A full
+    /// PolyASM register file keeps the actual stack pointer in its contractual
+    /// `R30` cell; the final global exists so deliberately narrow test and
+    /// embedded files can still lower frame-only directives which name no
+    /// explicit register operand.
     ///
     /// Two of the banks are `i64` and one is not. A float register holds bits
     /// until an instruction reads them, so it is an `i64` global and only its
@@ -394,8 +429,8 @@ impl<
             .stack_base
             .saturating_add(self.options().stack_bytes);
         for index in 0..count {
-            let pointer = index + 1 == count;
-            if !pointer && index >= width * REGISTER_BANKS {
+            let fallback = index + 1 == count;
+            if !fallback && index >= width * REGISTER_BANKS {
                 at = leb::byte(into, at, TYPE_V128)?;
                 at = leb::byte(into, at, MUTABLE)?;
                 at = leb::byte(into, at, OP_PREFIX_VECTOR)?;
@@ -407,10 +442,12 @@ impl<
             at = leb::byte(into, at, TYPE_I64)?;
             at = leb::byte(into, at, MUTABLE)?;
             at = leb::byte(into, at, OP_I64_CONST)?;
+            let stack =
+                index == u64::from(STACK_POINTER.number()) && index < width;
             at = leb::signed(
                 into,
                 at,
-                if pointer {
+                if fallback || stack {
                     top.cast_signed()
                 } else {
                     INITIAL_REGISTER
@@ -612,7 +649,7 @@ impl<
         let (mut at, length) = self.section(into, at, SECTION_CODE)?;
         at = leb::unsigned(into, at, u64::from(self.function_count()?))?;
 
-        for _ in 0..RUNTIME_FUNCTIONS {
+        for _ in 0..CLOSED_FUNCTIONS {
             at = self.body(into, at, |_, into, at| {
                 let at = leb::unsigned(into, at, 0)?;
                 let at = leb::byte(into, at, OP_UNREACHABLE)?;
@@ -724,7 +761,7 @@ impl<
             u64::from(self.linked_function_count(linked)?),
         )?;
 
-        for _ in 0..RUNTIME_FUNCTIONS {
+        for _ in 0..CLOSED_FUNCTIONS {
             at = self.body(into, at, |_, into, at| {
                 let at = leb::unsigned(into, at, 0)?;
                 let at = leb::byte(into, at, OP_UNREACHABLE)?;
@@ -927,7 +964,7 @@ impl<
     /// Answers how many functions the code and function sections declare.
     fn function_count(&self) -> Result<u32> {
         let works = self.work_function_count()?;
-        RUNTIME_FUNCTIONS
+        CLOSED_FUNCTIONS
             .checked_add(self.declared())
             .and_then(|count| count.checked_add(2))
             .and_then(|count| count.checked_add(works))
@@ -1005,7 +1042,7 @@ impl<
             .ok_or_else(|| {
                 error!(OutOfMemory, "too many works for a linked module")
             })?;
-        RUNTIME_FUNCTIONS
+        CLOSED_FUNCTIONS
             .checked_add(self.declared())
             .and_then(|count| count.checked_add(2))
             .and_then(|count| count.checked_add(works))

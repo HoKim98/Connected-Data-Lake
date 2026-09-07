@@ -145,7 +145,7 @@ validate_built_artifacts() {
     require_magic elf "$BUILT_SO"
     require_magic wasm "$BUILT_WASM"
     require_magic cwasm "$BUILT_CWASM"
-    wasm-validate "$BUILT_WASM"
+    wasm-validate --enable-threads "$BUILT_WASM"
 }
 
 validate_work_behavior() {
@@ -244,7 +244,7 @@ env CARGO_TARGET_DIR="$TARGET_DIR" \
     --test direct
 require_artifact "$STANDALONE_ARTIFACT"
 require_magic wasm "$STANDALONE_ARTIFACT"
-wasm-validate "$STANDALONE_ARTIFACT"
+wasm-validate --enable-threads "$STANDALONE_ARTIFACT"
 
 printf '%s\n' '== wasm-direct build and Wasmtime command boundary =='
 env CARGO_TARGET_DIR="$TARGET_DIR" \

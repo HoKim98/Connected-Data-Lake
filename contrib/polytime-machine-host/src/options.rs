@@ -297,15 +297,15 @@ pub struct NativeMachineOptions {
     /// a truncation and nothing else. Where they land in two, the move is
     /// still the whole of what the step means and is still emitted.
     ///
-    /// Measured on `polyasm-bench-guest`, it is worth **63,806 emitted bytes**:
-    /// 7,123,400 off against 7,059,594 on, across the same 5,582 records, and
-    /// the images differ in the body and nowhere else (`6e768fe79a0f86f6`
-    /// against `e3712177d8df0fa6`, 8,400,528 linked bytes against 8,339,088),
-    /// with all twenty-nine works answering three either way. The arithmetic
-    /// carries 58,069 of those bytes and the loads the remaining 5,737. The
-    /// guest carries 35,784 truncations whose operand and answer are one host
-    /// register, 2.8% of its 1,284,179 instructions and 30% of its 119,794
-    /// narrow moves.
+    /// Measured on `polyasm-bench-guest`, it is worth **63,806 emitted
+    /// bytes**: 7,123,400 off against 7,059,594 on, across the same 5,582
+    /// records, and the images differ in the body and nowhere else
+    /// (`6e768fe79a0f86f6` against `e3712177d8df0fa6`, 8,400,528 linked
+    /// bytes against 8,339,088), with all twenty-nine works answering
+    /// three either way. The arithmetic carries 58,069 of those bytes and
+    /// the loads the remaining 5,737. The guest carries 35,784 truncations
+    /// whose operand and answer are one host register, 2.8% of its
+    /// 1,284,179 instructions and 30% of its 119,794 narrow moves.
     ///
     /// It was worth exactly zero before, and what was wrong was the filling
     /// and not the emptying. With only the zero extensions in it, *not one* of
@@ -1000,13 +1000,13 @@ pub struct NativeMachineOptions {
     /// a cell no reader below looks at. Those steps now publish what they are
     /// about to read and take back what they wrote.
     ///
-    /// The default is on, and it is on by measurement. On `polyasm-bench-guest`
-    /// with every other flag held and one `.poly` serving both answers,
-    /// 5,008 of 5,008 records compile and 0 are refused either way; the
-    /// emission goes from 7,083,961 bytes to 7,209,036 and the object from
-    /// 8,222,632 to 8,345,512. Twenty-nine of twenty-nine names run under
-    /// `bench` on both arms, the two name sets are equal, both exit zero and
-    /// the sink is 262,144 bytes.
+    /// The default is on, and it is on by measurement. On
+    /// `polyasm-bench-guest` with every other flag held and one `.poly`
+    /// serving both answers, 5,008 of 5,008 records compile and 0 are
+    /// refused either way; the emission goes from 7,083,961 bytes to
+    /// 7,209,036 and the object from 8,222,632 to 8,345,512. Twenty-nine
+    /// of twenty-nine names run under `bench` on both arms, the two name
+    /// sets are equal, both exit zero and the sink is 262,144 bytes.
     ///
     /// It is faster on eight of the nine names it is measured on, in the
     /// round where both arms held every confidence band inside half a

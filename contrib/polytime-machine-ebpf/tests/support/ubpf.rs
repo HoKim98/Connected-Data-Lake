@@ -141,18 +141,14 @@ pub fn cases() -> Vec<Case> {
     paths.iter().map(|path| read(path)).collect()
 }
 
-/// Reads the complete raw negative corpus vendored by the former runtime.
+/// Reads the complete raw negative corpus owned by this crate's fixtures.
 ///
-/// The file remains the single copy carrying upstream's commit and licence;
+/// The file is the single copy carrying upstream's commit and licence;
 /// this reader turns its two pipe-separated columns into the same [`Insn`]
 /// values used for the positive suite without copying one fixture row.
 pub fn negative_cases() -> Vec<NegativeCase> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-        "../legacy/polytime-runtime-old/src/ebpf/conformance/negative_corpus.rs",
-    );
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!("{} is unreadable: {error}", path.display())
-    });
+    const PATH: &str = "bpf-conformance-negative-raw.data";
+    let text = include_str!("../fixtures/bpf-conformance-negative-raw.data");
     let mut cases = Vec::new();
     for source in text.lines() {
         let line = source.trim();
@@ -163,15 +159,13 @@ pub fn negative_cases() -> Vec<NegativeCase> {
         let [id, code] = columns.as_slice() else {
             continue;
         };
-        let bytes = hexadecimal(code).unwrap_or_else(|said| {
-            panic!("{} holds {id}, which {said}", path.display())
-        });
+        let bytes = hexadecimal(code)
+            .unwrap_or_else(|said| panic!("{PATH} holds {id}, which {said}"));
         assert!(
             bytes
                 .len()
                 .is_multiple_of(::polytime_machine_ebpf::INSTRUCTION_BYTES),
-            "{} holds {id}, whose program ends inside one instruction",
-            path.display(),
+            "{PATH} holds {id}, whose program ends inside one instruction",
         );
         let words = bytes
             .as_chunks::<{ ::polytime_machine_ebpf::INSTRUCTION_BYTES }>()
@@ -189,12 +183,8 @@ pub fn negative_cases() -> Vec<NegativeCase> {
 
 /// Reads every authoritative source-only negative case.
 pub fn negative_source_cases() -> Vec<SourceCase> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-        "../legacy/polytime-runtime-old/src/ebpf/conformance/negative_source.rs",
-    );
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!("{} is unreadable: {error}", path.display())
-    });
+    const PATH: &str = "bpf-conformance-negative-source.data";
+    let text = include_str!("../fixtures/bpf-conformance-negative-source.data");
     let mut cases = Vec::new();
     for source in text.lines() {
         let line = source.trim();
@@ -209,18 +199,15 @@ pub fn negative_source_cases() -> Vec<SourceCase> {
             "assembler-reject" | "data-reject" => SourceOutcome::Reject,
             "empty-program" => SourceOutcome::Empty,
             "verifier-reject" => SourceOutcome::VerifierReject,
-            "result-mismatch" => SourceOutcome::ResultMismatch(
-                unsigned(detail).unwrap_or_else(|said| {
-                    panic!("{} holds {id}, whose result {said}", path.display())
-                }),
-            ),
-            held => panic!(
-                "{} holds {id} with unknown outcome {held}",
-                path.display()
-            ),
+            "result-mismatch" => {
+                SourceOutcome::ResultMismatch(unsigned(detail).unwrap_or_else(
+                    |said| panic!("{PATH} holds {id}, whose result {said}"),
+                ))
+            }
+            held => panic!("{PATH} holds {id} with unknown outcome {held}"),
         };
         let memory = hexadecimal(memory).unwrap_or_else(|said| {
-            panic!("{} holds {id}, whose memory {said}", path.display())
+            panic!("{PATH} holds {id}, whose memory {said}")
         });
         cases.push(SourceCase {
             id: (*id).to_string(),

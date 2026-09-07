@@ -51,9 +51,7 @@ use wasm_direct_core::{
         Symbol,
         abi::{GuestFutureLayout, GuestPoll},
         handle::GuestWorkHandle,
-        native::{
-            NativeWork, NativeWorkModule, NativeWorkTemplate, Reserved,
-        },
+        native::{NativeWork, NativeWorkModule, NativeWorkTemplate, Reserved},
     },
     result::Result,
 };
@@ -418,7 +416,8 @@ fn emit_into(
     poly: &Path,
     dir: &Path,
 ) -> Result<PathBuf> {
-    let Some(name) = poly.with_extension("so").file_name().map(ToOwned::to_owned)
+    let Some(name) =
+        poly.with_extension("so").file_name().map(ToOwned::to_owned)
     else {
         refuse!(
             InvalidInput,
@@ -789,9 +788,7 @@ impl PolytimeWork {
                  heap, so a host places no request inside one: serve this \
                  container on the in-process lane",
             ),
-            WorkHeld::Jit(work) => {
-                crate::map_result(work.alloc_uninit::<V>())
-            }
+            WorkHeld::Jit(work) => crate::map_result(work.alloc_uninit::<V>()),
         }
     }
 }

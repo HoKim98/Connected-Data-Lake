@@ -39,6 +39,31 @@ use ::polyasm_format::{
 };
 use ::polytime_core::{Result, machine::Emitter};
 
+/// Builds the standard runtime-work import surface for a bare Wasmtime test.
+///
+/// Instruction fixtures have no scheduler, so every role is inert and the
+/// current identity is zero. Tests of the roles themselves replace these
+/// functions with observers; every other fixture only needs the same imports
+/// that `wasm-direct` supplies in production.
+pub fn runtime_linker<T: 'static>(
+    engine: &::wasmtime::Engine,
+) -> ::wasmtime::Linker<T> {
+    let mut linker = ::wasmtime::Linker::new(engine);
+    linker
+        .func_wrap("env", "wasm-direct::runtime::current::id", || -> i32 { 0 })
+        .expect("the current-work reader was linked");
+    linker
+        .func_wrap("env", "wasm-direct::runtime::abort", |_target: i32| {})
+        .expect("the targeted abort was linked");
+    linker
+        .func_wrap("env", "wasm-direct::runtime::wake", |_target: i32| {})
+        .expect("the targeted wake was linked");
+    linker
+        .func_wrap("env", "wasm-direct::runtime::current::wake", || {})
+        .expect("the current-work wake was linked");
+    linker
+}
+
 /// The operands one walk hands whichever row it is asking about.
 ///
 /// Every field a schema can name, filled once by the caller and read by

@@ -171,22 +171,60 @@ pub(crate) const EXPORT_ALLOC_NAME: &str = "wasm-direct::alloc::alloc";
 pub(crate) const EXPORT_DEALLOC_NAME: &str = "wasm-direct::alloc::dealloc";
 
 /// The function index of the seam a call to another machine goes through.
-pub(crate) const FUNCTION_FOREIGN: u32 = 2;
+pub(crate) const FUNCTION_FOREIGN: u32 = 6;
 
 /// The function index of the seam a host call goes through.
-pub(crate) const FUNCTION_HOST: u32 = 0;
+pub(crate) const FUNCTION_HOST: u32 = 4;
+
+/// The imported function that aborts one named runtime work.
+pub(crate) const FUNCTION_RUNTIME_WORK_ABORT: u32 = 1;
+
+/// The imported function that reads the current runtime work identity.
+pub(crate) const FUNCTION_RUNTIME_WORK_READ: u32 = 0;
+
+/// The imported function that wakes one named runtime work.
+pub(crate) const FUNCTION_RUNTIME_WORK_WAKE: u32 = 2;
+
+/// The imported function that wakes the current runtime work.
+pub(crate) const FUNCTION_RUNTIME_WORK_WAKE_CURRENT: u32 = 3;
 
 /// The function index of the seam a refusal goes through.
-pub(crate) const FUNCTION_TRAP: u32 = 1;
+pub(crate) const FUNCTION_TRAP: u32 = 5;
 
-/// How many closed runtime seam functions stand before the records.
+/// How many locally defined closed seam functions stand before the records.
+pub(crate) const CLOSED_FUNCTIONS: u32 = 3;
+
+/// How many imported runtime functions stand before the local functions.
+pub(crate) const IMPORTED_FUNCTIONS: u32 = 4;
+
+/// The import kind that names a function.
+pub(crate) const IMPORT_FUNC: u8 = 0x00;
+
+/// How many imported and closed runtime functions stand before the records.
 ///
 /// Every defined record's function index is this plus the record's ordinal,
 /// which is what lets a call be written before the callee is opened.  They
-/// are local refusing stubs rather than imports: a standalone artifact must
-/// instantiate in `wasm-direct` without an out-of-band Polytime linker, and a
-/// seam that cannot be served there must trap instead of silently returning.
-pub(crate) const RUNTIME_FUNCTIONS: u32 = 3;
+/// comprise the standard runtime work imports served by `wasm-direct` and the
+/// three local refusing stubs for host, trap and foreign-machine operations.
+pub(crate) const RUNTIME_FUNCTIONS: u32 = IMPORTED_FUNCTIONS + CLOSED_FUNCTIONS;
+
+/// The WebAssembly import module carrying every runtime work operation.
+pub(crate) const RUNTIME_IMPORT_MODULE: &str = "env";
+
+/// The imported symbol that aborts one named runtime work.
+pub(crate) const RUNTIME_WORK_ABORT_SYMBOL: &str =
+    "wasm-direct::runtime::abort";
+
+/// The imported symbol that reads the current runtime work identity.
+pub(crate) const RUNTIME_WORK_READ_SYMBOL: &str =
+    "wasm-direct::runtime::current::id";
+
+/// The imported symbol that wakes one named runtime work.
+pub(crate) const RUNTIME_WORK_WAKE_SYMBOL: &str = "wasm-direct::runtime::wake";
+
+/// The imported symbol that wakes the current runtime work.
+pub(crate) const RUNTIME_WORK_WAKE_CURRENT_SYMBOL: &str =
+    "wasm-direct::runtime::current::wake";
 
 /// The value every vector register global is initialised to.
 ///
@@ -296,6 +334,15 @@ pub(crate) const WORK_STATE_WORDS: u64 = 8;
 /// one-byte discriminant and at most one byte of error kind, so its exact
 /// layout is two bytes aligned to one.
 pub(crate) const WORK_LAYOUT: [u64; 6] = [0, 1, 0, 1, 2, 1];
+
+/// The threads selector for an unsigned i64-resulting word compare-exchange.
+pub(crate) const ATOMIC_I64_RMW32_COMPARE_EXCHANGE_U: u32 = 0x4e;
+
+/// The threads selector for an unsigned i64-resulting word exchange.
+pub(crate) const ATOMIC_I64_RMW32_EXCHANGE_U: u32 = 0x47;
+
+/// The threads selector for an unsigned i64-resulting word disjunction.
+pub(crate) const ATOMIC_I64_RMW32_OR_U: u32 = 0x39;
 
 /// The discriminant of `wasm_direct_core`'s `Result::Ok(())`.
 pub(crate) const WORK_RESULT_OK: i64 = 2;
@@ -884,6 +931,9 @@ pub(crate) const OP_LOOP: u8 = 0x03;
 /// constants here.
 pub(crate) const OP_PREFIX_MISC: u8 = 0xfc;
 
+/// The instruction prefix every threads-proposal step carries.
+pub(crate) const OP_PREFIX_ATOMIC: u8 = 0xfe;
+
 /// The instruction that answers this function's caller.
 pub(crate) const OP_RETURN: u8 = 0x0f;
 
@@ -962,6 +1012,9 @@ pub(crate) const SECTION_EXPORT: u8 = 0x07;
 /// The section that gives every defined function its type.
 pub(crate) const SECTION_FUNCTION: u8 = 0x03;
 
+/// The section that names every runtime function the host provides.
+pub(crate) const SECTION_IMPORT: u8 = 0x02;
+
 /// The section that declares the register file.
 pub(crate) const SECTION_GLOBAL: u8 = 0x06;
 
@@ -1002,8 +1055,11 @@ pub(crate) const SIGNATURE_WORK_STATUS: u32 = 6;
 /// The type index of one work's drop and deallocation functions.
 pub(crate) const SIGNATURE_WORK_RELEASE: u32 = 7;
 
+/// The type index of the current runtime work reader.
+pub(crate) const SIGNATURE_RUNTIME_WORK_READ: u32 = 8;
+
 /// How many function signatures the standalone module declares.
-pub(crate) const SIGNATURES: u64 = 8;
+pub(crate) const SIGNATURES: u64 = 9;
 
 /// The suffix joining a work name to one lifecycle operation.
 pub(crate) const WORK_SYMBOL_JOIN: &str = "::";

@@ -280,7 +280,7 @@ fn linked_module_preserves_data_names_and_every_lifecycle_role() {
     let module = Module::new(&engine, &bytes[..written])
         .expect("the linked module validates");
     let mut store = Store::new(&engine, ());
-    let linker = Linker::new(&engine);
+    let linker: Linker<()> = common::runtime_linker(&engine);
     let instance: Instance = linker
         .instantiate(&mut store, &module)
         .expect("the linked module instantiated");

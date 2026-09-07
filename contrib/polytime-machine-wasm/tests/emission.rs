@@ -15,7 +15,7 @@ use std::{io::Write, process::Command};
 
 use ::polyasm_format::{
     bank::{FloatFile, IntegerFile, VectorFile},
-    executable::Opcode,
+    executable::{Opcode, REGISTER_SET_WIDTH, STACK_POINTER},
     fault::Refusal,
     operands::{OpCode, carried},
     register::{Banked, Register},
@@ -30,7 +30,6 @@ use ::polytime_core::{
     portable::site::Site,
 };
 use ::polytime_machine_wasm::{Selected, WasmMachine, WasmMachineOptions};
-use ::wasm_direct_core::error::ErrorKind;
 
 use ::polyasm_format::register::Register::{
     R0, R1, R2, R3, R4, R5, R6, R7, R8,
@@ -69,6 +68,10 @@ const MODULE: usize = 8192;
 /// The machine every fixture directs.
 type Fixture = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
 
+/// A machine wide enough to expose the architectural stack pointer and the
+/// callee-saved half of the integer register file.
+type FrameFixture = WasmMachine<REGISTER_SET_WIDTH, CODE, RECORDS, STEPS>;
+
 const I0: Banked<IntegerFile> = Banked {
     register: Register::R0,
     file: IntegerFile,
@@ -83,6 +86,14 @@ const I2: Banked<IntegerFile> = Banked {
 };
 const I3: Banked<IntegerFile> = Banked {
     register: Register::R3,
+    file: IntegerFile,
+};
+const I4: Banked<IntegerFile> = Banked {
+    register: Register::R4,
+    file: IntegerFile,
+};
+const I6: Banked<IntegerFile> = Banked {
+    register: Register::R6,
     file: IntegerFile,
 };
 const V0: Banked<VectorFile> = Banked {
@@ -165,7 +176,7 @@ const MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
 /// and every fixture fails for a reason that has nothing to do with the
 /// bytes.
 fn proposals(options: &WasmMachineOptions) -> Vec<&'static str> {
-    let mut named = Vec::new();
+    let mut named = vec!["--enable-threads"];
     if !options.simd {
         named.push("--disable-simd");
     }
@@ -176,7 +187,10 @@ fn proposals(options: &WasmMachineOptions) -> Vec<&'static str> {
 }
 
 /// Writes one module out and refuses anything the format does not accept.
-fn validated(machine: &Fixture, name: &str) -> Vec<u8> {
+fn validated<const REGISTERS: usize>(
+    machine: &WasmMachine<REGISTERS, CODE, RECORDS, STEPS>,
+    name: &str,
+) -> Vec<u8> {
     let mut bytes = [0_u8; MODULE];
     let written = machine.module(&mut bytes).expect("a module is written");
     let module = bytes[..written].to_vec();
@@ -493,6 +507,165 @@ fn a_frame_opens_and_closes_around_its_pointer() {
     validated(&machine, "frame");
 }
 
+/// Nested callees preserve the promised integer bank and share `R30` as the
+/// architectural stack pointer.
+///
+/// Each callee opens a differently sized frame and overwrites `R16`.  The
+/// inner restore must recover the outer marker and the outer restore must
+/// recover the caller marker, while both direct reads of `R30` and `XmovFp`
+/// observe the same descending address.  The saved slots lie near the top of
+/// memory and the observations at zero, so a backend that stores either bank
+/// at the wrong base cannot satisfy the result accidentally.
+#[test]
+fn nested_frames_restore_their_bank_and_move_the_r30_stack_pointer() {
+    const CALLER: u64 = 0xc011_ec7;
+    const OUTER: u64 = 0x0a7e_12;
+    const INNER: u64 = 0x1aae_12;
+
+    let options = WasmMachineOptions::wasm32();
+    let top = options.stack_base + options.stack_bytes;
+    let mut machine = FrameFixture::new(options);
+    let saved = Banked {
+        register: Register::R16,
+        file: IntegerFile,
+    };
+    let frame_pointer = Banked {
+        register: Register::R5,
+        file: IntegerFile,
+    };
+    let preserved = ::polyasm_format::saved::naming(Register::R16)
+        .expect("R16 belongs to the callee-saved bank");
+    let outer = ::core::num::NonZeroU32::new(64);
+    let inner = ::core::num::NonZeroU32::new(32);
+
+    Emitter::open(&mut machine, 0).expect("the caller opened");
+    place(&mut machine, BASE, 0);
+    place(&mut machine, Register::R16, CALLER);
+    store(&mut machine, STACK_POINTER, 0);
+    Emitter::emit_Call(&mut machine, &carried::Call { record: 1 })
+        .expect("the outer frame is entered");
+    place(&mut machine, BASE, 0);
+    store(&mut machine, Register::R16, 11);
+    store(&mut machine, STACK_POINTER, 12);
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the caller returned");
+    Emitter::close(&mut machine).expect("the caller closed");
+
+    Emitter::open(&mut machine, 1).expect("the outer callee opened");
+    Emitter::emit_PushFrameSave(
+        &mut machine,
+        &carried::PushFrameSave {
+            extent: outer,
+            preserved,
+        },
+    )
+    .expect("the outer frame saved its bank");
+    place(&mut machine, BASE, 0);
+    store(&mut machine, STACK_POINTER, 1);
+    Emitter::emit_XmovFp(
+        &mut machine,
+        &carried::XmovFp {
+            into: frame_pointer,
+        },
+    )
+    .expect("the outer frame pointer is read");
+    store(&mut machine, Register::R5, 2);
+    place(&mut machine, saved.register, OUTER);
+    Emitter::emit_Call(&mut machine, &carried::Call { record: 2 })
+        .expect("the inner frame is entered");
+    place(&mut machine, BASE, 0);
+    store(&mut machine, Register::R16, 7);
+    store(&mut machine, STACK_POINTER, 8);
+    Emitter::emit_PopFrameRestore(
+        &mut machine,
+        &carried::PopFrameRestore {
+            extent: outer,
+            preserved,
+        },
+    )
+    .expect("the outer frame restored its bank");
+    place(&mut machine, BASE, 0);
+    store(&mut machine, Register::R16, 9);
+    store(&mut machine, STACK_POINTER, 10);
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the outer callee returned");
+    Emitter::close(&mut machine).expect("the outer callee closed");
+
+    Emitter::open(&mut machine, 2).expect("the inner callee opened");
+    Emitter::emit_PushFrameSave(
+        &mut machine,
+        &carried::PushFrameSave {
+            extent: inner,
+            preserved,
+        },
+    )
+    .expect("the inner frame saved its bank");
+    place(&mut machine, BASE, 0);
+    store(&mut machine, STACK_POINTER, 3);
+    Emitter::emit_XmovFp(
+        &mut machine,
+        &carried::XmovFp {
+            into: frame_pointer,
+        },
+    )
+    .expect("the inner frame pointer is read");
+    store(&mut machine, Register::R5, 4);
+    place(&mut machine, saved.register, INNER);
+    Emitter::emit_PopFrameRestore(
+        &mut machine,
+        &carried::PopFrameRestore {
+            extent: inner,
+            preserved,
+        },
+    )
+    .expect("the inner frame restored its bank");
+    place(&mut machine, BASE, 0);
+    store(&mut machine, Register::R16, 5);
+    store(&mut machine, STACK_POINTER, 6);
+    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        .expect("the inner callee returned");
+    Emitter::close(&mut machine).expect("the inner callee closed");
+
+    let module = validated(&machine, "nested-frames");
+    assert_eq!(
+        ran_words(&module, "nested-frames", 13),
+        [
+            top,
+            top - 64,
+            top - 64,
+            top - 96,
+            top - 96,
+            OUTER,
+            top - 64,
+            OUTER,
+            top - 64,
+            CALLER,
+            top,
+            CALLER,
+            top,
+        ],
+    );
+}
+
+/// A frame mask naming no preservable register is rejected before lowering.
+#[test]
+fn a_frame_refuses_unknown_preserved_bits() {
+    let mut machine = FrameFixture::new(WasmMachineOptions::wasm32());
+    Emitter::open(&mut machine, 0).expect("a record opened");
+    let answer = Emitter::emit_PushFrameSave(
+        &mut machine,
+        &carried::PushFrameSave {
+            extent: ::core::num::NonZeroU32::new(128),
+            preserved: u32::MAX,
+        },
+    );
+
+    assert!(
+        answer.is_err(),
+        "a frame naming registers outside the saved bank was emitted",
+    );
+}
+
 /// Mutually exclusive exit segments may each release one shared frame.
 #[test]
 fn alternative_exit_segments_release_the_same_frame() {
@@ -610,14 +783,31 @@ fn every_counted_run_this_target_spells_is_one_instruction() {
     validated(&machine, "rows");
 }
 
-/// The one counted run WebAssembly compares no bytes for is refused, not
-/// looped.
+/// A counted comparison stops at its first differing byte and answers only
+/// its sign.
+///
+/// Zero and equal counts cover both ways the loop leaves with zero.  The two
+/// orders cover `-1` and `1`, and the last comparison writes its answer over
+/// its left-address register to prove every input was staged first.
 #[test]
-fn the_counted_run_this_target_has_no_instruction_for_is_refused() {
-    let mut machine = machine(WasmMachineOptions::wasm32());
-    Emitter::open(&mut machine, 0).expect("a record opened");
+fn a_counted_memory_comparison_answers_one_of_three_signs() {
+    const LEFT_ADDRESS: u64 = 128;
+    const RIGHT_ADDRESS: u64 = 160;
+    const LEFT: u64 = 0x0000_0000_0003_0201;
+    const RIGHT: u64 = 0x0000_0000_0004_0201;
 
-    let refused = Emitter::emit_MemoryCompare(
+    let mut machine = opened();
+    place(&mut machine, R1, LEFT_ADDRESS);
+    place(&mut machine, R4, LEFT);
+    common::access(&mut machine, Opcode::XStore64LeO32, R4, R1, 0)
+        .expect("the left run is written");
+    place(&mut machine, R2, RIGHT_ADDRESS);
+    place(&mut machine, R4, RIGHT);
+    common::access(&mut machine, Opcode::XStore64LeO32, R4, R2, 0)
+        .expect("the right run is written");
+
+    place(&mut machine, R3, 0);
+    Emitter::emit_MemoryCompare(
         &mut machine,
         &carried::MemoryCompare {
             answer: I0,
@@ -625,14 +815,65 @@ fn the_counted_run_this_target_has_no_instruction_for_is_refused() {
             rhs: I2,
             count: I3,
         },
-    );
+    )
+    .expect("an empty run is compared");
+    store(&mut machine, R0, 0);
 
-    assert!(
-        matches!(
-            refused,
-            Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
-        ),
-        "a row this target has no instruction for is refused for the target",
+    place(&mut machine, R3, 2);
+    Emitter::emit_MemoryCompare(
+        &mut machine,
+        &carried::MemoryCompare {
+            answer: I0,
+            lhs: I1,
+            rhs: I2,
+            count: I3,
+        },
+    )
+    .expect("equal prefixes are compared");
+    store(&mut machine, R0, 1);
+
+    place(&mut machine, R3, 3);
+    Emitter::emit_MemoryCompare(
+        &mut machine,
+        &carried::MemoryCompare {
+            answer: I0,
+            lhs: I1,
+            rhs: I2,
+            count: I3,
+        },
+    )
+    .expect("the lesser run is compared");
+    store(&mut machine, R0, 2);
+
+    place(&mut machine, R1, RIGHT_ADDRESS);
+    place(&mut machine, R2, LEFT_ADDRESS);
+    Emitter::emit_MemoryCompare(
+        &mut machine,
+        &carried::MemoryCompare {
+            answer: I0,
+            lhs: I1,
+            rhs: I2,
+            count: I3,
+        },
+    )
+    .expect("the greater run is compared");
+    store(&mut machine, R0, 3);
+
+    Emitter::emit_MemoryCompare(
+        &mut machine,
+        &carried::MemoryCompare {
+            answer: I1,
+            lhs: I1,
+            rhs: I2,
+            count: I3,
+        },
+    )
+    .expect("an overlapping answer is compared");
+    store(&mut machine, R1, 4);
+
+    assert_eq!(
+        finished(machine, "memory-compare", 5),
+        [0, 0, u64::MAX, 1, 1],
     );
 }
 
@@ -727,18 +968,18 @@ fn a_register_past_the_file_is_refused() {
     assert!(common::constant(&mut machine, Opcode::Xconst64, R8, 1).is_err());
 }
 
-/// An atomic is refused, and so is a vector step wider than the one this
-/// target has.
+/// An unmapped atomic is refused, and so is a vector step wider than the one
+/// this target has.
 ///
-/// The atomic is a property of the target as this machine writes it: nothing
-/// runs beside the module without the threads proposal, which is what
-/// `Ordering::Single` states. The wide vector is a property of the *format*:
+/// The atomic row has no emitter in this target even though three other rows
+/// map exactly to threads instructions. The wide vector is a property of the
+/// *format*:
 /// `simd128` is a hundred and twenty-eight bits and there is no second width,
 /// so a two-hundred-and-fifty-six-bit step is refused rather than expanded
 /// into a pair. A machine that expanded it would answer `vector256` and then
 /// run at half the rate a caller reading that flag had planned for.
 #[test]
-fn an_atomic_and_a_vector_wider_than_the_format_has_are_refused() {
+fn an_unmapped_atomic_and_a_wide_vector_are_refused() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
     assert!(
@@ -752,7 +993,7 @@ fn an_atomic_and_a_vector_wider_than_the_format_has_are_refused() {
             },
         )
         .is_err(),
-        "this machine writes no threads-proposal instruction"
+        "this atomic row has no machine-wasm mapping"
     );
     assert!(
         Emitter::emit_VectorAndX256(
@@ -779,6 +1020,220 @@ fn an_atomic_and_a_vector_wider_than_the_format_has_are_refused() {
         "the width the format has is written, so the refusal above is about \
          the width and not about vectors"
     );
+}
+
+/// Every dedicated runtime-work row reaches its exact `wasm-direct` import.
+#[test]
+fn runtime_work_roles_preserve_their_results_targets_and_arity() {
+    use ::std::sync::{
+        Arc,
+        atomic::{AtomicI32, AtomicUsize, Ordering},
+    };
+    use ::wasmtime::{Engine, Instance, Linker, Module, Store};
+
+    const CURRENT: i32 = i32::from_le_bytes([0xef, 0xcd, 0xab, 0x89]);
+    const TARGET: u64 = 0xfedc_ba98;
+    const TARGET_I32: i32 = i32::from_le_bytes([0x98, 0xba, 0xdc, 0xfe]);
+
+    let mut machine = opened();
+    Emitter::emit_RuntimeWorkRead(
+        &mut machine,
+        &carried::RuntimeWorkRead { answer: I0 },
+    )
+    .expect("the current-work reader is emitted");
+    place(&mut machine, R1, TARGET);
+    Emitter::emit_RuntimeWorkAbort(
+        &mut machine,
+        &carried::RuntimeWorkAbort { target: I1 },
+    )
+    .expect("the targeted abort is emitted");
+    Emitter::emit_RuntimeWorkWake(
+        &mut machine,
+        &carried::RuntimeWorkWake { target: I1 },
+    )
+    .expect("the targeted wake is emitted");
+    Emitter::emit_RuntimeWorkWakeCurrent(
+        &mut machine,
+        &carried::RuntimeWorkWakeCurrent {},
+    )
+    .expect("the current-work wake is emitted");
+    Emitter::close(&mut machine).expect("the runtime-work record closed");
+    let bytes = validated(&machine, "runtime-work-roles");
+
+    let abort = Arc::new(AtomicI32::new(0));
+    let wake = Arc::new(AtomicI32::new(0));
+    let wake_current = Arc::new(AtomicUsize::new(0));
+    let engine = Engine::default();
+    let module = Module::new(&engine, bytes)
+        .expect("the runtime-work module validates in Wasmtime");
+    assert_eq!(
+        module.imports().count(),
+        4,
+        "the four dedicated roles have exactly four imports",
+    );
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap("env", "wasm-direct::runtime::current::id", || -> i32 {
+            CURRENT
+        })
+        .expect("the current-work reader was linked");
+    let abort_observer = Arc::clone(&abort);
+    linker
+        .func_wrap("env", "wasm-direct::runtime::abort", move |target: i32| {
+            abort_observer.store(target, Ordering::SeqCst)
+        })
+        .expect("the targeted abort was linked");
+    let wake_observer = Arc::clone(&wake);
+    linker
+        .func_wrap("env", "wasm-direct::runtime::wake", move |target: i32| {
+            wake_observer.store(target, Ordering::SeqCst)
+        })
+        .expect("the targeted wake was linked");
+    let current_observer = Arc::clone(&wake_current);
+    linker
+        .func_wrap("env", "wasm-direct::runtime::current::wake", move || {
+            current_observer.fetch_add(1, Ordering::SeqCst);
+        })
+        .expect("the current-work wake was linked");
+    let mut store = Store::new(&engine, ());
+    let instance: Instance = linker
+        .instantiate(&mut store, &module)
+        .expect("the dedicated runtime-work imports instantiated");
+    instance
+        .get_typed_func::<(), ()>(&mut store, "r0")
+        .expect("the runtime-work record is exported")
+        .call(&mut store, ())
+        .expect("every runtime-work import returned");
+
+    let answer = instance
+        .get_global(&mut store, "answer")
+        .expect("the current-work answer register is exported")
+        .get(&mut store)
+        .i64()
+        .expect("the current-work identity occupies one integer register");
+    assert_eq!(
+        u64::from_le_bytes(answer.to_le_bytes()),
+        u64::from(u32::from_le_bytes(CURRENT.to_le_bytes())),
+        "the i32 work identity was not zero-extended into its named register",
+    );
+    assert_eq!(
+        abort.load(Ordering::SeqCst),
+        TARGET_I32,
+        "the abort import received a different work identity",
+    );
+    assert_eq!(
+        wake.load(Ordering::SeqCst),
+        TARGET_I32,
+        "the wake import received a different work identity",
+    );
+    assert_eq!(
+        wake_current.load(Ordering::SeqCst),
+        1,
+        "the zero-argument current-work import was not entered exactly once",
+    );
+}
+
+/// A sequentially ordered word-or answers the word its atomic update observed.
+#[test]
+fn a_sequential_atomic_or_updates_memory_and_answers_the_old_word() {
+    let mut machine = opened();
+    place(&mut machine, R0, 0x0f00);
+    store(&mut machine, R0, 0);
+    place(&mut machine, R1, 0x00f0);
+    Emitter::emit_AtomicOrI32Little(
+        &mut machine,
+        &carried::AtomicOrI32Little {
+            into: I0,
+            base: I6,
+            displacement: 0,
+            operand: I1,
+        },
+    )
+    .expect("the atomic read-modify-write is written");
+    store(&mut machine, R0, 1);
+    common::access(&mut machine, Opcode::XLoad32LeO32, R2, BASE, 0)
+        .expect("the updated word is read");
+    store(&mut machine, R2, 2);
+    assert!(
+        machine
+            .instructions()
+            .windows(2)
+            .any(|bytes| bytes == [0xfe, 0x39]),
+        "the word-or is not the threads i64.atomic.rmw32.or_u instruction",
+    );
+
+    let held = finished(machine, "sequential-atomic-or", 3);
+    assert_eq!(held, [0x0ff0, 0x0f00, 0x0ff0]);
+}
+
+/// Exchange and compare-and-swap keep the old low word as their answer and
+/// write only the value selected by their operation.
+#[test]
+fn sequential_exchange_and_compare_swap_preserve_both_outcomes() {
+    let mut machine = opened();
+    place(&mut machine, R0, 0x1234);
+    store(&mut machine, R0, 0);
+
+    place(&mut machine, R1, 0xabcd);
+    Emitter::emit_AtomicExchangeI32Little(
+        &mut machine,
+        &carried::AtomicExchangeI32Little {
+            into: I0,
+            base: I6,
+            displacement: 0,
+            operand: I1,
+        },
+    )
+    .expect("the exchange is written");
+    store(&mut machine, R0, 1);
+
+    place(&mut machine, R0, 0xabcd);
+    place(&mut machine, R1, 0xf00d);
+    Emitter::emit_AtomicCompareAndSwapI32Little(
+        &mut machine,
+        &carried::AtomicCompareAndSwapI32Little {
+            into: I0,
+            base: I6,
+            displacement: 0,
+            operand: I1,
+        },
+    )
+    .expect("the matching compare-and-swap is written");
+    store(&mut machine, R0, 2);
+
+    place(&mut machine, R0, 0xdead_beef);
+    place(&mut machine, R1, 0);
+    Emitter::emit_AtomicCompareAndSwapI32Little(
+        &mut machine,
+        &carried::AtomicCompareAndSwapI32Little {
+            into: I0,
+            base: I6,
+            displacement: 0,
+            operand: I1,
+        },
+    )
+    .expect("the nonmatching compare-and-swap is written");
+    store(&mut machine, R0, 3);
+    common::access(&mut machine, Opcode::XLoad32LeO32, R2, BASE, 0)
+        .expect("the final word is read");
+    store(&mut machine, R2, 4);
+    assert!(
+        machine
+            .instructions()
+            .windows(2)
+            .any(|bytes| bytes == [0xfe, 0x47]),
+        "the word exchange is not i64.atomic.rmw32.xchg_u",
+    );
+    assert!(
+        machine
+            .instructions()
+            .windows(2)
+            .any(|bytes| bytes == [0xfe, 0x4e]),
+        "the word compare-exchange is not i64.atomic.rmw32.cmpxchg_u",
+    );
+
+    let held = finished(machine, "sequential-exchange-cas", 5);
+    assert_eq!(held, [0xf00d, 0x1234, 0xabcd, 0xf00d, 0xf00d]);
 }
 
 /// The typed steps both roads are driven with.
@@ -972,11 +1427,11 @@ fn ran(module: &[u8], name: &str) -> u64 {
         .unwrap_or_else(|error| panic!("the engine refused {name}: {error}"));
     assert_eq!(
         module.imports().count(),
-        0,
-        "a standalone module imports no Polytime host seam",
+        4,
+        "the module imports exactly the runtime-work surface wasm-direct serves",
     );
     let mut store = Store::new(&engine, ());
-    let linker = Linker::new(&engine);
+    let linker: Linker<()> = common::runtime_linker(&engine);
     let instance: Instance = linker
         .instantiate(&mut store, &module)
         .unwrap_or_else(|error| {
@@ -1152,11 +1607,11 @@ fn ran_words(module: &[u8], name: &str, count: usize) -> Vec<u64> {
         .unwrap_or_else(|error| panic!("the engine refused {name}: {error}"));
     assert_eq!(
         module.imports().count(),
-        0,
-        "a standalone module imports no Polytime host seam",
+        4,
+        "the module imports exactly the runtime-work surface wasm-direct serves",
     );
     let mut store = Store::new(&engine, ());
-    let linker = Linker::new(&engine);
+    let linker: Linker<()> = common::runtime_linker(&engine);
     let instance: Instance = linker
         .instantiate(&mut store, &module)
         .unwrap_or_else(|error| {
@@ -1186,13 +1641,21 @@ fn ran_words(module: &[u8], name: &str, count: usize) -> Vec<u64> {
 }
 
 /// Places one constant in one guest register.
-fn place(machine: &mut Fixture, register: Register, value: u64) {
+fn place<const REGISTERS: usize>(
+    machine: &mut WasmMachine<REGISTERS, CODE, RECORDS, STEPS>,
+    register: Register,
+    value: u64,
+) {
     common::constant(machine, Opcode::Xconst64, register, u128::from(value))
         .expect("a constant is placed");
 }
 
 /// Stores one guest register at one word offset from address zero.
-fn store(machine: &mut Fixture, register: Register, word: i64) {
+fn store<const REGISTERS: usize>(
+    machine: &mut WasmMachine<REGISTERS, CODE, RECORDS, STEPS>,
+    register: Register,
+    word: i64,
+) {
     common::access(machine, Opcode::XStore64LeO32, register, BASE, word * 8)
         .expect("a store is written");
 }
@@ -1258,8 +1721,22 @@ fn low_bits_and_in_place_immediates_compute_the_values_their_rows_name() {
     .expect("the whole register is masked by a zero-extended word");
     store(&mut machine, R3, 5);
 
-    let held = finished(machine, "native-scalar-immediates", 6);
-    assert_eq!(held, [3, 0xffff_ffff_f3, 0, 0, 0x0f, 0x8000_0000,],);
+    place(&mut machine, R4, 0);
+    Emitter::emit_Xacc32U32(
+        &mut machine,
+        &carried::Xacc32U32 {
+            lhs: I4,
+            rhs: u32::MAX,
+        },
+    )
+    .expect("every low-word bit is carried by an unsigned immediate");
+    store(&mut machine, R4, 6);
+
+    let held = finished(machine, "native-scalar-immediates", 7);
+    assert_eq!(
+        held,
+        [3, 0xffff_ffff_f3, 0, 0, 0x0f, 0x8000_0000, u32::MAX.into()],
+    );
 }
 
 /// The combined counted-loop edge writes its updated register before it
@@ -1728,10 +2205,7 @@ fn a_high_multiply_reads_the_signedness_its_row_names() {
     .expect("a signed high multiply is written");
     store(&mut machine, R3, 1);
 
-    assert_eq!(
-        finished(machine, "multiply-high", 2),
-        [u64::MAX - 1, 0],
-    );
+    assert_eq!(finished(machine, "multiply-high", 2), [u64::MAX - 1, 0],);
 }
 
 /// A step that answers in two registers is refused when it is directed at one.

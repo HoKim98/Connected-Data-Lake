@@ -86,6 +86,7 @@ impl WasmtimeEngineBuilder {
         config.table_lazy_init(false);
         config.wasm_bulk_memory(true);
         config.wasm_simd(true);
+        config.wasm_threads(true);
         config.wmemcheck(false);
 
         // timeout

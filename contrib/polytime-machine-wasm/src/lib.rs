@@ -44,13 +44,15 @@
 //!   That is [`WasmMachineOptions::simd`]'s answer and not the step's, because
 //!   a `v128` global is refused *whole* by an engine without the proposal and
 //!   would take every record in the module down with it.
-//! * There is no atomic step and no fence, because without the threads proposal
-//!   nothing runs beside the module.
+//! * The directly mapped little-endian word compare-exchange, exchange and
+//!   disjunction rows use the threads proposal's sequentially consistent
+//!   instructions. Atomic families not mapped one-for-one are refused rather
+//!   than approximated with a racy load and store.
 //! * There is no fused compare and branch: `br_if` reads a condition another
 //!   instruction produced.
 //! * There is no held register, because there are no registers.
-//! * There is no memory compare, though there is a memory copy and a memory
-//!   fill, each one instruction.
+//! * Memory compare is a structured byte loop, while memory copy and fill are
+//!   each one instruction.
 //! * There is no reachable return address and no program counter, so the
 //!   PolyASM steps that read one cannot be spelled at all.
 //!

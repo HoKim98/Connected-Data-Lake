@@ -37,6 +37,8 @@ use ::polyasm_format::{
 use ::polytime_core::machine::{Emitter, Finishing, Selecting};
 use ::polytime_machine_wasm::{Selected, WasmMachine, WasmMachineOptions};
 
+mod common;
+
 /// How wide a register file these fixtures direct.
 const REGISTERS: usize = 8;
 
@@ -182,11 +184,11 @@ fn ran(module: &[u8], name: &str) -> u64 {
         .unwrap_or_else(|error| panic!("the engine refused {name}: {error}"));
     assert_eq!(
         module.imports().count(),
-        0,
-        "a standalone module imports no Polytime host seam",
+        4,
+        "the module imports exactly the runtime-work surface wasm-direct serves",
     );
     let mut store = Store::new(&engine, ());
-    let linker = Linker::new(&engine);
+    let linker: Linker<()> = common::runtime_linker(&engine);
     let instance: Instance = linker
         .instantiate(&mut store, &module)
         .unwrap_or_else(|error| {

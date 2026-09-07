@@ -46,7 +46,7 @@
 use ::polyasm_format::{
     access::{Access, AddressFamily, Value, access},
     bank::{Bank, SCHEMA_SLOTS},
-    executable::{ByteOrder, Opcode},
+    executable::{ByteOrder, Opcode, REGISTER_SET_WIDTH},
     operands::OpCode,
     register::Register,
     transfer::calls_direct,
@@ -69,9 +69,10 @@ use crate::common::Operands;
 
 /// The guest register file this walk directs.
 ///
-/// Eight, which is what the widest fixture beside this file names, so a
-/// refusal seen here is the target's and not a file that ran out of room.
-const REGISTERS: usize = 8;
+/// The whole architectural file, because frame-save rows name the implicit
+/// callee-saved bank above the explicit operand slots.  A refusal seen here
+/// is therefore the target's and not a file that ran out of room.
+const REGISTERS: usize = REGISTER_SET_WIDTH;
 
 /// How many instruction bytes one opcode's lowering may take.
 const CODE: usize = 4096;
@@ -209,12 +210,7 @@ fn refused_though_integer() -> Vec<Opcode> {
                 || addresses_what_this_module_cannot(*opcode)
                 || runs_beside_something(*opcode)
                 || reads_a_site_no_module_holds(*opcode)
-                || compares_two_runs_of_bytes(*opcode)
                 || requires_the_host_epipe_abi(*opcode)
-                || requires_the_runtime_work_result_abi(*opcode)
-                || requires_the_runtime_work_abort_abi(*opcode)
-                || requires_the_runtime_work_wake_abi(*opcode)
-                || requires_the_current_work_wake_abi(*opcode)
                 || has_no_instruction_at_all(*opcode)
         })
         .collect()
@@ -311,14 +307,20 @@ fn addresses_what_this_module_cannot(opcode: Opcode) -> bool {
         || orders_the_value_the_other_way(opcode)
 }
 
-/// Nothing runs beside a module without the threads proposal.
+/// Atomic rows without a mapping to the threads proposal are refused.
 ///
-/// Which is what [`::polytime_core::capability::Ordering::Single`] states. An
-/// atomic is then a plain step and a fence is a wasted one, and both are
-/// refused rather than written as the plain step: a body that asked for an
-/// atomic asked because something else touches that memory, and answering it
-/// with an ordinary access would be answering a different question.
+/// The three little-endian word rows below have exact sequentially consistent
+/// instructions. Every remaining atomic stays absent rather than becoming a
+/// racy load and store that answers a different question.
 fn runs_beside_something(opcode: Opcode) -> bool {
+    if matches!(
+        opcode,
+        Opcode::AtomicCompareAndSwapI32Little
+            | Opcode::AtomicOrI32Little
+            | Opcode::AtomicExchangeI32Little
+    ) {
+        return false;
+    }
     if opcode == Opcode::AtomicFence {
         return true;
     }
@@ -347,48 +349,9 @@ fn reads_a_site_no_module_holds(opcode: Opcode) -> bool {
 /// multiply and a shift; a bit mask is a comparison and a negate. Naming them
 /// here says the target has no instruction, which is the claim, and says
 /// nothing about whether one could be built.
-/// WebAssembly moves and fills a run of bytes and compares none.
-///
-/// The four counted-run rows are one column of the registry and do not answer
-/// together here. `memory.copy` and `memory.fill` are single instructions, so
-/// [`Opcode::MemoryCopy`], [`Opcode::MemoryMove`] and [`Opcode::MemorySet`]
-/// are spelled and are on the other side of this line; `memory.copy` is
-/// defined to read the whole source before writing the destination, which is
-/// what the move promises, so the two rows differing only in that promise
-/// reach one instruction.
-///
-/// The comparison has none. It is a loop over the two runs in any spelling,
-/// and writing that loop here is exactly the byte loop these rows exist to
-/// remove, so the row is refused and the guest keeps whatever body it already
-/// had. That this stands alone is the point: the count is what says a
-/// counted run was left in software on this target.
-fn compares_two_runs_of_bytes(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::MemoryCompare)
-}
-
 /// The standalone module imports no host-side ePipe command ABI.
 fn requires_the_host_epipe_abi(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::EpipeRunHost)
-}
-
-/// The standalone module imports no runtime work-result ABI.
-fn requires_the_runtime_work_result_abi(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::RuntimeWorkRead)
-}
-
-/// The standalone module imports no runtime work-abort ABI.
-fn requires_the_runtime_work_abort_abi(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::RuntimeWorkAbort)
-}
-
-/// The standalone module imports no runtime work-wake ABI.
-fn requires_the_runtime_work_wake_abi(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::RuntimeWorkWake)
-}
-
-/// The standalone module imports no ABI for waking the current work.
-fn requires_the_current_work_wake_abi(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::RuntimeWorkWakeCurrent)
 }
 
 fn has_no_instruction_at_all(opcode: Opcode) -> bool {
@@ -628,44 +591,21 @@ fn epipe_run_host_is_refused_as_its_own_runtime_abi() {
     ));
 }
 
-/// Reading a work result is refused independently of every other work role.
+/// Every runtime-work role is emitted against its dedicated import.
 #[test]
-fn runtime_work_read_is_refused_as_its_own_runtime_abi() {
+fn runtime_work_roles_are_spelled_independently() {
     let machine = Walked::new(policy(true));
-    assert!(matches!(
-        answered(&machine, Opcode::RuntimeWorkRead),
-        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
-    ));
-}
-
-/// Aborting work is refused independently of every other work role.
-#[test]
-fn runtime_work_abort_is_refused_as_its_own_runtime_abi() {
-    let machine = Walked::new(policy(true));
-    assert!(matches!(
-        answered(&machine, Opcode::RuntimeWorkAbort),
-        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
-    ));
-}
-
-/// Waking named work is refused independently of every other work role.
-#[test]
-fn runtime_work_wake_is_refused_as_its_own_runtime_abi() {
-    let machine = Walked::new(policy(true));
-    assert!(matches!(
-        answered(&machine, Opcode::RuntimeWorkWake),
-        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
-    ));
-}
-
-/// Waking current work is refused independently of every other work role.
-#[test]
-fn runtime_work_wake_current_is_refused_as_its_own_runtime_abi() {
-    let machine = Walked::new(policy(true));
-    assert!(matches!(
-        answered(&machine, Opcode::RuntimeWorkWakeCurrent),
-        Err(error) if matches!(error.kind(), ErrorKind::Unsupported)
-    ));
+    for opcode in [
+        Opcode::RuntimeWorkRead,
+        Opcode::RuntimeWorkAbort,
+        Opcode::RuntimeWorkWake,
+        Opcode::RuntimeWorkWakeCurrent,
+    ] {
+        assert!(
+            answered(&machine, opcode).is_ok(),
+            "{opcode:?} was not spelled against the wasm-direct runtime ABI",
+        );
+    }
 }
 
 /// The integer-file opcodes this target refuses are the ones named above.
@@ -893,19 +833,14 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, addresses_what_this_module_cannot),
             counted(&integers, runs_beside_something),
             counted(&integers, reads_a_site_no_module_holds),
-            counted(&integers, compares_two_runs_of_bytes),
             counted(&integers, requires_the_host_epipe_abi),
-            counted(&integers, requires_the_runtime_work_result_abi),
-            counted(&integers, requires_the_runtime_work_abort_abi),
-            counted(&integers, requires_the_runtime_work_wake_abi),
-            counted(&integers, requires_the_current_work_wake_abi),
             counted(&integers, has_no_instruction_at_all),
         ],
-        [428, 247, 5, 1, 63, 99, 1, 1, 1, 1, 1, 1, 1, 4],
+        [428, 255, 5, 1, 63, 96, 1, 1, 4],
         "the integer census",
     );
     assert_eq!(
-        5 + 1 + 63 + 99 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 4,
+        5 + 1 + 63 + 96 + 1 + 1 + 4,
         integers
             .iter()
             .filter(|opcode| absent(&machine, **opcode))

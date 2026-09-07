@@ -470,8 +470,8 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 ///
 /// # What it is worth
 ///
-/// Measured over `polyasm-bench-guest`, one emitter binary, two bakes one handle
-/// apart, all arms `stubbed 0 of 5363`, `regex-stage-1` and
+/// Measured over `polyasm-bench-guest`, one emitter binary, two bakes one
+/// handle apart, all arms `stubbed 0 of 5363`, `regex-stage-1` and
 /// `malloc-64-uninit-1000-x` entered on every arm and answering `0`. With
 /// [`RESIDENT_HOLD`] the image goes 1,320,386 steps to 1,313,475 and the
 /// `8dlmalloc` bodies 7,189 to 7,134; without it, to 1,319,710 and 7,188,
@@ -520,9 +520,9 @@ pub(crate) const RESIDENT_WINDOW: bool = true;
 /// only with it on is an arm whose holding is.
 ///
 /// It costs a register for as long as a reading stands, which is until the
-/// next store or the next label. Measured over `polyasm-bench-guest` that showed
-/// as a shared object 163,840 bytes larger, and as two more steps over the
-/// fixture set.
+/// next store or the next label. Measured over `polyasm-bench-guest` that
+/// showed as a shared object 163,840 bytes larger, and as two more steps over
+/// the fixture set.
 ///
 /// # What the two handles answered
 ///

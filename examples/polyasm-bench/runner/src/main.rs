@@ -120,12 +120,21 @@ struct Args {
     #[arg(long, value_name = "DIR", default_value = "/mnt/build")]
     build_root: PathBuf,
 
+    /// Target module name
+    #[arg(long)]
+    name: Option<String>,
+
+    /// Target module namespace
+    #[arg(long)]
+    namespace: Option<String>,
+
     /// The cargo profile the benchmarker and the guest are built under
     #[arg(long, value_name = "PROFILE", default_value = "profile")]
     profile: String,
 
     /// The benchmarker features this measurement is taken with
     #[arg(
+        short = 'F',
         long,
         value_name = "FEATURE",
         default_value = "bench,dylib-polytime,dylib-wasm-wasmtime,\
@@ -142,11 +151,16 @@ struct Args {
     lane: Vec<Lane>,
 
     /// The guest package whose artifacts are measured
-    #[arg(long, value_name = "PACKAGE", default_value = "demo-guest-yield")]
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "PACKAGE",
+        default_value = "polyasm-bench-guest"
+    )]
     package: String,
 
     /// The file stem every artifact of the guest carries
-    #[arg(long, value_name = "STEM", default_value = "demo_guest_yield")]
+    #[arg(long, value_name = "STEM", default_value = "polyasm_bench_guest")]
     stem: String,
 
     /// Build the guest on every named engine before measuring it
@@ -154,12 +168,24 @@ struct Args {
     build_guest: bool,
 
     /// The target triple the PolyASM guest is compiled for
-    #[arg(long, value_name = "TARGET", default_value = "polyasm32-unknown-unknown")]
+    #[arg(
+        long,
+        value_name = "TARGET",
+        default_value = "polyasm32-unknown-unknown"
+    )]
     polyasm_target: String,
 
     /// The toolchain that carries the PolyASM target
-    #[arg(long, value_name = "TOOLCHAIN", default_value = "polyasm-stage1-llvm")]
+    #[arg(
+        long,
+        value_name = "TOOLCHAIN",
+        default_value = "polyasm-stage1-llvm"
+    )]
     polyasm_toolchain: String,
+
+    /// Which codegen backend lowers the PolyASM guest
+    #[arg(long, value_name = "BACKEND", default_value = "llvm")]
+    polyasm_backend: String,
 
     /// How many four-kibibyte blocks the guest reads from its source file
     #[arg(long, value_name = "BLOCKS", default_value_t = 64)]
@@ -237,16 +263,16 @@ impl Layout {
     fn new(args: &Args) -> Self {
         let lake = args.build_root.join("connected-data-lake");
         let artifacts = lake.join("bench-artifacts");
-        let build = lake.join("poly-target-custom-3");
+        let build = lake.join("polyasm-bench");
         let benchmarker = build.join(&args.profile).join("wasm-direct");
         let emitter = args
             .emitter
             .clone()
             .unwrap_or_else(|| artifacts.join("polyasm-llvm-emit"));
         Self {
-            source: artifacts.join("demo-guest-yield.src"),
-            sink: artifacts.join("demo-guest-yield.sink"),
-            criterion: lake.join("poly-criterion-custom-3").join("r1"),
+            source: artifacts.join(format!("{}.src", args.package)),
+            sink: artifacts.join(format!("{}.sink", args.package)),
+            criterion: lake.join("polyasm-bench").join("r1"),
             artifacts: artifacts.join("poly"),
             benchmarker,
             build,
@@ -389,8 +415,9 @@ fn sink_bytes(layout: &Layout) -> u64 {
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
-    fs::metadata(path)
-        .is_ok_and(|seen| seen.is_file() && seen.permissions().mode() & 0o111 != 0)
+    fs::metadata(path).is_ok_and(|seen| {
+        seen.is_file() && seen.permissions().mode() & 0o111 != 0
+    })
 }
 
 /// Builds the benchmarker every lane is measured through.
@@ -434,6 +461,7 @@ fn build_guest(args: &Args, layout: &Layout, lane: Lane) -> io::Result<i32> {
                 .arg(&args.polyasm_target)
                 .arg("--toolchain")
                 .arg(&args.polyasm_toolchain);
+            backend(&mut command, &args.polyasm_target, &args.polyasm_backend);
         }
     }
     command.env("CARGO_TARGET_DIR", &layout.build);
@@ -465,6 +493,12 @@ fn bench(args: &Args, layout: &Layout, lane: Lane) -> io::Result<i32> {
     if let Some(mode) = lane.mode() {
         command.arg("--polytime-mode").arg(mode);
     }
+    if let Some(namespace) = args.namespace.as_deref() {
+        command.arg("--namespace").arg(namespace);
+    }
+    if let Some(name) = args.name.as_deref() {
+        command.arg("--name").arg(name);
+    }
     command.args(&args.forwarded);
     command.env("CARGO_TARGET_DIR", &layout.criterion);
     environment(&mut command, layout);
@@ -472,12 +506,43 @@ fn bench(args: &Args, layout: &Layout, lane: Lane) -> io::Result<i32> {
     wait_for(command, Duration::from_secs(args.bench_timeout))
 }
 
+/// Names the codegen backend one target's guest is lowered by.
+///
+/// A sysroot holds what the backend that built it emits, so a guest lowered by
+/// the other one reaches an archive of the wrong kind and the linker says so
+/// after the whole crate has compiled. The backend is therefore stated beside
+/// the toolchain that carries the sysroot rather than left to whichever one
+/// `rustc` prefers.
+///
+/// The flag is appended rather than assigned, so a caller that already asked
+/// this target for something keeps it. `CARGO_ENCODED_RUSTFLAGS` is answered
+/// as well because `cargo` reads it ahead of any target-specific list: a run
+/// under a caller that set one would otherwise carry no backend at all.
+fn backend(command: &mut Command, target: &str, named: &str) {
+    let flag = format!("-Zcodegen-backend={named}");
+    let key = format!(
+        "CARGO_TARGET_{}_RUSTFLAGS",
+        target.replace('-', "_").to_uppercase(),
+    );
+    let carried = std::env::var(&key).unwrap_or_default();
+    command.env(&key, format!("{carried} {flag}"));
+
+    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        let joined = match encoded.is_empty() {
+            true => flag,
+            false => format!("{encoded}\u{1f}{flag}"),
+        };
+        command.env("CARGO_ENCODED_RUSTFLAGS", joined);
+    }
+}
+
 /// Returns the `cargo` this measurement builds with.
 ///
 /// The one cargo already running where there is one, so a measurement driven
 /// by `cargo run` builds with the same toolchain that built this.
 fn cargo() -> PathBuf {
-    std::env::var_os("CARGO").map_or_else(|| PathBuf::from("cargo"), PathBuf::from)
+    std::env::var_os("CARGO")
+        .map_or_else(|| PathBuf::from("cargo"), PathBuf::from)
 }
 
 /// Hands one child the environment every process of this measurement runs in.
@@ -517,7 +582,8 @@ fn pin(command: &mut Command, cpu: usize, node: usize) {
             let mut set: libc::cpu_set_t = ::std::mem::zeroed();
             libc::CPU_ZERO(&mut set);
             libc::CPU_SET(cpu, &mut set);
-            if libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &set) != 0
+            if libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &set)
+                != 0
             {
                 return Err(io::Error::last_os_error());
             }

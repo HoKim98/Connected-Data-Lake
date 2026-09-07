@@ -14,10 +14,11 @@
 //! them"; it is which of two modules is written, and it is off only for an
 //! engine that predates a proposal finished in 2021.
 //!
-//! There is deliberately no switch for the atomic proposal. This machine
-//! spells none, and [`::polytime_core::capability::Capabilities`] says so; an
-//! option that claimed one and then refused every step that used it would be a
-//! worse answer than the refusal.
+//! There is deliberately no switch for the atomic proposal. Exact atomic rows
+//! are always threads-proposal instructions and
+//! [`::polytime_core::capability::Capabilities`] reports their sequential
+//! ordering; a policy flag that silently weakened the same PolyASM bytecode
+//! would make two modules with different memory semantics.
 //!
 //! Nothing here is a name or a path: a machine may not allocate, so every
 //! option is a number or a flag and the few strings the format needs are

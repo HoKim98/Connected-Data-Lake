@@ -97,7 +97,8 @@ pub struct ShapeOptions {
     )]
     pub drop_identity_moves: bool,
 
-    /// Whether a turn carrying its value through a second register keeps it in one
+    /// Whether a turn carrying its value through a second register keeps it in
+    /// one
     #[arg(
         long = "polytime-shape-coalesce-carried-copies",
         env = "POLYTIME_SHAPE_COALESCE_CARRIED_COPIES",
@@ -133,7 +134,8 @@ pub struct ShapeOptions {
     )]
     pub fold_branch_over_jump: bool,
 
-    /// Whether a comparison read only by the branch behind it becomes that branch
+    /// Whether a comparison read only by the branch behind it becomes that
+    /// branch
     #[arg(
         long = "polytime-shape-fuse-branched-comparisons",
         env = "POLYTIME_SHAPE_FUSE_BRANCHED_COMPARISONS",

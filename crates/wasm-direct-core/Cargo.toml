@@ -184,6 +184,7 @@ dylib-wasm-wasmtime = [
     "runtime",
     "wasmtime",
     "wasmtime?/async",
+    "wasmtime?/threads",
 ]
 object = ["dep:object"]
 

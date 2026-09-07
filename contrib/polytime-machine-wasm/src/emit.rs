@@ -65,30 +65,34 @@ use wasm_direct_core::{
 
 use crate::{
     consts::{
-        BLOCK_TYPE_EMPTY, FUNCTION_FOREIGN, FUNCTION_HOST, FUNCTION_TRAP,
-        HALF_WORD_BITS, HALF_WORD_MASK, LOCAL_DISPATCH, LOCAL_SCRATCH_HIGH,
-        LOCAL_SCRATCH_LEFT, LOCAL_SCRATCH_LOW, LOCAL_SCRATCH_RIGHT,
-        MISC_MEMORY_COPY, MISC_MEMORY_FILL, OP_BLOCK, OP_BR, OP_BR_IF,
-        OP_BR_TABLE, OP_CALL, OP_CALL_INDIRECT, OP_END, OP_F32_ABS, OP_F32_ADD,
-        OP_F32_CEIL, OP_F32_CONVERT_I32_S, OP_F32_CONVERT_I32_U,
-        OP_F32_CONVERT_I64_S, OP_F32_CONVERT_I64_U, OP_F32_COPYSIGN,
-        OP_F32_DEMOTE_F64, OP_F32_DIV, OP_F32_EQ, OP_F32_FLOOR, OP_F32_LE,
-        OP_F32_LOAD, OP_F32_LT, OP_F32_MAX, OP_F32_MIN, OP_F32_MUL, OP_F32_NE,
-        OP_F32_NEAREST, OP_F32_NEG, OP_F32_REINTERPRET_I32, OP_F32_SQRT,
-        OP_F32_STORE, OP_F32_SUB, OP_F32_TRUNC, OP_F64_ABS, OP_F64_ADD,
-        OP_F64_CEIL, OP_F64_CONVERT_I32_S, OP_F64_CONVERT_I32_U,
-        OP_F64_CONVERT_I64_S, OP_F64_CONVERT_I64_U, OP_F64_COPYSIGN,
-        OP_F64_DIV, OP_F64_EQ, OP_F64_FLOOR, OP_F64_LE, OP_F64_LOAD, OP_F64_LT,
-        OP_F64_MAX, OP_F64_MIN, OP_F64_MUL, OP_F64_NE, OP_F64_NEAREST,
-        OP_F64_NEG, OP_F64_PROMOTE_F32, OP_F64_REINTERPRET_I64, OP_F64_SQRT,
-        OP_F64_STORE, OP_F64_SUB, OP_F64_TRUNC, OP_GLOBAL_GET, OP_GLOBAL_SET,
-        OP_I32_ADD, OP_I32_AND, OP_I32_CLZ, OP_I32_CONST, OP_I32_CTZ,
-        OP_I32_DIV_S, OP_I32_DIV_U, OP_I32_EQ, OP_I32_EQZ, OP_I32_GE_S,
-        OP_I32_GE_U, OP_I32_GT_S, OP_I32_GT_U, OP_I32_LE_S, OP_I32_LE_U,
-        OP_I32_LT_S, OP_I32_LT_U, OP_I32_MUL, OP_I32_NE, OP_I32_OR,
-        OP_I32_POPCNT, OP_I32_REINTERPRET_F32, OP_I32_REM_S, OP_I32_REM_U,
-        OP_I32_ROTL, OP_I32_ROTR, OP_I32_SHL, OP_I32_SHR_S, OP_I32_SHR_U,
-        OP_I32_SUB, OP_I32_TRUNC_F32_S, OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_S,
+        ATOMIC_I64_RMW32_COMPARE_EXCHANGE_U, ATOMIC_I64_RMW32_EXCHANGE_U,
+        ATOMIC_I64_RMW32_OR_U, BLOCK_TYPE_EMPTY, FUNCTION_FOREIGN,
+        FUNCTION_HOST, FUNCTION_RUNTIME_WORK_ABORT, FUNCTION_RUNTIME_WORK_READ,
+        FUNCTION_RUNTIME_WORK_WAKE, FUNCTION_RUNTIME_WORK_WAKE_CURRENT,
+        FUNCTION_TRAP, HALF_WORD_BITS, HALF_WORD_MASK, LOCAL_DISPATCH,
+        LOCAL_SCRATCH_HIGH, LOCAL_SCRATCH_LEFT, LOCAL_SCRATCH_LOW,
+        LOCAL_SCRATCH_RIGHT, MISC_MEMORY_COPY, MISC_MEMORY_FILL, OP_BLOCK,
+        OP_BR, OP_BR_IF, OP_BR_TABLE, OP_CALL, OP_CALL_INDIRECT, OP_END,
+        OP_F32_ABS, OP_F32_ADD, OP_F32_CEIL, OP_F32_CONVERT_I32_S,
+        OP_F32_CONVERT_I32_U, OP_F32_CONVERT_I64_S, OP_F32_CONVERT_I64_U,
+        OP_F32_COPYSIGN, OP_F32_DEMOTE_F64, OP_F32_DIV, OP_F32_EQ,
+        OP_F32_FLOOR, OP_F32_LE, OP_F32_LOAD, OP_F32_LT, OP_F32_MAX,
+        OP_F32_MIN, OP_F32_MUL, OP_F32_NE, OP_F32_NEAREST, OP_F32_NEG,
+        OP_F32_REINTERPRET_I32, OP_F32_SQRT, OP_F32_STORE, OP_F32_SUB,
+        OP_F32_TRUNC, OP_F64_ABS, OP_F64_ADD, OP_F64_CEIL,
+        OP_F64_CONVERT_I32_S, OP_F64_CONVERT_I32_U, OP_F64_CONVERT_I64_S,
+        OP_F64_CONVERT_I64_U, OP_F64_COPYSIGN, OP_F64_DIV, OP_F64_EQ,
+        OP_F64_FLOOR, OP_F64_LE, OP_F64_LOAD, OP_F64_LT, OP_F64_MAX,
+        OP_F64_MIN, OP_F64_MUL, OP_F64_NE, OP_F64_NEAREST, OP_F64_NEG,
+        OP_F64_PROMOTE_F32, OP_F64_REINTERPRET_I64, OP_F64_SQRT, OP_F64_STORE,
+        OP_F64_SUB, OP_F64_TRUNC, OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD,
+        OP_I32_AND, OP_I32_CLZ, OP_I32_CONST, OP_I32_CTZ, OP_I32_DIV_S,
+        OP_I32_DIV_U, OP_I32_EQ, OP_I32_EQZ, OP_I32_GE_S, OP_I32_GE_U,
+        OP_I32_GT_S, OP_I32_GT_U, OP_I32_LE_S, OP_I32_LE_U, OP_I32_LT_S,
+        OP_I32_LT_U, OP_I32_MUL, OP_I32_NE, OP_I32_OR, OP_I32_POPCNT,
+        OP_I32_REINTERPRET_F32, OP_I32_REM_S, OP_I32_REM_U, OP_I32_ROTL,
+        OP_I32_ROTR, OP_I32_SHL, OP_I32_SHR_S, OP_I32_SHR_U, OP_I32_SUB,
+        OP_I32_TRUNC_F32_S, OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_S,
         OP_I32_TRUNC_F64_U, OP_I32_WRAP_I64, OP_I32_XOR, OP_I64_ADD,
         OP_I64_AND, OP_I64_CLZ, OP_I64_CONST, OP_I64_CTZ, OP_I64_DIV_S,
         OP_I64_DIV_U, OP_I64_EQ, OP_I64_EQZ, OP_I64_EXTEND_I32_U,
@@ -102,15 +106,15 @@ use crate::{
         OP_I64_STORE8, OP_I64_STORE16, OP_I64_STORE32, OP_I64_SUB,
         OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
         OP_I64_TRUNC_F64_U, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET, OP_LOOP,
-        OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_RETURN, OP_SELECT, OP_UNREACHABLE,
-        PAGE_BYTES, REGISTER_BANKS_NARROW, REGISTER_BYTES, RUNTIME_FUNCTIONS,
-        SHUFFLE_LANE_BITS, SHUFFLE_REACH, SIGN_SHIFT, VECTOR_BYTES,
-        VECTOR_I8X16_BITMASK, VECTOR_I8X16_EQ, VECTOR_I8X16_LE_S,
-        VECTOR_I8X16_LE_U, VECTOR_I8X16_LT_S, VECTOR_I8X16_LT_U,
-        VECTOR_I8X16_SHL, VECTOR_I8X16_SHR_S, VECTOR_I8X16_SHR_U,
-        VECTOR_I8X16_SHUFFLE, VECTOR_I8X16_SPLAT, VECTOR_I8X16_SWIZZLE,
-        VECTOR_V128_AND, VECTOR_V128_LOAD, VECTOR_V128_OR, VECTOR_V128_STORE,
-        VECTOR_V128_XOR,
+        OP_PREFIX_ATOMIC, OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_RETURN,
+        OP_SELECT, OP_UNREACHABLE, PAGE_BYTES, REGISTER_BANKS_NARROW,
+        REGISTER_BYTES, RUNTIME_FUNCTIONS, SHUFFLE_LANE_BITS, SHUFFLE_REACH,
+        SIGN_SHIFT, VECTOR_BYTES, VECTOR_I8X16_BITMASK, VECTOR_I8X16_EQ,
+        VECTOR_I8X16_LE_S, VECTOR_I8X16_LE_U, VECTOR_I8X16_LT_S,
+        VECTOR_I8X16_LT_U, VECTOR_I8X16_SHL, VECTOR_I8X16_SHR_S,
+        VECTOR_I8X16_SHR_U, VECTOR_I8X16_SHUFFLE, VECTOR_I8X16_SPLAT,
+        VECTOR_I8X16_SWIZZLE, VECTOR_V128_AND, VECTOR_V128_LOAD,
+        VECTOR_V128_OR, VECTOR_V128_STORE, VECTOR_V128_XOR,
     },
     consts::{
         VECTOR_F32X4_EXTRACT_LANE, VECTOR_F32X4_REPLACE_LANE,
@@ -542,8 +546,9 @@ impl<
     ///
     /// Two are affirmative and worth saying. A bulk copy is one instruction,
     /// which almost nothing else in this tree can claim. And the ordering is
-    /// [`Ordering::Single`]: without the threads proposal nothing runs beside
-    /// this module, so an atomic is a plain step and a fence is a wasted one.
+    /// [`Ordering::Sequential`]: the threads proposal gives every directly
+    /// mapped atomic its strongest WebAssembly ordering even when its memory
+    /// is not shared by this particular module.
     ///
     /// # What it requires of a plugin chain, and why that is nothing
     ///
@@ -575,7 +580,7 @@ impl<
     fn capabilities(&self) -> Capabilities {
         let file = u32::try_from_usize(REGISTERS);
         Capabilities {
-            ordering: Ordering::Single,
+            ordering: Ordering::Sequential,
             instructions: Instructions::FOLD_IMMEDIATE
                 .union(Instructions::INTEGER_DIVIDE)
                 .union(Instructions::FLOATING)
@@ -8055,7 +8060,6 @@ impl<
             preserved,
         } = *operands;
         self.assemble(|assembler| {
-            let _ = preserved;
             let bytes = extent.map(::core::num::NonZeroU32::get).unwrap_or(0);
             let held = ::polyasm_format::frame::reserved(
                 ::polyasm_format::frame::Move {
@@ -8069,6 +8073,7 @@ impl<
                     "a frame reservation outran its own counter"
                 )
             })?;
+            assembler.walked_saved(preserved, Assembler::save_register)?;
             let pointer = assembler.stack_pointer()?;
             assembler.put_indexed(OP_GLOBAL_GET, pointer)?;
             assembler.put(OP_I64_CONST)?;
@@ -8090,7 +8095,6 @@ impl<
             preserved,
         } = *operands;
         self.assemble(|assembler| {
-            let _ = preserved;
             let bytes = extent.map(::core::num::NonZeroU32::get).unwrap_or(0);
             let held = assembler.released_frame(bytes)?;
             let pointer = assembler.stack_pointer()?;
@@ -8099,6 +8103,7 @@ impl<
             assembler.put_signed(i64::from(bytes))?;
             assembler.put(OP_I64_ADD)?;
             assembler.put_indexed(OP_GLOBAL_SET, pointer)?;
+            assembler.walked_saved(preserved, Assembler::restore_register)?;
             assembler.frame_bytes = held;
             Ok(())
         })
@@ -11848,11 +11853,17 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little { into, base, displacement, operand } =
             *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicCompareAndSwapI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, into.register, Kind::I64)?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler
+                .put_unsigned(u64::from(ATOMIC_I64_RMW32_COMPARE_EXCHANGE_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12474,11 +12485,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicOrI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(ATOMIC_I64_RMW32_OR_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -12732,11 +12747,15 @@ impl<
             displacement,
             operand,
         } = *operands;
-        let _ = (into, base, displacement, operand);
-        bail!(
-            Unsupported,
-            "WebAssembly has no standalone instruction for AtomicExchangeI32Little"
-        )
+        self.assemble(|assembler| {
+            let placed =
+                assembler.address(base.register, i64::from(displacement))?;
+            assembler.push(Bank::Integer, operand.register, Kind::I64)?;
+            assembler.put(OP_PREFIX_ATOMIC)?;
+            assembler.put_unsigned(u64::from(ATOMIC_I64_RMW32_EXCHANGE_U))?;
+            assembler.memory_argument(4, placed)?;
+            assembler.pop(Bank::Integer, into.register, Kind::I64)
+        })
     }
 
     #[inline]
@@ -15608,11 +15627,64 @@ impl<
             rhs,
             count,
         } = *operands;
-        let _ = (answer, lhs, rhs, count);
-        bail!(
-            Unsupported,
-            "WebAssembly has no memory comparison instruction"
-        )
+        self.assemble(|assembler| {
+            // Stage every input before writing the answer, because the row
+            // may direct its answer at any one of the three input registers.
+            assembler.push(Bank::Integer, lhs.register, Kind::I64)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LEFT)?;
+            assembler.push(Bank::Integer, rhs.register, Kind::I64)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_RIGHT)?;
+            assembler.push(Bank::Integer, count.register, Kind::I64)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LOW)?;
+            assembler.constant(0, Kind::I64)?;
+            assembler.pop(Bank::Integer, answer.register, Kind::I64)?;
+
+            assembler.put(OP_BLOCK)?;
+            assembler.put(BLOCK_TYPE_EMPTY)?;
+            assembler.put(OP_LOOP)?;
+            assembler.put(BLOCK_TYPE_EMPTY)?;
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LOW)?;
+            assembler.put(OP_I64_EQZ)?;
+            assembler.put_indexed(OP_BR_IF, 1)?;
+
+            assembler.local_address(LOCAL_SCRATCH_LEFT)?;
+            assembler.put(OP_I64_LOAD8_U)?;
+            assembler.memory_argument(1, 0)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_HIGH)?;
+            assembler.local_address(LOCAL_SCRATCH_RIGHT)?;
+            assembler.put(OP_I64_LOAD8_U)?;
+            assembler.memory_argument(1, 0)?;
+            assembler.pop(Bank::Integer, answer.register, Kind::I64)?;
+
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_HIGH)?;
+            assembler.push(Bank::Integer, answer.register, Kind::I64)?;
+            assembler.put(OP_I64_GT_U)?;
+            assembler.put(OP_I64_EXTEND_I32_U)?;
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_HIGH)?;
+            assembler.push(Bank::Integer, answer.register, Kind::I64)?;
+            assembler.put(OP_I64_LT_U)?;
+            assembler.put(OP_I64_EXTEND_I32_U)?;
+            assembler.put(OP_I64_SUB)?;
+            assembler.pop(Bank::Integer, answer.register, Kind::I64)?;
+            assembler.push(Bank::Integer, answer.register, Kind::I64)?;
+            assembler.put(OP_I64_EQZ)?;
+            assembler.put(OP_I32_EQZ)?;
+            assembler.put_indexed(OP_BR_IF, 1)?;
+
+            for pointer in [LOCAL_SCRATCH_LEFT, LOCAL_SCRATCH_RIGHT] {
+                assembler.put_indexed(OP_LOCAL_GET, pointer)?;
+                assembler.constant(1, Kind::I64)?;
+                assembler.put(OP_I64_ADD)?;
+                assembler.put_indexed(OP_LOCAL_SET, pointer)?;
+            }
+            assembler.put_indexed(OP_LOCAL_GET, LOCAL_SCRATCH_LOW)?;
+            assembler.constant(1, Kind::I64)?;
+            assembler.put(OP_I64_SUB)?;
+            assembler.put_indexed(OP_LOCAL_SET, LOCAL_SCRATCH_LOW)?;
+            assembler.put_indexed(OP_BR, 0)?;
+            assembler.put(OP_END)?;
+            assembler.put(OP_END)
+        })
     }
 
     #[inline]
@@ -15914,11 +15986,10 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::RuntimeWorkRead { answer } =
             *operands;
-        let _ = answer;
-        bail!(
-            Unsupported,
-            "RuntimeWorkRead requires a host runtime ABI a standalone WebAssembly module does not import"
-        )
+        self.assemble(|assembler| {
+            assembler.put_indexed(OP_CALL, FUNCTION_RUNTIME_WORK_READ)?;
+            assembler.pop(Bank::Integer, answer.register, Kind::I32)
+        })
     }
 
     #[inline]
@@ -15928,11 +15999,10 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::RuntimeWorkAbort { target } =
             *operands;
-        let _ = target;
-        bail!(
-            Unsupported,
-            "RuntimeWorkAbort requires a host runtime ABI a standalone WebAssembly module does not import"
-        )
+        self.assemble(|assembler| {
+            assembler.push(Bank::Integer, target.register, Kind::I32)?;
+            assembler.put_indexed(OP_CALL, FUNCTION_RUNTIME_WORK_ABORT)
+        })
     }
 
     #[inline]
@@ -15942,11 +16012,10 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::RuntimeWorkWake { target } =
             *operands;
-        let _ = target;
-        bail!(
-            Unsupported,
-            "RuntimeWorkWake requires a host runtime ABI a standalone WebAssembly module does not import"
-        )
+        self.assemble(|assembler| {
+            assembler.push(Bank::Integer, target.register, Kind::I32)?;
+            assembler.put_indexed(OP_CALL, FUNCTION_RUNTIME_WORK_WAKE)
+        })
     }
 
     #[inline]
@@ -15958,10 +16027,9 @@ impl<
     ) -> Result<()> {
         let ::polyasm_format::operands::carried::RuntimeWorkWakeCurrent {} =
             *operands;
-        bail!(
-            Unsupported,
-            "RuntimeWorkWakeCurrent requires a host runtime ABI a standalone WebAssembly module does not import"
-        )
+        self.assemble(|assembler| {
+            assembler.put_indexed(OP_CALL, FUNCTION_RUNTIME_WORK_WAKE_CURRENT)
+        })
     }
 }
 
@@ -16411,6 +16479,10 @@ impl<'a> Assembler<'a> {
     /// Answers the global the guest stack pointer sits in.
     #[inline]
     pub(crate) fn stack_pointer(&self) -> Result<u32> {
+        let stack = ::polyasm_format::executable::STACK_POINTER;
+        if usize::from(stack.number()) < self.registers {
+            return self.global(Bank::Integer, stack);
+        }
         register_width(self.registers)?
             .checked_mul(self.options.banks_narrow())
             .ok_or_else(|| {
@@ -16419,6 +16491,98 @@ impl<'a> Assembler<'a> {
                     "a register file wider than a module can index globals for"
                 )
             })
+    }
+
+    /// Walks the integer registers one frame promises in their slot order.
+    ///
+    /// The mask is not a register-file word: bit zero names the first register
+    /// in the saved bank, not `R0`.  Both directions therefore ask
+    /// [`::polyasm_format::saved`] for the register and the descending slot
+    /// rather than interpreting either here.  A bit that names nothing is
+    /// refused before any access is written, so it cannot silently shift all
+    /// later registers by one slot.
+    fn walked_saved(
+        &mut self,
+        preserved: u32,
+        mut each: impl FnMut(&mut Self, Register, i64) -> Result<()>,
+    ) -> Result<()> {
+        if !::polyasm_format::saved::preservable(preserved) {
+            bail!(
+                InvalidInput,
+                "a frame promises to preserve {preserved:#x}, which names a \
+                 register no body may preserve"
+            )
+        }
+        let mut ordinal = 0_u32;
+        for bit in 0..u32::BITS {
+            if preserved & (1_u32 << bit) == 0 {
+                continue;
+            }
+            let Some(register) = ::polyasm_format::saved::named(bit) else {
+                bail!(
+                    InvalidInput,
+                    "a frame promises bit {bit}, which names no register a \
+                     body may preserve"
+                )
+            };
+            let Some(slot) = ::polyasm_format::saved::slot(ordinal) else {
+                bail!(
+                    InvalidInput,
+                    "preserved register {ordinal} lies past a frame slot"
+                )
+            };
+            each(self, register, slot)?;
+            ordinal = ordinal.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Places one address relative to the current guest stack pointer on the
+    /// WebAssembly operand stack.
+    fn stack_address(&mut self, displacement: i64) -> Result<()> {
+        let pointer = self.stack_pointer()?;
+        let kind = self.address_kind();
+        self.put_indexed(OP_GLOBAL_GET, pointer)?;
+        if matches!(kind, Kind::I32) {
+            self.put(OP_I32_WRAP_I64)?;
+        }
+        self.constant(displacement, kind)?;
+        self.put(if self.options.wide() {
+            OP_I64_ADD
+        } else {
+            OP_I32_ADD
+        })
+    }
+
+    /// Places one address held in an `i64` local on the operand stack at the
+    /// width the module's linear memory takes.
+    fn local_address(&mut self, local: u32) -> Result<()> {
+        self.put_indexed(OP_LOCAL_GET, local)?;
+        if self.options.wide() {
+            Ok(())
+        } else {
+            self.put(OP_I32_WRAP_I64)
+        }
+    }
+
+    /// Writes one promised integer register into its frame slot.
+    fn save_register(&mut self, register: Register, slot: i64) -> Result<()> {
+        self.stack_address(slot)?;
+        self.push(Bank::Integer, register, Kind::I64)?;
+        self.put(OP_I64_STORE)?;
+        self.memory_argument(REGISTER_BYTES, 0)
+    }
+
+    /// Reads one promised integer register back out of its frame slot.
+    fn restore_register(
+        &mut self,
+        register: Register,
+        slot: i64,
+    ) -> Result<()> {
+        self.stack_address(slot)?;
+        self.put(OP_I64_LOAD)?;
+        self.memory_argument(REGISTER_BYTES, 0)?;
+        self.pop(Bank::Integer, register, Kind::I64)
     }
 
     /// Answers the frame extent left after one runtime release.
@@ -16432,12 +16596,10 @@ impl<'a> Assembler<'a> {
     /// distinguish them, so an underflow after a landing closes that path's
     /// frame rather than refusing the whole valid record.
     fn released_frame(&self, bytes: u32) -> Result<u32> {
-        match ::polyasm_format::frame::released(
-            ::polyasm_format::frame::Move {
-                bytes,
-                held: self.frame_bytes,
-            },
-        ) {
+        match ::polyasm_format::frame::released(::polyasm_format::frame::Move {
+            bytes,
+            held: self.frame_bytes,
+        }) {
             Some(held) => Ok(held),
             None if self.landed => Ok(0),
             None => {
@@ -16537,11 +16699,18 @@ impl<'a> Assembler<'a> {
             }
             Kind::I32 => {
                 self.put(OP_I32_CONST)?;
-                let Ok(narrowed) = i32::try_from(value) else {
-                    bail!(
-                        InvalidInput,
-                        "a thirty-two-bit step carries a wider constant"
-                    )
+                let narrowed = match i32::try_from(value) {
+                    Ok(narrowed) => narrowed,
+                    Err(_) => {
+                        let Ok(bits) = u32::try_from(value) else {
+                            bail!(
+                                InvalidInput,
+                                "a thirty-two-bit step carries a wider \
+                                 constant"
+                            )
+                        };
+                        bits.cast_signed()
+                    }
                 };
                 self.put_signed(i64::from(narrowed))
             }

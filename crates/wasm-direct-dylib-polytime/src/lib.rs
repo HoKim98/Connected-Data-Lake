@@ -113,9 +113,9 @@ mod lane;
 mod object;
 mod publish;
 #[cfg(feature = "std")]
-mod work;
-#[cfg(feature = "std")]
 mod wasm;
+#[cfg(feature = "std")]
+mod work;
 
 /// `String` is named by nothing *this module* writes and by everything
 /// `clap` derives here: a `default_value_t` expands to one in this scope,
@@ -137,6 +137,11 @@ pub use ::polyasm_format::work::Work;
 use wasm_direct_core::{default::TryDefault, result::Result};
 
 #[cfg(feature = "std")]
+pub use self::lane::{
+    PolytimeLane, PolytimeLaneBuilder, PolytimeMode, PolytimeModule,
+    PolytimeTemplate, PolytimeWork, open_native,
+};
+#[cfg(feature = "std")]
 pub use self::publish::{addresses_guest_memory, unresolved_imports};
 /// Where this process maps the guest's linear memory.
 ///
@@ -151,11 +156,6 @@ pub use self::{
     core_host::{CoreAbi, CorePortableHost, UnavailableCoreAbi, map_result},
     dispatch::host_call,
     emitter::Emitter,
-};
-#[cfg(feature = "std")]
-pub use self::lane::{
-    PolytimeLane, PolytimeLaneBuilder, PolytimeMode, PolytimeModule,
-    PolytimeTemplate, PolytimeWork, open_native,
 };
 
 /// Answers what one host operation is named in an emitted object.

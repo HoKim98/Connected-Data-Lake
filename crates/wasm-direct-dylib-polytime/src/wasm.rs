@@ -163,18 +163,22 @@ fn linked_bytes(linked: &Linked) -> Result<u64> {
 /// Counts manifests exactly as the module carries them after optional C
 /// terminators are removed.
 fn manifest_bytes(linked: &Linked) -> Result<u64> {
-    linked.lifecycle.works.iter().try_fold(0_u64, |bytes, work| {
-        let manifest = match work.manifest.split_last() {
-            Some((0, manifest)) => manifest,
-            _ => &work.manifest,
-        };
-        let length = u64::try_from(manifest.len()).map_err(|_| {
-            refused!(OutOfMemory, "a work manifest outgrew an address")
-        })?;
-        bytes.checked_add(length).ok_or_else(|| {
-            refused!(OutOfMemory, "work manifests overflowed an address")
+    linked
+        .lifecycle
+        .works
+        .iter()
+        .try_fold(0_u64, |bytes, work| {
+            let manifest = match work.manifest.split_last() {
+                Some((0, manifest)) => manifest,
+                _ => &work.manifest,
+            };
+            let length = u64::try_from(manifest.len()).map_err(|_| {
+                refused!(OutOfMemory, "a work manifest outgrew an address")
+            })?;
+            bytes.checked_add(length).ok_or_else(|| {
+                refused!(OutOfMemory, "work manifests overflowed an address")
+            })
         })
-    })
 }
 
 /// Chooses a non-overlapping initialized-data, heap and stack layout.

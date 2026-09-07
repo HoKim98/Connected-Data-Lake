@@ -24,20 +24,15 @@
 //! the comparison: this runtime decodes words it did not write and answers a
 //! number it cannot have chosen.
 //!
-//! # Where the corpus is, and why it is not copied
+//! # Where the corpus is
 //!
-//! It is vendored in this tree already, under
-//! `contrib/legacy/polytime-runtime-old/src/ebpf/conformance/corpus.rs`,
-//! carrying its licence, its upstream commit and the normalisation that
-//! produced it. This judge reads it there rather than taking a copy: a second
-//! copy of an authoritative corpus is a copy that can drift from the one
-//! holding the provenance, and then two files disagree about what upstream
-//! says with nothing to decide between them.
+//! It is held once under this crate's `tests/fixtures`, carrying its licence,
+//! upstream commit and the normalisation that produced it. This judge embeds
+//! that sole authority directly, so execution cannot silently depend on a
+//! retired package or a working-directory layout.
 //!
-//! Reading a `.rs` file as data is what that costs. The corpus is a table of
-//! pipe-separated columns inside a raw string, so the parse is the same parse
-//! a `.data` file would get: blank lines and `#` comments are skipped and
-//! everything else is four columns.
+//! The corpus is a table of pipe-separated columns: blank lines and `#`
+//! comments are skipped and everything else is four columns.
 //!
 //! # The three answers a case can get
 //!
@@ -68,7 +63,7 @@
 //! Upstream's corpus says nothing about what a program leaves in memory, so
 //! neither does this. It says what `r0` holds and that is the whole claim.
 
-use ::std::{collections::BTreeSet, fs, string::String, vec::Vec};
+use ::std::{collections::BTreeSet, string::String, vec::Vec};
 
 use ::polytime_machine_ebpf::{INSTRUCTION_BYTES, Insn};
 use ::polytime_machine_ubpf::{
@@ -192,12 +187,8 @@ fn program(text: &str) -> Option<Vec<Insn>> {
 /// cannot read is a panic rather than a skip: a case dropped quietly is a
 /// denominator this judge did not earn.
 fn corpus() -> Vec<Case> {
-    let path = format!(
-        "{}/../legacy/polytime-runtime-old/src/ebpf/conformance/corpus.rs",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{path} is unreadable: {error}"));
+    const PATH: &str = "bpf-conformance-positive.data";
+    let text = include_str!("fixtures/bpf-conformance-positive.data");
 
     let mut cases = Vec::new();
     for line in text.lines() {
@@ -212,7 +203,7 @@ fn corpus() -> Vec<Case> {
         let (Some(expected), Some(memory), Some(words)) =
             (number(expected), bytes(memory), program(code))
         else {
-            panic!("{path} holds a case this judge cannot read: {trimmed}")
+            panic!("{PATH} holds a case this judge cannot read: {trimmed}")
         };
         cases.push(Case {
             id: String::from(*id),

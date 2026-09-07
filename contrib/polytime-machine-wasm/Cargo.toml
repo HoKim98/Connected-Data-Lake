@@ -65,4 +65,9 @@ wasm-direct-core = { workspace = true, features = [
 # The engine the emitted modules are run on. A validator says the bytes are a
 # module; only an engine says the module computes what the body spelled, and
 # that is the claim this machine exists to support.
-wasmtime = { workspace = true, features = ["cranelift", "runtime", "std"] }
+wasmtime = { workspace = true, features = [
+    "cranelift",
+    "runtime",
+    "std",
+    "threads",
+] }
