@@ -29,3 +29,8 @@ opcode 추가 변경 삭제 등은 자유롭게 하라. 벤치마킹 우위 도�
 ##
 
 니 목적은 polytime 모든 필요한 아키텍처에서 구동하는 것이다. 아키텍처와 설계 철학은 `LANG.md` 에 존재한다. eBPF 의 경우엔 Linux eBPF 및 uBPF 공식 테스트 전체를 통과해야만 한다. Verilog, GPU, DPU 등 모든 아키텍처가 동작이 보장되어야만 한다. Verilog 의 경우 `LANG.md` 의 명세대로 벤치마킹을 통과해야만 한다. `Plugin` 과 `Guard` 등 설계 원칙을 절대 변경할 수 없다. 시킨 것 외에는 아무것도 하지 마라. 다른 작업은 허용하지 않겠다. LLVM rustc, emit 등 나머지 리팩토링과 벤치마킹 우위 달성은 이미 끝났다. git 사용은 영구 금지다. 3rd/contrib, contrib 전체 수정이 가능하다.
+
+1. Linux eBPF 및 uBPF 의 모든 테스트 코드를 통과했는가?
+2. `wasm-direct run`, `build` 및 `bench` 로 Linux eBPF/XDP, 독자 uBPF, Verilog/FPGA atomics, CUDA/GPU, DPA/DPU, PTX, P4, Wasm/Rust, x86_64·AArch64·RV64 모두 사용 가능한가?
+3. VM 기능은 `polytime-machine-qemu` 등으로 분리하라. Linux eBPF/XDP, 독자 uBPF, Verilog/FPGA atomics, CUDA/GPU, DPA/DPU, PTX, P4, Wasm/Rust, x86_64·AArch64·RV64 등등을 실제로 VM 및 베어메탈 환경에서 구동할 수 있는 QEMU 등 구동기를 별도 `machine` crate 로 분리하라. 가능하면 VM 도 QEMU 대신 자체 VM 을 개발할 수 있도록 하라 (옵션).
+4. polyasm 으로 XDP 네트워크 필터링하는 예제 코드를 examples 에 추가하라. 그 외에도 polyasm 을 활용하는 재미있는 예제들을 추가하라. `examples/README.md` 및 각 예제별 문서도 추가하라. 예제 문서이므로, 누구나 이해하기 쉽게, 따라하기 쉽게, 아주 짧은 코드 토막에 대한 설명으로 위에서 아래로 진행되는 흐름이어야 한다. 그 외에도 각종 문서들이 매우 낡았으므로 필요 시 재작성해도 좋다 (옵션).
