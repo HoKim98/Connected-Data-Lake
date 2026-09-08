@@ -412,6 +412,9 @@ fn operand(bank: Bank, at: Width) -> u64 {
     match bank {
         Bank::Integer | Bank::Vector => INTEGER_OPERAND,
         Bank::Float => match at {
+            Width::Sixteen => {
+                panic!("PolyASM declares no 16-bit floating precision")
+            }
             Width::Low => ABOVE_AN_OPERAND | SINGLE,
             Width::Whole => DOUBLE,
         },
@@ -431,6 +434,9 @@ fn vector_operand() -> Vec<u8> {
 /// The constant one constant row places, at the precision it answers.
 fn placed(at: Width) -> u64 {
     match at {
+        Width::Sixteen => {
+            panic!("PolyASM declares no 16-bit floating constant")
+        }
         Width::Low => SINGLE,
         Width::Whole => DOUBLE,
     }
@@ -973,6 +979,9 @@ fn every_floating_row_is_either_spelled_or_named() {
     let mut whole = 0_usize;
     for (opcode, at) in every_floating_row() {
         match at {
+            Width::Sixteen => {
+                panic!("{opcode:?} wrongly declares 16-bit floating precision")
+            }
             Width::Low => narrow = narrow.saturating_add(1),
             Width::Whole => whole = whole.saturating_add(1),
         }
@@ -1043,6 +1052,9 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
         };
         asked_rows = asked_rows.saturating_add(1);
         let above = match one.at {
+            Width::Sixteen => {
+                panic!("PolyASM declares no 16-bit floating answer")
+            }
             Width::Low => ABOVE_A_NARROW_ANSWER,
             Width::Whole => 0,
         };

@@ -27889,6 +27889,56 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     }
 
     #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        let operand_bytes =
+            [row.into.register.number(), row.from.register.number()];
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "a directive arrived with no record open")
+        })?;
+        let start = self.written;
+        let end = start.checked_add(operand_bytes.len()).ok_or_else(|| {
+            error!(OutOfMemory, "this machine holds no further operand byte")
+        })?;
+        let operands = u32::try_from(start).map_err(|_| {
+            error!(OutOfMemory, "this machine outgrew what an index can name")
+        })?;
+        let next_pc = self.pc.checked_add(4).ok_or_else(|| {
+            error!(OutOfMemory, "a record outgrew its program counter")
+        })?;
+        let steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        let frame = self.frames.get_mut(self.frame_count).ok_or_else(|| {
+            error!(OutOfMemory, "this machine holds no further instruction")
+        })?;
+        self.code
+            .get_mut(start..end)
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?
+            .copy_from_slice(&operand_bytes);
+        *frame = Frame {
+            opcode: Opcode::Bswap16,
+            advance: OPCODE_TAG_BYTES + 2,
+            operand_offset: OPCODE_TAG_BYTES,
+            operands,
+            operand_len: 2,
+            pc: self.pc,
+        };
+        self.frame_count += 1;
+        self.written = end;
+        self.pc = next_pc;
+        self.steps = steps;
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Bswap32(
         &mut self,
         row: &::polyasm_format::operands::carried::Bswap32<'_>,

@@ -1,0 +1,46 @@
+# Independent native instructions
+
+All ten integer channels, `R0` through `R9`, are writable. No instruction
+reserves one of these channels. Each instruction snapshots its named inputs
+before writing its named outputs, including overlapping inputs and outputs.
+The frame pointer is the separate, immutable eleventh BPF register.
+
+`Bswap16` emits a native 16-bit reversal and writes a zero-extended answer.
+`Bswap32` and `Bswap64` remain distinct instructions.
+
+An independent arithmetic word uses byte `0x10` and the exact PolyASM tag in
+the 16-bit offset field. That pair identifies one instruction; there is no
+runtime arithmetic operator operand. The register byte names the destination
+and first source. The remaining field holds either the exact unsigned
+32-bit immediate or the remaining register nibbles. Double-width instructions
+name both destinations and snapshot all four source halves before either write.
+
+An independent atomic word uses byte `0x11`. The immediate's low 16 bits
+contain the exact atomic instruction tag and bits 16 through 19 name its
+operand register. The register byte names the answer and address base. Its
+signed 16-bit displacement has the same range as the adopted BPF memory
+instructions. Each dedicated runtime instruction performs its one fixed
+read-modify-write role and returns the old memory value. Other registers
+remain unchanged.
+
+Neither envelope accepts an unknown tag or an undefined register field.
+These are independent uBPF instructions; they are not claimed as Linux BPF
+encodings. Linux and official uBPF fixture streams retain their own decoding
+and validation rules.
+
+A selected branch table occupies one instruction cell followed by one cell
+per arm. `select` returns the complete cell count. Branch targets remain
+logical PolyASM step ordinals; the machine resolves them across table data,
+wide constants and private-slot words. Missing default arms, orphan landing
+cells, missing targets and truncated tables are refused.
+
+The ten little-endian `O32` integer memory instructions use byte `0x12`,
+their exact tag in the offset and a signed 32-bit displacement. The base is
+read at the opcode's declared 32-bit width. A borrowed packet address above
+that width cannot acquire a narrow alias or bypass its prefix proof.
+
+`bind_stack(Stack { address, bytes })` lends a separate guest stack window.
+Linear memory retains address zero, and the gap between both windows is
+inaccessible. `XmovFp` and local calls use that window's actual guest address.
+Full-width pointer stores preserve proofs; overlapping partial stores erase
+them. Invocation-private slots remain outside both guest windows.

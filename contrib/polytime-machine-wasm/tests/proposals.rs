@@ -113,20 +113,20 @@ fn asked(module: &[u8], flags: &[&str], name: &str) -> std::process::Output {
 fn written(options: WasmMachineOptions) -> Vec<u8> {
     let mut machine = Fixture::new(options);
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: Banked {
                 register: Register::R1,
                 file: IntegerFile,
             },
             immediate: 7,
-        },
+        }),
     )
     .expect("a constant");
-    Emitter::emit_Xadd64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xadd64 {
+        &::polyasm_format::operands::OpCode::Xadd64(carried::Xadd64 {
             into: Banked {
                 register: Register::R0,
                 file: IntegerFile,
@@ -139,10 +139,14 @@ fn written(options: WasmMachineOptions) -> Vec<u8> {
                 register: Register::R1,
                 file: IntegerFile,
             },
-        },
+        }),
     )
     .expect("a sum");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {}).expect("a return");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return");
     Emitter::close(&mut machine).expect("a record closed");
     let mut bytes = [0_u8; MODULE];
     let length = machine.module(&mut bytes).expect("a module is written");

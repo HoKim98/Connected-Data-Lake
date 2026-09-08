@@ -36,22 +36,26 @@ fn typed_x128_rows_use_the_partitioned_neon_bank() {
         DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options(Some(8)))
             .expect("the machine takes the buffer");
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_VectorAndX128(
+    Emitter::emit(
         &mut machine,
-        &carried::VectorAndX128 {
-            into: vector(Register::R0),
-            lhs: vector(Register::R1),
-            rhs: vector(Register::R2),
-        },
+        &::polyasm_format::operands::OpCode::VectorAndX128(
+            carried::VectorAndX128 {
+                into: vector(Register::R0),
+                lhs: vector(Register::R1),
+                rhs: vector(Register::R2),
+            },
+        ),
     )
     .expect("the bitwise row is emitted");
-    Emitter::emit_VectorCompareSlt8X128(
+    Emitter::emit(
         &mut machine,
-        &carried::VectorCompareSlt8X128 {
-            into: vector(Register::R3),
-            lhs: vector(Register::R4),
-            rhs: vector(Register::R5),
-        },
+        &::polyasm_format::operands::OpCode::VectorCompareSlt8X128(
+            carried::VectorCompareSlt8X128 {
+                into: vector(Register::R3),
+                lhs: vector(Register::R4),
+                rhs: vector(Register::R5),
+            },
+        ),
     )
     .expect("the comparison row is emitted");
     Emitter::close(&mut machine).expect("the record closes");
@@ -126,7 +130,13 @@ fn absent_or_too_wide_packed_banks_are_statically_refused() {
         options(None),
     )
     .expect("the scalar machine takes the buffer");
-    assert!(Emitter::emit_VectorAndX128(&mut absent, &row).is_err());
+    assert!(
+        Emitter::emit(
+            &mut absent,
+            &::polyasm_format::operands::OpCode::VectorAndX128(row)
+        )
+        .is_err()
+    );
 
     let mut narrow_object = vec![0_u8; OBJECT_BYTES];
     let mut narrow = DpuMachine::<REGISTERS, RECORDS>::new(
@@ -139,5 +149,11 @@ fn absent_or_too_wide_packed_banks_are_statically_refused() {
         lhs: vector(Register::R1),
         rhs: vector(Register::R2),
     };
-    assert!(Emitter::emit_VectorAndX256(&mut narrow, &wide).is_err());
+    assert!(
+        Emitter::emit(
+            &mut narrow,
+            &::polyasm_format::operands::OpCode::VectorAndX256(wide)
+        )
+        .is_err()
+    );
 }

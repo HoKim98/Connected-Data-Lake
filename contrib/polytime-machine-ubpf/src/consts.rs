@@ -16,12 +16,9 @@
 /// takes, and it is here rather than derived at each site so that no
 /// conversion of it can be written differently in two places.
 ///
-/// The guest file is narrower than this and the difference is the point. The
-/// registers between the guest file and the frame pointer are what a directive
-/// claims when it needs one of its own, and a runtime that held only the guest
-/// file would refuse the very words the emitter writes for a conditional move,
-/// a doubled-width sum or a widening multiply. Those words are eBPF, and this
-/// runs eBPF, so it holds the eBPF file.
+/// The independent guest owns all ten writable registers. Native instructions
+/// read every operand before writing results and reserve no scratch register.
+/// The eleventh register is the immutable frame pointer used by adopted BPF.
 pub const MACHINE_REGISTERS: usize = {
     use ::wasm_direct_core::primitive::ShortPrimitive;
     ::polytime_machine_ebpf::consts::REGISTERS.to_usize()

@@ -552,3 +552,230 @@ fn an_unavailable_record_traps_in_both_execution_paths() {
         ..Default::default()
     });
 }
+
+#[test]
+fn private_slots_preserve_complete_caller_values_across_nested_calls_and_frames()
+ {
+    use polyasm_format::spill::Slot;
+    for board in FPGA_BOARDS {
+        let mut initial = [0; REGISTERS];
+        initial[31] = 0xaabb_ccdd_0123_4567;
+        initial[2] = 0xdead_beef_fedc_ba98;
+        evaluate(Case {
+            initial,
+            expected: Some(initial[31] ^ initial[2]),
+            expected_memory: Some([0xa5; MEMORY]),
+            memory: [0xa5; MEMORY],
+            synthesize: board.target() == FPGA_BOARDS[0].target(),
+            target: board.target(),
+            records: vec![
+                vec![
+                    OpCode::XSpill64(XSpill64 {
+                        slot: Slot { index: 65535 },
+                        value: integer(Register::R31),
+                    }),
+                    OpCode::StackAlloc32(StackAlloc32 { word: 16 }),
+                    OpCode::Call1(Call1 {
+                        argument0: integer(Register::R2),
+                        record: 1,
+                    }),
+                    OpCode::StackFree32(StackFree32 { word: 16 }),
+                    OpCode::Xmov(Xmov {
+                        into: integer(Register::R3),
+                        from: integer(Register::R0),
+                    }),
+                    OpCode::XRestore64(XRestore64 {
+                        answer: integer(Register::R0),
+                        slot: Slot { index: 65535 },
+                    }),
+                    OpCode::XBxor64(XBxor64 {
+                        into: integer(Register::R0),
+                        lhs: integer(Register::R0),
+                        rhs: integer(Register::R3),
+                    }),
+                    OpCode::Ret(Ret {}),
+                ],
+                vec![
+                    OpCode::XSpill64(XSpill64 {
+                        slot: Slot { index: 65535 },
+                        value: integer(Register::R0),
+                    }),
+                    OpCode::Call(Call { record: 2 }),
+                    OpCode::XRestore64(XRestore64 {
+                        answer: integer(Register::R0),
+                        slot: Slot { index: 65535 },
+                    }),
+                    OpCode::Ret(Ret {}),
+                ],
+                vec![
+                    OpCode::Xconst64(Xconst64 {
+                        into: integer(Register::R0),
+                        immediate: -1,
+                    }),
+                    OpCode::XSpill64(XSpill64 {
+                        slot: Slot { index: 65535 },
+                        value: integer(Register::R0),
+                    }),
+                    OpCode::Ret(Ret {}),
+                ],
+            ],
+            ..Default::default()
+        });
+    }
+}
+
+#[test]
+fn private_restore_refuses_a_slot_written_only_by_its_caller() {
+    use polyasm_format::spill::Slot;
+    evaluate(Case {
+        expected: None,
+        records: vec![
+            vec![
+                OpCode::XSpill64(XSpill64 {
+                    slot: Slot { index: 17 },
+                    value: integer(Register::R0),
+                }),
+                OpCode::Call(Call { record: 1 }),
+                OpCode::Ret(Ret {}),
+            ],
+            vec![
+                OpCode::XRestore64(XRestore64 {
+                    answer: integer(Register::R0),
+                    slot: Slot { index: 17 },
+                }),
+                OpCode::Ret(Ret {}),
+            ],
+        ],
+        ..Default::default()
+    });
+}
+
+#[test]
+fn repeated_callee_invocations_do_not_reuse_a_previous_path_spill() {
+    use polyasm_format::spill::Slot;
+    evaluate(Case {
+        expected: None,
+        records: vec![
+            vec![
+                OpCode::Xzero(Xzero {
+                    into: integer(Register::R1),
+                }),
+                OpCode::Call(Call { record: 1 }),
+                OpCode::Xone(Xone {
+                    into: integer(Register::R1),
+                }),
+                OpCode::Call(Call { record: 1 }),
+                OpCode::Ret(Ret {}),
+            ],
+            vec![
+                OpCode::BrIf(BrIf {
+                    condition: integer(Register::R1),
+                    target: 2,
+                }),
+                OpCode::XSpill64(XSpill64 {
+                    slot: Slot { index: 0 },
+                    value: integer(Register::R0),
+                }),
+                OpCode::XRestore64(XRestore64 {
+                    answer: integer(Register::R0),
+                    slot: Slot { index: 0 },
+                }),
+                OpCode::Ret(Ret {}),
+            ],
+        ],
+        ..Default::default()
+    });
+}
+
+#[test]
+fn private_spills_preserve_fourteen_live_values_and_independent_slot_identities()
+ {
+    use polyasm_format::spill::Slot;
+    let mut initial = [0; REGISTERS];
+    let mut caller = Vec::new();
+    let mut callee = Vec::new();
+    let mut expected = 0_u64;
+    for (offset, register) in
+        Register::EVERY.into_iter().skip(12).take(14).enumerate()
+    {
+        let value = 0x0102_0304_0000_0000 + u64::try_from(offset).unwrap();
+        initial[usize::from(register.number())] = value;
+        expected = expected.wrapping_add(value);
+        caller.push(OpCode::XSpill64(XSpill64 {
+            slot: Slot {
+                index: u16::try_from(offset * 4096).unwrap(),
+            },
+            value: integer(register),
+        }));
+        callee.push(OpCode::Xzero(Xzero {
+            into: integer(register),
+        }));
+    }
+    caller.push(OpCode::Call(Call { record: 1 }));
+    caller.push(OpCode::Xzero(Xzero {
+        into: integer(Register::R0),
+    }));
+    for (offset, register) in
+        Register::EVERY.into_iter().skip(12).take(14).enumerate()
+    {
+        caller.push(OpCode::XRestore64(XRestore64 {
+            answer: integer(register),
+            slot: Slot {
+                index: u16::try_from(offset * 4096).unwrap(),
+            },
+        }));
+        caller.push(OpCode::Xadd64(Xadd64 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R0),
+            rhs: integer(register),
+        }));
+    }
+    caller.push(OpCode::Ret(Ret {}));
+    callee.push(OpCode::Ret(Ret {}));
+    evaluate(Case {
+        initial,
+        expected: Some(expected),
+        records: vec![caller, callee],
+        ..Default::default()
+    });
+}
+
+#[test]
+fn recursive_private_slots_are_distinct_through_the_last_supported_frame() {
+    use polyasm_format::spill::Slot;
+    for depth in [0, 1, 8, 64, 65] {
+        let mut initial = [0; REGISTERS];
+        initial[0] = depth;
+        evaluate(Case {
+            initial,
+            expected: (depth <= 64).then_some(depth * (depth + 1) / 2),
+            records: vec![vec![
+                OpCode::XSpill64(XSpill64 {
+                    slot: Slot { index: 65535 },
+                    value: integer(Register::R0),
+                }),
+                OpCode::BrIfNot(BrIfNot {
+                    condition: integer(Register::R0),
+                    target: 4,
+                }),
+                OpCode::Xsub64U32(Xsub64U32 {
+                    into: integer(Register::R0),
+                    from: integer(Register::R0),
+                    immediate: 1,
+                }),
+                OpCode::Call(Call { record: 0 }),
+                OpCode::XRestore64(XRestore64 {
+                    answer: integer(Register::R1),
+                    slot: Slot { index: 65535 },
+                }),
+                OpCode::Xadd64(Xadd64 {
+                    into: integer(Register::R0),
+                    lhs: integer(Register::R0),
+                    rhs: integer(Register::R1),
+                }),
+                OpCode::Ret(Ret {}),
+            ]],
+            ..Default::default()
+        });
+    }
+}

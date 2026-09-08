@@ -1,3 +1,4 @@
+mod address;
 pub(crate) mod packet;
 
 use std::collections::{HashMap, HashSet};
@@ -4630,62 +4631,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement: displacement,
                 }),
             ),
-            Opcode::XStore16LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore32LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore8O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore8O32(operands::XStore8O32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
+            Opcode::XStore16LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore32LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore64LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore8O32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O32(operands::XStore8O32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O64(operands::XStore8O64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "no typed PolyASM emission row was selected for {other:?}"
@@ -4884,62 +4949,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         displacement: displacement,
                     }),
                 ),
-                Opcode::XStore16LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                        value: Banked {
-                            register: *register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore32LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                        value: Banked {
-                            register: *register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore64LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                        value: Banked {
-                            register: *register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore8O32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore8O32(operands::XStore8O32 {
-                        value: Banked {
-                            register: *register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
+                Opcode::XStore16LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore32LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore64LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore8O32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O32(operands::XStore8O32 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O64(operands::XStore8O64 {
+                            value: Banked {
+                                register: *register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
                 other => bail!(
                     InvalidData,
                     "no typed PolyASM emission row was selected for {other:?}"
@@ -5335,20 +5464,38 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 displacement: at,
                             }),
                         ),
-                        Opcode::XLoad64LeO32 => Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                                value: Banked {
-                                    register: register,
-                                    file: IntegerFile,
-                                },
-                                base: Banked {
-                                    register: block,
-                                    file: IntegerFile,
-                                },
-                                displacement: at,
-                            }),
-                        ),
+                        Opcode::XLoad64LeO32 => match self
+                            .frame_address_width()?
+                        {
+                            address::Width::ThirtyTwo => Emitter::emit(
+                                &mut self.body,
+                                &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                                    value: Banked {
+                                        register: register,
+                                        file: IntegerFile,
+                                    },
+                                    base: Banked {
+                                        register: block,
+                                        file: IntegerFile,
+                                    },
+                                    displacement: at,
+                                }),
+                            ),
+                            address::Width::SixtyFour => Emitter::emit(
+                                &mut self.body,
+                                &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                                    value: Banked {
+                                        register: register,
+                                        file: IntegerFile,
+                                    },
+                                    base: Banked {
+                                        register: block,
+                                        file: IntegerFile,
+                                    },
+                                    displacement: at,
+                                }),
+                            ),
+                        },
                         other => bail!(
                             InvalidData,
                             "no typed PolyASM emission row was selected for {other:?}"
@@ -5835,62 +5982,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement: displacement,
                 }),
             ),
-            Opcode::XStore16LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore32LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore8O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore8O32(operands::XStore8O32 {
-                    value: Banked {
-                        register: register,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: stack_pointer()?,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
+            Opcode::XStore16LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore32LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore64LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore8O32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O32(operands::XStore8O32 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O64(operands::XStore8O64 {
+                        value: Banked {
+                            register: register,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: stack_pointer()?,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "no typed PolyASM emission row was selected for {other:?}"
@@ -6797,62 +7008,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.lane_address(held, offset, stride, at, &mut temporary)?;
         let destination = self.define(instruction, order)?;
         match load_opcode(width)? {
-            Opcode::XLoad16LeU32O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
-            Opcode::XLoad32LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
-            Opcode::XLoad64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
-            Opcode::XLoad8U32O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
+            Opcode::XLoad16LeU32O32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad16LeU32O64(operands::XLoad16LeU32O64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
+            Opcode::XLoad32LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
+            Opcode::XLoad64LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
+            Opcode::XLoad8U32O32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "no typed PolyASM emission row was selected for {other:?}"
@@ -6949,62 +7224,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         displacement: displacement,
                     }),
                 ),
-                Opcode::XStore16LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                        value: Banked {
-                            register: written,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore32LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                        value: Banked {
-                            register: written,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore64LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                        value: Banked {
-                            register: written,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore8O32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore8O32(operands::XStore8O32 {
-                        value: Banked {
-                            register: written,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
+                Opcode::XStore16LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore32LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore64LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore8O32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O32(operands::XStore8O32 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O64(operands::XStore8O64 {
+                            value: Banked {
+                                register: written,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
                 other => bail!(
                     InvalidData,
                     "no typed PolyASM emission row was selected for {other:?}"
@@ -7057,62 +7396,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement: 0,
                 }),
             ),
-            Opcode::XStore16LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                    value: Banked {
-                        register: byte,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
-            Opcode::XStore32LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                    value: Banked {
-                        register: byte,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
-            Opcode::XStore64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                    value: Banked {
-                        register: byte,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
-            Opcode::XStore8O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore8O32(operands::XStore8O32 {
-                    value: Banked {
-                        register: byte,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: 0,
-                }),
-            ),
+            Opcode::XStore16LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
+            Opcode::XStore32LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
+            Opcode::XStore64LeO32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
+            Opcode::XStore8O32 => match self.frame_address_width()? {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O32(operands::XStore8O32 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O64(operands::XStore8O64 {
+                        value: Banked {
+                            register: byte,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: 0,
+                    }),
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "no typed PolyASM emission row was selected for {other:?}"
@@ -8957,6 +9360,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
+        let address_width = self.pointer_address_width(address::Operand {
+            instruction,
+            index: 0,
+        })?;
         let copy8_key = key_value(instruction);
         if let (Some(destination), Some(source)) = (
             self.copy8_destinations.get(&copy8_key).copied(),
@@ -9065,62 +9472,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         displacement: displacement,
                     }),
                 ),
-                Opcode::XLoad16LeU32O32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
-                        value: Banked {
-                            register: destination,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XLoad32LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                        value: Banked {
-                            register: destination,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XLoad64LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                        value: Banked {
-                            register: destination,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XLoad8U32O32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                        value: Banked {
-                            register: destination,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
+                Opcode::XLoad16LeU32O32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad16LeU32O64(operands::XLoad16LeU32O64 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XLoad32LeO32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XLoad64LeO32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XLoad8U32O32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                            value: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
                 other => bail!(
                     InvalidData,
                     "no typed PolyASM emission row was selected for {other:?}"
@@ -9139,34 +9610,66 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             for step in 0..bytes {
                 let (source, window) = self.lane_pair(at, step)?;
                 let source = self.placed(source, displacement)?;
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                        value: Banked {
-                            register: byte,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: source,
-                    }),
-                )?;
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore8O32(operands::XStore8O32 {
-                        value: Banked {
-                            register: byte,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: window,
-                    }),
-                )?;
+                match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: source,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: source,
+                        }),
+                    ),
+                }?;
+                match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O32(operands::XStore8O32 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: window,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O64(operands::XStore8O64 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: window,
+                        }),
+                    ),
+                }?;
             }
             let destination = self.define(instruction, order)?;
             match held.load() {
@@ -9307,62 +9810,130 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             displacement: placed,
                         }),
                     ),
-                    Opcode::XLoad16LeU32O32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
-                    Opcode::XLoad32LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
-                    Opcode::XLoad64LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
-                    Opcode::XLoad8U32O32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
+                    Opcode::XLoad16LeU32O32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad16LeU32O32(
+                                operands::XLoad16LeU32O32 {
+                                    value: Banked {
+                                        register: register,
+                                        file: IntegerFile,
+                                    },
+                                    base: Banked {
+                                        register: address,
+                                        file: IntegerFile,
+                                    },
+                                    displacement: placed,
+                                },
+                            ),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad16LeU32O64(
+                                operands::XLoad16LeU32O64 {
+                                    value: Banked {
+                                        register: register,
+                                        file: IntegerFile,
+                                    },
+                                    base: Banked {
+                                        register: address,
+                                        file: IntegerFile,
+                                    },
+                                    displacement: placed,
+                                },
+                            ),
+                        ),
+                    },
+                    Opcode::XLoad32LeO32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                    },
+                    Opcode::XLoad64LeO32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                    },
+                    Opcode::XLoad8U32O32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                    },
                     other => bail!(
                         InvalidData,
                         "no typed PolyASM emission row was selected for {other:?}"
@@ -9456,62 +10027,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement: displacement,
                 }),
             ),
-            Opcode::XLoad16LeU32O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XLoad32LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XLoad64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XLoad8U32O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                    value: Banked {
-                        register: destination,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
+            Opcode::XLoad16LeU32O32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad16LeU32O64(operands::XLoad16LeU32O64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XLoad32LeO32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XLoad64LeO32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XLoad8U32O32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                        value: Banked {
+                            register: destination,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "no typed PolyASM emission row was selected for {other:?}"
@@ -9529,6 +10164,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
+        let address_width = self.pointer_address_width(address::Operand {
+            instruction,
+            index: 1,
+        })?;
         if self.copy8_stores.contains(&key_value(instruction)) {
             self.expire(instruction, order);
             return Ok(());
@@ -9615,62 +10254,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         displacement: displacement,
                     }),
                 ),
-                Opcode::XStore16LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                        value: Banked {
-                            register: value,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore32LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                        value: Banked {
-                            register: value,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore64LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                        value: Banked {
-                            register: value,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XStore8O32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore8O32(operands::XStore8O32 {
-                        value: Banked {
-                            register: value,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
+                Opcode::XStore16LeO32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore32LeO32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore64LeO32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XStore8O32 => match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O32(operands::XStore8O32 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O64(operands::XStore8O64 {
+                            value: Banked {
+                                register: value,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
                 other => bail!(
                     InvalidData,
                     "no typed PolyASM emission row was selected for {other:?}"
@@ -9738,34 +10441,66 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             for step in 0..bytes {
                 let (target, window) = self.lane_pair(at, step)?;
                 let target = self.placed(target, displacement)?;
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                        value: Banked {
-                            register: byte,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: window,
-                    }),
-                )?;
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XStore8O32(operands::XStore8O32 {
-                        value: Banked {
-                            register: byte,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: address,
-                            file: IntegerFile,
-                        },
-                        displacement: target,
-                    }),
-                )?;
+                match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: window,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: window,
+                        }),
+                    ),
+                }?;
+                match address_width {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O32(operands::XStore8O32 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: target,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XStore8O64(operands::XStore8O64 {
+                            value: Banked {
+                                register: byte,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: address,
+                                file: IntegerFile,
+                            },
+                            displacement: target,
+                        }),
+                    ),
+                }?;
             }
             self.discard(temporary);
             self.expire(instruction, order);
@@ -9858,62 +10593,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             displacement: placed,
                         }),
                     ),
-                    Opcode::XStore16LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
-                    Opcode::XStore32LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
-                    Opcode::XStore64LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
-                    Opcode::XStore8O32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XStore8O32(operands::XStore8O32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: address,
-                                file: IntegerFile,
-                            },
-                            displacement: placed,
-                        }),
-                    ),
+                    Opcode::XStore16LeO32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                    },
+                    Opcode::XStore32LeO32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                    },
+                    Opcode::XStore64LeO32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                    },
+                    Opcode::XStore8O32 => match address_width {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore8O32(operands::XStore8O32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XStore8O64(operands::XStore8O64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: address,
+                                    file: IntegerFile,
+                                },
+                                displacement: placed,
+                            }),
+                        ),
+                    },
                     other => bail!(
                         InvalidData,
                         "no typed PolyASM emission row was selected for {other:?}"
@@ -10009,62 +10808,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     displacement: displacement,
                 }),
             ),
-            Opcode::XStore16LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                    value: Banked {
-                        register: value,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore32LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                    value: Banked {
-                        register: value,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore64LeO32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                    value: Banked {
-                        register: value,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
-            Opcode::XStore8O32 => Emitter::emit(
-                &mut self.body,
-                &OpCode::XStore8O32(operands::XStore8O32 {
-                    value: Banked {
-                        register: value,
-                        file: IntegerFile,
-                    },
-                    base: Banked {
-                        register: address,
-                        file: IntegerFile,
-                    },
-                    displacement: displacement,
-                }),
-            ),
+            Opcode::XStore16LeO32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO32(operands::XStore16LeO32 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore16LeO64(operands::XStore16LeO64 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore32LeO32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO32(operands::XStore32LeO32 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore64LeO32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
+            Opcode::XStore8O32 => match address_width {
+                address::Width::ThirtyTwo => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O32(operands::XStore8O32 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+                address::Width::SixtyFour => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::XStore8O64(operands::XStore8O64 {
+                        value: Banked {
+                            register: value,
+                            file: IntegerFile,
+                        },
+                        base: Banked {
+                            register: address,
+                            file: IntegerFile,
+                        },
+                        displacement: displacement,
+                    }),
+                ),
+            },
             other => bail!(
                 InvalidData,
                 "no typed PolyASM emission row was selected for {other:?}"
@@ -20492,62 +21355,132 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             displacement: displacement,
                         }),
                     ),
-                    Opcode::XLoad16LeU32O32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement: displacement,
-                        }),
-                    ),
-                    Opcode::XLoad32LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement: displacement,
-                        }),
-                    ),
-                    Opcode::XLoad64LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement: displacement,
-                        }),
-                    ),
-                    Opcode::XLoad8U32O32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                            value: Banked {
-                                register: register,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: stack_pointer()?,
-                                file: IntegerFile,
-                            },
-                            displacement: displacement,
-                        }),
-                    ),
+                    Opcode::XLoad16LeU32O32 => {
+                        match self.frame_address_width()? {
+                            address::Width::ThirtyTwo => Emitter::emit(
+                                &mut self.body,
+                                &OpCode::XLoad16LeU32O32(
+                                    operands::XLoad16LeU32O32 {
+                                        value: Banked {
+                                            register: register,
+                                            file: IntegerFile,
+                                        },
+                                        base: Banked {
+                                            register: stack_pointer()?,
+                                            file: IntegerFile,
+                                        },
+                                        displacement: displacement,
+                                    },
+                                ),
+                            ),
+                            address::Width::SixtyFour => Emitter::emit(
+                                &mut self.body,
+                                &OpCode::XLoad16LeU32O64(
+                                    operands::XLoad16LeU32O64 {
+                                        value: Banked {
+                                            register: register,
+                                            file: IntegerFile,
+                                        },
+                                        base: Banked {
+                                            register: stack_pointer()?,
+                                            file: IntegerFile,
+                                        },
+                                        displacement: displacement,
+                                    },
+                                ),
+                            ),
+                        }
+                    }
+                    Opcode::XLoad32LeO32 => match self.frame_address_width()? {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement: displacement,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement: displacement,
+                            }),
+                        ),
+                    },
+                    Opcode::XLoad64LeO32 => match self.frame_address_width()? {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement: displacement,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement: displacement,
+                            }),
+                        ),
+                    },
+                    Opcode::XLoad8U32O32 => match self.frame_address_width()? {
+                        address::Width::ThirtyTwo => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement: displacement,
+                            }),
+                        ),
+                        address::Width::SixtyFour => Emitter::emit(
+                            &mut self.body,
+                            &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                                value: Banked {
+                                    register: register,
+                                    file: IntegerFile,
+                                },
+                                base: Banked {
+                                    register: stack_pointer()?,
+                                    file: IntegerFile,
+                                },
+                                displacement: displacement,
+                            }),
+                        ),
+                    },
                     other => bail!(
                         InvalidData,
                         "no typed PolyASM emission row was selected for {other:?}"
@@ -27401,20 +28334,42 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             displacement: at,
                         }),
                     ),
-                    Opcode::XStore64LeO32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                            value: Banked {
-                                register: value,
-                                file: IntegerFile,
-                            },
-                            base: Banked {
-                                register: block,
-                                file: IntegerFile,
-                            },
-                            displacement: at,
-                        }),
-                    ),
+                    Opcode::XStore64LeO32 => {
+                        match self.frame_address_width()? {
+                            address::Width::ThirtyTwo => Emitter::emit(
+                                &mut self.body,
+                                &OpCode::XStore64LeO32(
+                                    operands::XStore64LeO32 {
+                                        value: Banked {
+                                            register: value,
+                                            file: IntegerFile,
+                                        },
+                                        base: Banked {
+                                            register: block,
+                                            file: IntegerFile,
+                                        },
+                                        displacement: at,
+                                    },
+                                ),
+                            ),
+                            address::Width::SixtyFour => Emitter::emit(
+                                &mut self.body,
+                                &OpCode::XStore64LeO64(
+                                    operands::XStore64LeO64 {
+                                        value: Banked {
+                                            register: value,
+                                            file: IntegerFile,
+                                        },
+                                        base: Banked {
+                                            register: block,
+                                            file: IntegerFile,
+                                        },
+                                        displacement: at,
+                                    },
+                                ),
+                            ),
+                        }
+                    }
                     other => bail!(
                         InvalidData,
                         "no typed PolyASM emission row was selected for {other:?}"
@@ -37603,17 +38558,25 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     self.wide_bswap(instruction, order)?;
                     return Ok(true);
                 }
-                let wide = self.width(answering)? > 32;
-                let opcode = if wide {
-                    Opcode::Bswap64
-                } else {
-                    Opcode::Bswap32
-                };
+                let width = self.width(answering)?;
                 let mut temporary = Vec::new();
                 let source = self.operand(instruction, 0, &mut temporary)?;
                 let destination = self.define(instruction, order)?;
-                match opcode {
-                    Opcode::Bswap32 => Emitter::emit(
+                match width {
+                    16 => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Bswap16(operands::Bswap16 {
+                            into: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                            from: Banked {
+                                register: source,
+                                file: IntegerFile,
+                            },
+                        }),
+                    ),
+                    32 => Emitter::emit(
                         &mut self.body,
                         &OpCode::Bswap32(operands::Bswap32 {
                             into: Banked {
@@ -37626,7 +38589,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             },
                         }),
                     ),
-                    Opcode::Bswap64 => Emitter::emit(
+                    64 => Emitter::emit(
                         &mut self.body,
                         &OpCode::Bswap64(operands::Bswap64 {
                             into: Banked {
@@ -37639,139 +38602,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             },
                         }),
                     ),
-                    Opcode::Fabs32 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::Fabs32(operands::Fabs32 {
-                            into: Banked {
-                                register: destination,
-                                file: FloatFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::Fabs64 => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::Fabs64(operands::Fabs64 {
-                            into: Banked {
-                                register: destination,
-                                file: FloatFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X32FromF32SSat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X32FromF32SSat(operands::X32FromF32SSat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X32FromF32USat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X32FromF32USat(operands::X32FromF32USat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X32FromF64SSat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X32FromF64SSat(operands::X32FromF64SSat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X32FromF64USat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X32FromF64USat(operands::X32FromF64USat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X64FromF32SSat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X64FromF32SSat(operands::X64FromF32SSat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X64FromF32USat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X64FromF32USat(operands::X64FromF32USat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X64FromF64SSat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X64FromF64SSat(operands::X64FromF64SSat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
-                    Opcode::X64FromF64USat => Emitter::emit(
-                        &mut self.body,
-                        &OpCode::X64FromF64USat(operands::X64FromF64USat {
-                            into: Banked {
-                                register: destination,
-                                file: IntegerFile,
-                            },
-                            from: Banked {
-                                register: source,
-                                file: FloatFile,
-                            },
-                        }),
-                    ),
                     other => bail!(
-                        InvalidData,
-                        "no typed PolyASM emission row was selected for {other:?}"
+                        Unsupported,
+                        "byte reversal has no instruction for {other} bits"
                     ),
                 }?;
                 self.discard(temporary);
@@ -41446,62 +42279,126 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         displacement: displacement,
                     }),
                 ),
-                Opcode::XLoad16LeU32O32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
-                        value: Banked {
-                            register: register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XLoad32LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                        value: Banked {
-                            register: register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XLoad64LeO32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                        value: Banked {
-                            register: register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
-                Opcode::XLoad8U32O32 => Emitter::emit(
-                    &mut self.body,
-                    &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                        value: Banked {
-                            register: register,
-                            file: IntegerFile,
-                        },
-                        base: Banked {
-                            register: stack_pointer()?,
-                            file: IntegerFile,
-                        },
-                        displacement: displacement,
-                    }),
-                ),
+                Opcode::XLoad16LeU32O32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad16LeU32O64(operands::XLoad16LeU32O64 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XLoad32LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XLoad64LeO32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
+                Opcode::XLoad8U32O32 => match self.frame_address_width()? {
+                    address::Width::ThirtyTwo => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                    address::Width::SixtyFour => Emitter::emit(
+                        &mut self.body,
+                        &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                            value: Banked {
+                                register: register,
+                                file: IntegerFile,
+                            },
+                            base: Banked {
+                                register: stack_pointer()?,
+                                file: IntegerFile,
+                            },
+                            displacement: displacement,
+                        }),
+                    ),
+                },
                 other => bail!(
                     InvalidData,
                     "no typed PolyASM emission row was selected for {other:?}"
@@ -41942,9 +42839,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     held => Some(held),
                 }
             }
-            BasicTypeEnum::PointerType(_) => {
-                Some(self.environment.layout.get_pointer_byte_size(None) * 8)
-            }
+            BasicTypeEnum::PointerType(pointer) => Some(
+                self.environment
+                    .layout
+                    .get_pointer_byte_size(Some(pointer.get_address_space()))
+                    * 8,
+            ),
             BasicTypeEnum::FloatType(float) => {
                 if crate::is_narrow_float(&float) {
                     return Some(crate::consts::NARROW_FLOAT_BITS);

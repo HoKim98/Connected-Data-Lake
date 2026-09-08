@@ -370,21 +370,7 @@ impl Selection {
         let Artifact { program, target } = artifact;
         match target {
             Target::Ebpf | Target::Xdp => bpf::artifact(program),
-            Target::Ubpf => {
-                let mut memory = program.memory.clone();
-                let mut machine =
-                    polytime_machine_ubpf::UbpfMachine::<8, 4096, 64>::new(
-                        &mut memory,
-                        polytime_machine_ubpf::UbpfMachineOptions::default(),
-                    );
-                program.emit(&mut machine)?;
-                bpf::relocate(bpf::Relocating {
-                    instructions: machine.instructions(),
-                    opened: machine.opened(),
-                    relocations: machine.relocations(),
-                    entry: program.entry,
-                })
-            }
+            Target::Ubpf => ubpf::artifact(program),
             Target::Verilog => {
                 let mut object = vec![0; 16 * 1024 * 1024];
                 let mut memory = program.memory.clone();
@@ -548,35 +534,7 @@ impl Selection {
         }
         match target {
             Target::Ubpf => {
-                let packet = self.packet.read()?;
-                let contexts: Vec<_> = packet
-                    .as_deref()
-                    .map(|bytes| self.packet.context(bytes))
-                    .into_iter()
-                    .collect();
-                let mut machine =
-                    polytime_machine_ubpf::UbpfMachine::<8, 4096, 64>::new(
-                        &mut memory,
-                        polytime_machine_ubpf::UbpfMachineOptions::default(),
-                    );
-                program.emit(&mut machine)?;
-                machine.bind_packets(polytime_machine_ubpf::Packets {
-                    contexts: &contexts,
-                })?;
-                let timings = self.measure(Measuring {
-                    machine: &mut machine,
-                    entry: program.entry,
-                    initial: contexts.first().map(|context| RegisterValue {
-                        register: Register::R0,
-                        value: context.address.value,
-                    }),
-                    memory: &program.memory,
-                    samples,
-                })?;
-                if let Some(packet) = packet.as_deref() {
-                    self.packet.save(packet)?;
-                }
-                Ok(timings)
+                self.execute_ubpf(ubpf::ProgramExecution { program, samples })
             }
             Target::Verilog => {
                 let mut object = vec![0; 16 * 1024 * 1024];
@@ -592,6 +550,7 @@ impl Selection {
                     machine: &mut machine,
                     entry: program.entry,
                     initial: None,
+                    registers: &self.machine_register,
                     memory: &program.memory,
                     samples,
                 })?;
@@ -639,6 +598,7 @@ impl Selection {
             machine,
             entry,
             initial,
+            registers,
             memory,
             samples,
         } = measuring;
@@ -646,9 +606,8 @@ impl Selection {
         for _ in 0..samples {
             machine.linear().copy_from_slice(memory);
             machine.registers().fill(0);
-            for RegisterValue { register, value } in initial
-                .into_iter()
-                .chain(self.machine_register.iter().copied())
+            for RegisterValue { register, value } in
+                initial.into_iter().chain(registers.iter().copied())
             {
                 let Some(slot) =
                     machine.registers().get_mut(usize::from(register.number()))
@@ -707,6 +666,7 @@ struct Measuring<'a, M> {
     machine: &'a mut M,
     entry: u32,
     initial: Option<RegisterValue>,
+    registers: &'a [RegisterValue],
     memory: &'a [u8],
     samples: usize,
 }

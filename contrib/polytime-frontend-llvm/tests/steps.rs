@@ -381,7 +381,7 @@ struct Counted {
 ///
 /// One more is `rust-entry.ll`, whose two records prove that the Rust crate
 /// entry selector wins over lexical record order.
-const LOWERED_FIXTURES: usize = 122;
+const LOWERED_FIXTURES: usize = 123;
 
 /// Every body of every lowered fixture.
 ///
@@ -402,7 +402,7 @@ const LOWERED_FIXTURES: usize = 122;
 ///
 /// `rust-entry.ll` adds its deliberately earlier decoy and its selected Rust
 /// entry, so both records belong to the complete census.
-const BODIES: usize = 662;
+const BODIES: usize = 665;
 
 /// What those bodies are spelled as, all together.
 ///
@@ -479,7 +479,7 @@ const BODIES: usize = 662;
 /// and need neither a frame word nor a promised register.
 /// Whole-half projections use a move, preserving pointer provenance and
 /// avoiding scalar shift temporaries throughout this fixture set.
-const STEPS: usize = 20_372;
+const STEPS: usize = 20_394;
 
 /// How many frame words they write between them.
 ///
@@ -496,7 +496,7 @@ const STEPS: usize = 20_372;
 /// folded one holds two vector registers and a pointer and wants a frame for
 /// nothing else, and it writes the row all the same because it holds a
 /// register the file speaks for.
-const FRAME_WORDS: usize = 370;
+const FRAME_WORDS: usize = 373;
 
 /// How many bank registers those words promise between them.
 ///
@@ -520,7 +520,7 @@ const FRAME_WORDS: usize = 370;
 ///
 /// The newly covered boundaries leave three more promised registers in the
 /// complete set, while the frame-word count beside this remains unchanged.
-const PROMISED: usize = 2_745;
+const PROMISED: usize = 2_751;
 
 /// How many of those bodies promise every register the file can hand out.
 ///

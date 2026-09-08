@@ -359,6 +359,9 @@ pub(crate) const WORK_READY: i64 = 1;
 /// whole, and every record in the module would go down with it.
 pub(crate) const SCRATCH_LOCALS: u64 = 4;
 
+/// Private value/validity pairs follow the dispatch and scratch locals.
+pub(crate) const PRIVATE_LOCAL_BASE: u32 = 1 + SCRATCH_LOCALS as u32;
+
 /// The prefixed selector answering a thirty-two-bit float as a signed
 /// thirty-two-bit integer, clamped rather than refused.
 pub(crate) const MISC_I32_TRUNC_SAT_F32_S: u32 = 0;

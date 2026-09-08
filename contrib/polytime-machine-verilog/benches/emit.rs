@@ -64,12 +64,12 @@ fn emit(criterion: &mut Criterion) {
                 black_box(Emitter::open(&mut design, 0))
                     .expect("the record opens");
                 for step in 0..DIRECTIVES {
-                    black_box(Emitter::emit_Xconst64(
+                    black_box(Emitter::emit(
                         &mut design,
-                        &operands::Xconst64 {
+                        &operands::OpCode::Xconst64(operands::Xconst64 {
                             into: integer(Register::R1),
                             immediate: i64::from(step),
-                        },
+                        }),
                     ))
                     .expect("the directive emits");
                 }
@@ -98,13 +98,13 @@ fn emit(criterion: &mut Criterion) {
                 )
                 .expect("the benchmark design is valid");
                 Emitter::open(&mut design, 0).expect("the record opens");
-                black_box(Emitter::emit_Xadd64(
+                black_box(Emitter::emit(
                     &mut design,
-                    black_box(&operands::Xadd64 {
+                    black_box(&operands::OpCode::Xadd64(operands::Xadd64 {
                         into: integer(Register::R1),
                         lhs: integer(Register::R2),
                         rhs: integer(Register::R3),
-                    }),
+                    })),
                 ))
                 .expect("the directive emits");
                 Emitter::close(&mut design).expect("the record closes")
@@ -131,14 +131,16 @@ fn emit(criterion: &mut Criterion) {
                 )
                 .expect("the benchmark design is valid");
                 Emitter::open(&mut design, 0).expect("the record opens");
-                black_box(Emitter::emit_AtomicAddI64Little(
+                black_box(Emitter::emit(
                     &mut design,
-                    black_box(&operands::AtomicAddI64Little {
-                        into: integer(Register::R1),
-                        base: integer(Register::R2),
-                        displacement: 0,
-                        operand: integer(Register::R3),
-                    }),
+                    black_box(&operands::OpCode::AtomicAddI64Little(
+                        operands::AtomicAddI64Little {
+                            into: integer(Register::R1),
+                            base: integer(Register::R2),
+                            displacement: 0,
+                            operand: integer(Register::R3),
+                        },
+                    )),
                 ))
                 .expect("the atomic directive emits");
                 Emitter::close(&mut design).expect("the record closes")

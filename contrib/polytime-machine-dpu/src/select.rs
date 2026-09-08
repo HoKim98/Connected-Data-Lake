@@ -9,13 +9,13 @@
 //! reads the text rather than by a walk that measures it. That is what lets a
 //! selection be written in one pass with no map buffer beside the emits.
 //!
-//! The lowering lives in [`crate::emit`] and both roads into this machine run
-//! it. A directive writes into the machine's own object buffer and a
-//! selection writes into the caller's bytes, and both are the same
-//! [`crate::sink::Sink`] over somebody's slice, so a spelling this target
-//! chose is chosen once. [`lower`] is the dispatch a directive stream does
-//! above this machine, done here instead, because a selection is one step and
-//! not one directive.
+//! Dedicated native selections reconstruct their typed opcode and pass through
+//! the default `Emitter::emit` dispatcher. A directive writes into the
+//! machine's own object buffer and a selection writes into the caller's bytes,
+//! and both are the same [`crate::sink::Sink`] over somebody's slice, so a
+//! spelling this target chose is chosen once. [`lower`] is the dispatch a
+//! directive stream does above this machine, done here instead, because a
+//! selection is one step and not one directive.
 //!
 //! Nothing here owns a second classification of the instruction set. Which
 //! register file a slot names is [`Opcode::banks`], what an opcode does to
@@ -32,9 +32,11 @@ use polyasm_format::{
     executable::{Opcode, OperandLayout},
     frame::frames_by_schema,
     immediate::Immediate,
-    operands::OpCode,
+    operands::{OpCode, carried as typed},
     place::{Placement, placement},
+    register::Register,
     saved,
+    spill::Slot,
     transfer::{branches, calls_direct},
 };
 use polytime_core::Result;
@@ -58,7 +60,7 @@ use crate::{
 /// selected into it. The default value is that empty buffer slot and never an
 /// instruction: every element up to the length `select` answers is written
 /// before it is read.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selected {
     /// The operation this instruction performs, as the opcode tag it came
     /// from.
@@ -73,7 +75,10 @@ pub struct Selected {
     /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried whole.
     /// A schema naming fewer leaves the rest zero, and the opcode's own banks
     /// say which of them are live.
-    pub registers: [u8; SCHEMA_SLOTS],
+    pub registers: [Register; SCHEMA_SLOTS],
+
+    /// Invocation-private storage identity, never a guest address.
+    pub private_slot: Option<Slot>,
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -102,7 +107,10 @@ pub struct Selected {
 /// Places one named operand into this unit's flat selection.
 macro_rules! carried {
     ($selected:ident, $value:expr, (register $slot:literal)) => {
-        $selected.registers[$slot] = $value.register.number();
+        $selected.registers[$slot] = $value.register;
+    };
+    ($selected:ident, $value:expr, (spill_slot)) => {
+        $selected.private_slot = Some($value);
     };
     ($selected:ident, $value:expr, (signed)) => {
         $selected.immediate = i64::from($value);
@@ -150,6 +158,18 @@ macro_rules! flattened {
         let ::polyasm_format::operands::$name { .. } = $row;
         Selected {
             operation: u32::from(Opcode::$name.tag()),
+            ..Selected::default()
+        }
+    }};
+
+    ([$row:ident TwoRegistersU8] $name:ident [$($banks:tt)*] [$($attributes:tt)*]
+        [$($parameter:ident: $kind:ty = $source:tt),* $(,)?]) => {{
+        let ::polyasm_format::operands::$name { into, from, immediate } = $row;
+        Selected {
+            operation: u32::from(Opcode::$name.tag()),
+            registers: [into.register, from.register, Register::R0, Register::R0, Register::R0, Register::R0],
+            immediate: i64::from(*immediate),
+            auxiliary: u32::from(*immediate),
             ..Selected::default()
         }
     }};
@@ -202,6 +222,124 @@ macro_rules! flattened_rows {
 }
 
 ::polyasm_format::opcode_registry!(flattened_rows);
+
+impl Default for Selected {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            operation: 0,
+            registers: [Register::R0; SCHEMA_SLOTS],
+            private_slot: None,
+            immediate: 0,
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        }
+    }
+}
+
+/// Reconstructs the dedicated native rows without another instruction selector.
+pub(crate) fn dedicated(
+    selected: &Selected,
+) -> Result<Option<OpCode<'static>>> {
+    use polyasm_format::{bank::IntegerFile, register::Banked};
+    let held = selected.registers.map(|register| Banked {
+        register,
+        file: IntegerFile,
+    });
+    Ok(Some(match selected.opcode()? {
+        Opcode::Bswap16 => OpCode::Bswap16(typed::Bswap16 {
+            into: held[0],
+            from: held[1],
+        }),
+        Opcode::Bswap32 => OpCode::Bswap32(typed::Bswap32 {
+            into: held[0],
+            from: held[1],
+        }),
+        Opcode::Bswap64 => OpCode::Bswap64(typed::Bswap64 {
+            into: held[0],
+            from: held[1],
+        }),
+        Opcode::XSpill64 => OpCode::XSpill64(typed::XSpill64 {
+            slot: selected.private_slot.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected spill names no private slot"
+                )
+            })?,
+            value: held[0],
+        }),
+        Opcode::XRestore64 => OpCode::XRestore64(typed::XRestore64 {
+            answer: held[0],
+            slot: selected.private_slot.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected restore names no private slot"
+                )
+            })?,
+        }),
+        Opcode::Xpcadd => OpCode::Xpcadd(typed::Xpcadd {
+            into: held[0],
+            address: selected.auxiliary,
+        }),
+        Opcode::Call => OpCode::Call(typed::Call {
+            record: selected.callee.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected call names no record"
+                )
+            })?,
+        }),
+        Opcode::CallIndirect => {
+            OpCode::CallIndirect(typed::CallIndirect { target: held[0] })
+        }
+        Opcode::Ret => OpCode::Ret(typed::Ret {}),
+        Opcode::Call1 => OpCode::Call1(typed::Call1 {
+            argument0: held[0],
+            record: selected.callee.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected call names no record"
+                )
+            })?,
+        }),
+        Opcode::Call2 => OpCode::Call2(typed::Call2 {
+            argument0: held[0],
+            argument1: held[1],
+            record: selected.callee.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected call names no record"
+                )
+            })?,
+        }),
+        Opcode::Call3 => OpCode::Call3(typed::Call3 {
+            argument0: held[0],
+            argument1: held[1],
+            argument2: held[2],
+            record: selected.callee.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected call names no record"
+                )
+            })?,
+        }),
+        Opcode::Call4 => OpCode::Call4(typed::Call4 {
+            argument0: held[0],
+            argument1: held[1],
+            argument2: held[2],
+            argument3: held[3],
+            record: selected.callee.ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected call names no record"
+                )
+            })?,
+        }),
+        _ => return Ok(None),
+    }))
+}
 
 impl Selected {
     /// Answers the opcode this instruction is selected as.
@@ -300,14 +438,15 @@ fn admitted(
         selected.registers.iter().zip(opcode.banks().slots())
     {
         match bank {
-            Some(Bank::Float) => {
-                float::admits(*register, vector::floating_registers(options)?)?
-            }
+            Some(Bank::Float) => float::admits(
+                register.number(),
+                vector::floating_registers(options)?,
+            )?,
             Some(Bank::Vector) => {
-                vector::admits(*register, options)?;
+                vector::admits(register.number(), options)?;
             }
             Some(Bank::Integer) => {
-                emit::admits(registers, *register)?;
+                emit::admits(registers, register.number())?;
             }
             None => {}
         }
@@ -512,7 +651,7 @@ pub fn landed(emits: &[Selected], index: u32) -> bool {
 /// opcode is is read off `polyasm-format`'s own registry (its bank table, its
 /// access table, its transfer table and its operand schema), and never off a
 /// second classification this crate would have to keep agreeing with it.
-pub fn lower(
+pub(crate) fn lower(
     sink: &mut Sink<'_>,
     options: &DpuMachineOptions,
     registers: u32,
@@ -545,22 +684,6 @@ pub fn lower(
             Unsupported,
             "this data-path unit has no generic indirect-host-call ABI"
         ),
-        Opcode::Call1 => bail!(
-            Unsupported,
-            "Call1 carries call arguments this data-path unit does not place"
-        ),
-        Opcode::Call2 => bail!(
-            Unsupported,
-            "Call2 carries call arguments this data-path unit does not place"
-        ),
-        Opcode::Call3 => bail!(
-            Unsupported,
-            "Call3 carries call arguments this data-path unit does not place"
-        ),
-        Opcode::Call4 => bail!(
-            Unsupported,
-            "Call4 carries call arguments this data-path unit does not place"
-        ),
         _ => {}
     }
     banked(opcode, options)?;
@@ -568,7 +691,7 @@ pub fn lower(
     if opcode == Opcode::AtomicFence {
         return emit::atomic_fence(sink);
     }
-    let held = selected.registers;
+    let held = selected.registers.map(Register::number);
     let (Some(first), Some(second), Some(third)) =
         (held.first(), held.get(1), held.get(2))
     else {

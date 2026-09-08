@@ -467,107 +467,110 @@ fn integer(register: Register) -> Banked<IntegerFile> {
 /// Issues representative row-specific directives as a backend does.
 fn direct(machine: &mut impl Machine, record: u32) -> usize {
     Emitter::open(&mut *machine, record).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut *machine,
-        &operands::Xconst64 {
+        &operands::OpCode::Xconst64(operands::Xconst64 {
             into: integer(Register::R1),
             immediate: 42,
-        },
+        }),
     )
     .expect("a constant");
-    Emitter::emit_Xmov(
+    Emitter::emit(
         &mut *machine,
-        &operands::Xmov {
+        &operands::OpCode::Xmov(operands::Xmov {
             into: integer(Register::R2),
             from: integer(Register::R1),
-        },
+        }),
     )
     .expect("a move");
-    Emitter::emit_Xadd64(
+    Emitter::emit(
         &mut *machine,
-        &operands::Xadd64 {
+        &operands::OpCode::Xadd64(operands::Xadd64 {
             into: integer(Register::R3),
             lhs: integer(Register::R1),
             rhs: integer(Register::R2),
-        },
+        }),
     )
     .expect("a sum");
-    Emitter::emit_Xadd64U32(
+    Emitter::emit(
         &mut *machine,
-        &operands::Xadd64U32 {
+        &operands::OpCode::Xadd64U32(operands::Xadd64U32 {
             into: integer(Register::R3),
             from: integer(Register::R1),
             immediate: 16,
-        },
+        }),
     )
     .expect("a folded sum");
-    Emitter::emit_Xzero(
+    Emitter::emit(
         &mut *machine,
-        &operands::Xzero {
+        &operands::OpCode::Xzero(operands::Xzero {
             into: integer(Register::R4),
-        },
+        }),
     )
     .expect("a zero");
-    Emitter::emit_XLoad64LeO32(
+    Emitter::emit(
         &mut *machine,
-        &operands::XLoad64LeO32 {
+        &operands::OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
             value: integer(Register::R5),
             base: integer(Register::R1),
             displacement: 0,
-        },
+        }),
     )
     .expect("a load");
-    Emitter::emit_XStore64LeO32(
+    Emitter::emit(
         &mut *machine,
-        &operands::XStore64LeO32 {
+        &operands::OpCode::XStore64LeO32(operands::XStore64LeO32 {
             value: integer(Register::R5),
             base: integer(Register::R2),
             displacement: 8,
-        },
+        }),
     )
     .expect("a store");
-    Emitter::emit_Xult64(
+    Emitter::emit(
         &mut *machine,
-        &operands::Xult64 {
+        &operands::OpCode::Xult64(operands::Xult64 {
             into: integer(Register::R6),
             lhs: integer(Register::R1),
             rhs: integer(Register::R2),
-        },
+        }),
     )
     .expect("a comparison");
-    Emitter::emit_BrIfXult64(
+    Emitter::emit(
         &mut *machine,
-        &operands::BrIfXult64 {
+        &operands::OpCode::BrIfXult64(operands::BrIfXult64 {
             lhs: integer(Register::R1),
             rhs: integer(Register::R2),
             target: 0,
-        },
+        }),
     )
     .expect("a branch");
-    Emitter::emit_Jump(&mut *machine, &operands::Jump { target: 11 })
-        .expect("a jump");
-    Emitter::emit_StackAlloc32(
+    Emitter::emit(
         &mut *machine,
-        &operands::StackAlloc32 { word: 64 },
+        &operands::OpCode::Jump(operands::Jump { target: 11 }),
+    )
+    .expect("a jump");
+    Emitter::emit(
+        &mut *machine,
+        &operands::OpCode::StackAlloc32(operands::StackAlloc32 { word: 64 }),
     )
     .expect("a frame opening");
-    Emitter::emit_XmovFp(
+    Emitter::emit(
         &mut *machine,
-        &operands::XmovFp {
+        &operands::OpCode::XmovFp(operands::XmovFp {
             into: integer(Register::R7),
-        },
+        }),
     )
     .expect("a frame pointer");
-    Emitter::emit_StackFree32(
+    Emitter::emit(
         &mut *machine,
-        &operands::StackFree32 { word: 64 },
+        &operands::OpCode::StackFree32(operands::StackFree32 { word: 64 }),
     )
     .expect("a frame closing");
-    Emitter::emit_CallIndirectHost(
+    Emitter::emit(
         &mut *machine,
-        &operands::CallIndirectHost {
+        &operands::OpCode::CallIndirectHost(operands::CallIndirectHost {
             syscall: Id::TimeSleepRaw.to_byte(),
-        },
+        }),
     )
     .expect("a host call");
     Emitter::emit_trap(
@@ -581,7 +584,8 @@ fn direct(machine: &mut impl Machine, record: u32) -> usize {
         },
     )
     .expect("a guard");
-    Emitter::emit_Ret(&mut *machine, &operands::Ret {}).expect("a return");
+    Emitter::emit(&mut *machine, &operands::OpCode::Ret(operands::Ret {}))
+        .expect("a return");
     16
 }
 
@@ -625,63 +629,66 @@ fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
         let first = integer(first);
         let second = integer(second);
         match frame.opcode() {
-            Opcode::Xzero => Emitter::emit_Xzero(
+            Opcode::Xzero => Emitter::emit(
                 &mut *machine,
-                &operands::Xzero { into: first },
+                &operands::OpCode::Xzero(operands::Xzero { into: first }),
             )
             .expect("a constant"),
-            Opcode::Xconst64 => Emitter::emit_Xconst64(
+            Opcode::Xconst64 => Emitter::emit(
                 &mut *machine,
-                &operands::Xconst64 {
+                &operands::OpCode::Xconst64(operands::Xconst64 {
                     into: first,
                     immediate: fields.immediate,
-                },
+                }),
             )
             .expect("a constant"),
-            Opcode::XLoad64LeO32 => Emitter::emit_XLoad64LeO32(
+            Opcode::XLoad64LeO32 => Emitter::emit(
                 &mut *machine,
-                &operands::XLoad64LeO32 {
+                &operands::OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
                     value: first,
                     base: second,
                     displacement: fields
                         .immediate
                         .try_to_i32()
                         .expect("the displacement is a word"),
-                },
+                }),
             )
             .expect("a load"),
-            Opcode::XStore64LeO32 => Emitter::emit_XStore64LeO32(
+            Opcode::XStore64LeO32 => Emitter::emit(
                 &mut *machine,
-                &operands::XStore64LeO32 {
+                &operands::OpCode::XStore64LeO32(operands::XStore64LeO32 {
                     value: first,
                     base: second,
                     displacement: fields
                         .immediate
                         .try_to_i32()
                         .expect("the displacement is a word"),
-                },
+                }),
             )
             .expect("a store"),
-            Opcode::Xadd64U32 => Emitter::emit_Xadd64U32(
+            Opcode::Xadd64U32 => Emitter::emit(
                 &mut *machine,
-                &operands::Xadd64U32 {
+                &operands::OpCode::Xadd64U32(operands::Xadd64U32 {
                     into: first,
                     from: second,
                     immediate: fields.aux,
-                },
+                }),
             )
             .expect("a folded sum"),
-            Opcode::BrIfXult64 => Emitter::emit_BrIfXult64(
+            Opcode::BrIfXult64 => Emitter::emit(
                 &mut *machine,
-                &operands::BrIfXult64 {
+                &operands::OpCode::BrIfXult64(operands::BrIfXult64 {
                     lhs: first,
                     rhs: second,
                     target: at(fields.target),
-                },
+                }),
             )
             .expect("a branch"),
-            Opcode::Ret => Emitter::emit_Ret(&mut *machine, &operands::Ret {})
-                .expect("a return"),
+            Opcode::Ret => Emitter::emit(
+                &mut *machine,
+                &operands::OpCode::Ret(operands::Ret {}),
+            )
+            .expect("a return"),
             opcode => panic!("the walk does not direct {opcode:?}"),
         }
         pc += u32::from(frame.advance());
@@ -710,46 +717,54 @@ fn one_directive_stream_reaches_the_design_and_rejects_host_owned_rows() {
     let r2 = integer(Register::R2);
     let r3 = integer(Register::R3);
     assert!(
-        Emitter::emit_EpipeRunHost(
+        Emitter::emit(
             &mut design,
-            &operands::EpipeRunHost {
+            &operands::OpCode::EpipeRunHost(operands::EpipeRunHost {
                 answer: r0,
                 return_slot: r1,
                 command_pointer: r2,
                 command_length: r3,
-            },
+            }),
         )
         .is_err(),
         "host-owned ePipe execution has its own static refusal"
     );
     assert!(
-        Emitter::emit_RuntimeWorkRead(
+        Emitter::emit(
             &mut design,
-            &operands::RuntimeWorkRead { answer: r0 },
+            &operands::OpCode::RuntimeWorkRead(operands::RuntimeWorkRead {
+                answer: r0
+            }),
         )
         .is_err(),
         "runtime work reading has its own static refusal"
     );
     assert!(
-        Emitter::emit_RuntimeWorkAbort(
+        Emitter::emit(
             &mut design,
-            &operands::RuntimeWorkAbort { target: r1 },
+            &operands::OpCode::RuntimeWorkAbort(operands::RuntimeWorkAbort {
+                target: r1
+            }),
         )
         .is_err(),
         "runtime work abortion has its own static refusal"
     );
     assert!(
-        Emitter::emit_RuntimeWorkWake(
+        Emitter::emit(
             &mut design,
-            &operands::RuntimeWorkWake { target: r2 },
+            &operands::OpCode::RuntimeWorkWake(operands::RuntimeWorkWake {
+                target: r2
+            }),
         )
         .is_err(),
         "runtime work waking has its own static refusal"
     );
     assert!(
-        Emitter::emit_RuntimeWorkWakeCurrent(
+        Emitter::emit(
             &mut design,
-            &operands::RuntimeWorkWakeCurrent {},
+            &operands::OpCode::RuntimeWorkWakeCurrent(
+                operands::RuntimeWorkWakeCurrent {}
+            ),
         )
         .is_err(),
         "current runtime work waking has its own static refusal"
@@ -848,22 +863,22 @@ fn a_load_drives_the_registered_port_in_two_phases() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_XLoad64LeO32(
+    Emitter::emit(
         &mut design,
-        &operands::XLoad64LeO32 {
+        &operands::OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
             value: integer(Register::R4),
             base: integer(Register::R5),
             displacement: 0,
-        },
+        }),
     )
     .expect("a load");
-    Emitter::emit_XStore8O32(
+    Emitter::emit(
         &mut design,
-        &operands::XStore8O32 {
+        &operands::OpCode::XStore8O32(operands::XStore8O32 {
             value: integer(Register::R4),
             base: integer(Register::R6),
             displacement: 16,
-        },
+        }),
     )
     .expect("a store");
     Emitter::close(&mut design).expect("the record closes");
@@ -902,7 +917,8 @@ fn a_guard_becomes_a_signal_rather_than_a_transfer() {
         },
     )
     .expect("a guard");
-    Emitter::emit_Ret(&mut design, &operands::Ret {}).expect("a return");
+    Emitter::emit(&mut design, &operands::OpCode::Ret(operands::Ret {}))
+        .expect("a return");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -934,17 +950,19 @@ fn a_host_call_names_the_ordinal_it_hands_the_host() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_CallIndirectHost(
+    Emitter::emit(
         &mut design,
-        &operands::CallIndirectHost {
+        &operands::OpCode::CallIndirectHost(operands::CallIndirectHost {
             syscall: Id::TimeSleepRaw.to_byte(),
-        },
+        }),
     )
     .expect("a host call");
     assert!(
-        Emitter::emit_CallIndirectHost(
+        Emitter::emit(
             &mut design,
-            &operands::CallIndirectHost { syscall: u8::MAX },
+            &operands::OpCode::CallIndirectHost(operands::CallIndirectHost {
+                syscall: u8::MAX
+            }),
         )
         .is_err()
     );
@@ -994,12 +1012,12 @@ fn the_shape_of_the_design_is_the_shape_the_options_named() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut design,
-        &operands::Xconst64 {
+        &operands::OpCode::Xconst64(operands::Xconst64 {
             into: integer(Register::R1),
             immediate: 7,
-        },
+        }),
     )
     .expect("a constant");
     Emitter::close(&mut design).expect("the record closes");
@@ -1045,24 +1063,24 @@ fn a_register_file_this_design_has_not_is_refused_on_the_directive_road() {
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
 
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut design,
-        &operands::Xconst64 {
+        &operands::OpCode::Xconst64(operands::Xconst64 {
             into: integer(Register::R1),
             immediate: 7,
-        },
+        }),
     )
     .expect("the integer constant this design does spell");
     assert!(
-        Emitter::emit_FConst32(
+        Emitter::emit(
             &mut design,
-            &operands::FConst32 {
+            &operands::OpCode::FConst32(operands::FConst32 {
                 into: Banked {
                     register: Register::R1,
                     file: FloatFile,
                 },
                 value: 7,
-            },
+            }),
         )
         .is_err(),
         "a float constant was written into the integer file with nothing \
@@ -1070,33 +1088,33 @@ fn a_register_file_this_design_has_not_is_refused_on_the_directive_road() {
          to prevent",
     );
     assert!(
-        Emitter::emit_Vconst128(
+        Emitter::emit(
             &mut design,
-            &operands::Vconst128 {
+            &operands::OpCode::Vconst128(operands::Vconst128 {
                 into: Banked {
                     register: Register::R1,
                     file: VectorFile,
                 },
                 value: 7,
-            },
+            }),
         )
         .is_err(),
         "a vector constant was written into the integer file with nothing \
          said",
     );
 
-    Emitter::emit_Xmov(
+    Emitter::emit(
         &mut design,
-        &operands::Xmov {
+        &operands::OpCode::Xmov(operands::Xmov {
             into: integer(Register::R2),
             from: integer(Register::R1),
-        },
+        }),
     )
     .expect("the integer move this design does spell");
     assert!(
-        Emitter::emit_Fmov(
+        Emitter::emit(
             &mut design,
-            &operands::Fmov {
+            &operands::OpCode::Fmov(operands::Fmov {
                 into: Banked {
                     register: Register::R2,
                     file: FloatFile,
@@ -1105,16 +1123,16 @@ fn a_register_file_this_design_has_not_is_refused_on_the_directive_road() {
                     register: Register::R1,
                     file: FloatFile,
                 },
-            },
+            }),
         )
         .is_err(),
         "a float move carried a rounding file's value through the integer \
          file",
     );
     assert!(
-        Emitter::emit_Vmov(
+        Emitter::emit(
             &mut design,
-            &operands::Vmov {
+            &operands::OpCode::Vmov(operands::Vmov {
                 into: Banked {
                     register: Register::R2,
                     file: VectorFile,
@@ -1123,7 +1141,7 @@ fn a_register_file_this_design_has_not_is_refused_on_the_directive_road() {
                     register: Register::R1,
                     file: VectorFile,
                 },
-            },
+            }),
         )
         .is_err(),
         "a vector move carried a packed lane layout through the integer file",
@@ -1144,66 +1162,66 @@ fn a_register_the_design_has_not_is_refused() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut design,
-        &operands::Xconst64 {
+        &operands::OpCode::Xconst64(operands::Xconst64 {
             into: integer(Register::R3),
             immediate: 1,
-        },
+        }),
     )
     .expect("a register it has");
     assert!(
-        Emitter::emit_Xconst64(
+        Emitter::emit(
             &mut design,
-            &operands::Xconst64 {
+            &operands::OpCode::Xconst64(operands::Xconst64 {
                 into: integer(Register::R4),
                 immediate: 1,
-            },
+            }),
         )
         .is_err()
     );
     assert!(
-        Emitter::emit_Xmov(
+        Emitter::emit(
             &mut design,
-            &operands::Xmov {
+            &operands::OpCode::Xmov(operands::Xmov {
                 into: integer(Register::R0),
                 from: integer(Register::R9),
-            },
+            }),
         )
         .is_err()
     );
     assert!(
-        Emitter::emit_XLoad64LeO32(
+        Emitter::emit(
             &mut design,
-            &operands::XLoad64LeO32 {
+            &operands::OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
                 value: integer(Register::R9),
                 base: integer(Register::R0),
                 displacement: 0,
-            },
+            }),
         )
         .is_err()
     );
     assert!(
-        Emitter::emit_XLoad64LeG32(
+        Emitter::emit(
             &mut design,
-            &operands::XLoad64LeG32 {
+            &operands::OpCode::XLoad64LeG32(operands::XLoad64LeG32 {
                 value: integer(Register::R0),
                 memory: integer(Register::R1),
                 bound: integer(Register::R2),
                 address: integer(Register::R3),
                 displacement: 0,
-            },
+            }),
         )
         .is_err()
     );
     assert!(
-        Emitter::emit_XStore64LeO32(
+        Emitter::emit(
             &mut design,
-            &operands::XStore64LeO32 {
+            &operands::OpCode::XStore64LeO32(operands::XStore64LeO32 {
                 value: integer(Register::R0),
                 base: integer(Register::R4),
                 displacement: 0,
-            },
+            }),
         )
         .is_err()
     );
@@ -1319,39 +1337,39 @@ fn a_branch_carries_its_own_comparator_rather_than_reading_a_predicate() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_BrIfXult64(
+    Emitter::emit(
         &mut design,
-        &operands::BrIfXult64 {
+        &operands::OpCode::BrIfXult64(operands::BrIfXult64 {
             lhs: integer(Register::R1),
             rhs: integer(Register::R2),
             target: 6,
-        },
+        }),
     )
     .expect("an unsigned wide branch");
-    Emitter::emit_BrIfXslt32(
+    Emitter::emit(
         &mut design,
-        &operands::BrIfXslt32 {
+        &operands::OpCode::BrIfXslt32(operands::BrIfXslt32 {
             lhs: integer(Register::R1),
             rhs: integer(Register::R2),
             target: 6,
-        },
+        }),
     )
     .expect("a signed narrow branch");
-    Emitter::emit_BrIfXeq64I32(
+    Emitter::emit(
         &mut design,
-        &operands::BrIfXeq64I32 {
+        &operands::OpCode::BrIfXeq64I32(operands::BrIfXeq64I32 {
             lhs: integer(Register::R3),
             rhs: u32::MAX,
             target: 6,
-        },
+        }),
     )
     .expect("a branch against a constant");
-    Emitter::emit_BrIf(
+    Emitter::emit(
         &mut design,
-        &operands::BrIf {
+        &operands::OpCode::BrIf(operands::BrIf {
             condition: integer(Register::R4),
             target: 6,
-        },
+        }),
     )
     .expect("a branch on a register alone");
     Emitter::close(&mut design).expect("the record closes");
@@ -1395,22 +1413,22 @@ fn a_folded_constant_becomes_a_literal_in_the_arm_it_is_read_in() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_Xadd64U32(
+    Emitter::emit(
         &mut design,
-        &operands::Xadd64U32 {
+        &operands::OpCode::Xadd64U32(operands::Xadd64U32 {
             into: integer(Register::R1),
             from: integer(Register::R1),
             immediate: 4096,
-        },
+        }),
     )
     .expect("a folded sum");
-    Emitter::emit_Xband64S32(
+    Emitter::emit(
         &mut design,
-        &operands::Xband64S32 {
+        &operands::OpCode::Xband64S32(operands::Xband64S32 {
             into: integer(Register::R2),
             from: integer(Register::R1),
             immediate: 255,
-        },
+        }),
     )
     .expect("a folded mask");
     Emitter::close(&mut design).expect("the record closes");
@@ -1437,12 +1455,12 @@ fn a_landing_writes_no_arm_and_is_held_to_the_arm_it_stands_before() {
     Emitter::open(&mut design, 0).expect("the record opens");
     Emitter::emit_label(&mut design, Labeled { step: 0 })
         .expect("a landing at the first arm");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut design,
-        &operands::Xconst64 {
+        &operands::OpCode::Xconst64(operands::Xconst64 {
             into: integer(Register::R1),
             immediate: 7,
-        },
+        }),
     )
     .expect("a constant");
     assert!(
@@ -1451,8 +1469,11 @@ fn a_landing_writes_no_arm_and_is_held_to_the_arm_it_stands_before() {
     );
     Emitter::emit_label(&mut design, Labeled { step: 1 })
         .expect("a landing at the next arm");
-    Emitter::emit_Jump(&mut design, &operands::Jump { target: 0 })
-        .expect("a jump back to the landing");
+    Emitter::emit(
+        &mut design,
+        &operands::OpCode::Jump(operands::Jump { target: 0 }),
+    )
+    .expect("a jump back to the landing");
     Emitter::close(&mut design).expect("the record closes");
     let text =
         String::from_utf8(design.emitted().to_vec()).expect("it is text");
@@ -1474,24 +1495,24 @@ fn the_frame_pointer_a_guest_reads_is_the_stack_pointer_the_module_holds() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_StackAlloc32(
+    Emitter::emit(
         &mut design,
-        &operands::StackAlloc32 { word: 32 },
+        &operands::OpCode::StackAlloc32(operands::StackAlloc32 { word: 32 }),
     )
     .expect("a frame opening");
-    Emitter::emit_XmovFp(
+    Emitter::emit(
         &mut design,
-        &operands::XmovFp {
+        &operands::OpCode::XmovFp(operands::XmovFp {
             into: integer(Register::R2),
-        },
+        }),
     )
     .expect("a frame pointer");
     assert!(
-        Emitter::emit_XmovFp(
+        Emitter::emit(
             &mut design,
-            &operands::XmovFp {
+            &operands::OpCode::XmovFp(operands::XmovFp {
                 into: integer(Register::R8),
-            },
+            }),
         )
         .is_err(),
         "a register the design has not is refused"
@@ -1517,31 +1538,31 @@ fn a_narrow_load_widens_the_way_its_tag_asks_and_no_other_way() {
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
-    Emitter::emit_XLoad8U32O32(
+    Emitter::emit(
         &mut design,
-        &operands::XLoad8U32O32 {
+        &operands::OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
             value: integer(Register::R1),
             base: integer(Register::R0),
             displacement: 0,
-        },
+        }),
     )
     .expect("an unsigned byte");
-    Emitter::emit_XLoad8S32O32(
+    Emitter::emit(
         &mut design,
-        &operands::XLoad8S32O32 {
+        &operands::OpCode::XLoad8S32O32(operands::XLoad8S32O32 {
             value: integer(Register::R2),
             base: integer(Register::R0),
             displacement: 0,
-        },
+        }),
     )
     .expect("a signed byte");
-    Emitter::emit_XLoad16LeS32O32(
+    Emitter::emit(
         &mut design,
-        &operands::XLoad16LeS32O32 {
+        &operands::OpCode::XLoad16LeS32O32(operands::XLoad16LeS32O32 {
             value: integer(Register::R3),
             base: integer(Register::R0),
             displacement: 0,
-        },
+        }),
     )
     .expect("a signed halfword");
     Emitter::close(&mut design).expect("the record closes");

@@ -2463,6 +2463,7 @@ macro_rules! opcode_registry {
                     => None;
                 XSpill64 = 5151 => IntegerSpill => [Integer] => None;
                 XRestore64 = 5152 => IntegerRestore => [Integer] => None;
+                Bswap16 = 5153 => TwoRegisters => [Integer Integer] => None;
                 PacketDataLoad8Abs = 5376 => PacketAbsolute
                     => [Integer Integer] => Some(Signed);
                 PacketDataLoad16BeAbs = 5377 => PacketAbsolute

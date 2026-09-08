@@ -16,11 +16,12 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod object;
 mod program;
 #[cfg(all(feature = "std", target_os = "linux"))]
 pub mod sys;
 
-pub use self::program::Program;
+pub use self::program::{LinkedData, LinkedProgram, MapValueRelocation, Program};
 #[cfg(all(feature = "std", target_os = "linux"))]
 pub use self::sys::linux::{
     AttachXdp, Interface, LinuxProgram, Load, ProgramType, TestRun,

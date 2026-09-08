@@ -6,11 +6,15 @@
 //! loop below is one clock edge of the emitted block, so what the counter
 //! answers is the cycle count the design would take.
 //!
-//! Execution uses fixed arrays and caller-owned slices. Emission temporarily
+//! Execution uses fixed arrays, private cells allocated when the image is
+//! loaded, and caller-owned slices. Emission temporarily
 //! collects record arms before assembling the complete circuit.
 
 use ::core::{num::NonZeroU32, ops::Range};
-use alloc::vec::Vec;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 
 use ::polyasm_format::{
     access::Direction as MemoryDirection,
@@ -21,6 +25,7 @@ use ::polyasm_format::{
     ir::Program,
     operands::carried,
     register::Register,
+    spill::Slot,
     syscall::{self, Id, PointerWidth},
     width::{Width, width},
 };
@@ -143,6 +148,9 @@ pub struct VerilogMachine<'a, const REGISTERS: usize> {
     opened_at: usize,
     opened_arms: usize,
     options: VerilogMachineOptions,
+    private_depth: usize,
+    private_slots: BTreeMap<Slot, [Option<u64>; CALL_DEPTH + 1]>,
+    emitted_slots: BTreeSet<Slot>,
     position: u32,
     records: u32,
     registers: [u64; REGISTERS],
@@ -183,6 +191,44 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 "a design drives an address of one to sixty-four bits"
             )
         }
+        let mut private_slots = BTreeMap::new();
+        for body in bodies {
+            let start = usize::try_from(body[0]).map_err(|_| {
+                error!(InvalidInput, "body address exceeds the host")
+            })?;
+            let length = usize::try_from(body[1]).map_err(|_| {
+                error!(InvalidInput, "body length exceeds the host")
+            })?;
+            for instruction in frames(&code[start..start + length], body[2])? {
+                let required = match instruction.opcode() {
+                    Opcode::Bswap16 => 16,
+                    Opcode::Bswap32 => 32,
+                    Opcode::Bswap64 => 64,
+                    _ => 0,
+                };
+                if options.register_bits < required {
+                    bail!(
+                        InvalidInput,
+                        "byte reversal requires its complete register width"
+                    )
+                }
+                if matches!(
+                    instruction.opcode(),
+                    Opcode::XSpill64 | Opcode::XRestore64
+                ) {
+                    if options.register_bits != 64 {
+                        bail!(
+                            InvalidInput,
+                            "private integer slots require a complete 64-bit register file"
+                        )
+                    }
+                    private_slots.insert(
+                        fields(instruction, 0)?.slot,
+                        [None; CALL_DEPTH + 1],
+                    );
+                }
+            }
+        }
         let board = options.board()?;
         let stack = linear_length(linear)?;
         Ok(Self {
@@ -200,6 +246,9 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             opened_at: 0,
             opened_arms: 0,
             options,
+            private_depth: 0,
+            private_slots,
+            emitted_slots: BTreeSet::new(),
             position: 0,
             records: 0,
             registers: [0; REGISTERS],
@@ -261,7 +310,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             sink.bytes_of(&fragments[record.arms.clone()])?;
             sink.text("default: begin trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1; end\nendcase\nend\n")?;
         }
-        emit::module_close(&mut sink)?;
+        emit::module_close(&mut sink, &self.emitted_slots)?;
         self.emitted = sink.written();
         self.assembled = true;
         Ok(self.emitted)
@@ -593,6 +642,33 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 self.set_register(first, 1)?;
                 Ok((Edge::Pc(next), Port::None))
             }
+            Opcode::Bswap16 => {
+                let source = self.register(second)?;
+                self.set_register(
+                    first,
+                    ((source & 0xff) << 8) | ((source >> 8) & 0xff),
+                )?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::XSpill64 => {
+                let value = self.register(first)?;
+                let slot = self
+                    .private_slots
+                    .get_mut(&fields.slot)
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "the instruction names no private slot"
+                        )
+                    })?;
+                slot[self.private_depth] = Some(value);
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::XRestore64 => {
+                let answer = self.private_slots.get(&fields.slot).and_then(|values| values[self.private_depth]).ok_or_else(|| error!(InvalidData, "the private slot has no reaching spill in this invocation"))?;
+                self.set_register(first, answer)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
             Opcode::Xmov => {
                 let value = self.register(second)?;
                 self.set_register(first, value)?;
@@ -722,6 +798,10 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                     bail!(InvalidData, "{opcode:?} names no arithmetic width")
                 };
                 let (answer, overflowed) = match at {
+                    Width::Sixteen => bail!(
+                        InvalidData,
+                        "no 16-bit overflowing add is registered"
+                    ),
                     Width::Low => {
                         let left = u32::try_from(at.narrowed(left))
                             .unwrap_or_default();
@@ -993,6 +1073,10 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
             *register &= register_mask;
         }
         self.retired = 0;
+        self.private_depth = 0;
+        for values in self.private_slots.values_mut() {
+            values.fill(None);
+        }
         self.stack = linear_length(self.linear)?;
         self.frame_ceiling = self.stack;
         let mut depth = 0_usize;
@@ -1022,7 +1106,11 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                     if depth == 0 {
                         return Ok(status);
                     }
+                    for values in self.private_slots.values_mut() {
+                        values[depth] = None;
+                    }
                     depth -= 1;
+                    self.private_depth = depth;
                     let resumed = suspended[depth];
                     current_record = resumed.record;
                     (body, code_size) = self.body(current_record)?;
@@ -1045,6 +1133,10 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                         ceiling: self.frame_ceiling,
                     };
                     depth += 1;
+                    self.private_depth = depth;
+                    for values in self.private_slots.values_mut() {
+                        values[depth] = None;
+                    }
                     self.frame_ceiling = self.stack;
                     current_record = record;
                     (body, code_size) = self.body(current_record)?;
@@ -1204,7 +1296,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             bail!(StorageFull, "the object buffer is too small")
         };
         let mut sink = Sink::new(room);
-        emit::module_close(&mut sink)?;
+        emit::module_close(&mut sink, &self.emitted_slots)?;
         *emitted += sink.written();
         self.records += 1;
         Ok(self.emitted - self.opened_at)
@@ -1269,7 +1361,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             u64::from(self.position),
         )?;
         sink.text(": begin\n")?;
-        sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
+        sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    private_valid[call_depth*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
         self.emitted += sink.written();
         self.position += 1;
         Ok(())
@@ -1296,7 +1388,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             self.options.address_bits,
             u64::from(self.position) + 1,
         )?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
         sink.sized_decimal(
             self.options.address_bits,
             u64::from(operands.record),
@@ -1343,7 +1435,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             self.options.address_bits,
             u64::from(self.position) + 1,
         )?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
         sink.sized_decimal(
             self.options.address_bits,
             u64::from(operands.record),
@@ -1401,7 +1493,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             self.options.address_bits,
             u64::from(self.position) + 1,
         )?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
         sink.sized_decimal(
             self.options.address_bits,
             u64::from(operands.record),
@@ -1470,7 +1562,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             self.options.address_bits,
             u64::from(self.position) + 1,
         )?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
         sink.sized_decimal(
             self.options.address_bits,
             u64::from(operands.record),
@@ -1550,7 +1642,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             self.options.address_bits,
             u64::from(self.position) + 1,
         )?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
         sink.sized_decimal(
             self.options.address_bits,
             u64::from(operands.record),
@@ -5463,39 +5555,273 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     }
 
     #[inline]
-    fn emit_Bswap32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Bswap32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::unary(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Bswap32.tag()),
-                operands.into.register,
-                operands.from.register,
-            )
-        })
+    fn emit_Bswap16(&mut self, operands: &carried::Bswap16<'_>) -> Result<()> {
+        (self.options.register_bits >= 16)
+            .then_some(())
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Bswap16 requires its complete register width"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.from.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
+        sink.text(": begin\n")?;
+        sink.text("                ")?;
+        sink.register(operands.into.register)?;
+        sink.text(" <= {48'd0, ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[7:0], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[15:8]};\n                pc <= ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
+        sink.text(";\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]
-    fn emit_Bswap64(
+    fn emit_XSpill64(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Bswap64<'_>,
+        operands: &carried::XSpill64<'_>,
     ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::unary(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::Bswap64.tag()),
-                operands.into.register,
-                operands.from.register,
-            )
-        })
+        (self.options.register_bits == 64)
+            .then_some(())
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "XSpill64 requires its complete register width"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.value.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.emitted_slots.insert(operands.slot);
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
+        sink.text(": begin\n")?;
+        sink.text("                private_values[call_depth * PRIVATE_SLOTS + PRIVATE_SLOT_")?;
+        sink.decimal(u64::from(operands.slot.index))?;
+        sink.text("] <= ")?;
+        sink.register(operands.value.register)?;
+        sink.text(
+            ";\n                private_valid[call_depth*PRIVATE_SLOTS + PRIVATE_SLOT_",
+        )?;
+        sink.decimal(u64::from(operands.slot.index))?;
+        sink.text("] <= 1'b1;\n                pc <= ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
+        sink.text(";\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &carried::XRestore64<'_>,
+    ) -> Result<()> {
+        (self.options.register_bits == 64)
+            .then_some(())
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "XRestore64 requires its complete register width"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.answer.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.emitted_slots.insert(operands.slot);
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
+        sink.text(": begin\n")?;
+        sink.text(
+            "                if (private_valid[call_depth*PRIVATE_SLOTS + PRIVATE_SLOT_",
+        )?;
+        sink.decimal(u64::from(operands.slot.index))?;
+        sink.text("]) begin\n                    ")?;
+        sink.register(operands.answer.register)?;
+        sink.text(
+            " <= private_values[call_depth * PRIVATE_SLOTS + PRIVATE_SLOT_",
+        )?;
+        sink.decimal(u64::from(operands.slot.index))?;
+        sink.text("];\n                    pc <= ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
+        sink.text(";\n                end else begin\n                    trapped <= 1'b1;\n                    trap_kind <= 8'd1;\n                    done <= 1'b1;\n                end\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Bswap32(&mut self, operands: &carried::Bswap32<'_>) -> Result<()> {
+        (self.options.register_bits >= 32)
+            .then_some(())
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Bswap32 requires its complete register width"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.from.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
+        sink.text(": begin\n")?;
+        sink.text("                ")?;
+        sink.register(operands.into.register)?;
+        sink.text(" <= {32'd0, ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[7:0], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[15:8], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[23:16], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[31:24]};\n                pc <= ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
+        sink.text(";\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Bswap64(&mut self, operands: &carried::Bswap64<'_>) -> Result<()> {
+        (self.options.register_bits >= 64)
+            .then_some(())
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Bswap64 requires its complete register width"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.into.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.registers
+            .get(usize::from(operands.from.register.number()))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the operand is outside the register file")
+            })?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
+        sink.text(": begin\n")?;
+        sink.text("                ")?;
+        sink.register(operands.into.register)?;
+        sink.text(" <= {")?;
+        sink.register(operands.from.register)?;
+        sink.text("[7:0], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[15:8], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[23:16], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[31:24], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[39:32], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[47:40], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[55:48], ")?;
+        sink.register(operands.from.register)?;
+        sink.text("[63:56]};\n                pc <= ")?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
+        sink.text(";\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]

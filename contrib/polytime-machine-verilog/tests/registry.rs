@@ -220,6 +220,7 @@ fn writes(opcode: Opcode) -> bool {
 fn record_of(opcode: Opcode) -> Option<InstructionStream> {
     let landing = trailing_landing_bytes(opcode);
     let selected = Encoded {
+        spill_slot: Some(::polyasm_format::spill::Slot { index: 0 }),
         operation: opcode,
         registers: SLOTS,
         immediate: IMMEDIATE,

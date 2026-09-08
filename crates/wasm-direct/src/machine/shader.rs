@@ -222,9 +222,6 @@ impl Options {
         };
         let mut initial = Invocation::default();
         for &RegisterValue { register, value } in registers {
-            let Ok(value) = u32::try_from(value) else {
-                bail!(InvalidInput, "WGSL integer registers have 32 bits")
-            };
             initial.integer[register] = value;
         }
         for &FloatValue { register, value } in &self.machine_float {
@@ -291,7 +288,7 @@ impl Options {
                     )
                 }
                 for &RegisterValue { register, value } in expected {
-                    let actual = u64::from(output.integer[register]);
+                    let actual = output.integer[register];
                     if actual != value {
                         bail!(
                             InvalidData,

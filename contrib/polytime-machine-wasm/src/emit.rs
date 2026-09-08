@@ -46,7 +46,7 @@
 //! `tracing-debug` features. Nothing here prints.
 
 use polyasm_format::ir::Program;
-use polyasm_format::{operands::OpCode, register::Register};
+use polyasm_format::{operands::OpCode, register::Register, spill::Slot};
 use polytime_core::{
     Result,
     capability::{
@@ -107,14 +107,15 @@ use crate::{
         OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
         OP_I64_TRUNC_F64_U, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET, OP_LOOP,
         OP_PREFIX_ATOMIC, OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_RETURN,
-        OP_SELECT, OP_UNREACHABLE, PAGE_BYTES, REGISTER_BANKS_NARROW,
-        REGISTER_BYTES, RUNTIME_FUNCTIONS, SHUFFLE_LANE_BITS, SHUFFLE_REACH,
-        SIGN_SHIFT, VECTOR_BYTES, VECTOR_I8X16_BITMASK, VECTOR_I8X16_EQ,
-        VECTOR_I8X16_LE_S, VECTOR_I8X16_LE_U, VECTOR_I8X16_LT_S,
-        VECTOR_I8X16_LT_U, VECTOR_I8X16_SHL, VECTOR_I8X16_SHR_S,
-        VECTOR_I8X16_SHR_U, VECTOR_I8X16_SHUFFLE, VECTOR_I8X16_SPLAT,
-        VECTOR_I8X16_SWIZZLE, VECTOR_V128_AND, VECTOR_V128_LOAD,
-        VECTOR_V128_OR, VECTOR_V128_STORE, VECTOR_V128_XOR,
+        OP_SELECT, OP_UNREACHABLE, PAGE_BYTES, PRIVATE_LOCAL_BASE,
+        REGISTER_BANKS_NARROW, REGISTER_BYTES, RUNTIME_FUNCTIONS,
+        SHUFFLE_LANE_BITS, SHUFFLE_REACH, SIGN_SHIFT, VECTOR_BYTES,
+        VECTOR_I8X16_BITMASK, VECTOR_I8X16_EQ, VECTOR_I8X16_LE_S,
+        VECTOR_I8X16_LE_U, VECTOR_I8X16_LT_S, VECTOR_I8X16_LT_U,
+        VECTOR_I8X16_SHL, VECTOR_I8X16_SHR_S, VECTOR_I8X16_SHR_U,
+        VECTOR_I8X16_SHUFFLE, VECTOR_I8X16_SPLAT, VECTOR_I8X16_SWIZZLE,
+        VECTOR_V128_AND, VECTOR_V128_LOAD, VECTOR_V128_OR, VECTOR_V128_STORE,
+        VECTOR_V128_XOR,
     },
     consts::{
         VECTOR_F32X4_EXTRACT_LANE, VECTOR_F32X4_REPLACE_LANE,
@@ -230,6 +231,8 @@ pub struct Opened {
     /// reader that subtracted one from a count would turn the first into the
     /// second.
     pub segments: Option<u32>,
+    /// Invocation-local value and validity pairs used by this record.
+    pub private_slots: u32,
 }
 
 impl Opened {
@@ -239,6 +242,7 @@ impl Opened {
         first: 0,
         bytes: 0,
         segments: None,
+        private_slots: 0,
     };
 }
 
@@ -247,8 +251,9 @@ impl Opened {
 /// `REGISTERS` is the guest file the trait carries, and this machine declares
 /// twice that many globals: the integer bank and the float bank. `CODE` bounds
 /// every instruction byte of every record together, `RECORDS` how many records
-/// can be opened, and `STEPS` how many landings and transfers one record may
-/// carry.
+/// can be opened, and `STEPS` bounds the landings, transfers, and distinct
+/// private slot identities one record may carry. A private identity consumes
+/// one value local and one validity local, independently of its numeric ID.
 #[derive(Clone, Debug)]
 pub struct WasmMachine<
     const REGISTERS: usize,
@@ -271,6 +276,8 @@ pub struct WasmMachine<
     indirect: bool,
     records: u32,
     frame_bytes: u32,
+    private_slots: [Slot; STEPS],
+    private_count: usize,
     linear: [u8; 0],
     registers: [u64; REGISTERS],
 }
@@ -314,6 +321,8 @@ impl<
             indirect: false,
             records: 0,
             frame_bytes: 0,
+            private_slots: [Slot { index: 0 }; STEPS],
+            private_count: 0,
             linear: [],
             registers: [0; REGISTERS],
         }
@@ -364,6 +373,10 @@ impl<
             ::core::ptr::addr_of_mut!((*pointer).indirect).write(false);
             ::core::ptr::addr_of_mut!((*pointer).records).write(0);
             ::core::ptr::addr_of_mut!((*pointer).frame_bytes).write(0);
+            ::core::ptr::addr_of_mut!((*pointer).private_slots)
+                .cast::<Slot>()
+                .write_bytes(0, STEPS);
+            ::core::ptr::addr_of_mut!((*pointer).private_count).write(0);
             ::core::ptr::addr_of_mut!((*pointer).linear).write([]);
             ::core::ptr::addr_of_mut!((*pointer).registers)
                 .cast::<u64>()
@@ -431,6 +444,7 @@ impl<
         self.indirect = false;
         self.records = 0;
         self.frame_bytes = 0;
+        self.private_count = 0;
     }
 
     /// Lends this machine's own arena to the lowering and takes it back.
@@ -1022,6 +1036,9 @@ impl<
             OpCode::Xpcadd(operands) => Selected::Xpcadd(*operands),
             OpCode::XmovFp(operands) => Selected::XmovFp(*operands),
             OpCode::XmovLr(operands) => Selected::XmovLr(*operands),
+            OpCode::Bswap16(operands) => Selected::Bswap16(*operands),
+            OpCode::XSpill64(operands) => Selected::XSpill64(*operands),
+            OpCode::XRestore64(operands) => Selected::XRestore64(*operands),
             OpCode::Bswap32(operands) => Selected::Bswap32(*operands),
             OpCode::Bswap64(operands) => Selected::Bswap64(*operands),
             OpCode::Xadd32UoverflowTrap(operands) => {
@@ -2426,1459 +2443,1755 @@ impl<
                 machine.emit_label(Labeled { step: at })?;
             }
             match emit {
-                Selected::Nop(operands) => machine.emit_Nop(operands),
-                Selected::Ret(operands) => machine.emit_Ret(operands),
-                Selected::Call(operands) => machine.emit_Call(operands),
-                Selected::Call1(operands) => machine.emit_Call1(operands),
-                Selected::Call2(operands) => machine.emit_Call2(operands),
-                Selected::Call3(operands) => machine.emit_Call3(operands),
-                Selected::Call4(operands) => machine.emit_Call4(operands),
-                Selected::CallIndirect(operands) => {
-                    machine.emit_CallIndirect(operands)
+                Selected::Nop(operands) => {
+                    machine.emit(&OpCode::Nop(*operands))
                 }
-                Selected::Jump(operands) => machine.emit_Jump(operands),
-                Selected::BrIf(operands) => machine.emit_BrIf(operands),
-                Selected::BrIfNot(operands) => machine.emit_BrIfNot(operands),
+                Selected::Ret(operands) => {
+                    machine.emit(&OpCode::Ret(*operands))
+                }
+                Selected::Call(operands) => {
+                    machine.emit(&OpCode::Call(*operands))
+                }
+                Selected::Call1(operands) => {
+                    machine.emit(&OpCode::Call1(*operands))
+                }
+                Selected::Call2(operands) => {
+                    machine.emit(&OpCode::Call2(*operands))
+                }
+                Selected::Call3(operands) => {
+                    machine.emit(&OpCode::Call3(*operands))
+                }
+                Selected::Call4(operands) => {
+                    machine.emit(&OpCode::Call4(*operands))
+                }
+                Selected::CallIndirect(operands) => {
+                    machine.emit(&OpCode::CallIndirect(*operands))
+                }
+                Selected::Jump(operands) => {
+                    machine.emit(&OpCode::Jump(*operands))
+                }
+                Selected::BrIf(operands) => {
+                    machine.emit(&OpCode::BrIf(*operands))
+                }
+                Selected::BrIfNot(operands) => {
+                    machine.emit(&OpCode::BrIfNot(*operands))
+                }
                 Selected::BrIfXeq32(operands) => {
-                    machine.emit_BrIfXeq32(operands)
+                    machine.emit(&OpCode::BrIfXeq32(*operands))
                 }
                 Selected::BrIfXneq32(operands) => {
-                    machine.emit_BrIfXneq32(operands)
+                    machine.emit(&OpCode::BrIfXneq32(*operands))
                 }
                 Selected::BrIfXslt32(operands) => {
-                    machine.emit_BrIfXslt32(operands)
+                    machine.emit(&OpCode::BrIfXslt32(*operands))
                 }
                 Selected::BrIfXslteq32(operands) => {
-                    machine.emit_BrIfXslteq32(operands)
+                    machine.emit(&OpCode::BrIfXslteq32(*operands))
                 }
                 Selected::BrIfXult32(operands) => {
-                    machine.emit_BrIfXult32(operands)
+                    machine.emit(&OpCode::BrIfXult32(*operands))
                 }
                 Selected::BrIfXulteq32(operands) => {
-                    machine.emit_BrIfXulteq32(operands)
+                    machine.emit(&OpCode::BrIfXulteq32(*operands))
                 }
                 Selected::BrIfXeq64(operands) => {
-                    machine.emit_BrIfXeq64(operands)
+                    machine.emit(&OpCode::BrIfXeq64(*operands))
                 }
                 Selected::BrIfXneq64(operands) => {
-                    machine.emit_BrIfXneq64(operands)
+                    machine.emit(&OpCode::BrIfXneq64(*operands))
                 }
                 Selected::BrIfXslt64(operands) => {
-                    machine.emit_BrIfXslt64(operands)
+                    machine.emit(&OpCode::BrIfXslt64(*operands))
                 }
                 Selected::BrIfXslteq64(operands) => {
-                    machine.emit_BrIfXslteq64(operands)
+                    machine.emit(&OpCode::BrIfXslteq64(*operands))
                 }
                 Selected::BrIfXult64(operands) => {
-                    machine.emit_BrIfXult64(operands)
+                    machine.emit(&OpCode::BrIfXult64(*operands))
                 }
                 Selected::BrIfXulteq64(operands) => {
-                    machine.emit_BrIfXulteq64(operands)
+                    machine.emit(&OpCode::BrIfXulteq64(*operands))
                 }
                 Selected::BrIfXeq32I8(operands) => {
-                    machine.emit_BrIfXeq32I8(operands)
+                    machine.emit(&OpCode::BrIfXeq32I8(*operands))
                 }
                 Selected::BrIfXeq32I32(operands) => {
-                    machine.emit_BrIfXeq32I32(operands)
+                    machine.emit(&OpCode::BrIfXeq32I32(*operands))
                 }
                 Selected::BrIfXneq32I8(operands) => {
-                    machine.emit_BrIfXneq32I8(operands)
+                    machine.emit(&OpCode::BrIfXneq32I8(*operands))
                 }
                 Selected::BrIfXneq32I32(operands) => {
-                    machine.emit_BrIfXneq32I32(operands)
+                    machine.emit(&OpCode::BrIfXneq32I32(*operands))
                 }
                 Selected::BrIfXslt32I8(operands) => {
-                    machine.emit_BrIfXslt32I8(operands)
+                    machine.emit(&OpCode::BrIfXslt32I8(*operands))
                 }
                 Selected::BrIfXslt32I32(operands) => {
-                    machine.emit_BrIfXslt32I32(operands)
+                    machine.emit(&OpCode::BrIfXslt32I32(*operands))
                 }
                 Selected::BrIfXsgt32I8(operands) => {
-                    machine.emit_BrIfXsgt32I8(operands)
+                    machine.emit(&OpCode::BrIfXsgt32I8(*operands))
                 }
                 Selected::BrIfXsgt32I32(operands) => {
-                    machine.emit_BrIfXsgt32I32(operands)
+                    machine.emit(&OpCode::BrIfXsgt32I32(*operands))
                 }
                 Selected::BrIfXslteq32I8(operands) => {
-                    machine.emit_BrIfXslteq32I8(operands)
+                    machine.emit(&OpCode::BrIfXslteq32I8(*operands))
                 }
                 Selected::BrIfXslteq32I32(operands) => {
-                    machine.emit_BrIfXslteq32I32(operands)
+                    machine.emit(&OpCode::BrIfXslteq32I32(*operands))
                 }
                 Selected::BrIfXsgteq32I8(operands) => {
-                    machine.emit_BrIfXsgteq32I8(operands)
+                    machine.emit(&OpCode::BrIfXsgteq32I8(*operands))
                 }
                 Selected::BrIfXsgteq32I32(operands) => {
-                    machine.emit_BrIfXsgteq32I32(operands)
+                    machine.emit(&OpCode::BrIfXsgteq32I32(*operands))
                 }
                 Selected::BrIfXult32U8(operands) => {
-                    machine.emit_BrIfXult32U8(operands)
+                    machine.emit(&OpCode::BrIfXult32U8(*operands))
                 }
                 Selected::BrIfXult32U32(operands) => {
-                    machine.emit_BrIfXult32U32(operands)
+                    machine.emit(&OpCode::BrIfXult32U32(*operands))
                 }
                 Selected::BrIfXulteq32U8(operands) => {
-                    machine.emit_BrIfXulteq32U8(operands)
+                    machine.emit(&OpCode::BrIfXulteq32U8(*operands))
                 }
                 Selected::BrIfXulteq32U32(operands) => {
-                    machine.emit_BrIfXulteq32U32(operands)
+                    machine.emit(&OpCode::BrIfXulteq32U32(*operands))
                 }
                 Selected::BrIfXugt32U8(operands) => {
-                    machine.emit_BrIfXugt32U8(operands)
+                    machine.emit(&OpCode::BrIfXugt32U8(*operands))
                 }
                 Selected::BrIfXugt32U32(operands) => {
-                    machine.emit_BrIfXugt32U32(operands)
+                    machine.emit(&OpCode::BrIfXugt32U32(*operands))
                 }
                 Selected::BrIfXugteq32U8(operands) => {
-                    machine.emit_BrIfXugteq32U8(operands)
+                    machine.emit(&OpCode::BrIfXugteq32U8(*operands))
                 }
                 Selected::BrIfXugteq32U32(operands) => {
-                    machine.emit_BrIfXugteq32U32(operands)
+                    machine.emit(&OpCode::BrIfXugteq32U32(*operands))
                 }
                 Selected::BrIfXeq64I8(operands) => {
-                    machine.emit_BrIfXeq64I8(operands)
+                    machine.emit(&OpCode::BrIfXeq64I8(*operands))
                 }
                 Selected::BrIfXeq64I32(operands) => {
-                    machine.emit_BrIfXeq64I32(operands)
+                    machine.emit(&OpCode::BrIfXeq64I32(*operands))
                 }
                 Selected::BrIfXneq64I8(operands) => {
-                    machine.emit_BrIfXneq64I8(operands)
+                    machine.emit(&OpCode::BrIfXneq64I8(*operands))
                 }
                 Selected::BrIfXneq64I32(operands) => {
-                    machine.emit_BrIfXneq64I32(operands)
+                    machine.emit(&OpCode::BrIfXneq64I32(*operands))
                 }
                 Selected::BrIfXslt64I8(operands) => {
-                    machine.emit_BrIfXslt64I8(operands)
+                    machine.emit(&OpCode::BrIfXslt64I8(*operands))
                 }
                 Selected::BrIfXslt64I32(operands) => {
-                    machine.emit_BrIfXslt64I32(operands)
+                    machine.emit(&OpCode::BrIfXslt64I32(*operands))
                 }
                 Selected::BrIfXsgt64I8(operands) => {
-                    machine.emit_BrIfXsgt64I8(operands)
+                    machine.emit(&OpCode::BrIfXsgt64I8(*operands))
                 }
                 Selected::BrIfXsgt64I32(operands) => {
-                    machine.emit_BrIfXsgt64I32(operands)
+                    machine.emit(&OpCode::BrIfXsgt64I32(*operands))
                 }
                 Selected::BrIfXslteq64I8(operands) => {
-                    machine.emit_BrIfXslteq64I8(operands)
+                    machine.emit(&OpCode::BrIfXslteq64I8(*operands))
                 }
                 Selected::BrIfXslteq64I32(operands) => {
-                    machine.emit_BrIfXslteq64I32(operands)
+                    machine.emit(&OpCode::BrIfXslteq64I32(*operands))
                 }
                 Selected::BrIfXsgteq64I8(operands) => {
-                    machine.emit_BrIfXsgteq64I8(operands)
+                    machine.emit(&OpCode::BrIfXsgteq64I8(*operands))
                 }
                 Selected::BrIfXsgteq64I32(operands) => {
-                    machine.emit_BrIfXsgteq64I32(operands)
+                    machine.emit(&OpCode::BrIfXsgteq64I32(*operands))
                 }
                 Selected::BrIfXult64U8(operands) => {
-                    machine.emit_BrIfXult64U8(operands)
+                    machine.emit(&OpCode::BrIfXult64U8(*operands))
                 }
                 Selected::BrIfXult64U32(operands) => {
-                    machine.emit_BrIfXult64U32(operands)
+                    machine.emit(&OpCode::BrIfXult64U32(*operands))
                 }
                 Selected::BrIfXulteq64U8(operands) => {
-                    machine.emit_BrIfXulteq64U8(operands)
+                    machine.emit(&OpCode::BrIfXulteq64U8(*operands))
                 }
                 Selected::BrIfXulteq64U32(operands) => {
-                    machine.emit_BrIfXulteq64U32(operands)
+                    machine.emit(&OpCode::BrIfXulteq64U32(*operands))
                 }
                 Selected::BrIfXugt64U8(operands) => {
-                    machine.emit_BrIfXugt64U8(operands)
+                    machine.emit(&OpCode::BrIfXugt64U8(*operands))
                 }
                 Selected::BrIfXugt64U32(operands) => {
-                    machine.emit_BrIfXugt64U32(operands)
+                    machine.emit(&OpCode::BrIfXugt64U32(*operands))
                 }
                 Selected::BrIfXugteq64U8(operands) => {
-                    machine.emit_BrIfXugteq64U8(operands)
+                    machine.emit(&OpCode::BrIfXugteq64U8(*operands))
                 }
                 Selected::BrIfXugteq64U32(operands) => {
-                    machine.emit_BrIfXugteq64U32(operands)
+                    machine.emit(&OpCode::BrIfXugteq64U32(*operands))
                 }
                 Selected::BrTable32 => bail!(
                     Unsupported,
                     "BrTable32 is the record dispatch and not a standalone step"
                 ),
-                Selected::Xmov(operands) => machine.emit_Xmov(operands),
-                Selected::Xzero(operands) => machine.emit_Xzero(operands),
-                Selected::Xone(operands) => machine.emit_Xone(operands),
-                Selected::Xconst8(operands) => machine.emit_Xconst8(operands),
-                Selected::Xconst16(operands) => machine.emit_Xconst16(operands),
-                Selected::Xconst32(operands) => machine.emit_Xconst32(operands),
-                Selected::Xconst64(operands) => machine.emit_Xconst64(operands),
-                Selected::Xadd32(operands) => machine.emit_Xadd32(operands),
-                Selected::Xadd32U8(operands) => machine.emit_Xadd32U8(operands),
+                Selected::Xmov(operands) => {
+                    machine.emit(&OpCode::Xmov(*operands))
+                }
+                Selected::Xzero(operands) => {
+                    machine.emit(&OpCode::Xzero(*operands))
+                }
+                Selected::Xone(operands) => {
+                    machine.emit(&OpCode::Xone(*operands))
+                }
+                Selected::Xconst8(operands) => {
+                    machine.emit(&OpCode::Xconst8(*operands))
+                }
+                Selected::Xconst16(operands) => {
+                    machine.emit(&OpCode::Xconst16(*operands))
+                }
+                Selected::Xconst32(operands) => {
+                    machine.emit(&OpCode::Xconst32(*operands))
+                }
+                Selected::Xconst64(operands) => {
+                    machine.emit(&OpCode::Xconst64(*operands))
+                }
+                Selected::Xadd32(operands) => {
+                    machine.emit(&OpCode::Xadd32(*operands))
+                }
+                Selected::Xadd32U8(operands) => {
+                    machine.emit(&OpCode::Xadd32U8(*operands))
+                }
                 Selected::Xadd32U32(operands) => {
-                    machine.emit_Xadd32U32(operands)
+                    machine.emit(&OpCode::Xadd32U32(*operands))
                 }
-                Selected::Xadd64(operands) => machine.emit_Xadd64(operands),
-                Selected::Xadd64U8(operands) => machine.emit_Xadd64U8(operands),
+                Selected::Xadd64(operands) => {
+                    machine.emit(&OpCode::Xadd64(*operands))
+                }
+                Selected::Xadd64U8(operands) => {
+                    machine.emit(&OpCode::Xadd64U8(*operands))
+                }
                 Selected::Xadd64U32(operands) => {
-                    machine.emit_Xadd64U32(operands)
+                    machine.emit(&OpCode::Xadd64U32(*operands))
                 }
-                Selected::Xmadd32(operands) => machine.emit_Xmadd32(operands),
-                Selected::Xmadd64(operands) => machine.emit_Xmadd64(operands),
-                Selected::Xsub32(operands) => machine.emit_Xsub32(operands),
-                Selected::Xsub32U8(operands) => machine.emit_Xsub32U8(operands),
+                Selected::Xmadd32(operands) => {
+                    machine.emit(&OpCode::Xmadd32(*operands))
+                }
+                Selected::Xmadd64(operands) => {
+                    machine.emit(&OpCode::Xmadd64(*operands))
+                }
+                Selected::Xsub32(operands) => {
+                    machine.emit(&OpCode::Xsub32(*operands))
+                }
+                Selected::Xsub32U8(operands) => {
+                    machine.emit(&OpCode::Xsub32U8(*operands))
+                }
                 Selected::Xsub32U32(operands) => {
-                    machine.emit_Xsub32U32(operands)
+                    machine.emit(&OpCode::Xsub32U32(*operands))
                 }
-                Selected::Xsub64(operands) => machine.emit_Xsub64(operands),
-                Selected::Xsub64U8(operands) => machine.emit_Xsub64U8(operands),
+                Selected::Xsub64(operands) => {
+                    machine.emit(&OpCode::Xsub64(*operands))
+                }
+                Selected::Xsub64U8(operands) => {
+                    machine.emit(&OpCode::Xsub64U8(*operands))
+                }
                 Selected::Xsub64U32(operands) => {
-                    machine.emit_Xsub64U32(operands)
+                    machine.emit(&OpCode::Xsub64U32(*operands))
                 }
-                Selected::XMul32(operands) => machine.emit_XMul32(operands),
-                Selected::Xmul32S8(operands) => machine.emit_Xmul32S8(operands),
+                Selected::XMul32(operands) => {
+                    machine.emit(&OpCode::XMul32(*operands))
+                }
+                Selected::Xmul32S8(operands) => {
+                    machine.emit(&OpCode::Xmul32S8(*operands))
+                }
                 Selected::Xmul32S32(operands) => {
-                    machine.emit_Xmul32S32(operands)
+                    machine.emit(&OpCode::Xmul32S32(*operands))
                 }
-                Selected::XMul64(operands) => machine.emit_XMul64(operands),
-                Selected::Xmul64S8(operands) => machine.emit_Xmul64S8(operands),
+                Selected::XMul64(operands) => {
+                    machine.emit(&OpCode::XMul64(*operands))
+                }
+                Selected::Xmul64S8(operands) => {
+                    machine.emit(&OpCode::Xmul64S8(*operands))
+                }
                 Selected::Xmul64S32(operands) => {
-                    machine.emit_Xmul64S32(operands)
+                    machine.emit(&OpCode::Xmul64S32(*operands))
                 }
-                Selected::Xctz32(operands) => machine.emit_Xctz32(operands),
-                Selected::Xctz64(operands) => machine.emit_Xctz64(operands),
-                Selected::Xclz32(operands) => machine.emit_Xclz32(operands),
-                Selected::Xclz64(operands) => machine.emit_Xclz64(operands),
+                Selected::Xctz32(operands) => {
+                    machine.emit(&OpCode::Xctz32(*operands))
+                }
+                Selected::Xctz64(operands) => {
+                    machine.emit(&OpCode::Xctz64(*operands))
+                }
+                Selected::Xclz32(operands) => {
+                    machine.emit(&OpCode::Xclz32(*operands))
+                }
+                Selected::Xclz64(operands) => {
+                    machine.emit(&OpCode::Xclz64(*operands))
+                }
                 Selected::Xpopcnt32(operands) => {
-                    machine.emit_Xpopcnt32(operands)
+                    machine.emit(&OpCode::Xpopcnt32(*operands))
                 }
                 Selected::Xpopcnt64(operands) => {
-                    machine.emit_Xpopcnt64(operands)
+                    machine.emit(&OpCode::Xpopcnt64(*operands))
                 }
-                Selected::Xrotl32(operands) => machine.emit_Xrotl32(operands),
-                Selected::Xrotl64(operands) => machine.emit_Xrotl64(operands),
-                Selected::Xrotr32(operands) => machine.emit_Xrotr32(operands),
-                Selected::Xrotr64(operands) => machine.emit_Xrotr64(operands),
-                Selected::Xshl32(operands) => machine.emit_Xshl32(operands),
-                Selected::Xshr32S(operands) => machine.emit_Xshr32S(operands),
-                Selected::Xshr32U(operands) => machine.emit_Xshr32U(operands),
-                Selected::Xshl64(operands) => machine.emit_Xshl64(operands),
-                Selected::Xshr64S(operands) => machine.emit_Xshr64S(operands),
-                Selected::Xshr64U(operands) => machine.emit_Xshr64U(operands),
-                Selected::Xshl32U6(operands) => machine.emit_Xshl32U6(operands),
+                Selected::Xrotl32(operands) => {
+                    machine.emit(&OpCode::Xrotl32(*operands))
+                }
+                Selected::Xrotl64(operands) => {
+                    machine.emit(&OpCode::Xrotl64(*operands))
+                }
+                Selected::Xrotr32(operands) => {
+                    machine.emit(&OpCode::Xrotr32(*operands))
+                }
+                Selected::Xrotr64(operands) => {
+                    machine.emit(&OpCode::Xrotr64(*operands))
+                }
+                Selected::Xshl32(operands) => {
+                    machine.emit(&OpCode::Xshl32(*operands))
+                }
+                Selected::Xshr32S(operands) => {
+                    machine.emit(&OpCode::Xshr32S(*operands))
+                }
+                Selected::Xshr32U(operands) => {
+                    machine.emit(&OpCode::Xshr32U(*operands))
+                }
+                Selected::Xshl64(operands) => {
+                    machine.emit(&OpCode::Xshl64(*operands))
+                }
+                Selected::Xshr64S(operands) => {
+                    machine.emit(&OpCode::Xshr64S(*operands))
+                }
+                Selected::Xshr64U(operands) => {
+                    machine.emit(&OpCode::Xshr64U(*operands))
+                }
+                Selected::Xshl32U6(operands) => {
+                    machine.emit(&OpCode::Xshl32U6(*operands))
+                }
                 Selected::Xshr32SU6(operands) => {
-                    machine.emit_Xshr32SU6(operands)
+                    machine.emit(&OpCode::Xshr32SU6(*operands))
                 }
                 Selected::Xshr32UU6(operands) => {
-                    machine.emit_Xshr32UU6(operands)
+                    machine.emit(&OpCode::Xshr32UU6(*operands))
                 }
-                Selected::Xshl64U6(operands) => machine.emit_Xshl64U6(operands),
+                Selected::Xshl64U6(operands) => {
+                    machine.emit(&OpCode::Xshl64U6(*operands))
+                }
                 Selected::Xshr64SU6(operands) => {
-                    machine.emit_Xshr64SU6(operands)
+                    machine.emit(&OpCode::Xshr64SU6(*operands))
                 }
                 Selected::Xshr64UU6(operands) => {
-                    machine.emit_Xshr64UU6(operands)
+                    machine.emit(&OpCode::Xshr64UU6(*operands))
                 }
-                Selected::Xneg32(operands) => machine.emit_Xneg32(operands),
-                Selected::Xneg64(operands) => machine.emit_Xneg64(operands),
-                Selected::Xeq64(operands) => machine.emit_Xeq64(operands),
-                Selected::Xneq64(operands) => machine.emit_Xneq64(operands),
-                Selected::Xslt64(operands) => machine.emit_Xslt64(operands),
-                Selected::Xslteq64(operands) => machine.emit_Xslteq64(operands),
-                Selected::Xult64(operands) => machine.emit_Xult64(operands),
-                Selected::Xulteq64(operands) => machine.emit_Xulteq64(operands),
-                Selected::Xeq32(operands) => machine.emit_Xeq32(operands),
-                Selected::Xneq32(operands) => machine.emit_Xneq32(operands),
-                Selected::Xslt32(operands) => machine.emit_Xslt32(operands),
-                Selected::Xslteq32(operands) => machine.emit_Xslteq32(operands),
-                Selected::Xult32(operands) => machine.emit_Xult32(operands),
-                Selected::Xulteq32(operands) => machine.emit_Xulteq32(operands),
+                Selected::Xneg32(operands) => {
+                    machine.emit(&OpCode::Xneg32(*operands))
+                }
+                Selected::Xneg64(operands) => {
+                    machine.emit(&OpCode::Xneg64(*operands))
+                }
+                Selected::Xeq64(operands) => {
+                    machine.emit(&OpCode::Xeq64(*operands))
+                }
+                Selected::Xneq64(operands) => {
+                    machine.emit(&OpCode::Xneq64(*operands))
+                }
+                Selected::Xslt64(operands) => {
+                    machine.emit(&OpCode::Xslt64(*operands))
+                }
+                Selected::Xslteq64(operands) => {
+                    machine.emit(&OpCode::Xslteq64(*operands))
+                }
+                Selected::Xult64(operands) => {
+                    machine.emit(&OpCode::Xult64(*operands))
+                }
+                Selected::Xulteq64(operands) => {
+                    machine.emit(&OpCode::Xulteq64(*operands))
+                }
+                Selected::Xeq32(operands) => {
+                    machine.emit(&OpCode::Xeq32(*operands))
+                }
+                Selected::Xneq32(operands) => {
+                    machine.emit(&OpCode::Xneq32(*operands))
+                }
+                Selected::Xslt32(operands) => {
+                    machine.emit(&OpCode::Xslt32(*operands))
+                }
+                Selected::Xslteq32(operands) => {
+                    machine.emit(&OpCode::Xslteq32(*operands))
+                }
+                Selected::Xult32(operands) => {
+                    machine.emit(&OpCode::Xult32(*operands))
+                }
+                Selected::Xulteq32(operands) => {
+                    machine.emit(&OpCode::Xulteq32(*operands))
+                }
                 Selected::XLoad8U32O32(operands) => {
-                    machine.emit_XLoad8U32O32(operands)
+                    machine.emit(&OpCode::XLoad8U32O32(*operands))
                 }
                 Selected::XLoad8S32O32(operands) => {
-                    machine.emit_XLoad8S32O32(operands)
+                    machine.emit(&OpCode::XLoad8S32O32(*operands))
                 }
                 Selected::XLoad16LeU32O32(operands) => {
-                    machine.emit_XLoad16LeU32O32(operands)
+                    machine.emit(&OpCode::XLoad16LeU32O32(*operands))
                 }
                 Selected::XLoad16LeS32O32(operands) => {
-                    machine.emit_XLoad16LeS32O32(operands)
+                    machine.emit(&OpCode::XLoad16LeS32O32(*operands))
                 }
                 Selected::XLoad32LeO32(operands) => {
-                    machine.emit_XLoad32LeO32(operands)
+                    machine.emit(&OpCode::XLoad32LeO32(*operands))
                 }
                 Selected::XLoad64LeO32(operands) => {
-                    machine.emit_XLoad64LeO32(operands)
+                    machine.emit(&OpCode::XLoad64LeO32(*operands))
                 }
                 Selected::XStore8O32(operands) => {
-                    machine.emit_XStore8O32(operands)
+                    machine.emit(&OpCode::XStore8O32(*operands))
                 }
                 Selected::XStore16LeO32(operands) => {
-                    machine.emit_XStore16LeO32(operands)
+                    machine.emit(&OpCode::XStore16LeO32(*operands))
                 }
                 Selected::XStore32LeO32(operands) => {
-                    machine.emit_XStore32LeO32(operands)
+                    machine.emit(&OpCode::XStore32LeO32(*operands))
                 }
                 Selected::XStore64LeO32(operands) => {
-                    machine.emit_XStore64LeO32(operands)
+                    machine.emit(&OpCode::XStore64LeO32(*operands))
                 }
                 Selected::XLoad8U32Z(operands) => {
-                    machine.emit_XLoad8U32Z(operands)
+                    machine.emit(&OpCode::XLoad8U32Z(*operands))
                 }
                 Selected::XLoad8S32Z(operands) => {
-                    machine.emit_XLoad8S32Z(operands)
+                    machine.emit(&OpCode::XLoad8S32Z(*operands))
                 }
                 Selected::XLoad16LeU32Z(operands) => {
-                    machine.emit_XLoad16LeU32Z(operands)
+                    machine.emit(&OpCode::XLoad16LeU32Z(*operands))
                 }
                 Selected::XLoad16LeS32Z(operands) => {
-                    machine.emit_XLoad16LeS32Z(operands)
+                    machine.emit(&OpCode::XLoad16LeS32Z(*operands))
                 }
                 Selected::XLoad32LeZ(operands) => {
-                    machine.emit_XLoad32LeZ(operands)
+                    machine.emit(&OpCode::XLoad32LeZ(*operands))
                 }
                 Selected::XLoad64LeZ(operands) => {
-                    machine.emit_XLoad64LeZ(operands)
+                    machine.emit(&OpCode::XLoad64LeZ(*operands))
                 }
-                Selected::XStore8Z(operands) => machine.emit_XStore8Z(operands),
+                Selected::XStore8Z(operands) => {
+                    machine.emit(&OpCode::XStore8Z(*operands))
+                }
                 Selected::XStore16LeZ(operands) => {
-                    machine.emit_XStore16LeZ(operands)
+                    machine.emit(&OpCode::XStore16LeZ(*operands))
                 }
                 Selected::XStore32LeZ(operands) => {
-                    machine.emit_XStore32LeZ(operands)
+                    machine.emit(&OpCode::XStore32LeZ(*operands))
                 }
                 Selected::XStore64LeZ(operands) => {
-                    machine.emit_XStore64LeZ(operands)
+                    machine.emit(&OpCode::XStore64LeZ(*operands))
                 }
                 Selected::XLoad8U32G32(operands) => {
-                    machine.emit_XLoad8U32G32(operands)
+                    machine.emit(&OpCode::XLoad8U32G32(*operands))
                 }
                 Selected::XLoad8S32G32(operands) => {
-                    machine.emit_XLoad8S32G32(operands)
+                    machine.emit(&OpCode::XLoad8S32G32(*operands))
                 }
                 Selected::XLoad16LeU32G32(operands) => {
-                    machine.emit_XLoad16LeU32G32(operands)
+                    machine.emit(&OpCode::XLoad16LeU32G32(*operands))
                 }
                 Selected::XLoad16LeS32G32(operands) => {
-                    machine.emit_XLoad16LeS32G32(operands)
+                    machine.emit(&OpCode::XLoad16LeS32G32(*operands))
                 }
                 Selected::XLoad32LeG32(operands) => {
-                    machine.emit_XLoad32LeG32(operands)
+                    machine.emit(&OpCode::XLoad32LeG32(*operands))
                 }
                 Selected::XLoad64LeG32(operands) => {
-                    machine.emit_XLoad64LeG32(operands)
+                    machine.emit(&OpCode::XLoad64LeG32(*operands))
                 }
                 Selected::XStore8G32(operands) => {
-                    machine.emit_XStore8G32(operands)
+                    machine.emit(&OpCode::XStore8G32(*operands))
                 }
                 Selected::XStore16LeG32(operands) => {
-                    machine.emit_XStore16LeG32(operands)
+                    machine.emit(&OpCode::XStore16LeG32(*operands))
                 }
                 Selected::XStore32LeG32(operands) => {
-                    machine.emit_XStore32LeG32(operands)
+                    machine.emit(&OpCode::XStore32LeG32(*operands))
                 }
                 Selected::XStore64LeG32(operands) => {
-                    machine.emit_XStore64LeG32(operands)
+                    machine.emit(&OpCode::XStore64LeG32(*operands))
                 }
                 Selected::XLoad8U32G32Bne(operands) => {
-                    machine.emit_XLoad8U32G32Bne(operands)
+                    machine.emit(&OpCode::XLoad8U32G32Bne(*operands))
                 }
                 Selected::XLoad8S32G32Bne(operands) => {
-                    machine.emit_XLoad8S32G32Bne(operands)
+                    machine.emit(&OpCode::XLoad8S32G32Bne(*operands))
                 }
                 Selected::XLoad16LeU32G32Bne(operands) => {
-                    machine.emit_XLoad16LeU32G32Bne(operands)
+                    machine.emit(&OpCode::XLoad16LeU32G32Bne(*operands))
                 }
                 Selected::XLoad16LeS32G32Bne(operands) => {
-                    machine.emit_XLoad16LeS32G32Bne(operands)
+                    machine.emit(&OpCode::XLoad16LeS32G32Bne(*operands))
                 }
                 Selected::XLoad32LeG32Bne(operands) => {
-                    machine.emit_XLoad32LeG32Bne(operands)
+                    machine.emit(&OpCode::XLoad32LeG32Bne(*operands))
                 }
                 Selected::XLoad64LeG32Bne(operands) => {
-                    machine.emit_XLoad64LeG32Bne(operands)
+                    machine.emit(&OpCode::XLoad64LeG32Bne(*operands))
                 }
                 Selected::XStore8G32Bne(operands) => {
-                    machine.emit_XStore8G32Bne(operands)
+                    machine.emit(&OpCode::XStore8G32Bne(*operands))
                 }
                 Selected::XStore16LeG32Bne(operands) => {
-                    machine.emit_XStore16LeG32Bne(operands)
+                    machine.emit(&OpCode::XStore16LeG32Bne(*operands))
                 }
                 Selected::XStore32LeG32Bne(operands) => {
-                    machine.emit_XStore32LeG32Bne(operands)
+                    machine.emit(&OpCode::XStore32LeG32Bne(*operands))
                 }
                 Selected::XStore64LeG32Bne(operands) => {
-                    machine.emit_XStore64LeG32Bne(operands)
+                    machine.emit(&OpCode::XStore64LeG32Bne(*operands))
                 }
                 Selected::PushFrame(operands) => {
-                    machine.emit_PushFrame(operands)
+                    machine.emit(&OpCode::PushFrame(*operands))
                 }
-                Selected::PopFrame(operands) => machine.emit_PopFrame(operands),
+                Selected::PopFrame(operands) => {
+                    machine.emit(&OpCode::PopFrame(*operands))
+                }
                 Selected::PushFrameSave(operands) => {
-                    machine.emit_PushFrameSave(operands)
+                    machine.emit(&OpCode::PushFrameSave(*operands))
                 }
                 Selected::PopFrameRestore(operands) => {
-                    machine.emit_PopFrameRestore(operands)
+                    machine.emit(&OpCode::PopFrameRestore(*operands))
                 }
                 Selected::StackAlloc32(operands) => {
-                    machine.emit_StackAlloc32(operands)
+                    machine.emit(&OpCode::StackAlloc32(*operands))
                 }
                 Selected::StackFree32(operands) => {
-                    machine.emit_StackFree32(operands)
+                    machine.emit(&OpCode::StackFree32(*operands))
                 }
-                Selected::Zext8(operands) => machine.emit_Zext8(operands),
-                Selected::Zext16(operands) => machine.emit_Zext16(operands),
-                Selected::Zext32(operands) => machine.emit_Zext32(operands),
-                Selected::Sext8(operands) => machine.emit_Sext8(operands),
-                Selected::Sext16(operands) => machine.emit_Sext16(operands),
-                Selected::Sext32(operands) => machine.emit_Sext32(operands),
-                Selected::XAbs32(operands) => machine.emit_XAbs32(operands),
-                Selected::XAbs64(operands) => machine.emit_XAbs64(operands),
-                Selected::XDiv32S(operands) => machine.emit_XDiv32S(operands),
-                Selected::XDiv64S(operands) => machine.emit_XDiv64S(operands),
-                Selected::XDiv32U(operands) => machine.emit_XDiv32U(operands),
-                Selected::XDiv64U(operands) => machine.emit_XDiv64U(operands),
-                Selected::XRem32S(operands) => machine.emit_XRem32S(operands),
-                Selected::XRem64S(operands) => machine.emit_XRem64S(operands),
-                Selected::XRem32U(operands) => machine.emit_XRem32U(operands),
-                Selected::XRem64U(operands) => machine.emit_XRem64U(operands),
-                Selected::XBand32(operands) => machine.emit_XBand32(operands),
+                Selected::Zext8(operands) => {
+                    machine.emit(&OpCode::Zext8(*operands))
+                }
+                Selected::Zext16(operands) => {
+                    machine.emit(&OpCode::Zext16(*operands))
+                }
+                Selected::Zext32(operands) => {
+                    machine.emit(&OpCode::Zext32(*operands))
+                }
+                Selected::Sext8(operands) => {
+                    machine.emit(&OpCode::Sext8(*operands))
+                }
+                Selected::Sext16(operands) => {
+                    machine.emit(&OpCode::Sext16(*operands))
+                }
+                Selected::Sext32(operands) => {
+                    machine.emit(&OpCode::Sext32(*operands))
+                }
+                Selected::XAbs32(operands) => {
+                    machine.emit(&OpCode::XAbs32(*operands))
+                }
+                Selected::XAbs64(operands) => {
+                    machine.emit(&OpCode::XAbs64(*operands))
+                }
+                Selected::XDiv32S(operands) => {
+                    machine.emit(&OpCode::XDiv32S(*operands))
+                }
+                Selected::XDiv64S(operands) => {
+                    machine.emit(&OpCode::XDiv64S(*operands))
+                }
+                Selected::XDiv32U(operands) => {
+                    machine.emit(&OpCode::XDiv32U(*operands))
+                }
+                Selected::XDiv64U(operands) => {
+                    machine.emit(&OpCode::XDiv64U(*operands))
+                }
+                Selected::XRem32S(operands) => {
+                    machine.emit(&OpCode::XRem32S(*operands))
+                }
+                Selected::XRem64S(operands) => {
+                    machine.emit(&OpCode::XRem64S(*operands))
+                }
+                Selected::XRem32U(operands) => {
+                    machine.emit(&OpCode::XRem32U(*operands))
+                }
+                Selected::XRem64U(operands) => {
+                    machine.emit(&OpCode::XRem64U(*operands))
+                }
+                Selected::XBand32(operands) => {
+                    machine.emit(&OpCode::XBand32(*operands))
+                }
                 Selected::Xband32S8(operands) => {
-                    machine.emit_Xband32S8(operands)
+                    machine.emit(&OpCode::Xband32S8(*operands))
                 }
                 Selected::Xband32S32(operands) => {
-                    machine.emit_Xband32S32(operands)
+                    machine.emit(&OpCode::Xband32S32(*operands))
                 }
-                Selected::XBand64(operands) => machine.emit_XBand64(operands),
+                Selected::XBand64(operands) => {
+                    machine.emit(&OpCode::XBand64(*operands))
+                }
                 Selected::Xband64S8(operands) => {
-                    machine.emit_Xband64S8(operands)
+                    machine.emit(&OpCode::Xband64S8(*operands))
                 }
                 Selected::Xband64S32(operands) => {
-                    machine.emit_Xband64S32(operands)
+                    machine.emit(&OpCode::Xband64S32(*operands))
                 }
-                Selected::XBor32(operands) => machine.emit_XBor32(operands),
-                Selected::Xbor32S8(operands) => machine.emit_Xbor32S8(operands),
+                Selected::XBor32(operands) => {
+                    machine.emit(&OpCode::XBor32(*operands))
+                }
+                Selected::Xbor32S8(operands) => {
+                    machine.emit(&OpCode::Xbor32S8(*operands))
+                }
                 Selected::Xbor32S32(operands) => {
-                    machine.emit_Xbor32S32(operands)
+                    machine.emit(&OpCode::Xbor32S32(*operands))
                 }
-                Selected::XBor64(operands) => machine.emit_XBor64(operands),
-                Selected::Xbor64S8(operands) => machine.emit_Xbor64S8(operands),
+                Selected::XBor64(operands) => {
+                    machine.emit(&OpCode::XBor64(*operands))
+                }
+                Selected::Xbor64S8(operands) => {
+                    machine.emit(&OpCode::Xbor64S8(*operands))
+                }
                 Selected::Xbor64S32(operands) => {
-                    machine.emit_Xbor64S32(operands)
+                    machine.emit(&OpCode::Xbor64S32(*operands))
                 }
-                Selected::XBxor32(operands) => machine.emit_XBxor32(operands),
+                Selected::XBxor32(operands) => {
+                    machine.emit(&OpCode::XBxor32(*operands))
+                }
                 Selected::Xbxor32S8(operands) => {
-                    machine.emit_Xbxor32S8(operands)
+                    machine.emit(&OpCode::Xbxor32S8(*operands))
                 }
                 Selected::Xbxor32S32(operands) => {
-                    machine.emit_Xbxor32S32(operands)
+                    machine.emit(&OpCode::Xbxor32S32(*operands))
                 }
-                Selected::XBxor64(operands) => machine.emit_XBxor64(operands),
+                Selected::XBxor64(operands) => {
+                    machine.emit(&OpCode::XBxor64(*operands))
+                }
                 Selected::Xbxor64S8(operands) => {
-                    machine.emit_Xbxor64S8(operands)
+                    machine.emit(&OpCode::Xbxor64S8(*operands))
                 }
                 Selected::Xbxor64S32(operands) => {
-                    machine.emit_Xbxor64S32(operands)
+                    machine.emit(&OpCode::Xbxor64S32(*operands))
                 }
-                Selected::XBnot32(operands) => machine.emit_XBnot32(operands),
-                Selected::XBnot64(operands) => machine.emit_XBnot64(operands),
-                Selected::Xmin32U(operands) => machine.emit_Xmin32U(operands),
-                Selected::Xmin32S(operands) => machine.emit_Xmin32S(operands),
-                Selected::Xmax32U(operands) => machine.emit_Xmax32U(operands),
-                Selected::Xmax32S(operands) => machine.emit_Xmax32S(operands),
-                Selected::Xmin64U(operands) => machine.emit_Xmin64U(operands),
-                Selected::Xmin64S(operands) => machine.emit_Xmin64S(operands),
-                Selected::Xmax64U(operands) => machine.emit_Xmax64U(operands),
-                Selected::Xmax64S(operands) => machine.emit_Xmax64S(operands),
+                Selected::XBnot32(operands) => {
+                    machine.emit(&OpCode::XBnot32(*operands))
+                }
+                Selected::XBnot64(operands) => {
+                    machine.emit(&OpCode::XBnot64(*operands))
+                }
+                Selected::Xmin32U(operands) => {
+                    machine.emit(&OpCode::Xmin32U(*operands))
+                }
+                Selected::Xmin32S(operands) => {
+                    machine.emit(&OpCode::Xmin32S(*operands))
+                }
+                Selected::Xmax32U(operands) => {
+                    machine.emit(&OpCode::Xmax32U(*operands))
+                }
+                Selected::Xmax32S(operands) => {
+                    machine.emit(&OpCode::Xmax32S(*operands))
+                }
+                Selected::Xmin64U(operands) => {
+                    machine.emit(&OpCode::Xmin64U(*operands))
+                }
+                Selected::Xmin64S(operands) => {
+                    machine.emit(&OpCode::Xmin64S(*operands))
+                }
+                Selected::Xmax64U(operands) => {
+                    machine.emit(&OpCode::Xmax64U(*operands))
+                }
+                Selected::Xmax64S(operands) => {
+                    machine.emit(&OpCode::Xmax64S(*operands))
+                }
                 Selected::XSelect32(operands) => {
-                    machine.emit_XSelect32(operands)
+                    machine.emit(&OpCode::XSelect32(*operands))
                 }
                 Selected::XSelect64(operands) => {
-                    machine.emit_XSelect64(operands)
+                    machine.emit(&OpCode::XSelect64(*operands))
                 }
-                Selected::Trap(operands) => machine.emit_Trap(operands),
+                Selected::Trap(operands) => {
+                    machine.emit(&OpCode::Trap(*operands))
+                }
                 Selected::CallIndirectHost(operands) => {
-                    machine.emit_CallIndirectHost(operands)
+                    machine.emit(&OpCode::CallIndirectHost(*operands))
                 }
-                Selected::Xpcadd(operands) => machine.emit_Xpcadd(operands),
-                Selected::XmovFp(operands) => machine.emit_XmovFp(operands),
-                Selected::XmovLr(operands) => machine.emit_XmovLr(operands),
-                Selected::Bswap32(operands) => machine.emit_Bswap32(operands),
-                Selected::Bswap64(operands) => machine.emit_Bswap64(operands),
+                Selected::Xpcadd(operands) => {
+                    machine.emit(&OpCode::Xpcadd(*operands))
+                }
+                Selected::XmovFp(operands) => {
+                    machine.emit(&OpCode::XmovFp(*operands))
+                }
+                Selected::XmovLr(operands) => {
+                    machine.emit(&OpCode::XmovLr(*operands))
+                }
+                Selected::Bswap16(operands) => {
+                    machine.emit(&OpCode::Bswap16(*operands))
+                }
+                Selected::XSpill64(operands) => {
+                    machine.emit(&OpCode::XSpill64(*operands))
+                }
+                Selected::XRestore64(operands) => {
+                    machine.emit(&OpCode::XRestore64(*operands))
+                }
+                Selected::Bswap32(operands) => {
+                    machine.emit(&OpCode::Bswap32(*operands))
+                }
+                Selected::Bswap64(operands) => {
+                    machine.emit(&OpCode::Bswap64(*operands))
+                }
                 Selected::Xadd32UoverflowTrap(operands) => {
-                    machine.emit_Xadd32UoverflowTrap(operands)
+                    machine.emit(&OpCode::Xadd32UoverflowTrap(*operands))
                 }
                 Selected::Xadd64UoverflowTrap(operands) => {
-                    machine.emit_Xadd64UoverflowTrap(operands)
+                    machine.emit(&OpCode::Xadd64UoverflowTrap(*operands))
                 }
                 Selected::XMulHi64S(operands) => {
-                    machine.emit_XMulHi64S(operands)
+                    machine.emit(&OpCode::XMulHi64S(*operands))
                 }
                 Selected::XMulHi64U(operands) => {
-                    machine.emit_XMulHi64U(operands)
+                    machine.emit(&OpCode::XMulHi64U(*operands))
                 }
-                Selected::Xbmask32(operands) => machine.emit_Xbmask32(operands),
-                Selected::Xbmask64(operands) => machine.emit_Xbmask64(operands),
+                Selected::Xbmask32(operands) => {
+                    machine.emit(&OpCode::Xbmask32(*operands))
+                }
+                Selected::Xbmask64(operands) => {
+                    machine.emit(&OpCode::Xbmask64(*operands))
+                }
                 Selected::XLoad16BeU32O32(operands) => {
-                    machine.emit_XLoad16BeU32O32(operands)
+                    machine.emit(&OpCode::XLoad16BeU32O32(*operands))
                 }
                 Selected::XLoad16BeS32O32(operands) => {
-                    machine.emit_XLoad16BeS32O32(operands)
+                    machine.emit(&OpCode::XLoad16BeS32O32(*operands))
                 }
                 Selected::XLoad32BeO32(operands) => {
-                    machine.emit_XLoad32BeO32(operands)
+                    machine.emit(&OpCode::XLoad32BeO32(*operands))
                 }
                 Selected::XLoad64BeO32(operands) => {
-                    machine.emit_XLoad64BeO32(operands)
+                    machine.emit(&OpCode::XLoad64BeO32(*operands))
                 }
                 Selected::XStore16BeO32(operands) => {
-                    machine.emit_XStore16BeO32(operands)
+                    machine.emit(&OpCode::XStore16BeO32(*operands))
                 }
                 Selected::XStore32BeO32(operands) => {
-                    machine.emit_XStore32BeO32(operands)
+                    machine.emit(&OpCode::XStore32BeO32(*operands))
                 }
                 Selected::XStore64BeO32(operands) => {
-                    machine.emit_XStore64BeO32(operands)
+                    machine.emit(&OpCode::XStore64BeO32(*operands))
                 }
                 Selected::Fload32BeO32(operands) => {
-                    machine.emit_Fload32BeO32(operands)
+                    machine.emit(&OpCode::Fload32BeO32(*operands))
                 }
                 Selected::Fload64BeO32(operands) => {
-                    machine.emit_Fload64BeO32(operands)
+                    machine.emit(&OpCode::Fload64BeO32(*operands))
                 }
                 Selected::Fstore32BeO32(operands) => {
-                    machine.emit_Fstore32BeO32(operands)
+                    machine.emit(&OpCode::Fstore32BeO32(*operands))
                 }
                 Selected::Fstore64BeO32(operands) => {
-                    machine.emit_Fstore64BeO32(operands)
+                    machine.emit(&OpCode::Fstore64BeO32(*operands))
                 }
                 Selected::Fload32LeO32(operands) => {
-                    machine.emit_Fload32LeO32(operands)
+                    machine.emit(&OpCode::Fload32LeO32(*operands))
                 }
                 Selected::Fload64LeO32(operands) => {
-                    machine.emit_Fload64LeO32(operands)
+                    machine.emit(&OpCode::Fload64LeO32(*operands))
                 }
                 Selected::Fstore32LeO32(operands) => {
-                    machine.emit_Fstore32LeO32(operands)
+                    machine.emit(&OpCode::Fstore32LeO32(*operands))
                 }
                 Selected::Fstore64LeO32(operands) => {
-                    machine.emit_Fstore64LeO32(operands)
+                    machine.emit(&OpCode::Fstore64LeO32(*operands))
                 }
                 Selected::Fload32LeZ(operands) => {
-                    machine.emit_Fload32LeZ(operands)
+                    machine.emit(&OpCode::Fload32LeZ(*operands))
                 }
                 Selected::Fload64LeZ(operands) => {
-                    machine.emit_Fload64LeZ(operands)
+                    machine.emit(&OpCode::Fload64LeZ(*operands))
                 }
                 Selected::Fstore32LeZ(operands) => {
-                    machine.emit_Fstore32LeZ(operands)
+                    machine.emit(&OpCode::Fstore32LeZ(*operands))
                 }
                 Selected::Fstore64LeZ(operands) => {
-                    machine.emit_Fstore64LeZ(operands)
+                    machine.emit(&OpCode::Fstore64LeZ(*operands))
                 }
                 Selected::Fload32LeG32(operands) => {
-                    machine.emit_Fload32LeG32(operands)
+                    machine.emit(&OpCode::Fload32LeG32(*operands))
                 }
                 Selected::Fload64LeG32(operands) => {
-                    machine.emit_Fload64LeG32(operands)
+                    machine.emit(&OpCode::Fload64LeG32(*operands))
                 }
                 Selected::Fstore32LeG32(operands) => {
-                    machine.emit_Fstore32LeG32(operands)
+                    machine.emit(&OpCode::Fstore32LeG32(*operands))
                 }
                 Selected::Fstore64LeG32(operands) => {
-                    machine.emit_Fstore64LeG32(operands)
+                    machine.emit(&OpCode::Fstore64LeG32(*operands))
                 }
                 Selected::VLoad128O32(operands) => {
-                    machine.emit_VLoad128O32(operands)
+                    machine.emit(&OpCode::VLoad128O32(*operands))
                 }
                 Selected::Vstore128LeO32(operands) => {
-                    machine.emit_Vstore128LeO32(operands)
+                    machine.emit(&OpCode::Vstore128LeO32(*operands))
                 }
                 Selected::VLoad128Z(operands) => {
-                    machine.emit_VLoad128Z(operands)
+                    machine.emit(&OpCode::VLoad128Z(*operands))
                 }
                 Selected::Vstore128LeZ(operands) => {
-                    machine.emit_Vstore128LeZ(operands)
+                    machine.emit(&OpCode::Vstore128LeZ(*operands))
                 }
                 Selected::VLoad128G32(operands) => {
-                    machine.emit_VLoad128G32(operands)
+                    machine.emit(&OpCode::VLoad128G32(*operands))
                 }
                 Selected::Vstore128LeG32(operands) => {
-                    machine.emit_Vstore128LeG32(operands)
+                    machine.emit(&OpCode::Vstore128LeG32(*operands))
                 }
-                Selected::Fmov(operands) => machine.emit_Fmov(operands),
-                Selected::Vmov(operands) => machine.emit_Vmov(operands),
+                Selected::Fmov(operands) => {
+                    machine.emit(&OpCode::Fmov(*operands))
+                }
+                Selected::Vmov(operands) => {
+                    machine.emit(&OpCode::Vmov(*operands))
+                }
                 Selected::BitcastIntFromFloat32(operands) => {
-                    machine.emit_BitcastIntFromFloat32(operands)
+                    machine.emit(&OpCode::BitcastIntFromFloat32(*operands))
                 }
                 Selected::BitcastIntFromFloat64(operands) => {
-                    machine.emit_BitcastIntFromFloat64(operands)
+                    machine.emit(&OpCode::BitcastIntFromFloat64(*operands))
                 }
                 Selected::BitcastFloatFromInt32(operands) => {
-                    machine.emit_BitcastFloatFromInt32(operands)
+                    machine.emit(&OpCode::BitcastFloatFromInt32(*operands))
                 }
                 Selected::BitcastFloatFromInt64(operands) => {
-                    machine.emit_BitcastFloatFromInt64(operands)
+                    machine.emit(&OpCode::BitcastFloatFromInt64(*operands))
                 }
-                Selected::FConst32(operands) => machine.emit_FConst32(operands),
-                Selected::FConst64(operands) => machine.emit_FConst64(operands),
-                Selected::Feq32(operands) => machine.emit_Feq32(operands),
-                Selected::Fneq32(operands) => machine.emit_Fneq32(operands),
-                Selected::Flt32(operands) => machine.emit_Flt32(operands),
-                Selected::Flteq32(operands) => machine.emit_Flteq32(operands),
-                Selected::Feq64(operands) => machine.emit_Feq64(operands),
-                Selected::Fneq64(operands) => machine.emit_Fneq64(operands),
-                Selected::Flt64(operands) => machine.emit_Flt64(operands),
-                Selected::Flteq64(operands) => machine.emit_Flteq64(operands),
+                Selected::FConst32(operands) => {
+                    machine.emit(&OpCode::FConst32(*operands))
+                }
+                Selected::FConst64(operands) => {
+                    machine.emit(&OpCode::FConst64(*operands))
+                }
+                Selected::Feq32(operands) => {
+                    machine.emit(&OpCode::Feq32(*operands))
+                }
+                Selected::Fneq32(operands) => {
+                    machine.emit(&OpCode::Fneq32(*operands))
+                }
+                Selected::Flt32(operands) => {
+                    machine.emit(&OpCode::Flt32(*operands))
+                }
+                Selected::Flteq32(operands) => {
+                    machine.emit(&OpCode::Flteq32(*operands))
+                }
+                Selected::Feq64(operands) => {
+                    machine.emit(&OpCode::Feq64(*operands))
+                }
+                Selected::Fneq64(operands) => {
+                    machine.emit(&OpCode::Fneq64(*operands))
+                }
+                Selected::Flt64(operands) => {
+                    machine.emit(&OpCode::Flt64(*operands))
+                }
+                Selected::Flteq64(operands) => {
+                    machine.emit(&OpCode::Flteq64(*operands))
+                }
                 Selected::FSelect32(operands) => {
-                    machine.emit_FSelect32(operands)
+                    machine.emit(&OpCode::FSelect32(*operands))
                 }
                 Selected::FSelect64(operands) => {
-                    machine.emit_FSelect64(operands)
+                    machine.emit(&OpCode::FSelect64(*operands))
                 }
                 Selected::F32FromF64(operands) => {
-                    machine.emit_F32FromF64(operands)
+                    machine.emit(&OpCode::F32FromF64(*operands))
                 }
                 Selected::F64FromF32(operands) => {
-                    machine.emit_F64FromF32(operands)
+                    machine.emit(&OpCode::F64FromF32(*operands))
                 }
                 Selected::F32FromX32S(operands) => {
-                    machine.emit_F32FromX32S(operands)
+                    machine.emit(&OpCode::F32FromX32S(*operands))
                 }
                 Selected::F32FromX32U(operands) => {
-                    machine.emit_F32FromX32U(operands)
+                    machine.emit(&OpCode::F32FromX32U(*operands))
                 }
                 Selected::F32FromX64S(operands) => {
-                    machine.emit_F32FromX64S(operands)
+                    machine.emit(&OpCode::F32FromX64S(*operands))
                 }
                 Selected::F32FromX64U(operands) => {
-                    machine.emit_F32FromX64U(operands)
+                    machine.emit(&OpCode::F32FromX64U(*operands))
                 }
                 Selected::F64FromX32S(operands) => {
-                    machine.emit_F64FromX32S(operands)
+                    machine.emit(&OpCode::F64FromX32S(*operands))
                 }
                 Selected::F64FromX32U(operands) => {
-                    machine.emit_F64FromX32U(operands)
+                    machine.emit(&OpCode::F64FromX32U(*operands))
                 }
                 Selected::F64FromX64S(operands) => {
-                    machine.emit_F64FromX64S(operands)
+                    machine.emit(&OpCode::F64FromX64S(*operands))
                 }
                 Selected::F64FromX64U(operands) => {
-                    machine.emit_F64FromX64U(operands)
+                    machine.emit(&OpCode::F64FromX64U(*operands))
                 }
                 Selected::X32FromF32S(operands) => {
-                    machine.emit_X32FromF32S(operands)
+                    machine.emit(&OpCode::X32FromF32S(*operands))
                 }
                 Selected::X32FromF32U(operands) => {
-                    machine.emit_X32FromF32U(operands)
+                    machine.emit(&OpCode::X32FromF32U(*operands))
                 }
                 Selected::X32FromF64S(operands) => {
-                    machine.emit_X32FromF64S(operands)
+                    machine.emit(&OpCode::X32FromF64S(*operands))
                 }
                 Selected::X32FromF64U(operands) => {
-                    machine.emit_X32FromF64U(operands)
+                    machine.emit(&OpCode::X32FromF64U(*operands))
                 }
                 Selected::X64FromF32S(operands) => {
-                    machine.emit_X64FromF32S(operands)
+                    machine.emit(&OpCode::X64FromF32S(*operands))
                 }
                 Selected::X64FromF32U(operands) => {
-                    machine.emit_X64FromF32U(operands)
+                    machine.emit(&OpCode::X64FromF32U(*operands))
                 }
                 Selected::X64FromF64S(operands) => {
-                    machine.emit_X64FromF64S(operands)
+                    machine.emit(&OpCode::X64FromF64S(*operands))
                 }
                 Selected::X64FromF64U(operands) => {
-                    machine.emit_X64FromF64U(operands)
+                    machine.emit(&OpCode::X64FromF64U(*operands))
                 }
                 Selected::X32FromF32SSat(operands) => {
-                    machine.emit_X32FromF32SSat(operands)
+                    machine.emit(&OpCode::X32FromF32SSat(*operands))
                 }
                 Selected::X32FromF32USat(operands) => {
-                    machine.emit_X32FromF32USat(operands)
+                    machine.emit(&OpCode::X32FromF32USat(*operands))
                 }
                 Selected::X32FromF64SSat(operands) => {
-                    machine.emit_X32FromF64SSat(operands)
+                    machine.emit(&OpCode::X32FromF64SSat(*operands))
                 }
                 Selected::X32FromF64USat(operands) => {
-                    machine.emit_X32FromF64USat(operands)
+                    machine.emit(&OpCode::X32FromF64USat(*operands))
                 }
                 Selected::X64FromF32SSat(operands) => {
-                    machine.emit_X64FromF32SSat(operands)
+                    machine.emit(&OpCode::X64FromF32SSat(*operands))
                 }
                 Selected::X64FromF32USat(operands) => {
-                    machine.emit_X64FromF32USat(operands)
+                    machine.emit(&OpCode::X64FromF32USat(*operands))
                 }
                 Selected::X64FromF64SSat(operands) => {
-                    machine.emit_X64FromF64SSat(operands)
+                    machine.emit(&OpCode::X64FromF64SSat(*operands))
                 }
                 Selected::X64FromF64USat(operands) => {
-                    machine.emit_X64FromF64USat(operands)
+                    machine.emit(&OpCode::X64FromF64USat(*operands))
                 }
                 Selected::FCopySign32(operands) => {
-                    machine.emit_FCopySign32(operands)
+                    machine.emit(&OpCode::FCopySign32(*operands))
                 }
                 Selected::FCopySign64(operands) => {
-                    machine.emit_FCopySign64(operands)
+                    machine.emit(&OpCode::FCopySign64(*operands))
                 }
-                Selected::Fadd32(operands) => machine.emit_Fadd32(operands),
-                Selected::Fsub32(operands) => machine.emit_Fsub32(operands),
-                Selected::Fmul32(operands) => machine.emit_Fmul32(operands),
-                Selected::Fdiv32(operands) => machine.emit_Fdiv32(operands),
+                Selected::Fadd32(operands) => {
+                    machine.emit(&OpCode::Fadd32(*operands))
+                }
+                Selected::Fsub32(operands) => {
+                    machine.emit(&OpCode::Fsub32(*operands))
+                }
+                Selected::Fmul32(operands) => {
+                    machine.emit(&OpCode::Fmul32(*operands))
+                }
+                Selected::Fdiv32(operands) => {
+                    machine.emit(&OpCode::Fdiv32(*operands))
+                }
                 Selected::Fmaximum32(operands) => {
-                    machine.emit_Fmaximum32(operands)
+                    machine.emit(&OpCode::Fmaximum32(*operands))
                 }
                 Selected::Fminimum32(operands) => {
-                    machine.emit_Fminimum32(operands)
+                    machine.emit(&OpCode::Fminimum32(*operands))
                 }
-                Selected::Ftrunc32(operands) => machine.emit_Ftrunc32(operands),
-                Selected::Ffloor32(operands) => machine.emit_Ffloor32(operands),
-                Selected::Fceil32(operands) => machine.emit_Fceil32(operands),
+                Selected::Ftrunc32(operands) => {
+                    machine.emit(&OpCode::Ftrunc32(*operands))
+                }
+                Selected::Ffloor32(operands) => {
+                    machine.emit(&OpCode::Ffloor32(*operands))
+                }
+                Selected::Fceil32(operands) => {
+                    machine.emit(&OpCode::Fceil32(*operands))
+                }
                 Selected::Fnearest32(operands) => {
-                    machine.emit_Fnearest32(operands)
+                    machine.emit(&OpCode::Fnearest32(*operands))
                 }
-                Selected::Fsqrt32(operands) => machine.emit_Fsqrt32(operands),
-                Selected::Fneg32(operands) => machine.emit_Fneg32(operands),
-                Selected::Fabs32(operands) => machine.emit_Fabs32(operands),
-                Selected::Fadd64(operands) => machine.emit_Fadd64(operands),
-                Selected::Fsub64(operands) => machine.emit_Fsub64(operands),
-                Selected::Fmul64(operands) => machine.emit_Fmul64(operands),
-                Selected::Fdiv64(operands) => machine.emit_Fdiv64(operands),
+                Selected::Fsqrt32(operands) => {
+                    machine.emit(&OpCode::Fsqrt32(*operands))
+                }
+                Selected::Fneg32(operands) => {
+                    machine.emit(&OpCode::Fneg32(*operands))
+                }
+                Selected::Fabs32(operands) => {
+                    machine.emit(&OpCode::Fabs32(*operands))
+                }
+                Selected::Fadd64(operands) => {
+                    machine.emit(&OpCode::Fadd64(*operands))
+                }
+                Selected::Fsub64(operands) => {
+                    machine.emit(&OpCode::Fsub64(*operands))
+                }
+                Selected::Fmul64(operands) => {
+                    machine.emit(&OpCode::Fmul64(*operands))
+                }
+                Selected::Fdiv64(operands) => {
+                    machine.emit(&OpCode::Fdiv64(*operands))
+                }
                 Selected::Fmaximum64(operands) => {
-                    machine.emit_Fmaximum64(operands)
+                    machine.emit(&OpCode::Fmaximum64(*operands))
                 }
                 Selected::Fminimum64(operands) => {
-                    machine.emit_Fminimum64(operands)
+                    machine.emit(&OpCode::Fminimum64(*operands))
                 }
-                Selected::Ftrunc64(operands) => machine.emit_Ftrunc64(operands),
-                Selected::Ffloor64(operands) => machine.emit_Ffloor64(operands),
-                Selected::Fceil64(operands) => machine.emit_Fceil64(operands),
+                Selected::Ftrunc64(operands) => {
+                    machine.emit(&OpCode::Ftrunc64(*operands))
+                }
+                Selected::Ffloor64(operands) => {
+                    machine.emit(&OpCode::Ffloor64(*operands))
+                }
+                Selected::Fceil64(operands) => {
+                    machine.emit(&OpCode::Fceil64(*operands))
+                }
                 Selected::Fnearest64(operands) => {
-                    machine.emit_Fnearest64(operands)
+                    machine.emit(&OpCode::Fnearest64(*operands))
                 }
-                Selected::Fsqrt64(operands) => machine.emit_Fsqrt64(operands),
-                Selected::Fneg64(operands) => machine.emit_Fneg64(operands),
-                Selected::Fabs64(operands) => machine.emit_Fabs64(operands),
+                Selected::Fsqrt64(operands) => {
+                    machine.emit(&OpCode::Fsqrt64(*operands))
+                }
+                Selected::Fneg64(operands) => {
+                    machine.emit(&OpCode::Fneg64(*operands))
+                }
+                Selected::Fabs64(operands) => {
+                    machine.emit(&OpCode::Fabs64(*operands))
+                }
                 Selected::Vconst128(operands) => {
-                    machine.emit_Vconst128(operands)
+                    machine.emit(&OpCode::Vconst128(*operands))
                 }
                 Selected::VLoad8x8SZ(operands) => {
-                    machine.emit_VLoad8x8SZ(operands)
+                    machine.emit(&OpCode::VLoad8x8SZ(*operands))
                 }
                 Selected::VLoad8x8UZ(operands) => {
-                    machine.emit_VLoad8x8UZ(operands)
+                    machine.emit(&OpCode::VLoad8x8UZ(*operands))
                 }
                 Selected::VLoad16x4LeSZ(operands) => {
-                    machine.emit_VLoad16x4LeSZ(operands)
+                    machine.emit(&OpCode::VLoad16x4LeSZ(*operands))
                 }
                 Selected::VLoad16x4LeUZ(operands) => {
-                    machine.emit_VLoad16x4LeUZ(operands)
+                    machine.emit(&OpCode::VLoad16x4LeUZ(*operands))
                 }
                 Selected::VLoad32x2LeSZ(operands) => {
-                    machine.emit_VLoad32x2LeSZ(operands)
+                    machine.emit(&OpCode::VLoad32x2LeSZ(*operands))
                 }
                 Selected::VLoad32x2LeUZ(operands) => {
-                    machine.emit_VLoad32x2LeUZ(operands)
+                    machine.emit(&OpCode::VLoad32x2LeUZ(*operands))
                 }
                 Selected::XExtractV8x16(operands) => {
-                    machine.emit_XExtractV8x16(operands)
+                    machine.emit(&OpCode::XExtractV8x16(*operands))
                 }
                 Selected::XExtractV16x8(operands) => {
-                    machine.emit_XExtractV16x8(operands)
+                    machine.emit(&OpCode::XExtractV16x8(*operands))
                 }
                 Selected::XExtractV32x4(operands) => {
-                    machine.emit_XExtractV32x4(operands)
+                    machine.emit(&OpCode::XExtractV32x4(*operands))
                 }
                 Selected::XExtractV64x2(operands) => {
-                    machine.emit_XExtractV64x2(operands)
+                    machine.emit(&OpCode::XExtractV64x2(*operands))
                 }
                 Selected::FExtractV32x4(operands) => {
-                    machine.emit_FExtractV32x4(operands)
+                    machine.emit(&OpCode::FExtractV32x4(*operands))
                 }
                 Selected::FExtractV64x2(operands) => {
-                    machine.emit_FExtractV64x2(operands)
+                    machine.emit(&OpCode::FExtractV64x2(*operands))
                 }
                 Selected::VInsertX8(operands) => {
-                    machine.emit_VInsertX8(operands)
+                    machine.emit(&OpCode::VInsertX8(*operands))
                 }
                 Selected::VInsertX16(operands) => {
-                    machine.emit_VInsertX16(operands)
+                    machine.emit(&OpCode::VInsertX16(*operands))
                 }
                 Selected::VInsertX32(operands) => {
-                    machine.emit_VInsertX32(operands)
+                    machine.emit(&OpCode::VInsertX32(*operands))
                 }
                 Selected::VInsertX64(operands) => {
-                    machine.emit_VInsertX64(operands)
+                    machine.emit(&OpCode::VInsertX64(*operands))
                 }
                 Selected::VInsertF32(operands) => {
-                    machine.emit_VInsertF32(operands)
+                    machine.emit(&OpCode::VInsertF32(*operands))
                 }
                 Selected::VInsertF64(operands) => {
-                    machine.emit_VInsertF64(operands)
+                    machine.emit(&OpCode::VInsertF64(*operands))
                 }
-                Selected::VShuffle(operands) => machine.emit_VShuffle(operands),
-                Selected::Xadd128(operands) => machine.emit_Xadd128(operands),
-                Selected::Xsub128(operands) => machine.emit_Xsub128(operands),
+                Selected::VShuffle(operands) => {
+                    machine.emit(&OpCode::VShuffle(*operands))
+                }
+                Selected::Xadd128(operands) => {
+                    machine.emit(&OpCode::Xadd128(*operands))
+                }
+                Selected::Xsub128(operands) => {
+                    machine.emit(&OpCode::Xsub128(*operands))
+                }
                 Selected::Xwidemul64S(operands) => {
-                    machine.emit_Xwidemul64S(operands)
+                    machine.emit(&OpCode::Xwidemul64S(*operands))
                 }
                 Selected::Xwidemul64U(operands) => {
-                    machine.emit_Xwidemul64U(operands)
+                    machine.emit(&OpCode::Xwidemul64U(*operands))
                 }
                 Selected::AtomicLoadI8(operands) => {
-                    machine.emit_AtomicLoadI8(operands)
+                    machine.emit(&OpCode::AtomicLoadI8(*operands))
                 }
                 Selected::AtomicLoadI16Little(operands) => {
-                    machine.emit_AtomicLoadI16Little(operands)
+                    machine.emit(&OpCode::AtomicLoadI16Little(*operands))
                 }
                 Selected::AtomicLoadI16Big(operands) => {
-                    machine.emit_AtomicLoadI16Big(operands)
+                    machine.emit(&OpCode::AtomicLoadI16Big(*operands))
                 }
                 Selected::AtomicLoadI32Little(operands) => {
-                    machine.emit_AtomicLoadI32Little(operands)
+                    machine.emit(&OpCode::AtomicLoadI32Little(*operands))
                 }
                 Selected::AtomicLoadI32Big(operands) => {
-                    machine.emit_AtomicLoadI32Big(operands)
+                    machine.emit(&OpCode::AtomicLoadI32Big(*operands))
                 }
                 Selected::AtomicLoadI64Little(operands) => {
-                    machine.emit_AtomicLoadI64Little(operands)
+                    machine.emit(&OpCode::AtomicLoadI64Little(*operands))
                 }
                 Selected::AtomicLoadI64Big(operands) => {
-                    machine.emit_AtomicLoadI64Big(operands)
+                    machine.emit(&OpCode::AtomicLoadI64Big(*operands))
                 }
                 Selected::AtomicStoreI8(operands) => {
-                    machine.emit_AtomicStoreI8(operands)
+                    machine.emit(&OpCode::AtomicStoreI8(*operands))
                 }
                 Selected::AtomicStoreI16Little(operands) => {
-                    machine.emit_AtomicStoreI16Little(operands)
+                    machine.emit(&OpCode::AtomicStoreI16Little(*operands))
                 }
                 Selected::AtomicStoreI16Big(operands) => {
-                    machine.emit_AtomicStoreI16Big(operands)
+                    machine.emit(&OpCode::AtomicStoreI16Big(*operands))
                 }
                 Selected::AtomicStoreI32Little(operands) => {
-                    machine.emit_AtomicStoreI32Little(operands)
+                    machine.emit(&OpCode::AtomicStoreI32Little(*operands))
                 }
                 Selected::AtomicStoreI32Big(operands) => {
-                    machine.emit_AtomicStoreI32Big(operands)
+                    machine.emit(&OpCode::AtomicStoreI32Big(*operands))
                 }
                 Selected::AtomicStoreI64Little(operands) => {
-                    machine.emit_AtomicStoreI64Little(operands)
+                    machine.emit(&OpCode::AtomicStoreI64Little(*operands))
                 }
                 Selected::AtomicStoreI64Big(operands) => {
-                    machine.emit_AtomicStoreI64Big(operands)
+                    machine.emit(&OpCode::AtomicStoreI64Big(*operands))
                 }
                 Selected::AtomicCompareAndSwapI8(operands) => {
-                    machine.emit_AtomicCompareAndSwapI8(operands)
+                    machine.emit(&OpCode::AtomicCompareAndSwapI8(*operands))
                 }
-                Selected::AtomicCompareAndSwapI16Little(operands) => {
-                    machine.emit_AtomicCompareAndSwapI16Little(operands)
-                }
+                Selected::AtomicCompareAndSwapI16Little(operands) => machine
+                    .emit(&OpCode::AtomicCompareAndSwapI16Little(*operands)),
                 Selected::AtomicCompareAndSwapI16Big(operands) => {
-                    machine.emit_AtomicCompareAndSwapI16Big(operands)
+                    machine.emit(&OpCode::AtomicCompareAndSwapI16Big(*operands))
                 }
-                Selected::AtomicCompareAndSwapI32Little(operands) => {
-                    machine.emit_AtomicCompareAndSwapI32Little(operands)
-                }
+                Selected::AtomicCompareAndSwapI32Little(operands) => machine
+                    .emit(&OpCode::AtomicCompareAndSwapI32Little(*operands)),
                 Selected::AtomicCompareAndSwapI32Big(operands) => {
-                    machine.emit_AtomicCompareAndSwapI32Big(operands)
+                    machine.emit(&OpCode::AtomicCompareAndSwapI32Big(*operands))
                 }
-                Selected::AtomicCompareAndSwapI64Little(operands) => {
-                    machine.emit_AtomicCompareAndSwapI64Little(operands)
-                }
+                Selected::AtomicCompareAndSwapI64Little(operands) => machine
+                    .emit(&OpCode::AtomicCompareAndSwapI64Little(*operands)),
                 Selected::AtomicCompareAndSwapI64Big(operands) => {
-                    machine.emit_AtomicCompareAndSwapI64Big(operands)
+                    machine.emit(&OpCode::AtomicCompareAndSwapI64Big(*operands))
                 }
                 Selected::AtomicAddI8(operands) => {
-                    machine.emit_AtomicAddI8(operands)
+                    machine.emit(&OpCode::AtomicAddI8(*operands))
                 }
                 Selected::AtomicAddI16Little(operands) => {
-                    machine.emit_AtomicAddI16Little(operands)
+                    machine.emit(&OpCode::AtomicAddI16Little(*operands))
                 }
                 Selected::AtomicAddI16Big(operands) => {
-                    machine.emit_AtomicAddI16Big(operands)
+                    machine.emit(&OpCode::AtomicAddI16Big(*operands))
                 }
                 Selected::AtomicAddI32Little(operands) => {
-                    machine.emit_AtomicAddI32Little(operands)
+                    machine.emit(&OpCode::AtomicAddI32Little(*operands))
                 }
                 Selected::AtomicAddI32Big(operands) => {
-                    machine.emit_AtomicAddI32Big(operands)
+                    machine.emit(&OpCode::AtomicAddI32Big(*operands))
                 }
                 Selected::AtomicAddI64Little(operands) => {
-                    machine.emit_AtomicAddI64Little(operands)
+                    machine.emit(&OpCode::AtomicAddI64Little(*operands))
                 }
                 Selected::AtomicAddI64Big(operands) => {
-                    machine.emit_AtomicAddI64Big(operands)
+                    machine.emit(&OpCode::AtomicAddI64Big(*operands))
                 }
                 Selected::AtomicSubI8(operands) => {
-                    machine.emit_AtomicSubI8(operands)
+                    machine.emit(&OpCode::AtomicSubI8(*operands))
                 }
                 Selected::AtomicSubI16Little(operands) => {
-                    machine.emit_AtomicSubI16Little(operands)
+                    machine.emit(&OpCode::AtomicSubI16Little(*operands))
                 }
                 Selected::AtomicSubI16Big(operands) => {
-                    machine.emit_AtomicSubI16Big(operands)
+                    machine.emit(&OpCode::AtomicSubI16Big(*operands))
                 }
                 Selected::AtomicSubI32Little(operands) => {
-                    machine.emit_AtomicSubI32Little(operands)
+                    machine.emit(&OpCode::AtomicSubI32Little(*operands))
                 }
                 Selected::AtomicSubI32Big(operands) => {
-                    machine.emit_AtomicSubI32Big(operands)
+                    machine.emit(&OpCode::AtomicSubI32Big(*operands))
                 }
                 Selected::AtomicSubI64Little(operands) => {
-                    machine.emit_AtomicSubI64Little(operands)
+                    machine.emit(&OpCode::AtomicSubI64Little(*operands))
                 }
                 Selected::AtomicSubI64Big(operands) => {
-                    machine.emit_AtomicSubI64Big(operands)
+                    machine.emit(&OpCode::AtomicSubI64Big(*operands))
                 }
                 Selected::AtomicAndI8(operands) => {
-                    machine.emit_AtomicAndI8(operands)
+                    machine.emit(&OpCode::AtomicAndI8(*operands))
                 }
                 Selected::AtomicAndI16Little(operands) => {
-                    machine.emit_AtomicAndI16Little(operands)
+                    machine.emit(&OpCode::AtomicAndI16Little(*operands))
                 }
                 Selected::AtomicAndI16Big(operands) => {
-                    machine.emit_AtomicAndI16Big(operands)
+                    machine.emit(&OpCode::AtomicAndI16Big(*operands))
                 }
                 Selected::AtomicAndI32Little(operands) => {
-                    machine.emit_AtomicAndI32Little(operands)
+                    machine.emit(&OpCode::AtomicAndI32Little(*operands))
                 }
                 Selected::AtomicAndI32Big(operands) => {
-                    machine.emit_AtomicAndI32Big(operands)
+                    machine.emit(&OpCode::AtomicAndI32Big(*operands))
                 }
                 Selected::AtomicAndI64Little(operands) => {
-                    machine.emit_AtomicAndI64Little(operands)
+                    machine.emit(&OpCode::AtomicAndI64Little(*operands))
                 }
                 Selected::AtomicAndI64Big(operands) => {
-                    machine.emit_AtomicAndI64Big(operands)
+                    machine.emit(&OpCode::AtomicAndI64Big(*operands))
                 }
                 Selected::AtomicNandI8(operands) => {
-                    machine.emit_AtomicNandI8(operands)
+                    machine.emit(&OpCode::AtomicNandI8(*operands))
                 }
                 Selected::AtomicNandI16Little(operands) => {
-                    machine.emit_AtomicNandI16Little(operands)
+                    machine.emit(&OpCode::AtomicNandI16Little(*operands))
                 }
                 Selected::AtomicNandI16Big(operands) => {
-                    machine.emit_AtomicNandI16Big(operands)
+                    machine.emit(&OpCode::AtomicNandI16Big(*operands))
                 }
                 Selected::AtomicNandI32Little(operands) => {
-                    machine.emit_AtomicNandI32Little(operands)
+                    machine.emit(&OpCode::AtomicNandI32Little(*operands))
                 }
                 Selected::AtomicNandI32Big(operands) => {
-                    machine.emit_AtomicNandI32Big(operands)
+                    machine.emit(&OpCode::AtomicNandI32Big(*operands))
                 }
                 Selected::AtomicNandI64Little(operands) => {
-                    machine.emit_AtomicNandI64Little(operands)
+                    machine.emit(&OpCode::AtomicNandI64Little(*operands))
                 }
                 Selected::AtomicNandI64Big(operands) => {
-                    machine.emit_AtomicNandI64Big(operands)
+                    machine.emit(&OpCode::AtomicNandI64Big(*operands))
                 }
                 Selected::AtomicOrI8(operands) => {
-                    machine.emit_AtomicOrI8(operands)
+                    machine.emit(&OpCode::AtomicOrI8(*operands))
                 }
                 Selected::AtomicOrI16Little(operands) => {
-                    machine.emit_AtomicOrI16Little(operands)
+                    machine.emit(&OpCode::AtomicOrI16Little(*operands))
                 }
                 Selected::AtomicOrI16Big(operands) => {
-                    machine.emit_AtomicOrI16Big(operands)
+                    machine.emit(&OpCode::AtomicOrI16Big(*operands))
                 }
                 Selected::AtomicOrI32Little(operands) => {
-                    machine.emit_AtomicOrI32Little(operands)
+                    machine.emit(&OpCode::AtomicOrI32Little(*operands))
                 }
                 Selected::AtomicOrI32Big(operands) => {
-                    machine.emit_AtomicOrI32Big(operands)
+                    machine.emit(&OpCode::AtomicOrI32Big(*operands))
                 }
                 Selected::AtomicOrI64Little(operands) => {
-                    machine.emit_AtomicOrI64Little(operands)
+                    machine.emit(&OpCode::AtomicOrI64Little(*operands))
                 }
                 Selected::AtomicOrI64Big(operands) => {
-                    machine.emit_AtomicOrI64Big(operands)
+                    machine.emit(&OpCode::AtomicOrI64Big(*operands))
                 }
                 Selected::AtomicXorI8(operands) => {
-                    machine.emit_AtomicXorI8(operands)
+                    machine.emit(&OpCode::AtomicXorI8(*operands))
                 }
                 Selected::AtomicXorI16Little(operands) => {
-                    machine.emit_AtomicXorI16Little(operands)
+                    machine.emit(&OpCode::AtomicXorI16Little(*operands))
                 }
                 Selected::AtomicXorI16Big(operands) => {
-                    machine.emit_AtomicXorI16Big(operands)
+                    machine.emit(&OpCode::AtomicXorI16Big(*operands))
                 }
                 Selected::AtomicXorI32Little(operands) => {
-                    machine.emit_AtomicXorI32Little(operands)
+                    machine.emit(&OpCode::AtomicXorI32Little(*operands))
                 }
                 Selected::AtomicXorI32Big(operands) => {
-                    machine.emit_AtomicXorI32Big(operands)
+                    machine.emit(&OpCode::AtomicXorI32Big(*operands))
                 }
                 Selected::AtomicXorI64Little(operands) => {
-                    machine.emit_AtomicXorI64Little(operands)
+                    machine.emit(&OpCode::AtomicXorI64Little(*operands))
                 }
                 Selected::AtomicXorI64Big(operands) => {
-                    machine.emit_AtomicXorI64Big(operands)
+                    machine.emit(&OpCode::AtomicXorI64Big(*operands))
                 }
                 Selected::AtomicExchangeI8(operands) => {
-                    machine.emit_AtomicExchangeI8(operands)
+                    machine.emit(&OpCode::AtomicExchangeI8(*operands))
                 }
                 Selected::AtomicExchangeI16Little(operands) => {
-                    machine.emit_AtomicExchangeI16Little(operands)
+                    machine.emit(&OpCode::AtomicExchangeI16Little(*operands))
                 }
                 Selected::AtomicExchangeI16Big(operands) => {
-                    machine.emit_AtomicExchangeI16Big(operands)
+                    machine.emit(&OpCode::AtomicExchangeI16Big(*operands))
                 }
                 Selected::AtomicExchangeI32Little(operands) => {
-                    machine.emit_AtomicExchangeI32Little(operands)
+                    machine.emit(&OpCode::AtomicExchangeI32Little(*operands))
                 }
                 Selected::AtomicExchangeI32Big(operands) => {
-                    machine.emit_AtomicExchangeI32Big(operands)
+                    machine.emit(&OpCode::AtomicExchangeI32Big(*operands))
                 }
                 Selected::AtomicExchangeI64Little(operands) => {
-                    machine.emit_AtomicExchangeI64Little(operands)
+                    machine.emit(&OpCode::AtomicExchangeI64Little(*operands))
                 }
                 Selected::AtomicExchangeI64Big(operands) => {
-                    machine.emit_AtomicExchangeI64Big(operands)
+                    machine.emit(&OpCode::AtomicExchangeI64Big(*operands))
                 }
                 Selected::AtomicSignedMinI8(operands) => {
-                    machine.emit_AtomicSignedMinI8(operands)
+                    machine.emit(&OpCode::AtomicSignedMinI8(*operands))
                 }
                 Selected::AtomicSignedMinI16Little(operands) => {
-                    machine.emit_AtomicSignedMinI16Little(operands)
+                    machine.emit(&OpCode::AtomicSignedMinI16Little(*operands))
                 }
                 Selected::AtomicSignedMinI16Big(operands) => {
-                    machine.emit_AtomicSignedMinI16Big(operands)
+                    machine.emit(&OpCode::AtomicSignedMinI16Big(*operands))
                 }
                 Selected::AtomicSignedMinI32Little(operands) => {
-                    machine.emit_AtomicSignedMinI32Little(operands)
+                    machine.emit(&OpCode::AtomicSignedMinI32Little(*operands))
                 }
                 Selected::AtomicSignedMinI32Big(operands) => {
-                    machine.emit_AtomicSignedMinI32Big(operands)
+                    machine.emit(&OpCode::AtomicSignedMinI32Big(*operands))
                 }
                 Selected::AtomicSignedMinI64Little(operands) => {
-                    machine.emit_AtomicSignedMinI64Little(operands)
+                    machine.emit(&OpCode::AtomicSignedMinI64Little(*operands))
                 }
                 Selected::AtomicSignedMinI64Big(operands) => {
-                    machine.emit_AtomicSignedMinI64Big(operands)
+                    machine.emit(&OpCode::AtomicSignedMinI64Big(*operands))
                 }
                 Selected::AtomicSignedMaxI8(operands) => {
-                    machine.emit_AtomicSignedMaxI8(operands)
+                    machine.emit(&OpCode::AtomicSignedMaxI8(*operands))
                 }
                 Selected::AtomicSignedMaxI16Little(operands) => {
-                    machine.emit_AtomicSignedMaxI16Little(operands)
+                    machine.emit(&OpCode::AtomicSignedMaxI16Little(*operands))
                 }
                 Selected::AtomicSignedMaxI16Big(operands) => {
-                    machine.emit_AtomicSignedMaxI16Big(operands)
+                    machine.emit(&OpCode::AtomicSignedMaxI16Big(*operands))
                 }
                 Selected::AtomicSignedMaxI32Little(operands) => {
-                    machine.emit_AtomicSignedMaxI32Little(operands)
+                    machine.emit(&OpCode::AtomicSignedMaxI32Little(*operands))
                 }
                 Selected::AtomicSignedMaxI32Big(operands) => {
-                    machine.emit_AtomicSignedMaxI32Big(operands)
+                    machine.emit(&OpCode::AtomicSignedMaxI32Big(*operands))
                 }
                 Selected::AtomicSignedMaxI64Little(operands) => {
-                    machine.emit_AtomicSignedMaxI64Little(operands)
+                    machine.emit(&OpCode::AtomicSignedMaxI64Little(*operands))
                 }
                 Selected::AtomicSignedMaxI64Big(operands) => {
-                    machine.emit_AtomicSignedMaxI64Big(operands)
+                    machine.emit(&OpCode::AtomicSignedMaxI64Big(*operands))
                 }
                 Selected::AtomicUnsignedMinI8(operands) => {
-                    machine.emit_AtomicUnsignedMinI8(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMinI8(*operands))
                 }
                 Selected::AtomicUnsignedMinI16Little(operands) => {
-                    machine.emit_AtomicUnsignedMinI16Little(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMinI16Little(*operands))
                 }
                 Selected::AtomicUnsignedMinI16Big(operands) => {
-                    machine.emit_AtomicUnsignedMinI16Big(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMinI16Big(*operands))
                 }
                 Selected::AtomicUnsignedMinI32Little(operands) => {
-                    machine.emit_AtomicUnsignedMinI32Little(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMinI32Little(*operands))
                 }
                 Selected::AtomicUnsignedMinI32Big(operands) => {
-                    machine.emit_AtomicUnsignedMinI32Big(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMinI32Big(*operands))
                 }
                 Selected::AtomicUnsignedMinI64Little(operands) => {
-                    machine.emit_AtomicUnsignedMinI64Little(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMinI64Little(*operands))
                 }
                 Selected::AtomicUnsignedMinI64Big(operands) => {
-                    machine.emit_AtomicUnsignedMinI64Big(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMinI64Big(*operands))
                 }
                 Selected::AtomicUnsignedMaxI8(operands) => {
-                    machine.emit_AtomicUnsignedMaxI8(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMaxI8(*operands))
                 }
                 Selected::AtomicUnsignedMaxI16Little(operands) => {
-                    machine.emit_AtomicUnsignedMaxI16Little(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMaxI16Little(*operands))
                 }
                 Selected::AtomicUnsignedMaxI16Big(operands) => {
-                    machine.emit_AtomicUnsignedMaxI16Big(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMaxI16Big(*operands))
                 }
                 Selected::AtomicUnsignedMaxI32Little(operands) => {
-                    machine.emit_AtomicUnsignedMaxI32Little(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMaxI32Little(*operands))
                 }
                 Selected::AtomicUnsignedMaxI32Big(operands) => {
-                    machine.emit_AtomicUnsignedMaxI32Big(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMaxI32Big(*operands))
                 }
                 Selected::AtomicUnsignedMaxI64Little(operands) => {
-                    machine.emit_AtomicUnsignedMaxI64Little(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMaxI64Little(*operands))
                 }
                 Selected::AtomicUnsignedMaxI64Big(operands) => {
-                    machine.emit_AtomicUnsignedMaxI64Big(operands)
+                    machine.emit(&OpCode::AtomicUnsignedMaxI64Big(*operands))
                 }
                 Selected::AtomicFence(operands) => {
-                    machine.emit_AtomicFence(operands)
+                    machine.emit(&OpCode::AtomicFence(*operands))
                 }
                 Selected::VectorSplat8X128(operands) => {
-                    machine.emit_VectorSplat8X128(operands)
+                    machine.emit(&OpCode::VectorSplat8X128(*operands))
                 }
                 Selected::VectorLoadX128(operands) => {
-                    machine.emit_VectorLoadX128(operands)
+                    machine.emit(&OpCode::VectorLoadX128(*operands))
                 }
                 Selected::VectorStoreX128(operands) => {
-                    machine.emit_VectorStoreX128(operands)
+                    machine.emit(&OpCode::VectorStoreX128(*operands))
                 }
                 Selected::VectorCompareEq8X128(operands) => {
-                    machine.emit_VectorCompareEq8X128(operands)
+                    machine.emit(&OpCode::VectorCompareEq8X128(*operands))
                 }
                 Selected::VectorAndX128(operands) => {
-                    machine.emit_VectorAndX128(operands)
+                    machine.emit(&OpCode::VectorAndX128(*operands))
                 }
                 Selected::VectorOrX128(operands) => {
-                    machine.emit_VectorOrX128(operands)
+                    machine.emit(&OpCode::VectorOrX128(*operands))
                 }
                 Selected::VectorBitmask8X128(operands) => {
-                    machine.emit_VectorBitmask8X128(operands)
+                    machine.emit(&OpCode::VectorBitmask8X128(*operands))
                 }
                 Selected::VectorSwizzle8X128(operands) => {
-                    machine.emit_VectorSwizzle8X128(operands)
+                    machine.emit(&OpCode::VectorSwizzle8X128(*operands))
                 }
                 Selected::VectorShiftLeft8X128(operands) => {
-                    machine.emit_VectorShiftLeft8X128(operands)
+                    machine.emit(&OpCode::VectorShiftLeft8X128(*operands))
                 }
-                Selected::VectorShiftRightUnsigned8X128(operands) => {
-                    machine.emit_VectorShiftRightUnsigned8X128(operands)
-                }
-                Selected::VectorShiftRightSigned8X128(operands) => {
-                    machine.emit_VectorShiftRightSigned8X128(operands)
-                }
+                Selected::VectorShiftRightUnsigned8X128(operands) => machine
+                    .emit(&OpCode::VectorShiftRightUnsigned8X128(*operands)),
+                Selected::VectorShiftRightSigned8X128(operands) => machine
+                    .emit(&OpCode::VectorShiftRightSigned8X128(*operands)),
                 Selected::VectorShuffle8X128(operands) => {
-                    machine.emit_VectorShuffle8X128(operands)
+                    machine.emit(&OpCode::VectorShuffle8X128(*operands))
                 }
                 Selected::VectorCompareSlt8X128(operands) => {
-                    machine.emit_VectorCompareSlt8X128(operands)
+                    machine.emit(&OpCode::VectorCompareSlt8X128(*operands))
                 }
                 Selected::VectorCompareSlteq8X128(operands) => {
-                    machine.emit_VectorCompareSlteq8X128(operands)
+                    machine.emit(&OpCode::VectorCompareSlteq8X128(*operands))
                 }
                 Selected::VectorCompareUlt8X128(operands) => {
-                    machine.emit_VectorCompareUlt8X128(operands)
+                    machine.emit(&OpCode::VectorCompareUlt8X128(*operands))
                 }
                 Selected::VectorCompareUlteq8X128(operands) => {
-                    machine.emit_VectorCompareUlteq8X128(operands)
+                    machine.emit(&OpCode::VectorCompareUlteq8X128(*operands))
                 }
                 Selected::VectorSplat8X256(operands) => {
-                    machine.emit_VectorSplat8X256(operands)
+                    machine.emit(&OpCode::VectorSplat8X256(*operands))
                 }
                 Selected::VectorLoadX256(operands) => {
-                    machine.emit_VectorLoadX256(operands)
+                    machine.emit(&OpCode::VectorLoadX256(*operands))
                 }
                 Selected::VectorStoreX256(operands) => {
-                    machine.emit_VectorStoreX256(operands)
+                    machine.emit(&OpCode::VectorStoreX256(*operands))
                 }
                 Selected::VectorCompareEq8X256(operands) => {
-                    machine.emit_VectorCompareEq8X256(operands)
+                    machine.emit(&OpCode::VectorCompareEq8X256(*operands))
                 }
                 Selected::VectorAndX256(operands) => {
-                    machine.emit_VectorAndX256(operands)
+                    machine.emit(&OpCode::VectorAndX256(*operands))
                 }
                 Selected::VectorOrX256(operands) => {
-                    machine.emit_VectorOrX256(operands)
+                    machine.emit(&OpCode::VectorOrX256(*operands))
                 }
                 Selected::VectorBitmask8X256(operands) => {
-                    machine.emit_VectorBitmask8X256(operands)
+                    machine.emit(&OpCode::VectorBitmask8X256(*operands))
                 }
                 Selected::VectorSwizzle8X256(operands) => {
-                    machine.emit_VectorSwizzle8X256(operands)
+                    machine.emit(&OpCode::VectorSwizzle8X256(*operands))
                 }
                 Selected::VectorShiftLeft8X256(operands) => {
-                    machine.emit_VectorShiftLeft8X256(operands)
+                    machine.emit(&OpCode::VectorShiftLeft8X256(*operands))
                 }
-                Selected::VectorShiftRightUnsigned8X256(operands) => {
-                    machine.emit_VectorShiftRightUnsigned8X256(operands)
-                }
-                Selected::VectorShiftRightSigned8X256(operands) => {
-                    machine.emit_VectorShiftRightSigned8X256(operands)
-                }
+                Selected::VectorShiftRightUnsigned8X256(operands) => machine
+                    .emit(&OpCode::VectorShiftRightUnsigned8X256(*operands)),
+                Selected::VectorShiftRightSigned8X256(operands) => machine
+                    .emit(&OpCode::VectorShiftRightSigned8X256(*operands)),
                 Selected::VectorShuffle8X256(operands) => {
-                    machine.emit_VectorShuffle8X256(operands)
+                    machine.emit(&OpCode::VectorShuffle8X256(*operands))
                 }
                 Selected::VectorSplat8X512(operands) => {
-                    machine.emit_VectorSplat8X512(operands)
+                    machine.emit(&OpCode::VectorSplat8X512(*operands))
                 }
                 Selected::VectorLoadX512(operands) => {
-                    machine.emit_VectorLoadX512(operands)
+                    machine.emit(&OpCode::VectorLoadX512(*operands))
                 }
                 Selected::VectorStoreX512(operands) => {
-                    machine.emit_VectorStoreX512(operands)
+                    machine.emit(&OpCode::VectorStoreX512(*operands))
                 }
                 Selected::VectorCompareEq8X512(operands) => {
-                    machine.emit_VectorCompareEq8X512(operands)
+                    machine.emit(&OpCode::VectorCompareEq8X512(*operands))
                 }
                 Selected::VectorAndX512(operands) => {
-                    machine.emit_VectorAndX512(operands)
+                    machine.emit(&OpCode::VectorAndX512(*operands))
                 }
                 Selected::VectorOrX512(operands) => {
-                    machine.emit_VectorOrX512(operands)
+                    machine.emit(&OpCode::VectorOrX512(*operands))
                 }
                 Selected::VectorBitmask8X512(operands) => {
-                    machine.emit_VectorBitmask8X512(operands)
+                    machine.emit(&OpCode::VectorBitmask8X512(*operands))
                 }
                 Selected::VectorSwizzle8X512(operands) => {
-                    machine.emit_VectorSwizzle8X512(operands)
+                    machine.emit(&OpCode::VectorSwizzle8X512(*operands))
                 }
                 Selected::VectorShiftLeft8X512(operands) => {
-                    machine.emit_VectorShiftLeft8X512(operands)
+                    machine.emit(&OpCode::VectorShiftLeft8X512(*operands))
                 }
-                Selected::VectorShiftRightUnsigned8X512(operands) => {
-                    machine.emit_VectorShiftRightUnsigned8X512(operands)
-                }
-                Selected::VectorShiftRightSigned8X512(operands) => {
-                    machine.emit_VectorShiftRightSigned8X512(operands)
-                }
+                Selected::VectorShiftRightUnsigned8X512(operands) => machine
+                    .emit(&OpCode::VectorShiftRightUnsigned8X512(*operands)),
+                Selected::VectorShiftRightSigned8X512(operands) => machine
+                    .emit(&OpCode::VectorShiftRightSigned8X512(*operands)),
                 Selected::VectorShuffle8X512(operands) => {
-                    machine.emit_VectorShuffle8X512(operands)
+                    machine.emit(&OpCode::VectorShuffle8X512(*operands))
                 }
                 Selected::XLoad8U32O64(operands) => {
-                    machine.emit_XLoad8U32O64(operands)
+                    machine.emit(&OpCode::XLoad8U32O64(*operands))
                 }
                 Selected::XLoad8S32O64(operands) => {
-                    machine.emit_XLoad8S32O64(operands)
+                    machine.emit(&OpCode::XLoad8S32O64(*operands))
                 }
                 Selected::XLoad16LeU32O64(operands) => {
-                    machine.emit_XLoad16LeU32O64(operands)
+                    machine.emit(&OpCode::XLoad16LeU32O64(*operands))
                 }
                 Selected::XLoad16LeS32O64(operands) => {
-                    machine.emit_XLoad16LeS32O64(operands)
+                    machine.emit(&OpCode::XLoad16LeS32O64(*operands))
                 }
                 Selected::XLoad32LeO64(operands) => {
-                    machine.emit_XLoad32LeO64(operands)
+                    machine.emit(&OpCode::XLoad32LeO64(*operands))
                 }
                 Selected::XLoad64LeO64(operands) => {
-                    machine.emit_XLoad64LeO64(operands)
+                    machine.emit(&OpCode::XLoad64LeO64(*operands))
                 }
                 Selected::XStore8O64(operands) => {
-                    machine.emit_XStore8O64(operands)
+                    machine.emit(&OpCode::XStore8O64(*operands))
                 }
                 Selected::XStore16LeO64(operands) => {
-                    machine.emit_XStore16LeO64(operands)
+                    machine.emit(&OpCode::XStore16LeO64(*operands))
                 }
                 Selected::XStore32LeO64(operands) => {
-                    machine.emit_XStore32LeO64(operands)
+                    machine.emit(&OpCode::XStore32LeO64(*operands))
                 }
                 Selected::XStore64LeO64(operands) => {
-                    machine.emit_XStore64LeO64(operands)
+                    machine.emit(&OpCode::XStore64LeO64(*operands))
                 }
                 Selected::XLoad8U32G64(operands) => {
-                    machine.emit_XLoad8U32G64(operands)
+                    machine.emit(&OpCode::XLoad8U32G64(*operands))
                 }
                 Selected::XLoad8S32G64(operands) => {
-                    machine.emit_XLoad8S32G64(operands)
+                    machine.emit(&OpCode::XLoad8S32G64(*operands))
                 }
                 Selected::XLoad16LeU32G64(operands) => {
-                    machine.emit_XLoad16LeU32G64(operands)
+                    machine.emit(&OpCode::XLoad16LeU32G64(*operands))
                 }
                 Selected::XLoad16LeS32G64(operands) => {
-                    machine.emit_XLoad16LeS32G64(operands)
+                    machine.emit(&OpCode::XLoad16LeS32G64(*operands))
                 }
                 Selected::XLoad32LeG64(operands) => {
-                    machine.emit_XLoad32LeG64(operands)
+                    machine.emit(&OpCode::XLoad32LeG64(*operands))
                 }
                 Selected::XLoad64LeG64(operands) => {
-                    machine.emit_XLoad64LeG64(operands)
+                    machine.emit(&OpCode::XLoad64LeG64(*operands))
                 }
                 Selected::XStore8G64(operands) => {
-                    machine.emit_XStore8G64(operands)
+                    machine.emit(&OpCode::XStore8G64(*operands))
                 }
                 Selected::XStore16LeG64(operands) => {
-                    machine.emit_XStore16LeG64(operands)
+                    machine.emit(&OpCode::XStore16LeG64(*operands))
                 }
                 Selected::XStore32LeG64(operands) => {
-                    machine.emit_XStore32LeG64(operands)
+                    machine.emit(&OpCode::XStore32LeG64(*operands))
                 }
                 Selected::XStore64LeG64(operands) => {
-                    machine.emit_XStore64LeG64(operands)
+                    machine.emit(&OpCode::XStore64LeG64(*operands))
                 }
                 Selected::XLoad32LeS64O32(operands) => {
-                    machine.emit_XLoad32LeS64O32(operands)
+                    machine.emit(&OpCode::XLoad32LeS64O32(*operands))
                 }
                 Selected::XLoad32LeS64Z(operands) => {
-                    machine.emit_XLoad32LeS64Z(operands)
+                    machine.emit(&OpCode::XLoad32LeS64Z(*operands))
                 }
                 Selected::XLoad32LeS64G32(operands) => {
-                    machine.emit_XLoad32LeS64G32(operands)
+                    machine.emit(&OpCode::XLoad32LeS64G32(*operands))
                 }
                 Selected::XLoad32LeS64G32Bne(operands) => {
-                    machine.emit_XLoad32LeS64G32Bne(operands)
+                    machine.emit(&OpCode::XLoad32LeS64G32Bne(*operands))
                 }
                 Selected::XLoad32LeS64O64(operands) => {
-                    machine.emit_XLoad32LeS64O64(operands)
+                    machine.emit(&OpCode::XLoad32LeS64O64(*operands))
                 }
                 Selected::XLoad32LeS64G64(operands) => {
-                    machine.emit_XLoad32LeS64G64(operands)
+                    machine.emit(&OpCode::XLoad32LeS64G64(*operands))
                 }
                 Selected::XLoad32BeS64O32(operands) => {
-                    machine.emit_XLoad32BeS64O32(operands)
+                    machine.emit(&OpCode::XLoad32BeS64O32(*operands))
                 }
                 Selected::VectorXorX128(operands) => {
-                    machine.emit_VectorXorX128(operands)
+                    machine.emit(&OpCode::VectorXorX128(*operands))
                 }
                 Selected::XLoad8U32X32(operands) => {
-                    machine.emit_XLoad8U32X32(operands)
+                    machine.emit(&OpCode::XLoad8U32X32(*operands))
                 }
                 Selected::XLoad8S32X32(operands) => {
-                    machine.emit_XLoad8S32X32(operands)
+                    machine.emit(&OpCode::XLoad8S32X32(*operands))
                 }
                 Selected::XLoad16LeU32X32(operands) => {
-                    machine.emit_XLoad16LeU32X32(operands)
+                    machine.emit(&OpCode::XLoad16LeU32X32(*operands))
                 }
                 Selected::XLoad16LeS32X32(operands) => {
-                    machine.emit_XLoad16LeS32X32(operands)
+                    machine.emit(&OpCode::XLoad16LeS32X32(*operands))
                 }
                 Selected::XLoad32LeX32(operands) => {
-                    machine.emit_XLoad32LeX32(operands)
+                    machine.emit(&OpCode::XLoad32LeX32(*operands))
                 }
                 Selected::XLoad64LeX32(operands) => {
-                    machine.emit_XLoad64LeX32(operands)
+                    machine.emit(&OpCode::XLoad64LeX32(*operands))
                 }
                 Selected::XLoad32LeS64X32(operands) => {
-                    machine.emit_XLoad32LeS64X32(operands)
+                    machine.emit(&OpCode::XLoad32LeS64X32(*operands))
                 }
                 Selected::XStore8X32(operands) => {
-                    machine.emit_XStore8X32(operands)
+                    machine.emit(&OpCode::XStore8X32(*operands))
                 }
                 Selected::XStore16LeX32(operands) => {
-                    machine.emit_XStore16LeX32(operands)
+                    machine.emit(&OpCode::XStore16LeX32(*operands))
                 }
                 Selected::XStore32LeX32(operands) => {
-                    machine.emit_XStore32LeX32(operands)
+                    machine.emit(&OpCode::XStore32LeX32(*operands))
                 }
                 Selected::XStore64LeX32(operands) => {
-                    machine.emit_XStore64LeX32(operands)
+                    machine.emit(&OpCode::XStore64LeX32(*operands))
                 }
                 Selected::XLoad8U32X64(operands) => {
-                    machine.emit_XLoad8U32X64(operands)
+                    machine.emit(&OpCode::XLoad8U32X64(*operands))
                 }
                 Selected::XLoad8S32X64(operands) => {
-                    machine.emit_XLoad8S32X64(operands)
+                    machine.emit(&OpCode::XLoad8S32X64(*operands))
                 }
                 Selected::XLoad16LeU32X64(operands) => {
-                    machine.emit_XLoad16LeU32X64(operands)
+                    machine.emit(&OpCode::XLoad16LeU32X64(*operands))
                 }
                 Selected::XLoad16LeS32X64(operands) => {
-                    machine.emit_XLoad16LeS32X64(operands)
+                    machine.emit(&OpCode::XLoad16LeS32X64(*operands))
                 }
                 Selected::XLoad32LeX64(operands) => {
-                    machine.emit_XLoad32LeX64(operands)
+                    machine.emit(&OpCode::XLoad32LeX64(*operands))
                 }
                 Selected::XLoad64LeX64(operands) => {
-                    machine.emit_XLoad64LeX64(operands)
+                    machine.emit(&OpCode::XLoad64LeX64(*operands))
                 }
                 Selected::XLoad32LeS64X64(operands) => {
-                    machine.emit_XLoad32LeS64X64(operands)
+                    machine.emit(&OpCode::XLoad32LeS64X64(*operands))
                 }
                 Selected::XStore8X64(operands) => {
-                    machine.emit_XStore8X64(operands)
+                    machine.emit(&OpCode::XStore8X64(*operands))
                 }
                 Selected::XStore16LeX64(operands) => {
-                    machine.emit_XStore16LeX64(operands)
+                    machine.emit(&OpCode::XStore16LeX64(*operands))
                 }
                 Selected::XStore32LeX64(operands) => {
-                    machine.emit_XStore32LeX64(operands)
+                    machine.emit(&OpCode::XStore32LeX64(*operands))
                 }
                 Selected::XStore64LeX64(operands) => {
-                    machine.emit_XStore64LeX64(operands)
+                    machine.emit(&OpCode::XStore64LeX64(*operands))
                 }
-                Selected::Xsgt32(operands) => machine.emit_Xsgt32(operands),
-                Selected::Xsgteq32(operands) => machine.emit_Xsgteq32(operands),
-                Selected::Xugt32(operands) => machine.emit_Xugt32(operands),
-                Selected::Xugteq32(operands) => machine.emit_Xugteq32(operands),
-                Selected::Xsgt64(operands) => machine.emit_Xsgt64(operands),
-                Selected::Xsgteq64(operands) => machine.emit_Xsgteq64(operands),
-                Selected::Xugt64(operands) => machine.emit_Xugt64(operands),
-                Selected::Xugteq64(operands) => machine.emit_Xugteq64(operands),
+                Selected::Xsgt32(operands) => {
+                    machine.emit(&OpCode::Xsgt32(*operands))
+                }
+                Selected::Xsgteq32(operands) => {
+                    machine.emit(&OpCode::Xsgteq32(*operands))
+                }
+                Selected::Xugt32(operands) => {
+                    machine.emit(&OpCode::Xugt32(*operands))
+                }
+                Selected::Xugteq32(operands) => {
+                    machine.emit(&OpCode::Xugteq32(*operands))
+                }
+                Selected::Xsgt64(operands) => {
+                    machine.emit(&OpCode::Xsgt64(*operands))
+                }
+                Selected::Xsgteq64(operands) => {
+                    machine.emit(&OpCode::Xsgteq64(*operands))
+                }
+                Selected::Xugt64(operands) => {
+                    machine.emit(&OpCode::Xugt64(*operands))
+                }
+                Selected::Xugteq64(operands) => {
+                    machine.emit(&OpCode::Xugteq64(*operands))
+                }
                 Selected::BrIfXsgt32(operands) => {
-                    machine.emit_BrIfXsgt32(operands)
+                    machine.emit(&OpCode::BrIfXsgt32(*operands))
                 }
                 Selected::BrIfXsgteq32(operands) => {
-                    machine.emit_BrIfXsgteq32(operands)
+                    machine.emit(&OpCode::BrIfXsgteq32(*operands))
                 }
                 Selected::BrIfXugt32(operands) => {
-                    machine.emit_BrIfXugt32(operands)
+                    machine.emit(&OpCode::BrIfXugt32(*operands))
                 }
                 Selected::BrIfXugteq32(operands) => {
-                    machine.emit_BrIfXugteq32(operands)
+                    machine.emit(&OpCode::BrIfXugteq32(*operands))
                 }
                 Selected::BrIfXsgt64(operands) => {
-                    machine.emit_BrIfXsgt64(operands)
+                    machine.emit(&OpCode::BrIfXsgt64(*operands))
                 }
                 Selected::BrIfXsgteq64(operands) => {
-                    machine.emit_BrIfXsgteq64(operands)
+                    machine.emit(&OpCode::BrIfXsgteq64(*operands))
                 }
                 Selected::BrIfXugt64(operands) => {
-                    machine.emit_BrIfXugt64(operands)
+                    machine.emit(&OpCode::BrIfXugt64(*operands))
                 }
                 Selected::BrIfXugteq64(operands) => {
-                    machine.emit_BrIfXugteq64(operands)
+                    machine.emit(&OpCode::BrIfXugteq64(*operands))
                 }
                 Selected::MemoryCopy(operands) => {
-                    machine.emit_MemoryCopy(operands)
+                    machine.emit(&OpCode::MemoryCopy(*operands))
                 }
                 Selected::MemoryMove(operands) => {
-                    machine.emit_MemoryMove(operands)
+                    machine.emit(&OpCode::MemoryMove(*operands))
                 }
                 Selected::MemorySet(operands) => {
-                    machine.emit_MemorySet(operands)
+                    machine.emit(&OpCode::MemorySet(*operands))
                 }
                 Selected::MemoryCompare(operands) => {
-                    machine.emit_MemoryCompare(operands)
+                    machine.emit(&OpCode::MemoryCompare(*operands))
                 }
                 Selected::MemoryCopy8(operands) => {
-                    machine.emit_MemoryCopy8(operands)
+                    machine.emit(&OpCode::MemoryCopy8(*operands))
                 }
                 Selected::MemoryCopy64(operands) => {
-                    machine.emit_MemoryCopy64(operands)
+                    machine.emit(&OpCode::MemoryCopy64(*operands))
                 }
                 Selected::DataAddress(operands) => {
-                    machine.emit_DataAddress(operands)
+                    machine.emit(&OpCode::DataAddress(*operands))
                 }
                 Selected::FunctionAddress(operands) => {
-                    machine.emit_FunctionAddress(operands)
+                    machine.emit(&OpCode::FunctionAddress(*operands))
                 }
                 Selected::Xlowbits32U6(operands) => {
-                    machine.emit_Xlowbits32U6(operands)
+                    machine.emit(&OpCode::Xlowbits32U6(*operands))
                 }
                 Selected::Xlowbits64U6(operands) => {
-                    machine.emit_Xlowbits64U6(operands)
+                    machine.emit(&OpCode::Xlowbits64U6(*operands))
                 }
                 Selected::XaddBrIfXneq32I32(operands) => {
-                    machine.emit_XaddBrIfXneq32I32(operands)
+                    machine.emit(&OpCode::XaddBrIfXneq32I32(*operands))
                 }
                 Selected::XaddBrIfXneq64I32(operands) => {
-                    machine.emit_XaddBrIfXneq64I32(operands)
+                    machine.emit(&OpCode::XaddBrIfXneq64I32(*operands))
                 }
                 Selected::Xacc32U32(operands) => {
-                    machine.emit_Xacc32U32(operands)
+                    machine.emit(&OpCode::Xacc32U32(*operands))
                 }
                 Selected::Xacc64U32(operands) => {
-                    machine.emit_Xacc64U32(operands)
+                    machine.emit(&OpCode::Xacc64U32(*operands))
                 }
                 Selected::Xand32U32(operands) => {
-                    machine.emit_Xand32U32(operands)
+                    machine.emit(&OpCode::Xand32U32(*operands))
                 }
                 Selected::Xand64U32(operands) => {
-                    machine.emit_Xand64U32(operands)
+                    machine.emit(&OpCode::Xand64U32(*operands))
                 }
                 Selected::EpipeRunHost(operands) => {
-                    machine.emit_EpipeRunHost(operands)
+                    machine.emit(&OpCode::EpipeRunHost(*operands))
                 }
                 Selected::RuntimeWorkRead(operands) => {
-                    machine.emit_RuntimeWorkRead(operands)
+                    machine.emit(&OpCode::RuntimeWorkRead(*operands))
                 }
                 Selected::RuntimeWorkAbort(operands) => {
-                    machine.emit_RuntimeWorkAbort(operands)
+                    machine.emit(&OpCode::RuntimeWorkAbort(*operands))
                 }
                 Selected::RuntimeWorkWake(operands) => {
-                    machine.emit_RuntimeWorkWake(operands)
+                    machine.emit(&OpCode::RuntimeWorkWake(*operands))
                 }
                 Selected::RuntimeWorkWakeCurrent(operands) => {
-                    machine.emit_RuntimeWorkWakeCurrent(operands)
+                    machine.emit(&OpCode::RuntimeWorkWakeCurrent(*operands))
                 }
             }?;
         }
@@ -3911,6 +4224,7 @@ impl<
             assembler.declares(record);
             assembler.open()
         })?;
+        self.private_count = 0;
         self.open = Some(record);
         Ok(())
     }
@@ -3938,6 +4252,12 @@ impl<
             first,
             bytes,
             segments,
+            private_slots: u32::try_from(self.private_count).map_err(|_| {
+                error!(
+                    OutOfMemory,
+                    "private locals exceed the function index space"
+                )
+            })?,
         };
         self.opened_count += 1;
         self.open = None;
@@ -9098,6 +9418,227 @@ impl<
             Unsupported,
             "WebAssembly has no standalone instruction for XmovLr"
         )
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Bswap16 { into, from } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "a byte swap needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(from.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the byte swap source is outside the register file"
+                )
+            })?;
+        self.registers
+            .get(usize::from(into.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the byte swap destination is outside the register file"
+                )
+            })?;
+        self.written = leb::byte(&mut self.code, self.written, OP_GLOBAL_GET)?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(from.register.number()),
+        )?;
+        self.written = leb::bytes(
+            &mut self.code,
+            self.written,
+            &[OP_I64_CONST, 8, OP_I64_SHR_U, OP_I64_CONST],
+        )?;
+        self.written = leb::signed(&mut self.code, self.written, 255)?;
+        self.written = leb::bytes(
+            &mut self.code,
+            self.written,
+            &[OP_I64_AND, OP_GLOBAL_GET],
+        )?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(from.register.number()),
+        )?;
+        self.written = leb::byte(&mut self.code, self.written, OP_I64_CONST)?;
+        self.written = leb::signed(&mut self.code, self.written, 255)?;
+        self.written = leb::bytes(
+            &mut self.code,
+            self.written,
+            &[
+                OP_I64_AND,
+                OP_I64_CONST,
+                8,
+                OP_I64_SHL,
+                OP_I64_OR,
+                OP_GLOBAL_SET,
+            ],
+        )?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(into.register.number()),
+        )?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::XSpill64 { slot, value } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "private storage needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(value.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "private storage names a register outside the file"
+                )
+            })?;
+        let position = self.private_slots[..self.private_count]
+            .iter()
+            .position(|held| *held == slot)
+            .unwrap_or(self.private_count);
+        let value_local = u32::try_from(position)
+            .ok()
+            .and_then(|position| position.checked_mul(2))
+            .and_then(|position| position.checked_add(PRIVATE_LOCAL_BASE))
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "private locals exceed the function index space"
+                )
+            })?;
+        let validity_local = value_local.checked_add(1).ok_or_else(|| {
+            error!(
+                OutOfMemory,
+                "private validity exceeds the function index space"
+            )
+        })?;
+        *self.private_slots.get_mut(position).ok_or_else(|| {
+            error!(
+                OutOfMemory,
+                "this record exhausted its private slot capacity"
+            )
+        })? = slot;
+        self.private_count = self.private_count.max(position + 1);
+        self.written = leb::byte(&mut self.code, self.written, OP_GLOBAL_GET)?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(value.register.number()),
+        )?;
+        self.written = leb::byte(&mut self.code, self.written, OP_LOCAL_SET)?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(value_local),
+        )?;
+        self.written = leb::bytes(
+            &mut self.code,
+            self.written,
+            &[OP_I64_CONST, 1, OP_LOCAL_SET],
+        )?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(validity_local),
+        )?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::XRestore64 { slot, answer } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "private storage needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(answer.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "private storage names a register outside the file"
+                )
+            })?;
+        let position = self.private_slots[..self.private_count]
+            .iter()
+            .position(|held| *held == slot)
+            .unwrap_or(self.private_count);
+        let value_local = u32::try_from(position)
+            .ok()
+            .and_then(|position| position.checked_mul(2))
+            .and_then(|position| position.checked_add(PRIVATE_LOCAL_BASE))
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "private locals exceed the function index space"
+                )
+            })?;
+        let validity_local = value_local.checked_add(1).ok_or_else(|| {
+            error!(
+                OutOfMemory,
+                "private validity exceeds the function index space"
+            )
+        })?;
+        *self.private_slots.get_mut(position).ok_or_else(|| {
+            error!(
+                OutOfMemory,
+                "this record exhausted its private slot capacity"
+            )
+        })? = slot;
+        self.private_count = self.private_count.max(position + 1);
+        self.written = leb::bytes(
+            &mut self.code,
+            self.written,
+            &[OP_BLOCK, BLOCK_TYPE_EMPTY, OP_LOCAL_GET],
+        )?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(validity_local),
+        )?;
+        self.written = leb::bytes(
+            &mut self.code,
+            self.written,
+            &[
+                OP_I32_WRAP_I64,
+                OP_BR_IF,
+                0,
+                OP_UNREACHABLE,
+                OP_END,
+                OP_LOCAL_GET,
+            ],
+        )?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(value_local),
+        )?;
+        self.written = leb::byte(&mut self.code, self.written, OP_GLOBAL_SET)?;
+        self.written = leb::unsigned(
+            &mut self.code,
+            self.written,
+            u64::from(answer.register.number()),
+        )?;
+        Ok(())
     }
 
     #[inline]

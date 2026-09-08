@@ -64,8 +64,8 @@ pub const ATOMIC_XCHG: i32 = 0xe1;
 /// to be **left in**, so each is a reversal on the host that reads numbers
 /// the other way and the register unchanged on the host that already reads
 /// them that way; `bswap` names the reversal itself and reverses on every
-/// host. PolyASM's `Bswap32` and `Bswap64` are the reversal, so only the
-/// third word says exactly what they mean.
+/// host. PolyASM's `Bswap16`, `Bswap32` and `Bswap64` are the reversal, so only
+/// the third word says exactly what they mean.
 ///
 /// With this gate down the emitter writes the conversion that is a reversal
 /// on the kernel it is writing for, read off that target's own byte order

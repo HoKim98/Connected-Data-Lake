@@ -230,8 +230,11 @@ fn a_record_without_landings_is_written_straight() {
         .expect("a constant is placed");
     common::binary(&mut machine, Opcode::Xadd64, R2, R0, R1)
         .expect("a sum is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     let bytes = Emitter::close(&mut machine).expect("a record closed");
     assert!(bytes > 0);
     assert_eq!(machine.opened()[0].segments, None);
@@ -251,8 +254,11 @@ fn a_record_that_branches_backward_is_written_as_a_dispatch() {
         .expect("a decrement is written");
     common::branch(&mut machine, Opcode::BrIf, R0, R0, 0, 1)
         .expect("a branch is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     assert_eq!(machine.opened()[0].segments, Some(2));
     validated(&machine, "dispatch");
@@ -271,8 +277,11 @@ fn a_record_that_branches_forward_reaches_a_later_landing() {
         .expect("a constant is placed");
     Emitter::emit_label(&mut machine, Labeled { step: 3 })
         .expect("a landing is marked");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "forward");
 }
@@ -282,19 +291,30 @@ fn a_record_that_branches_forward_reaches_a_later_landing() {
 fn one_record_calls_another_and_one_calls_through_the_table() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_Call(&mut machine, &carried::Call { record: 1 })
-        .expect("a call is written");
-    Emitter::emit_CallIndirect(
+    Emitter::emit(
         &mut machine,
-        &carried::CallIndirect { target: I0 },
+        &::polyasm_format::operands::OpCode::Call(carried::Call { record: 1 }),
     )
     .expect("a call is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::CallIndirect(
+            carried::CallIndirect { target: I0 },
+        ),
+    )
+    .expect("a call is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     Emitter::open(&mut machine, 1).expect("a record opened");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     assert_eq!(machine.declared(), 2);
     assert!(machine.indirect());
@@ -316,25 +336,25 @@ fn numbered_calls_preserve_parallel_argument_copies() {
     place(&mut machine, BASE, 0);
 
     place(&mut machine, R3, 11);
-    Emitter::emit_Call1(
+    Emitter::emit(
         &mut machine,
-        &carried::Call1 {
+        &::polyasm_format::operands::OpCode::Call1(carried::Call1 {
             argument0: I3,
             record: 1,
-        },
+        }),
     )
     .expect("a one-argument call is written");
     store(&mut machine, R0, 0);
 
     place(&mut machine, R0, 1);
     place(&mut machine, R1, 2);
-    Emitter::emit_Call2(
+    Emitter::emit(
         &mut machine,
-        &carried::Call2 {
+        &::polyasm_format::operands::OpCode::Call2(carried::Call2 {
             argument0: I1,
             argument1: I0,
             record: 2,
-        },
+        }),
     )
     .expect("a two-argument call is written");
     store(&mut machine, R0, 1);
@@ -342,14 +362,14 @@ fn numbered_calls_preserve_parallel_argument_copies() {
     place(&mut machine, R0, 1);
     place(&mut machine, R1, 2);
     place(&mut machine, R2, 3);
-    Emitter::emit_Call3(
+    Emitter::emit(
         &mut machine,
-        &carried::Call3 {
+        &::polyasm_format::operands::OpCode::Call3(carried::Call3 {
             argument0: I1,
             argument1: I2,
             argument2: I0,
             record: 3,
-        },
+        }),
     )
     .expect("a three-argument call is written");
     store(&mut machine, R0, 2);
@@ -358,25 +378,31 @@ fn numbered_calls_preserve_parallel_argument_copies() {
     place(&mut machine, R1, 2);
     place(&mut machine, R2, 3);
     place(&mut machine, R3, 4);
-    Emitter::emit_Call4(
+    Emitter::emit(
         &mut machine,
-        &carried::Call4 {
+        &::polyasm_format::operands::OpCode::Call4(carried::Call4 {
             argument0: I3,
             argument1: I2,
             argument2: I1,
             argument3: I0,
             record: 4,
-        },
+        }),
     )
     .expect("a four-argument call is written");
     store(&mut machine, R0, 3);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the entry returns");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the entry returns");
     Emitter::close(&mut machine).expect("the entry record closed");
 
     Emitter::open(&mut machine, 1).expect("the first callee opened");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the first callee returns");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the first callee returns");
     Emitter::close(&mut machine).expect("the first callee closed");
 
     for record in 2..=4 {
@@ -394,8 +420,11 @@ fn numbered_calls_preserve_parallel_argument_copies() {
             )
             .expect("an argument digit is accumulated");
         }
-        Emitter::emit_Ret(&mut machine, &carried::Ret {})
-            .expect("a numbered callee returns");
+        Emitter::emit(
+            &mut machine,
+            &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+        )
+        .expect("a numbered callee returns");
         Emitter::close(&mut machine).expect("a numbered callee closed");
     }
 
@@ -414,32 +443,36 @@ fn numbered_calls_preserve_parallel_argument_copies() {
 #[test]
 fn linked_address_rows_materialize_their_resolved_values() {
     let mut machine = opened();
-    Emitter::emit_Xpcadd(
+    Emitter::emit(
         &mut machine,
-        &carried::Xpcadd {
+        &::polyasm_format::operands::OpCode::Xpcadd(carried::Xpcadd {
             into: I0,
             address: 0xfedc_ba98,
-        },
+        }),
     )
     .expect("a relocated program counter is written");
     store(&mut machine, R0, 0);
-    Emitter::emit_DataAddress(
+    Emitter::emit(
         &mut machine,
-        &carried::DataAddress {
-            into: I1,
-            target_index: 0xdead_beef,
-            target_offset: 29,
-        },
+        &::polyasm_format::operands::OpCode::DataAddress(
+            carried::DataAddress {
+                into: I1,
+                target_index: 0xdead_beef,
+                target_offset: 29,
+            },
+        ),
     )
     .expect("a linked data address is written");
     store(&mut machine, R1, 1);
-    Emitter::emit_FunctionAddress(
+    Emitter::emit(
         &mut machine,
-        &carried::FunctionAddress {
-            into: I2,
-            target_index: 0x8765_4321,
-            target_offset: 43,
-        },
+        &::polyasm_format::operands::OpCode::FunctionAddress(
+            carried::FunctionAddress {
+                into: I2,
+                target_index: 0x8765_4321,
+                target_offset: 43,
+            },
+        ),
     )
     .expect("a linked function address is written");
     store(&mut machine, R2, 2);
@@ -461,8 +494,11 @@ fn a_record_on_another_machine_reaches_a_closed_seam() {
         },
     )
     .expect("a foreign call is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "foreign");
 }
@@ -478,8 +514,11 @@ fn an_access_is_written_at_either_sign_of_offset() {
         .expect("a load is written");
     common::access(&mut machine, Opcode::XStore32LeO32, R1, R0, 8)
         .expect("a store is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "access");
 }
@@ -489,20 +528,32 @@ fn an_access_is_written_at_either_sign_of_offset() {
 fn a_frame_opens_and_closes_around_its_pointer() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_StackAlloc32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackAlloc32 { word: FRAME_BYTES },
+        &::polyasm_format::operands::OpCode::StackAlloc32(
+            carried::StackAlloc32 { word: FRAME_BYTES },
+        ),
     )
     .expect("a frame opened");
-    Emitter::emit_XmovFp(&mut machine, &carried::XmovFp { into: I0 })
-        .expect("a pointer is read");
-    Emitter::emit_StackFree32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackFree32 { word: FRAME_BYTES },
+        &::polyasm_format::operands::OpCode::XmovFp(carried::XmovFp {
+            into: I0,
+        }),
+    )
+    .expect("a pointer is read");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::StackFree32(
+            carried::StackFree32 { word: FRAME_BYTES },
+        ),
     )
     .expect("a frame closed");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "frame");
 }
@@ -542,88 +593,111 @@ fn nested_frames_restore_their_bank_and_move_the_r30_stack_pointer() {
     place(&mut machine, BASE, 0);
     place(&mut machine, Register::R16, CALLER);
     store(&mut machine, STACK_POINTER, 0);
-    Emitter::emit_Call(&mut machine, &carried::Call { record: 1 })
-        .expect("the outer frame is entered");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Call(carried::Call { record: 1 }),
+    )
+    .expect("the outer frame is entered");
     place(&mut machine, BASE, 0);
     store(&mut machine, Register::R16, 11);
     store(&mut machine, STACK_POINTER, 12);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the caller returned");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the caller returned");
     Emitter::close(&mut machine).expect("the caller closed");
 
     Emitter::open(&mut machine, 1).expect("the outer callee opened");
-    Emitter::emit_PushFrameSave(
+    Emitter::emit(
         &mut machine,
-        &carried::PushFrameSave {
-            extent: outer,
-            preserved,
-        },
+        &::polyasm_format::operands::OpCode::PushFrameSave(
+            carried::PushFrameSave {
+                extent: outer,
+                preserved,
+            },
+        ),
     )
     .expect("the outer frame saved its bank");
     place(&mut machine, BASE, 0);
     store(&mut machine, STACK_POINTER, 1);
-    Emitter::emit_XmovFp(
+    Emitter::emit(
         &mut machine,
-        &carried::XmovFp {
+        &::polyasm_format::operands::OpCode::XmovFp(carried::XmovFp {
             into: frame_pointer,
-        },
+        }),
     )
     .expect("the outer frame pointer is read");
     store(&mut machine, Register::R5, 2);
     place(&mut machine, saved.register, OUTER);
-    Emitter::emit_Call(&mut machine, &carried::Call { record: 2 })
-        .expect("the inner frame is entered");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Call(carried::Call { record: 2 }),
+    )
+    .expect("the inner frame is entered");
     place(&mut machine, BASE, 0);
     store(&mut machine, Register::R16, 7);
     store(&mut machine, STACK_POINTER, 8);
-    Emitter::emit_PopFrameRestore(
+    Emitter::emit(
         &mut machine,
-        &carried::PopFrameRestore {
-            extent: outer,
-            preserved,
-        },
+        &::polyasm_format::operands::OpCode::PopFrameRestore(
+            carried::PopFrameRestore {
+                extent: outer,
+                preserved,
+            },
+        ),
     )
     .expect("the outer frame restored its bank");
     place(&mut machine, BASE, 0);
     store(&mut machine, Register::R16, 9);
     store(&mut machine, STACK_POINTER, 10);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the outer callee returned");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the outer callee returned");
     Emitter::close(&mut machine).expect("the outer callee closed");
 
     Emitter::open(&mut machine, 2).expect("the inner callee opened");
-    Emitter::emit_PushFrameSave(
+    Emitter::emit(
         &mut machine,
-        &carried::PushFrameSave {
-            extent: inner,
-            preserved,
-        },
+        &::polyasm_format::operands::OpCode::PushFrameSave(
+            carried::PushFrameSave {
+                extent: inner,
+                preserved,
+            },
+        ),
     )
     .expect("the inner frame saved its bank");
     place(&mut machine, BASE, 0);
     store(&mut machine, STACK_POINTER, 3);
-    Emitter::emit_XmovFp(
+    Emitter::emit(
         &mut machine,
-        &carried::XmovFp {
+        &::polyasm_format::operands::OpCode::XmovFp(carried::XmovFp {
             into: frame_pointer,
-        },
+        }),
     )
     .expect("the inner frame pointer is read");
     store(&mut machine, Register::R5, 4);
     place(&mut machine, saved.register, INNER);
-    Emitter::emit_PopFrameRestore(
+    Emitter::emit(
         &mut machine,
-        &carried::PopFrameRestore {
-            extent: inner,
-            preserved,
-        },
+        &::polyasm_format::operands::OpCode::PopFrameRestore(
+            carried::PopFrameRestore {
+                extent: inner,
+                preserved,
+            },
+        ),
     )
     .expect("the inner frame restored its bank");
     place(&mut machine, BASE, 0);
     store(&mut machine, Register::R16, 5);
     store(&mut machine, STACK_POINTER, 6);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the inner callee returned");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the inner callee returned");
     Emitter::close(&mut machine).expect("the inner callee closed");
 
     let module = validated(&machine, "nested-frames");
@@ -652,12 +726,14 @@ fn nested_frames_restore_their_bank_and_move_the_r30_stack_pointer() {
 fn a_frame_refuses_unknown_preserved_bits() {
     let mut machine = FrameFixture::new(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    let answer = Emitter::emit_PushFrameSave(
+    let answer = Emitter::emit(
         &mut machine,
-        &carried::PushFrameSave {
-            extent: ::core::num::NonZeroU32::new(128),
-            preserved: u32::MAX,
-        },
+        &::polyasm_format::operands::OpCode::PushFrameSave(
+            carried::PushFrameSave {
+                extent: ::core::num::NonZeroU32::new(128),
+                preserved: u32::MAX,
+            },
+        ),
     );
 
     assert!(
@@ -671,29 +747,41 @@ fn a_frame_refuses_unknown_preserved_bits() {
 fn alternative_exit_segments_release_the_same_frame() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_StackAlloc32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackAlloc32 { word: FRAME_BYTES },
+        &::polyasm_format::operands::OpCode::StackAlloc32(
+            carried::StackAlloc32 { word: FRAME_BYTES },
+        ),
     )
     .expect("a frame opened");
     common::branch(&mut machine, Opcode::BrIf, R0, R0, 0, 4)
         .expect("an alternative exit is selected");
-    Emitter::emit_StackFree32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackFree32 { word: FRAME_BYTES },
+        &::polyasm_format::operands::OpCode::StackFree32(
+            carried::StackFree32 { word: FRAME_BYTES },
+        ),
     )
     .expect("the fallthrough exit released its frame");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the fallthrough exit returned");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the fallthrough exit returned");
     Emitter::emit_label(&mut machine, Labeled { step: 4 })
         .expect("the alternative exit landed");
-    Emitter::emit_StackFree32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackFree32 { word: FRAME_BYTES },
+        &::polyasm_format::operands::OpCode::StackFree32(
+            carried::StackFree32 { word: FRAME_BYTES },
+        ),
     )
     .expect("the alternative exit released its frame");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the alternative exit returned");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the alternative exit returned");
     Emitter::close(&mut machine).expect("the record closed");
     validated(&machine, "alternative-frame-exits");
 }
@@ -711,8 +799,11 @@ fn a_float_step_reads_and_writes_the_float_bank() {
         .expect("a root is written");
     common::binary(&mut machine, Opcode::Flt64, R3, R0, R1)
         .expect("a float comparison is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "float");
 }
@@ -730,8 +821,11 @@ fn a_step_without_an_instruction_is_written_out_of_others() {
         .expect("a reversal is written");
     common::unary(&mut machine, Opcode::Bswap32, R1, R0)
         .expect("a reversal is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "synthesised");
 }
@@ -750,35 +844,38 @@ fn a_step_without_an_instruction_is_written_out_of_others() {
 fn every_counted_run_this_target_spells_is_one_instruction() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
-    Emitter::emit_MemoryCopy(
+    Emitter::emit(
         &mut machine,
-        &carried::MemoryCopy {
+        &::polyasm_format::operands::OpCode::MemoryCopy(carried::MemoryCopy {
             destination: I0,
             source: I1,
             count: I2,
-        },
+        }),
     )
     .expect("a copy");
-    Emitter::emit_MemoryMove(
+    Emitter::emit(
         &mut machine,
-        &carried::MemoryMove {
+        &::polyasm_format::operands::OpCode::MemoryMove(carried::MemoryMove {
             destination: I0,
             source: I1,
             count: I2,
-        },
+        }),
     )
     .expect("a move");
-    Emitter::emit_MemorySet(
+    Emitter::emit(
         &mut machine,
-        &carried::MemorySet {
+        &::polyasm_format::operands::OpCode::MemorySet(carried::MemorySet {
             destination: I0,
             fill: I1,
             count: I2,
-        },
+        }),
     )
     .expect("a fill");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     validated(&machine, "rows");
 }
@@ -807,66 +904,76 @@ fn a_counted_memory_comparison_answers_one_of_three_signs() {
         .expect("the right run is written");
 
     place(&mut machine, R3, 0);
-    Emitter::emit_MemoryCompare(
+    Emitter::emit(
         &mut machine,
-        &carried::MemoryCompare {
-            answer: I0,
-            lhs: I1,
-            rhs: I2,
-            count: I3,
-        },
+        &::polyasm_format::operands::OpCode::MemoryCompare(
+            carried::MemoryCompare {
+                answer: I0,
+                lhs: I1,
+                rhs: I2,
+                count: I3,
+            },
+        ),
     )
     .expect("an empty run is compared");
     store(&mut machine, R0, 0);
 
     place(&mut machine, R3, 2);
-    Emitter::emit_MemoryCompare(
+    Emitter::emit(
         &mut machine,
-        &carried::MemoryCompare {
-            answer: I0,
-            lhs: I1,
-            rhs: I2,
-            count: I3,
-        },
+        &::polyasm_format::operands::OpCode::MemoryCompare(
+            carried::MemoryCompare {
+                answer: I0,
+                lhs: I1,
+                rhs: I2,
+                count: I3,
+            },
+        ),
     )
     .expect("equal prefixes are compared");
     store(&mut machine, R0, 1);
 
     place(&mut machine, R3, 3);
-    Emitter::emit_MemoryCompare(
+    Emitter::emit(
         &mut machine,
-        &carried::MemoryCompare {
-            answer: I0,
-            lhs: I1,
-            rhs: I2,
-            count: I3,
-        },
+        &::polyasm_format::operands::OpCode::MemoryCompare(
+            carried::MemoryCompare {
+                answer: I0,
+                lhs: I1,
+                rhs: I2,
+                count: I3,
+            },
+        ),
     )
     .expect("the lesser run is compared");
     store(&mut machine, R0, 2);
 
     place(&mut machine, R1, RIGHT_ADDRESS);
     place(&mut machine, R2, LEFT_ADDRESS);
-    Emitter::emit_MemoryCompare(
+    Emitter::emit(
         &mut machine,
-        &carried::MemoryCompare {
-            answer: I0,
-            lhs: I1,
-            rhs: I2,
-            count: I3,
-        },
+        &::polyasm_format::operands::OpCode::MemoryCompare(
+            carried::MemoryCompare {
+                answer: I0,
+                lhs: I1,
+                rhs: I2,
+                count: I3,
+            },
+        ),
     )
     .expect("the greater run is compared");
     store(&mut machine, R0, 3);
 
-    Emitter::emit_MemoryCompare(
+    Emitter::emit(
         &mut machine,
-        &carried::MemoryCompare {
-            answer: I1,
-            lhs: I1,
-            rhs: I2,
-            count: I3,
-        },
+        &::polyasm_format::operands::OpCode::MemoryCompare(
+            carried::MemoryCompare {
+                answer: I1,
+                lhs: I1,
+                rhs: I2,
+                count: I3,
+            },
+        ),
     )
     .expect("an overlapping answer is compared");
     store(&mut machine, R1, 4);
@@ -904,8 +1011,11 @@ fn a_wide_module_declares_a_wide_memory() {
     Emitter::open(&mut machine, 0).expect("a record opened");
     common::access(&mut machine, Opcode::XLoad64LeO32, R1, R0, 16)
         .expect("a load is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "a-wide-module");
@@ -983,38 +1093,44 @@ fn an_unmapped_atomic_and_a_wide_vector_are_refused() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
     assert!(
-        Emitter::emit_AtomicAddI64Little(
+        Emitter::emit(
             &mut machine,
-            &carried::AtomicAddI64Little {
-                into: I0,
-                base: I1,
-                displacement: 0,
-                operand: I2,
-            },
+            &::polyasm_format::operands::OpCode::AtomicAddI64Little(
+                carried::AtomicAddI64Little {
+                    into: I0,
+                    base: I1,
+                    displacement: 0,
+                    operand: I2,
+                }
+            )
         )
         .is_err(),
         "this atomic row has no machine-wasm mapping"
     );
     assert!(
-        Emitter::emit_VectorAndX256(
+        Emitter::emit(
             &mut machine,
-            &carried::VectorAndX256 {
-                into: V0,
-                lhs: V1,
-                rhs: V2,
-            },
+            &::polyasm_format::operands::OpCode::VectorAndX256(
+                carried::VectorAndX256 {
+                    into: V0,
+                    lhs: V1,
+                    rhs: V2,
+                }
+            )
         )
         .is_err(),
         "`simd128` has one width and it is not two hundred and fifty-six"
     );
     assert!(
-        Emitter::emit_VectorAndX128(
+        Emitter::emit(
             &mut machine,
-            &carried::VectorAndX128 {
-                into: V0,
-                lhs: V1,
-                rhs: V2,
-            },
+            &::polyasm_format::operands::OpCode::VectorAndX128(
+                carried::VectorAndX128 {
+                    into: V0,
+                    lhs: V1,
+                    rhs: V2,
+                }
+            )
         )
         .is_ok(),
         "the width the format has is written, so the refusal above is about \
@@ -1036,25 +1152,33 @@ fn runtime_work_roles_preserve_their_results_targets_and_arity() {
     const TARGET_I32: i32 = i32::from_le_bytes([0x98, 0xba, 0xdc, 0xfe]);
 
     let mut machine = opened();
-    Emitter::emit_RuntimeWorkRead(
+    Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkRead { answer: I0 },
+        &::polyasm_format::operands::OpCode::RuntimeWorkRead(
+            carried::RuntimeWorkRead { answer: I0 },
+        ),
     )
     .expect("the current-work reader is emitted");
     place(&mut machine, R1, TARGET);
-    Emitter::emit_RuntimeWorkAbort(
+    Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkAbort { target: I1 },
+        &::polyasm_format::operands::OpCode::RuntimeWorkAbort(
+            carried::RuntimeWorkAbort { target: I1 },
+        ),
     )
     .expect("the targeted abort is emitted");
-    Emitter::emit_RuntimeWorkWake(
+    Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkWake { target: I1 },
+        &::polyasm_format::operands::OpCode::RuntimeWorkWake(
+            carried::RuntimeWorkWake { target: I1 },
+        ),
     )
     .expect("the targeted wake is emitted");
-    Emitter::emit_RuntimeWorkWakeCurrent(
+    Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkWakeCurrent {},
+        &::polyasm_format::operands::OpCode::RuntimeWorkWakeCurrent(
+            carried::RuntimeWorkWakeCurrent {},
+        ),
     )
     .expect("the current-work wake is emitted");
     Emitter::close(&mut machine).expect("the runtime-work record closed");
@@ -1140,14 +1264,16 @@ fn a_sequential_atomic_or_updates_memory_and_answers_the_old_word() {
     place(&mut machine, R0, 0x0f00);
     store(&mut machine, R0, 0);
     place(&mut machine, R1, 0x00f0);
-    Emitter::emit_AtomicOrI32Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicOrI32Little {
-            into: I0,
-            base: I6,
-            displacement: 0,
-            operand: I1,
-        },
+        &::polyasm_format::operands::OpCode::AtomicOrI32Little(
+            carried::AtomicOrI32Little {
+                into: I0,
+                base: I6,
+                displacement: 0,
+                operand: I1,
+            },
+        ),
     )
     .expect("the atomic read-modify-write is written");
     store(&mut machine, R0, 1);
@@ -1175,42 +1301,48 @@ fn sequential_exchange_and_compare_swap_preserve_both_outcomes() {
     store(&mut machine, R0, 0);
 
     place(&mut machine, R1, 0xabcd);
-    Emitter::emit_AtomicExchangeI32Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicExchangeI32Little {
-            into: I0,
-            base: I6,
-            displacement: 0,
-            operand: I1,
-        },
+        &::polyasm_format::operands::OpCode::AtomicExchangeI32Little(
+            carried::AtomicExchangeI32Little {
+                into: I0,
+                base: I6,
+                displacement: 0,
+                operand: I1,
+            },
+        ),
     )
     .expect("the exchange is written");
     store(&mut machine, R0, 1);
 
     place(&mut machine, R0, 0xabcd);
     place(&mut machine, R1, 0xf00d);
-    Emitter::emit_AtomicCompareAndSwapI32Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicCompareAndSwapI32Little {
-            into: I0,
-            base: I6,
-            displacement: 0,
-            operand: I1,
-        },
+        &::polyasm_format::operands::OpCode::AtomicCompareAndSwapI32Little(
+            carried::AtomicCompareAndSwapI32Little {
+                into: I0,
+                base: I6,
+                displacement: 0,
+                operand: I1,
+            },
+        ),
     )
     .expect("the matching compare-and-swap is written");
     store(&mut machine, R0, 2);
 
     place(&mut machine, R0, 0xdead_beef);
     place(&mut machine, R1, 0);
-    Emitter::emit_AtomicCompareAndSwapI32Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicCompareAndSwapI32Little {
-            into: I0,
-            base: I6,
-            displacement: 0,
-            operand: I1,
-        },
+        &::polyasm_format::operands::OpCode::AtomicCompareAndSwapI32Little(
+            carried::AtomicCompareAndSwapI32Little {
+                into: I0,
+                base: I6,
+                displacement: 0,
+                operand: I1,
+            },
+        ),
     )
     .expect("the nonmatching compare-and-swap is written");
     store(&mut machine, R0, 3);
@@ -1279,7 +1411,11 @@ fn a_selection_becomes_the_same_body_the_validator_accepted() {
         .expect("a load");
     common::branch(&mut directed, Opcode::BrIfXeq64, R3, R2, 0, 0)
         .expect("a branch");
-    Emitter::emit_Ret(&mut directed, &carried::Ret {}).expect("a return");
+    Emitter::emit(
+        &mut directed,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return");
     Emitter::close(&mut directed).expect("the record closes");
 
     let module = validated(&directed, "a-selection-becomes-the-same-body");
@@ -1481,8 +1617,11 @@ fn a_record_this_machine_wrote_computes_what_its_body_spelled() {
         .expect("a constant is placed");
     common::binary(&mut machine, Opcode::Xadd64, R0, R0, R1)
         .expect("a sum is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "running");
@@ -1538,8 +1677,11 @@ fn a_float_constant_lands_in_the_float_file_and_not_the_integer_one() {
         .expect("a float sum is written");
     common::unary(&mut machine, Opcode::X64FromF64SSat, R0, R1)
         .expect("a truncation is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "float-constant");
@@ -1667,67 +1809,80 @@ fn low_bits_and_in_place_immediates_compute_the_values_their_rows_name() {
     let mut machine = opened();
 
     place(&mut machine, R0, u64::MAX - 12);
-    Emitter::emit_Xlowbits32U6(
+    Emitter::emit(
         &mut machine,
-        &carried::Xlowbits32U6 {
-            into: I1,
-            from: I0,
-            by: 4,
-        },
+        &::polyasm_format::operands::OpCode::Xlowbits32U6(
+            carried::Xlowbits32U6 {
+                into: I1,
+                from: I0,
+                by: 4,
+            },
+        ),
     )
     .expect("the low four bits are kept");
     store(&mut machine, R1, 0);
-    Emitter::emit_Xlowbits64U6(
+    Emitter::emit(
         &mut machine,
-        &carried::Xlowbits64U6 {
-            into: I1,
-            from: I0,
-            by: 40,
-        },
+        &::polyasm_format::operands::OpCode::Xlowbits64U6(
+            carried::Xlowbits64U6 {
+                into: I1,
+                from: I0,
+                by: 40,
+            },
+        ),
     )
     .expect("the low forty bits are kept");
     store(&mut machine, R1, 1);
 
     place(&mut machine, R2, u64::from(u32::MAX));
-    Emitter::emit_Xacc32U32(
+    Emitter::emit(
         &mut machine,
-        &carried::Xacc32U32 { lhs: I2, rhs: 1 },
+        &::polyasm_format::operands::OpCode::Xacc32U32(carried::Xacc32U32 {
+            lhs: I2,
+            rhs: 1,
+        }),
     )
     .expect("the low word accumulates modulo its width");
     store(&mut machine, R2, 2);
     place(&mut machine, R2, u64::MAX);
-    Emitter::emit_Xacc64U32(
+    Emitter::emit(
         &mut machine,
-        &carried::Xacc64U32 { lhs: I2, rhs: 1 },
+        &::polyasm_format::operands::OpCode::Xacc64U32(carried::Xacc64U32 {
+            lhs: I2,
+            rhs: 1,
+        }),
     )
     .expect("the whole register accumulates modulo its width");
     store(&mut machine, R2, 3);
 
     place(&mut machine, R3, u64::from(u32::MAX));
-    Emitter::emit_Xand32U32(
+    Emitter::emit(
         &mut machine,
-        &carried::Xand32U32 { lhs: I3, rhs: 0x0f },
+        &::polyasm_format::operands::OpCode::Xand32U32(carried::Xand32U32 {
+            lhs: I3,
+            rhs: 0x0f,
+        }),
     )
     .expect("the low word is masked in place");
     store(&mut machine, R3, 4);
     place(&mut machine, R3, u64::MAX);
-    Emitter::emit_Xand64U32(
+    Emitter::emit(
         &mut machine,
-        &carried::Xand64U32 {
+        &::polyasm_format::operands::OpCode::Xand64U32(carried::Xand64U32 {
             lhs: I3,
             rhs: 0x8000_0000,
-        },
+        }),
     )
     .expect("the whole register is masked by a zero-extended word");
     store(&mut machine, R3, 5);
 
     place(&mut machine, R4, 0);
-    Emitter::emit_Xacc32U32(
+    Emitter::emit(
         &mut machine,
-        &carried::Xacc32U32 {
+        &::polyasm_format::operands::OpCode::Xacc32U32(carried::Xacc32U32 {
             lhs: I4,
             rhs: u32::MAX,
-        },
+        }),
     )
     .expect("every low-word bit is carried by an unsigned immediate");
     store(&mut machine, R4, 6);
@@ -1747,14 +1902,16 @@ fn a_combined_add_branch_reaches_its_bound_and_keeps_the_sum() {
     place(&mut machine, R0, 0);
     Emitter::emit_label(&mut machine, Labeled { step: 1 })
         .expect("the loop landing is marked");
-    Emitter::emit_XaddBrIfXneq32I32(
+    Emitter::emit(
         &mut machine,
-        &carried::XaddBrIfXneq32I32 {
-            lhs: I0,
-            by: 1,
-            rhs: 3,
-            landing: 1,
-        },
+        &::polyasm_format::operands::OpCode::XaddBrIfXneq32I32(
+            carried::XaddBrIfXneq32I32 {
+                lhs: I0,
+                by: 1,
+                rhs: 3,
+                landing: 1,
+            },
+        ),
     )
     .expect("the combined loop edge is written");
     store(&mut machine, R0, 0);
@@ -1770,23 +1927,23 @@ fn greater_comparisons_read_the_order_and_signedness_the_opcode_names() {
     let mut machine = opened();
     place(&mut machine, R0, u64::from(u32::MAX));
     place(&mut machine, R1, 1);
-    Emitter::emit_Xsgt32(
+    Emitter::emit(
         &mut machine,
-        &carried::Xsgt32 {
+        &::polyasm_format::operands::OpCode::Xsgt32(carried::Xsgt32 {
             into: I2,
             lhs: I0,
             rhs: I1,
-        },
+        }),
     )
     .expect("the signed comparison is written");
     store(&mut machine, R2, 0);
-    Emitter::emit_Xugt32(
+    Emitter::emit(
         &mut machine,
-        &carried::Xugt32 {
+        &::polyasm_format::operands::OpCode::Xugt32(carried::Xugt32 {
             into: I2,
             lhs: I0,
             rhs: I1,
-        },
+        }),
     )
     .expect("the unsigned comparison is written");
     store(&mut machine, R2, 1);
@@ -1827,8 +1984,11 @@ fn a_conditional_move_answers_the_side_its_whole_condition_names() {
     common::quartet(&mut machine, Opcode::XSelect64, R0, R3, R1, R2)
         .expect("a conditional move is written");
     store(&mut machine, R0, 1);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "select");
@@ -1888,8 +2048,11 @@ fn a_narrow_conditional_move_answers_the_side_its_low_word_names() {
     common::quartet(&mut machine, Opcode::XSelect32, R0, R3, R1, R2)
         .expect("a conditional move is written");
     store(&mut machine, R0, 1);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "narrow-select");
@@ -1975,8 +2138,11 @@ fn a_narrow_floating_move_leaves_zeroes_above_the_arm_it_took() {
         let word = i64::try_from(at).expect("a fixture is short");
         store(&mut machine, R0, word);
     }
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "narrow-float-select");
@@ -2019,8 +2185,11 @@ fn a_fused_multiply_add_accumulates_into_the_register_it_writes() {
     common::quartet(&mut machine, Opcode::Xmadd64, R0, R1, R2, R0)
         .expect("an accumulating multiply is written");
     store(&mut machine, R0, 0);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "multiply-add");
@@ -2068,8 +2237,11 @@ fn a_doubled_width_sum_carries_out_of_its_low_half_while_it_accumulates() {
         .expect("a doubled-width sum is written");
     store(&mut machine, R1, 0);
     store(&mut machine, R2, 1);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "add-wide");
@@ -2109,8 +2281,11 @@ fn a_doubled_width_difference_borrows_out_of_its_high_half() {
         .expect("a doubled-width difference is written");
     store(&mut machine, R0, 0);
     store(&mut machine, R5, 1);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "sub-wide");
@@ -2159,8 +2334,11 @@ fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to() {
         .expect("a signed widening multiply is written");
     store(&mut machine, R3, 2);
     store(&mut machine, R4, 3);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "widemul");
@@ -2184,23 +2362,23 @@ fn a_high_multiply_reads_the_signedness_its_row_names() {
     let mut machine = opened();
     place(&mut machine, R1, ALL_ONES);
     place(&mut machine, R2, ALL_ONES);
-    Emitter::emit_XMulHi64U(
+    Emitter::emit(
         &mut machine,
-        &carried::XMulHi64U {
+        &::polyasm_format::operands::OpCode::XMulHi64U(carried::XMulHi64U {
             into: I3,
             lhs: I1,
             rhs: I2,
-        },
+        }),
     )
     .expect("an unsigned high multiply is written");
     store(&mut machine, R3, 0);
-    Emitter::emit_XMulHi64S(
+    Emitter::emit(
         &mut machine,
-        &carried::XMulHi64S {
+        &::polyasm_format::operands::OpCode::XMulHi64S(carried::XMulHi64S {
             into: I3,
             lhs: I1,
             rhs: I2,
-        },
+        }),
     )
     .expect("a signed high multiply is written");
     store(&mut machine, R3, 1);
@@ -2292,8 +2470,11 @@ fn a_vector_body_this_machine_wrote_computes_what_its_body_spelled() {
         .expect("a bitmask is written");
     store(&mut machine, R4, 2);
 
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "vector");
@@ -2387,8 +2568,11 @@ fn a_shuffle_permutes_by_its_constant_and_a_swizzle_by_its_register() {
         .expect("a vector store is written");
     common::access(&mut machine, Opcode::VectorStoreX128, R3, BASE, 80)
         .expect("a vector store is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "shuffle");
@@ -2537,8 +2721,11 @@ fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
         )
         .expect("a vector store is written");
     }
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "lanewise");
@@ -2653,8 +2840,11 @@ fn a_float_crosses_to_memory_and_back_through_the_file_it_names() {
         .expect("a float sum is written");
     common::unary(&mut machine, Opcode::X64FromF64SSat, R0, R2)
         .expect("a truncation is written");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
 
     let module = validated(&machine, "float-memory");
@@ -2698,8 +2888,11 @@ fn a_selection_reads_a_float_constant_out_of_the_field_its_schema_names() {
         u128::from(WIDE.cast_unsigned()),
     )
     .expect("a double is placed");
-    Emitter::emit_Ret(&mut directed, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut directed,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut directed).expect("a record closed");
     validated(&directed, "float-constants");
     let body = directed.record(0).expect("the record is written").to_vec();
@@ -2791,8 +2984,11 @@ fn opened() -> Fixture {
 
 /// Closes a record, validates the module and runs it.
 fn finished(mut machine: Fixture, name: &str, words: usize) -> Vec<u64> {
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("a return is written");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return is written");
     Emitter::close(&mut machine).expect("a record closed");
     let module = validated(&machine, name);
     ran_words(&module, name, words)
@@ -3098,7 +3294,11 @@ fn the_two_roads_write_one_body_for_every_packed_shape() {
         .expect("a lane written");
     common::shuffle(&mut directed, Opcode::VShuffle, R6, R0, R1, IDENTITY)
         .expect("a byte shuffle");
-    Emitter::emit_Ret(&mut directed, &carried::Ret {}).expect("a return");
+    Emitter::emit(
+        &mut directed,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return");
     Emitter::close(&mut directed).expect("the record closes");
     let body = directed.record(0).expect("the record is written").to_vec();
 

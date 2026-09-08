@@ -104,6 +104,8 @@ pub enum Selected {
         ::polyasm_format::operands::carried::BrIfXugteq64U32<'static>,
     ),
     BrTable32,
+    XSpill64(::polyasm_format::operands::carried::XSpill64<'static>),
+    XRestore64(::polyasm_format::operands::carried::XRestore64<'static>),
     Xmov(::polyasm_format::operands::carried::Xmov<'static>),
     Xzero(::polyasm_format::operands::carried::Xzero<'static>),
     Xone(::polyasm_format::operands::carried::Xone<'static>),
@@ -294,6 +296,7 @@ pub enum Selected {
     Xpcadd(::polyasm_format::operands::carried::Xpcadd<'static>),
     XmovFp(::polyasm_format::operands::carried::XmovFp<'static>),
     XmovLr(::polyasm_format::operands::carried::XmovLr<'static>),
+    Bswap16(::polyasm_format::operands::carried::Bswap16<'static>),
     Bswap32(::polyasm_format::operands::carried::Bswap32<'static>),
     Bswap64(::polyasm_format::operands::carried::Bswap64<'static>),
     Xadd32UoverflowTrap(

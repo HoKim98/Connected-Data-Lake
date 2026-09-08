@@ -73,30 +73,40 @@ fn a_record_uses_typed_rows_for_constants_frames_and_return() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R1),
             immediate: 0x1234_5678_9abc_def0_u64.cast_signed(),
-        },
+        }),
     )
     .expect("the constant is emitted");
-    Emitter::emit_StackAlloc32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackAlloc32 { word: 64 },
+        &::polyasm_format::operands::OpCode::StackAlloc32(
+            carried::StackAlloc32 { word: 64 },
+        ),
     )
     .expect("the frame storage opens");
-    Emitter::emit_XmovFp(
+    Emitter::emit(
         &mut machine,
-        &carried::XmovFp {
+        &::polyasm_format::operands::OpCode::XmovFp(carried::XmovFp {
             into: integer(Register::R3),
-        },
+        }),
     )
     .expect("the frame pointer is emitted");
-    Emitter::emit_StackFree32(&mut machine, &carried::StackFree32 { word: 64 })
-        .expect("the frame storage closes");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the return is emitted");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::StackFree32(
+            carried::StackFree32 { word: 64 },
+        ),
+    )
+    .expect("the frame storage closes");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the return is emitted");
     Emitter::close(&mut machine).expect("the record closes");
     machine.emit_table().expect("the record table is emitted");
 
@@ -117,22 +127,27 @@ fn branches_and_calls_keep_their_named_operands() {
     Emitter::open(&mut machine, 0).expect("the record opens");
     Emitter::emit_label(&mut machine, Labeled { step: 0 })
         .expect("the landing is emitted");
-    Emitter::emit_BrIfXult64(
+    Emitter::emit(
         &mut machine,
-        &carried::BrIfXult64 {
+        &::polyasm_format::operands::OpCode::BrIfXult64(carried::BrIfXult64 {
             lhs: integer(Register::R1),
             rhs: integer(Register::R2),
             target: 0,
-        },
+        }),
     )
     .expect("the branch is emitted");
-    Emitter::emit_Call(&mut machine, &carried::Call { record: 1 })
-        .expect("the direct call is emitted");
-    Emitter::emit_CallIndirect(
+    Emitter::emit(
         &mut machine,
-        &carried::CallIndirect {
-            target: integer(Register::R4),
-        },
+        &::polyasm_format::operands::OpCode::Call(carried::Call { record: 1 }),
+    )
+    .expect("the direct call is emitted");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::CallIndirect(
+            carried::CallIndirect {
+                target: integer(Register::R4),
+            },
+        ),
     )
     .expect("the indirect call is emitted");
     Emitter::close(&mut machine).expect("the record closes");
@@ -151,8 +166,11 @@ fn record_table_is_emitted_once_from_unique_record_symbols() {
     let mut machine = machine(&mut object);
     for record in [7, 42] {
         Emitter::open(&mut machine, record).expect("the named record opens");
-        Emitter::emit_Ret(&mut machine, &carried::Ret {})
-            .expect("the named record returns");
+        Emitter::emit(
+            &mut machine,
+            &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+        )
+        .expect("the named record returns");
         Emitter::close(&mut machine).expect("the named record closes");
     }
 
@@ -180,22 +198,26 @@ fn large_negative_offsets_are_materialised_before_the_access_or_branch() {
     Emitter::open(&mut machine, 0).expect("the record opens");
     Emitter::emit_label(&mut machine, Labeled { step: 0 })
         .expect("the landing is emitted");
-    Emitter::emit_XLoad64LeO32(
+    Emitter::emit(
         &mut machine,
-        &carried::XLoad64LeO32 {
-            value: integer(Register::R0),
-            base: integer(Register::R1),
-            displacement: -0x1234_5678,
-        },
+        &::polyasm_format::operands::OpCode::XLoad64LeO32(
+            carried::XLoad64LeO32 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: -0x1234_5678,
+            },
+        ),
     )
     .expect("the displaced access is emitted");
-    Emitter::emit_BrIfXeq64I32(
+    Emitter::emit(
         &mut machine,
-        &carried::BrIfXeq64I32 {
-            lhs: integer(Register::R2),
-            rhs: 0xedcb_a988,
-            target: 0,
-        },
+        &::polyasm_format::operands::OpCode::BrIfXeq64I32(
+            carried::BrIfXeq64I32 {
+                lhs: integer(Register::R2),
+                rhs: 0xedcb_a988,
+                target: 0,
+            },
+        ),
     )
     .expect("the immediate branch is emitted");
     Emitter::close(&mut machine).expect("the record closes");
@@ -215,44 +237,50 @@ fn indexed_and_null_faulting_addresses_keep_every_operand() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_XLoad8U32X32(
+    Emitter::emit(
         &mut machine,
-        &carried::XLoad8U32X32 {
-            value: integer(Register::R1),
-            base: integer(Register::R2),
-            index: integer(Register::R3),
-            scale: 2,
-            displacement: 12,
-        },
+        &::polyasm_format::operands::OpCode::XLoad8U32X32(
+            carried::XLoad8U32X32 {
+                value: integer(Register::R1),
+                base: integer(Register::R2),
+                index: integer(Register::R3),
+                scale: 2,
+                displacement: 12,
+            },
+        ),
     )
     .expect("the indexed access is emitted");
-    Emitter::emit_XLoad8U32Z(
+    Emitter::emit(
         &mut machine,
-        &carried::XLoad8U32Z {
+        &::polyasm_format::operands::OpCode::XLoad8U32Z(carried::XLoad8U32Z {
             value: integer(Register::R4),
             base: integer(Register::R5),
             displacement: 0,
-        },
+        }),
     )
     .expect("the null-faulting access is emitted");
-    Emitter::emit_XLoad32LeS64O32(
+    Emitter::emit(
         &mut machine,
-        &carried::XLoad32LeS64O32 {
-            value: integer(Register::R6),
-            base: integer(Register::R7),
-            displacement: 0,
-        },
+        &::polyasm_format::operands::OpCode::XLoad32LeS64O32(
+            carried::XLoad32LeS64O32 {
+                value: integer(Register::R6),
+                base: integer(Register::R7),
+                displacement: 0,
+            },
+        ),
     )
     .expect("the signed word load is emitted");
-    let unsupported = Emitter::emit_XLoad8U32X32(
+    let unsupported = Emitter::emit(
         &mut machine,
-        &carried::XLoad8U32X32 {
-            value: integer(Register::R1),
-            base: integer(Register::R2),
-            index: integer(Register::R3),
-            scale: 32,
-            displacement: 0,
-        },
+        &::polyasm_format::operands::OpCode::XLoad8U32X32(
+            carried::XLoad8U32X32 {
+                value: integer(Register::R1),
+                base: integer(Register::R2),
+                index: integer(Register::R3),
+                scale: 32,
+                displacement: 0,
+            },
+        ),
     )
     .expect_err("a word index cannot be shifted out of its width");
     Emitter::close(&mut machine).expect("the record closes");
@@ -354,22 +382,22 @@ fn divisions_fault_on_the_zero_operand_their_width_reads() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_XDiv32U(
+    Emitter::emit(
         &mut machine,
-        &carried::XDiv32U {
+        &::polyasm_format::operands::OpCode::XDiv32U(carried::XDiv32U {
             into: integer(Register::R0),
             lhs: integer(Register::R1),
             rhs: integer(Register::R2),
-        },
+        }),
     )
     .expect("the narrow division is emitted");
-    Emitter::emit_XRem64S(
+    Emitter::emit(
         &mut machine,
-        &carried::XRem64S {
+        &::polyasm_format::operands::OpCode::XRem64S(carried::XRem64S {
             into: integer(Register::R3),
             lhs: integer(Register::R4),
             rhs: integer(Register::R5),
-        },
+        }),
     )
     .expect("the wide remainder is emitted");
     Emitter::close(&mut machine).expect("the record closes");
@@ -385,74 +413,93 @@ fn atomics_preserve_width_endian_and_operation_semantics() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_AtomicAddI8(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicAddI8 {
-            into: integer(Register::R0),
-            base: integer(Register::R1),
-            displacement: 0,
-            operand: integer(Register::R2),
-        },
+        &::polyasm_format::operands::OpCode::AtomicAddI8(
+            carried::AtomicAddI8 {
+                into: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 0,
+                operand: integer(Register::R2),
+            },
+        ),
     )
     .expect("the byte atomic add is emitted");
-    Emitter::emit_AtomicAndI32Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicAndI32Little {
-            into: integer(Register::R3),
-            base: integer(Register::R4),
-            displacement: 0,
-            operand: integer(Register::R5),
-        },
+        &::polyasm_format::operands::OpCode::AtomicAndI32Little(
+            carried::AtomicAndI32Little {
+                into: integer(Register::R3),
+                base: integer(Register::R4),
+                displacement: 0,
+                operand: integer(Register::R5),
+            },
+        ),
     )
     .expect("the word atomic and is emitted");
-    Emitter::emit_AtomicSubI64Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicSubI64Little {
-            into: integer(Register::R6),
-            base: integer(Register::R7),
-            displacement: 0,
-            operand: integer(Register::R8),
-        },
+        &::polyasm_format::operands::OpCode::AtomicSubI64Little(
+            carried::AtomicSubI64Little {
+                into: integer(Register::R6),
+                base: integer(Register::R7),
+                displacement: 0,
+                operand: integer(Register::R8),
+            },
+        ),
     )
     .expect("the wide atomic subtraction is emitted");
-    Emitter::emit_AtomicCompareAndSwapI64Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicCompareAndSwapI64Little {
-            into: integer(Register::R9),
-            base: integer(Register::R10),
-            displacement: 0,
-            operand: integer(Register::R11),
-        },
+        &::polyasm_format::operands::OpCode::AtomicCompareAndSwapI64Little(
+            carried::AtomicCompareAndSwapI64Little {
+                into: integer(Register::R9),
+                base: integer(Register::R10),
+                displacement: 0,
+                operand: integer(Register::R11),
+            },
+        ),
     )
     .expect("the wide compare and swap is emitted");
-    Emitter::emit_AtomicLoadI16Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicLoadI16Little {
-            into: integer(Register::R12),
-            base: integer(Register::R13),
-            displacement: 2,
-        },
+        &::polyasm_format::operands::OpCode::AtomicLoadI16Little(
+            carried::AtomicLoadI16Little {
+                into: integer(Register::R12),
+                base: integer(Register::R13),
+                displacement: 2,
+            },
+        ),
     )
     .expect("the atomic load is emitted");
-    Emitter::emit_AtomicStoreI64Little(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicStoreI64Little {
-            base: integer(Register::R13),
-            displacement: 8,
-            operand: integer(Register::R12),
-        },
+        &::polyasm_format::operands::OpCode::AtomicStoreI64Little(
+            carried::AtomicStoreI64Little {
+                base: integer(Register::R13),
+                displacement: 8,
+                operand: integer(Register::R12),
+            },
+        ),
     )
     .expect("the atomic store is emitted");
-    Emitter::emit_AtomicFence(&mut machine, &carried::AtomicFence {})
-        .expect("the atomic fence is emitted");
-    let reversed = Emitter::emit_AtomicAddI32Big(
+    Emitter::emit(
         &mut machine,
-        &carried::AtomicAddI32Big {
-            into: integer(Register::R0),
-            base: integer(Register::R1),
-            displacement: 0,
-            operand: integer(Register::R2),
-        },
+        &::polyasm_format::operands::OpCode::AtomicFence(
+            carried::AtomicFence {},
+        ),
+    )
+    .expect("the atomic fence is emitted");
+    let reversed = Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::AtomicAddI32Big(
+            carried::AtomicAddI32Big {
+                into: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 0,
+                operand: integer(Register::R2),
+            },
+        ),
     )
     .expect_err("the little-endian unit refuses a big-endian atomic");
     Emitter::close(&mut machine).expect("the record closes");
@@ -475,24 +522,32 @@ fn frame_accounting_refuses_overflow_and_underflow() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_StackAlloc32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackAlloc32 { word: 4090 },
+        &::polyasm_format::operands::OpCode::StackAlloc32(
+            carried::StackAlloc32 { word: 4090 },
+        ),
     )
     .expect("the first reservation fits the frame");
-    let overflow = Emitter::emit_StackAlloc32(
+    let overflow = Emitter::emit(
         &mut machine,
-        &carried::StackAlloc32 { word: 7 },
+        &::polyasm_format::operands::OpCode::StackAlloc32(
+            carried::StackAlloc32 { word: 7 },
+        ),
     )
     .expect_err("the cumulative reservation exceeds the frame");
-    let underflow = Emitter::emit_StackFree32(
+    let underflow = Emitter::emit(
         &mut machine,
-        &carried::StackFree32 { word: 4091 },
+        &::polyasm_format::operands::OpCode::StackFree32(
+            carried::StackFree32 { word: 4091 },
+        ),
     )
     .expect_err("the release exceeds the open reservation");
-    Emitter::emit_StackFree32(
+    Emitter::emit(
         &mut machine,
-        &carried::StackFree32 { word: 4090 },
+        &::polyasm_format::operands::OpCode::StackFree32(
+            carried::StackFree32 { word: 4090 },
+        ),
     )
     .expect("the exact reservation is released");
     Emitter::close(&mut machine).expect("the record closes");
@@ -576,20 +631,24 @@ fn frame_saves_refuse_banks_the_machine_cannot_store() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
     Emitter::open(&mut machine, 0).expect("the record opens");
-    let unavailable = Emitter::emit_PushFrameSave(
+    let unavailable = Emitter::emit(
         &mut machine,
-        &carried::PushFrameSave {
-            extent: ::core::num::NonZeroU32::new(8),
-            preserved,
-        },
+        &::polyasm_format::operands::OpCode::PushFrameSave(
+            carried::PushFrameSave {
+                extent: ::core::num::NonZeroU32::new(8),
+                preserved,
+            },
+        ),
     )
     .expect_err("the sixteen-register machine cannot save R16");
-    let malformed = Emitter::emit_PushFrameSave(
+    let malformed = Emitter::emit(
         &mut machine,
-        &carried::PushFrameSave {
-            extent: ::core::num::NonZeroU32::new(8),
-            preserved: u32::MAX,
-        },
+        &::polyasm_format::operands::OpCode::PushFrameSave(
+            carried::PushFrameSave {
+                extent: ::core::num::NonZeroU32::new(8),
+                preserved: u32::MAX,
+            },
+        ),
     )
     .expect_err("a malformed saved-register mask is refused");
     Emitter::close(&mut machine).expect("the record closes");
@@ -603,40 +662,50 @@ fn dedicated_runtime_methods_are_five_independent_static_refusals() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
 
-    let epipe = Emitter::emit_EpipeRunHost(
+    let epipe = Emitter::emit(
         &mut machine,
-        &carried::EpipeRunHost {
-            answer: integer(Register::R0),
-            return_slot: integer(Register::R1),
-            command_pointer: integer(Register::R2),
-            command_length: integer(Register::R3),
-        },
+        &::polyasm_format::operands::OpCode::EpipeRunHost(
+            carried::EpipeRunHost {
+                answer: integer(Register::R0),
+                return_slot: integer(Register::R1),
+                command_pointer: integer(Register::R2),
+                command_length: integer(Register::R3),
+            },
+        ),
     )
     .expect_err("DPU must refuse host-owned ePipe execution");
-    let read = Emitter::emit_RuntimeWorkRead(
+    let read = Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkRead {
-            answer: integer(Register::R4),
-        },
+        &::polyasm_format::operands::OpCode::RuntimeWorkRead(
+            carried::RuntimeWorkRead {
+                answer: integer(Register::R4),
+            },
+        ),
     )
     .expect_err("DPU must refuse runtime work reading");
-    let abort = Emitter::emit_RuntimeWorkAbort(
+    let abort = Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkAbort {
-            target: integer(Register::R5),
-        },
+        &::polyasm_format::operands::OpCode::RuntimeWorkAbort(
+            carried::RuntimeWorkAbort {
+                target: integer(Register::R5),
+            },
+        ),
     )
     .expect_err("DPU must refuse runtime work abortion");
-    let wake = Emitter::emit_RuntimeWorkWake(
+    let wake = Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkWake {
-            target: integer(Register::R6),
-        },
+        &::polyasm_format::operands::OpCode::RuntimeWorkWake(
+            carried::RuntimeWorkWake {
+                target: integer(Register::R6),
+            },
+        ),
     )
     .expect_err("DPU must refuse targeted runtime work waking");
-    let wake_current = Emitter::emit_RuntimeWorkWakeCurrent(
+    let wake_current = Emitter::emit(
         &mut machine,
-        &carried::RuntimeWorkWakeCurrent {},
+        &::polyasm_format::operands::OpCode::RuntimeWorkWakeCurrent(
+            carried::RuntimeWorkWakeCurrent {},
+        ),
     )
     .expect_err("DPU must refuse current runtime work waking");
 
@@ -696,9 +765,11 @@ fn every_runtime_role_has_its_own_operand_layout() {
 fn unrelated_indirect_host_call_remains_a_distinct_static_refusal() {
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = machine(&mut object);
-    let refusal = Emitter::emit_CallIndirectHost(
+    let refusal = Emitter::emit(
         &mut machine,
-        &carried::CallIndirectHost { syscall: 6 },
+        &::polyasm_format::operands::OpCode::CallIndirectHost(
+            carried::CallIndirectHost { syscall: 6 },
+        ),
     )
     .expect_err("DPU has no generic host-call ABI");
     assert!(matches!(refusal.kind(), ErrorKind::Unsupported));

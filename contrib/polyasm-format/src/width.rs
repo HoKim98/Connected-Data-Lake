@@ -30,11 +30,11 @@
 //!
 //! # What answers and what does not
 //!
-//! A row answers when it *reads integer operands at a stated width*. A
-//! hundred and fifty-two rows do, in pairs: seventy-six low and seventy-six
-//! whole, one of each per operation. That pairing is a property of the set
-//! and is held to in this module's own tests, so a row added to one half and
-//! forgotten in the other is a failure here.
+//! A row answers when it reads integer operands at a stated width. The
+//! thirty-two-bit and sixty-four-bit arithmetic rows remain paired.
+//! `Bswap16` additionally reads exactly sixteen bits and reverses their two
+//! bytes. It writes that value with zeroes in bits sixteen through sixty-three;
+//! source bits above fifteen and the previous destination do not survive.
 //!
 //! # The two refusals this refused to answer for
 //!
@@ -166,6 +166,9 @@ use crate::executable::Opcode;
 /// The width one scalar integer row reads its operands at.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Width {
+    /// The low sixteen bits, with every result bit above bit fifteen zero.
+    Sixteen,
+
     /// The low thirty-two bits of each operand, with the result filled from a
     /// zero above bit thirty-one.
     Low,
@@ -182,6 +185,7 @@ impl Width {
     #[inline]
     pub const fn bits(self) -> u32 {
         match self {
+            Self::Sixteen => 16,
             Self::Low => 32,
             Self::Whole => 64,
         }
@@ -195,7 +199,7 @@ impl Width {
     /// against a register size it would have to know.
     #[inline]
     pub const fn is_narrowed(self) -> bool {
-        matches!(self, Self::Low)
+        matches!(self, Self::Sixteen | Self::Low)
     }
 
     /// Answers the bits of one value a row of this width reads.
@@ -339,9 +343,9 @@ impl Width {
 
 /// How many low bits one extension reads, and whether it reads them signed.
 ///
-/// [`Width`] is the wrong shape for this and says so: it names the two widths
-/// an *arithmetic* row reads at, and an extension reads eight bits or sixteen
-/// as readily as thirty-two. So an extension carries a bit count of its own,
+/// An extension additionally carries whether the source sign fills the
+/// result. Its source may be eight bits, which no arithmetic row reads,
+/// so an extension carries a bit count of its own,
 /// and the sign beside it, because the two together are one sentence — the
 /// same operand read as a signed number or an unsigned one is two different
 /// registers afterwards, and neither number means anything without the other.
@@ -433,7 +437,7 @@ impl Extension {
 
     /// Answers the bits of one operand this extension reads.
     ///
-    /// The sibling of [`Width::narrowed`], at a width [`Width`] cannot name.
+    /// The sibling of [`Width::narrowed`], including eight-bit extensions.
     #[inline]
     pub const fn narrowed(self, value: u64) -> u64 {
         value & self.mask()
@@ -468,6 +472,7 @@ impl Extension {
 #[inline]
 pub const fn width(opcode: Opcode) -> Option<Width> {
     Some(match opcode {
+        Opcode::Bswap16 => Width::Sixteen,
         Opcode::Xadd32
         | Opcode::Xadd32UoverflowTrap
         | Opcode::Xadd32U8
@@ -879,10 +884,8 @@ pub fn seated(opcode: Opcode) -> Option<Extension> {
         );
         return self::narrower(bits, signed);
     }
-    let Some(Width::Low) = self::width(opcode) else {
-        return None;
-    };
-    self::narrower(Width::Low.bits(), false)
+    let carried = self::width(opcode)?;
+    self::narrower(carried.bits(), false)
 }
 
 /// Answers the row that seats a register value the way `opcode` seats its own,
@@ -1416,14 +1419,14 @@ mod tests {
             .filter(|opcode| extension(**opcode).is_some())
             .count();
         assert_eq!(
-            arithmetic, 88,
+            arithmetic, 89,
             "the low half of the scalar table is a different size here than \
              it is where it is counted",
         );
         assert_eq!(widening, 3, "the unsigned widenings are not three rows");
         assert_eq!(
             promised.len(),
-            141,
+            142,
             "the arithmetic, packet reads and unsigned memory loads promise zero fill",
         );
         for opcode in promised {
@@ -1460,15 +1463,13 @@ mod tests {
                 ));
                 continue;
             }
+            let carried = width(opcode)
+                .expect("a scalar row promises a zero fill at its own width");
+            assert!(carried.is_narrowed(), "{opcode:?} states a whole width");
             assert_eq!(
-                width(opcode),
-                Some(Width::Low),
-                "{opcode:?} promises a zero fill and states no low width"
-            );
-            assert_eq!(
-                Width::Low.answered(probe) >> Width::Low.bits(),
+                carried.answered(probe) >> carried.bits(),
                 0,
-                "a low answer reaches above bit thirty-one"
+                "a narrow answer reaches above its declared width"
             );
         }
     }
@@ -1640,7 +1641,7 @@ mod tests {
         assert_ne!(unsigned, 0, "no row of the registry seats with zeroes");
         assert_eq!(
             (seating.len(), signed, unsigned),
-            (173, 32, 141),
+            (174, 32, 142),
             "the seating census moved",
         );
         assert_eq!(
@@ -2222,6 +2223,11 @@ mod tests {
             match (writes_float, precision(opcode)) {
                 (true, None) => silent.push(opcode),
                 (false, Some(_)) => spoken.push(opcode),
+                (true, Some(Width::Sixteen)) => {
+                    panic!(
+                        "{opcode:?} declares an unsupported floating precision"
+                    )
+                }
                 (true, Some(Width::Low)) => single += 1,
                 (true, Some(Width::Whole)) => double += 1,
                 (false, None) => {}
@@ -2352,6 +2358,11 @@ mod tests {
                  floating register"
             );
             match named {
+                Width::Sixteen => {
+                    panic!(
+                        "{opcode:?} declares an unsupported floating precision"
+                    )
+                }
                 Width::Low => {
                     narrow = narrow.saturating_add(1);
                     assert_eq!(
@@ -2432,6 +2443,11 @@ mod tests {
                 panic!("a group just found is at no position")
             };
             match named {
+                Width::Sixteen => {
+                    panic!(
+                        "{opcode:?} declares an unsupported floating precision"
+                    )
+                }
                 Width::Low => group.1 = group.1.saturating_add(1),
                 Width::Whole => group.2 = group.2.saturating_add(1),
             }
@@ -2520,6 +2536,11 @@ mod tests {
             match (reads_float, operand_precision(opcode)) {
                 (true, None) => silent.push(opcode),
                 (false, Some(_)) => spoken.push(opcode),
+                (true, Some(Width::Sixteen)) => {
+                    panic!(
+                        "{opcode:?} declares an unsupported floating precision"
+                    )
+                }
                 (true, Some(Width::Low)) => single += 1,
                 (true, Some(Width::Whole)) => double += 1,
                 (false, None) => {}
@@ -2682,6 +2703,11 @@ mod tests {
                 panic!("a group just found is at no position")
             };
             match named {
+                Width::Sixteen => {
+                    panic!(
+                        "{opcode:?} declares an unsupported floating precision"
+                    )
+                }
                 Width::Low => group.1 = group.1.saturating_add(1),
                 Width::Whole => group.2 = group.2.saturating_add(1),
             }

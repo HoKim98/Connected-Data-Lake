@@ -111,6 +111,7 @@ pub(crate) struct Opened {
 /// byte zero is a real answer that a zero-filled cell could not be told from.
 #[derive(Debug)]
 pub struct Emission<'lent> {
+    pub(super) private: crate::private::Layout,
     /// The bytes this emitter writes into, and how many it has spent.
     pub(crate) assembler: Assembler<'lent>,
 
@@ -222,6 +223,7 @@ impl<'lent> Emission<'lent> {
                 .max(fetch_window()),
         };
         Ok(Self {
+            private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
                 written: 0,
@@ -379,6 +381,151 @@ impl Emitter for Emission<'_> {
     /// is written through `&mut self` into the bytes it was lent, so there is
     /// nothing here for a selection to reach. A backend walks this machine by
     /// opening a record, directing its rows and closing it.
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let carried::XSpill64 { slot, value } = *operands;
+        let offset = self.private.offset(slot)?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: super::slot(Slot {
+                guest: value.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: Register::R15.extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory {
+                base: Register::R15,
+                displacement: offset,
+            },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: Register::R15.extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::StoreImmediate.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: MoveExtension::Immediate.field(),
+            memory: Memory {
+                base: Register::R15,
+                displacement: offset + 8,
+            },
+        })?;
+        self.assembler
+            .immediate_doubleword(ImmediateDoubleword { value: 1 })
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let carried::XRestore64 { answer, slot } = *operands;
+        let offset = self.private.offset(slot)?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: Register::R15.extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory {
+                base: Register::R15,
+                displacement: offset + 8,
+            },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::TestRegisterAgainstMemory.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: scratch().field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned {
+                condition: Condition::NotEqual,
+            }),
+        })?;
+        let initialized = self.assembler.pending()?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::Undefined.byte(),
+        })?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved {
+            transfer: initialized,
+            landing,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: Register::R15.extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory {
+                base: Register::R15,
+                displacement: offset,
+            },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: super::slot(Slot {
+                guest: answer.register,
+            })?,
+        })
+    }
+
     #[inline]
     fn select(
         &self,
@@ -506,6 +653,7 @@ impl Emitter for Emission<'_> {
             ending: Ending::Record,
         });
         self.assembler.vacate();
+        self.private = crate::private::Layout::default();
         self.opened = Some(Opened {
             record,
             code: self.assembler.written,
@@ -596,6 +744,7 @@ impl Emitter for Emission<'_> {
         for landing in self.landings.iter_mut() {
             *landing = None;
         }
+        self.private_entrance(code)?;
         self.record = Some(code);
         let Some(written) = self.assembler.written.checked_sub(code) else {
             bail!(
@@ -12207,6 +12356,69 @@ impl Emitter for Emission<'_> {
              kept",
             into.register.number()
         )
+    }
+
+    /// Reverses the low two bytes and clears every bit above them.
+    #[inline]
+    fn emit_Bswap16(&mut self, operands: &carried::Bswap16<'_>) -> Result<()> {
+        let carried::Bswap16 { into, from } = *operands;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: from.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::ReverseBytes.folded(Folded {
+                register: scratch(),
+            }),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ShiftByImmediate.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: ShiftExtension::ShiftRightLogical.field(),
+            memory: scratch().field(),
+        })?;
+        self.assembler.immediate_byte(ImmediateByte { value: 16 })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot {
+                guest: into.register,
+            })?,
+        })
     }
 
     /// Reverses the four low bytes of one guest register.

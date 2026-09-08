@@ -540,6 +540,7 @@ macro_rules! steppings {
                 false => carries,
             };
             let by = match crate::width::width(opcode)? {
+                crate::width::Width::Sixteen => return None,
                 crate::width::Width::Low => {
                     let wrapped = u32::try_from(stepped & 0xFFFF_FFFF).ok()?;
                     i32::from_ne_bytes(wrapped.to_ne_bytes())

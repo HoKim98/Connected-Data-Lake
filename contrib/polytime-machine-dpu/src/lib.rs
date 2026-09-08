@@ -30,6 +30,11 @@
 //!
 //! See [`machine`] for the four places the trait and this device disagree.
 //!
+//! Each native record invocation reserves 128 private 64-bit slots with
+//! independent initialized words. Its 2,048-byte private area and 32-byte
+//! native header are separate from the configured guest frame. `Ret` restores
+//! the caller's private-area base; an undefined restore traps with `BRK`.
+//!
 //! # It allocates nothing
 //!
 //! Every buffer is a const-generic array or a slice the caller lends. There

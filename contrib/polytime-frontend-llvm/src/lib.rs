@@ -136,7 +136,7 @@ impl LlvmFrontend {
         }
         lower::packet::validate(&module, &machine.get_target_data())?;
         self.optimize(&module, &machine)?;
-        self.assemble(&module, &machine)
+        self.assemble(&module)
     }
 
     /// Builds the machine one module is optimized against.
@@ -216,7 +216,7 @@ impl LlvmFrontend {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "llvm_assemble",
         level = tracing::Level::INFO,
-        skip(self, module, machine),
+        skip(self, module),
         err(Display),
     ))]
     /// Turns one optimized module into a finished PolyASM container.
@@ -234,12 +234,10 @@ impl LlvmFrontend {
     /// a refusal so that entering it stops, and never answers wrongly. The
     /// name is said here and the count below, because a trap nobody counted is
     /// the one thing that makes this worse than not building.
-    fn assemble(
-        &self,
-        module: &Module<'_>,
-        machine: &TargetMachine,
-    ) -> Result<Vec<u8>> {
-        let layout = machine.get_target_data();
+    fn assemble(&self, module: &Module<'_>) -> Result<Vec<u8>> {
+        let layout = ::inkwell::targets::TargetData::create(
+            module.get_data_layout().as_str().to_string_lossy().as_ref(),
+        );
         let pointer_width = pointer_width(&layout)?;
         let aliased = resolve_aliases(module);
         name_anonymous(module);

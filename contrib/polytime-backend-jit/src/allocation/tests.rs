@@ -144,6 +144,11 @@ fn execute(named: Executing<'_>) {
                         .wrapping_add(row.immediate),
                 )
             }
+            OpCode::Bswap16(row) => {
+                let source = registers[row.from.register.number() as usize];
+                registers[row.into.register.number() as usize] =
+                    ((source & 0xff) << 8) | ((source >> 8) & 0xff);
+            }
             OpCode::XSpill64(row) => {
                 slots.insert(
                     row.slot.index,
@@ -943,5 +948,159 @@ fn a_callee_cannot_restore_the_callers_private_slot() {
             })
             .is_err()
         );
+    }
+}
+
+#[test]
+fn allocated_byte_reversal_discards_poison_for_every_sixteen_bit_input() {
+    for into in [Register::R29, Register::R31] {
+        let fixture = Fixture {
+            records: vec![vec![
+                OpCode::Xmov(op::Xmov {
+                    into: integer(Register::R31),
+                    from: integer(Register::R0),
+                }),
+                OpCode::Bswap16(op::Bswap16 {
+                    into: integer(into),
+                    from: integer(Register::R31),
+                }),
+                OpCode::Xmov(op::Xmov {
+                    into: integer(Register::R0),
+                    from: integer(into),
+                }),
+                RET,
+            ]],
+        };
+        for target in [Target::LinuxEbpf, Target::IndependentBpf] {
+            let allocated = allocate(Allocating {
+                program: &fixture,
+                target,
+                entry: 0,
+            })
+            .unwrap();
+            assert_eq!(
+                allocated
+                    .program
+                    .steps()
+                    .iter()
+                    .filter(|step| {
+                        step.live && step.opcode == Opcode::Bswap16
+                    })
+                    .count(),
+                1,
+            );
+            for upper in
+                [0, 0xffff_ffff_ffff_0000, 0x0123_4567_89ab_0000, 1 << 63]
+            {
+                for low in 0..=u16::MAX {
+                    let input = upper | u64::from(low);
+                    let mut registers = [u64::MAX; Register::WIDTH];
+                    for binding in &allocated.records[0].inputs {
+                        assert_eq!(binding.value, Register::R0);
+                        registers[binding.register.number() as usize] = input;
+                    }
+                    execute(Executing {
+                        program: &allocated.program,
+                        record: 0,
+                        registers: &mut registers,
+                        fuel: &mut 100,
+                    });
+                    assert_eq!(
+                        registers[0],
+                        u64::from(low.swap_bytes()),
+                        "{target:?}, {into:?}, input {input:#x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn byte_reversal_survives_private_spill_pressure_and_caller_live_values() {
+    let mut caller = pressure();
+    caller.push(OpCode::Call1(op::Call1 {
+        record: 1,
+        argument0: integer(Register::R0),
+    }));
+    for register in &Register::EVERY[1..=14] {
+        caller.push(OpCode::Xadd64(op::Xadd64 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R0),
+            rhs: integer(*register),
+        }));
+    }
+    caller.push(RET);
+    let fixture = Fixture {
+        records: vec![
+            caller,
+            vec![
+                OpCode::Bswap16(op::Bswap16 {
+                    into: integer(Register::R0),
+                    from: integer(Register::R0),
+                }),
+                RET,
+            ],
+        ],
+    };
+    let preserved_sum = (1..=14).fold(0_u64, |sum, index| {
+        sum.wrapping_add(0x1000_0000_0000_0000 + index)
+    });
+    for allocated in check(Checking {
+        fixture: &fixture,
+        input: 0xffff_ffff_ffff_0008,
+        expected: preserved_sum.wrapping_add(0x0800),
+    }) {
+        assert!(allocated.records[0].spills > 0);
+        assert!(allocated.records[0].restores > 0);
+        assert!(allocated.records[0].peak_live_values > 10);
+        assert_eq!(allocated.records[1].spills, 0);
+    }
+}
+
+#[test]
+fn independent_bpf_placement_keeps_all_ten_declared_registers_available() {
+    assert_eq!(Target::IndependentBpf.registers(), &Register::EVERY[..10]);
+    assert_eq!(
+        Target::IndependentBpf.registers().last(),
+        Some(&Register::R9)
+    );
+}
+
+#[test]
+fn byte_reversal_preserves_the_source_when_both_values_remain_live() {
+    let fixture = Fixture {
+        records: vec![vec![
+            OpCode::Xmov(op::Xmov {
+                into: integer(Register::R31),
+                from: integer(Register::R0),
+            }),
+            OpCode::Bswap16(op::Bswap16 {
+                into: integer(Register::R29),
+                from: integer(Register::R31),
+            }),
+            OpCode::Xadd64(op::Xadd64 {
+                into: integer(Register::R0),
+                lhs: integer(Register::R29),
+                rhs: integer(Register::R31),
+            }),
+            RET,
+        ]],
+    };
+    for input in [0, 0x0800, 0x0123_4567_89ab_cdef, u64::MAX] {
+        for allocated in check(Checking {
+            fixture: &fixture,
+            input,
+            expected: input
+                .wrapping_add(u64::from((input as u16).swap_bytes())),
+        }) {
+            let swap = allocated
+                .program
+                .steps()
+                .iter()
+                .find(|step| step.opcode == Opcode::Bswap16)
+                .unwrap();
+            assert_ne!(swap.regs[0], swap.regs[1]);
+        }
     }
 }

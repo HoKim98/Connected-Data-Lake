@@ -11,6 +11,7 @@ use ::wasm_direct_core::error::error;
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selected {
     pub(crate) opcode: Option<Opcode>,
+    pub(crate) table_target: Option<u32>,
     pub(crate) registers: [Option<Register>; ::polyasm_format::SCHEMA_SLOTS],
     pub(crate) private_slot: Option<::polyasm_format::spill::Slot>,
     pub(crate) immediate: i64,

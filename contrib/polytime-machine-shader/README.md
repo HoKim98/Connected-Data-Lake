@@ -56,8 +56,10 @@ RGB 밝기가 되고 알파는 1입니다. 색상 함수는 `#[repr(C)]` 구조�
 `Invocation`은 정수와 실수 register file을 가집니다. 호출 앱은
 `invocation.floating[Register::R0]`처럼 전용 enum으로 접근합니다. 업로드는
 각 값을 명시적인 little-endian 바이트로 기록하며 Rust 메모리를 캐스팅하지
-않습니다. 저장 버퍼에서 invocation 하나는 정확히 260바이트입니다. 마지막
-4바이트는 `ExecutionStatus`이며 성공 또는 메모리 범위 오류를 나타냅니다.
+않습니다. 저장 버퍼에서 invocation 하나는 정확히 388바이트입니다. 마지막
+4바이트는 `ExecutionStatus`이며 성공, 메모리 범위 오류 또는 미정의 private slot 복원 오류를 나타냅니다.
+정수 register file은 `u64`이며 WGSL은 `Integer { lower: u32, upper: u32 }`로
+각 값을 보존합니다. 정수 256바이트, 실수 128바이트, 상태 4바이트 순서입니다.
 독립적으로 저장한 WGSL도 이 필드 배치와 workgroup 크기를 검사합니다.
 
 `Engine::kernel`로 pipeline을 한 번 만든 뒤 `Engine::dispatch`로 기존
@@ -65,7 +67,7 @@ command encoder에 작업을 기록합니다. 버퍼는 GPU에 유지할 수 있
 선택 사항입니다. `Partition` 단위로 브라우저와 서버가 같은 계산을 실행할 수
 있습니다. 네트워크 전송과 여러 서버에 작업을 배치하는 실행기는 포함하지 않습니다.
 
-현재 machine은 독립 invocation의 32비트 scalar 계산과 private 선형 메모리를
+현재 machine은 독립 invocation의 32비트 scalar 계산, 64비트 정수 저장과 private 선형 메모리를
 지원합니다. `machine.memory(LinearMemory { bytes, initial })`로 정확한 바이트
 크기와 초기 바이트를 지정합니다. 나머지 공간은 0으로 초기화되고 invocation마다
 독립적입니다. GPU에 영구 유지하는 `Partition`은 레지스터 상태이며 이 private
@@ -82,9 +84,21 @@ command encoder에 작업을 기록합니다. 버퍼는 GPU에 유지할 수 있
 
 잘못된 접근은 호출 전체를 종료합니다. compute는 오류 상태를 기록하고 원래
 레지스터를 유지하며 fragment는 해당 픽셀을 discard합니다. 공유 메모리,
-texture, barrier, 64비트 정수 및 임의 제어 흐름은 아직 구현되지 않았습니다.
+texture, barrier, 일반 64비트 산술 및 임의 제어 흐름은 아직 구현되지 않았습니다.
 패킷 context를 요구하는 20개 명령도 거부하며 선형 메모리 주소로 치환하지
 않습니다.
+
+`Bswap16`, `Bswap32`, `Bswap64`는 각 폭의 바이트 순서를 바꿉니다.
+16·32비트 결과는 상위 비트를 0으로 채우며 동일한 입력·출력 레지스터도 지원합니다.
+`Xmov`와 `Xconst64`는 64비트 전체를 보존합니다. signed constant는 64비트로
+부호 확장하며 32비트 산술 결과는 상위 32비트를 0으로 채웁니다.
+
+`XSpill64`와 `XRestore64`는 호출마다 독립적인 64비트 slot을 사용합니다.
+slot은 일반 WGSL 함수 지역 변수이며 게스트 선형 메모리로 접근할 수 없습니다.
+callee가 같은 slot 번호를 사용해도 caller의 값은 유지됩니다. 도달한 spill이
+없는 restore는 `UndefinedPrivateSlot`을 반환하며 계산 결과를 커밋하지 않습니다.
+slot 번호는 전체 `u16` 범위이며 실제 사용하는 번호만 선언합니다. WGSL의
+재귀 호출 제한은 그대로 적용됩니다. packet provenance를 요구하는 명령은 지원하지 않습니다.
 
 ## 검증과 측정
 

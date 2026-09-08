@@ -282,9 +282,9 @@ impl Engine {
                         for record in records {
                             let mut invocation = Invocation::default();
                             let (integer, integer_remainder) =
-                                record[..128].as_chunks::<4>();
+                                record[..256].as_chunks::<8>();
                             let (floating, floating_remainder) =
-                                record[128..256].as_chunks::<4>();
+                                record[256..384].as_chunks::<4>();
                             if !integer_remainder.is_empty()
                                 || !floating_remainder.is_empty()
                             {
@@ -294,7 +294,7 @@ impl Engine {
                                 crate::Register::EVERY.into_iter().zip(integer)
                             {
                                 invocation.integer[register] =
-                                    u32::from_le_bytes(*encoded);
+                                    u64::from_le_bytes(*encoded);
                             }
                             for (register, encoded) in
                                 crate::Register::EVERY.into_iter().zip(floating)
@@ -304,12 +304,13 @@ impl Engine {
                                 );
                             }
                             invocation.status = match u32::from_le_bytes(
-                                record[256..260]
+                                record[384..388]
                                     .try_into()
                                     .map_err(|_| Error::Extent)?,
                             ) {
                                 0 => ExecutionStatus::Returned,
                                 1 => ExecutionStatus::MemoryOutOfBounds,
+                                2 => ExecutionStatus::UndefinedPrivateSlot,
                                 _ => return Err(Error::Extent),
                             };
                             invocations.push(invocation);
@@ -408,15 +409,15 @@ fn invocation_layout(module: &::naga::Module) -> bool {
     };
     if *span != Invocation::BYTES as u32
         || integer.offset != 0
-        || floating.offset != 128
-        || status.offset != 256
+        || floating.offset != 256
+        || status.offset != 384
     {
         return false;
     }
     let TypeInner::Array {
         base: integer_type,
         size: ArraySize::Constant(integer_count),
-        stride: 4,
+        stride: 8,
     } = &module.types[integer.ty].inner
     else {
         return false;
@@ -429,9 +430,26 @@ fn invocation_layout(module: &::naga::Module) -> bool {
     else {
         return false;
     };
+    let TypeInner::Struct {
+        members: words,
+        span: 8,
+    } = &module.types[*integer_type].inner
+    else {
+        return false;
+    };
+    let [lower, upper] = words.as_slice() else {
+        return false;
+    };
     integer_count.get() == 32
         && floating_count.get() == 32
-        && module.types[*integer_type].inner
+        && lower.offset == 0
+        && upper.offset == 4
+        && module.types[lower.ty].inner
+            == TypeInner::Scalar(Scalar {
+                kind: ScalarKind::Uint,
+                width: 4,
+            })
+        && module.types[upper.ty].inner
             == TypeInner::Scalar(Scalar {
                 kind: ScalarKind::Uint,
                 width: 4,

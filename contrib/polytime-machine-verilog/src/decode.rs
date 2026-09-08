@@ -14,6 +14,7 @@ use ::polyasm_format::{
         instructions,
     },
     register::Register,
+    spill::Slot,
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
@@ -36,6 +37,8 @@ pub struct Fields {
     pub regs: [Register; 4],
     /// The record a direct call enters.
     pub record: u32,
+    /// Invocation-private identity, never a guest address.
+    pub slot: Slot,
     /// The program counter a control transfer resolved to.
     pub target: u32,
 }
@@ -47,6 +50,7 @@ impl Default for Fields {
             immediate: 0,
             regs: [Register::R0; 4],
             record: 0,
+            slot: Slot { index: 0 },
             target: 0,
         }
     }
@@ -248,6 +252,12 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
             fields.regs[2] = operands.register()?;
             fields.regs[3] = operands.register()?;
             fields.record = operands.u32()?;
+        }
+        OperandLayout::IntegerSpill | OperandLayout::IntegerRestore => {
+            fields.regs[0] = operands.register()?;
+            fields.slot = Slot {
+                index: operands.u16()?,
+            };
         }
         OperandLayout::Register => fields.regs[0] = operands.register()?,
         OperandLayout::TwoRegisters => {

@@ -93,7 +93,7 @@ fn actual_compute_reuses_gpu_state_and_independent_partitions() {
     let inputs: Vec<_> = (0u32..257)
         .map(|index| {
             let mut state = Invocation::default();
-            state.integer[Register::R0] = u32::MAX - index;
+            state.integer[Register::R0] = u64::from(u32::MAX - index);
             state.integer[Register::R1] = 13;
             state.integer[Register::R31] = 0x1234_5678;
             state.floating[Register::R0] = index as f32 * 0.125;
@@ -152,7 +152,7 @@ fn actual_compute_reuses_gpu_state_and_independent_partitions() {
     for (before, after) in inputs.iter().zip(&result) {
         let mut expected = before.clone();
         expected.integer[Register::R0] =
-            before.integer[Register::R0].wrapping_add(65);
+            u64::from((before.integer[Register::R0] as u32).wrapping_add(65));
         expected.floating[Register::R0] = before.floating[Register::R0] * 32.0;
         assert_eq!(*after, expected);
     }
@@ -311,12 +311,30 @@ fn aot_invocation_transport_requires_the_exact_typed_register_layout() {
     let engine = engine();
     for fields in [
         "integer: array<u32, 32>, floating: array<f32, 32>,",
+        "integer: array<u32, 32>, floating: array<f32, 32>, status: u32,",
         "integer: array<f32, 32>, floating: array<u32, 32>, status: u32,",
         "integer: array<u32, 32>, floating: array<f32, 32>, status: f32,",
     ] {
         let artifact = polytime_machine_shader::ComputeShader {
             wgsl: format!(
                 "struct Invocation {{ {fields} }}\n@group(0) @binding(0) var<storage, read_write> invocations: array<Invocation>;\n@compute @workgroup_size(64) fn polyasm_compute() {{}}"
+            ),
+            workgroup_size: 64.try_into().unwrap(),
+        };
+        assert!(matches!(
+            pollster::block_on(engine.kernel(&artifact)),
+            Err(polytime_machine_shader::engine::Error::Validation(_))
+        ));
+    }
+    for words in [
+        "lower: u32, upper: f32,",
+        "lower: f32, upper: u32,",
+        "lower: u32, upper: i32,",
+        "lower: vec2<u32>, upper: u32,",
+    ] {
+        let artifact = polytime_machine_shader::ComputeShader {
+            wgsl: format!(
+                "struct Integer {{ {words} }}\nstruct Invocation {{ integer: array<Integer, 32>, floating: array<f32, 32>, status: u32, }}\n@group(0) @binding(0) var<storage, read_write> invocations: array<Invocation>;\n@compute @workgroup_size(64) fn polyasm_compute() {{}}"
             ),
             workgroup_size: 64.try_into().unwrap(),
         };
@@ -397,8 +415,8 @@ fn actual_integer_edges_match_polyasm_wrapping_and_masked_shifts() {
             [0u32, 1, 31, 32, 33, 63, 64, u32::MAX].into_iter().map(
                 move |shift| {
                     let mut state = Invocation::default();
-                    state.integer[Register::R0] = value;
-                    state.integer[Register::R1] = shift;
+                    state.integer[Register::R0] = u64::from(value);
+                    state.integer[Register::R1] = u64::from(shift);
                     state
                 },
             )
@@ -430,21 +448,21 @@ fn actual_integer_edges_match_polyasm_wrapping_and_masked_shifts() {
     complete(&engine.device);
     let outputs = receiver.recv().unwrap().unwrap();
     for (input, output) in inputs.iter().zip(outputs) {
-        let value = input.integer[Register::R0];
-        let shift = input.integer[Register::R1];
+        let value = input.integer[Register::R0] as u32;
+        let shift = input.integer[Register::R1] as u32;
         let mut expected = input.clone();
-        expected.integer[Register::R3] = value.rotate_left(shift);
-        expected.integer[Register::R4] = value.rotate_right(shift);
+        expected.integer[Register::R3] = u64::from(value.rotate_left(shift));
+        expected.integer[Register::R4] = u64::from(value.rotate_right(shift));
         expected.integer[Register::R5] =
-            value.cast_signed().wrapping_shr(shift).cast_unsigned();
-        expected.integer[Register::R6] = u32::MAX;
-        expected.integer[Register::R7] = value ^ shift;
+            u64::from(value.cast_signed().wrapping_shr(shift).cast_unsigned());
+        expected.integer[Register::R6] = u64::MAX;
+        expected.integer[Register::R7] = u64::from(value ^ shift);
         expected.integer[Register::R8] =
-            value.wrapping_mul((-128i32).cast_unsigned());
-        expected.integer[Register::R9] = value & 0x8000_0000;
-        expected.integer[Register::R10] = value.leading_zeros();
-        expected.integer[Register::R11] = value.trailing_zeros();
-        expected.integer[Register::R12] = value.count_ones();
+            u64::from(value.wrapping_mul((-128i32).cast_unsigned()));
+        expected.integer[Register::R9] = u64::from(value & 0x8000_0000);
+        expected.integer[Register::R10] = u64::from(value.leading_zeros());
+        expected.integer[Register::R11] = u64::from(value.trailing_zeros());
+        expected.integer[Register::R12] = u64::from(value.count_ones());
         assert_eq!(output, expected);
     }
 }

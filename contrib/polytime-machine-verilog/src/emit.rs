@@ -470,7 +470,9 @@ fn spelling(opcode: Opcode) -> Result<Spelling> {
         Opcode::Xclz32 | Opcode::Xclz64 => Spelling::Scan(true),
         Opcode::Xctz32 | Opcode::Xctz64 => Spelling::Scan(false),
         Opcode::Xpopcnt32 | Opcode::Xpopcnt64 => Spelling::Population,
-        Opcode::Bswap32 | Opcode::Bswap64 => Spelling::ByteSwap,
+        Opcode::Bswap16 | Opcode::Bswap32 | Opcode::Bswap64 => {
+            Spelling::ByteSwap
+        }
         Opcode::Xlowbits32U6 | Opcode::Xlowbits64U6 => Spelling::LowBits,
         Opcode::XSelect32 | Opcode::XSelect64 => Spelling::Conditional,
         Opcode::Xmadd32 | Opcode::Xmadd64 => Spelling::Accumulate,
@@ -617,6 +619,7 @@ pub fn performed(
         };
         let second = at.narrowed(whole);
         let (answer, overflowed) = match at {
+            Width::Sixteen => return Ok(None),
             Width::Low => {
                 let first = u32::try_from(first).unwrap_or_default();
                 let second = u32::try_from(second).unwrap_or_default();
@@ -635,6 +638,7 @@ pub fn performed(
             return Ok(None);
         };
         return Ok(Some(match at {
+            Width::Sixteen => return Ok(None),
             Width::Low => {
                 let answer = u32::try_from(first)
                     .unwrap_or_default()
@@ -649,6 +653,7 @@ pub fn performed(
             return Ok(None);
         };
         return Ok(Some(match at {
+            Width::Sixteen => return Ok(None),
             Width::Low => {
                 (left & (u64::from(u32::MAX) << u32::BITS))
                     | (first
@@ -676,6 +681,9 @@ pub fn performed(
             }
             Unary::Population => u64::from(first.count_ones()),
             Unary::ByteSwap => match at {
+                Width::Sixteen => u64::from(
+                    u16::try_from(first).unwrap_or_default().swap_bytes(),
+                ),
                 Width::Low => u64::from(
                     u32::try_from(first).unwrap_or_default().swap_bytes(),
                 ),
@@ -1009,6 +1017,7 @@ pub(crate) fn module_open(
         "frame_ceiling <= STACK_TOP;",
         "call_depth <= 0;",
         "status <= {XLEN{1'b0}};",
+        "private_valid <= {((CALL_DEPTH+1)*PRIVATE_SLOTS){1'b0}};",
         "for (index = 0; index < REGISTERS; index = index + 1) begin",
     ] {
         sink.indent(3)?;
@@ -1045,7 +1054,10 @@ pub(crate) fn module_open(
 }
 
 /// Writes everything after the last arm of one record's module.
-pub fn module_close(sink: &mut Sink<'_>) -> Result<()> {
+pub(crate) fn module_close(
+    sink: &mut Sink<'_>,
+    slots: &alloc::collections::BTreeSet<::polyasm_format::spill::Slot>,
+) -> Result<()> {
     sink.indent(ARM)?;
     sink.text("default: begin")?;
     sink.newline()?;
@@ -1064,6 +1076,20 @@ pub fn module_close(sink: &mut Sink<'_>) -> Result<()> {
     sink.indent(1)?;
     sink.text("end")?;
     sink.newline()?;
+    sink.text("localparam integer PRIVATE_SLOTS = ")?;
+    sink.decimal(u64::try_from(slots.len().max(1)).map_err(|_| {
+        error!(InvalidInput, "private storage exceeds the design")
+    })?)?;
+    sink.text(";\nreg [63:0] private_values [0:(CALL_DEPTH+1)*PRIVATE_SLOTS-1];\nreg [(CALL_DEPTH+1)*PRIVATE_SLOTS-1:0] private_valid;\n")?;
+    for (position, slot) in slots.iter().enumerate() {
+        sink.text("localparam integer PRIVATE_SLOT_")?;
+        sink.decimal(u64::from(slot.index))?;
+        sink.text(" = ")?;
+        sink.decimal(u64::try_from(position).map_err(|_| {
+            error!(InvalidInput, "private storage exceeds the design")
+        })?)?;
+        sink.text(";\n")?;
+    }
     sink.text("endmodule\n\n")
 }
 
@@ -2815,7 +2841,7 @@ pub fn ret(
     position: u32,
 ) -> Result<()> {
     arm(sink, options, position)?;
-    sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
+    sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    private_valid[call_depth*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
     Ok(())
 }
 

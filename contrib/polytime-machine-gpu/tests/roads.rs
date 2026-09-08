@@ -50,6 +50,9 @@ impl Operands {
 }
 
 macro_rules! fixture {
+    ($held:ident, (spill_slot), $kind:ty) => {
+        ::polyasm_format::spill::Slot { index: u16::MAX }
+    };
     ($held:ident, (register $slot:literal), $kind:ty) => {
         $held.register($slot)
     };

@@ -124,6 +124,12 @@ impl Conversion {
             return None;
         };
         Some(match (destination, signed) {
+            (Width::Sixteen, true) => {
+                (i128::from(i16::MIN), i128::from(i16::MAX))
+            }
+            (Width::Sixteen, false) => {
+                (i128::from(u16::MIN), i128::from(u16::MAX))
+            }
             (Width::Low, true) => (i128::from(i32::MIN), i128::from(i32::MAX)),
             (Width::Low, false) => (i128::from(u32::MIN), i128::from(u32::MAX)),
             (Width::Whole, true) => {
@@ -178,6 +184,7 @@ impl Conversion {
             return None;
         };
         Some(match destination {
+            Width::Sixteen => return None,
             Width::Low => f32::MANTISSA_DIGITS,
             Width::Whole => f64::MANTISSA_DIGITS,
         })

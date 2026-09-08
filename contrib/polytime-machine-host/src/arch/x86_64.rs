@@ -53,6 +53,7 @@
 
 mod emitter;
 mod executable;
+mod private;
 mod stub;
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -2662,7 +2663,7 @@ pub(crate) const fn vector_mask() -> Vector {
                   held today by the canary over the roles and the order"
     )
 )]
-pub(crate) const HELD: [Register; 10] = [
+pub(crate) const HELD: [Register; 9] = [
     Register::Rcx,
     Register::Rdx,
     Register::R8,
@@ -2672,88 +2673,20 @@ pub(crate) const HELD: [Register; 10] = [
     Register::R12,
     Register::R13,
     Register::R14,
-    Register::R15,
 ];
 
-/// The host registers a guest register is seated in for the length of one
-/// record.
+/// Native seats available for the duration of one guest record.
 ///
-/// A prefix of [`HELD`] and not the whole of it, because that pool was
-/// written for a record's opening that saves what it takes and this one saves
-/// nothing. Three of `HELD`'s first five carry roles a row reaches for
-/// without announcing it — [`shift_count`] is where a shift reads its count,
-/// [`second_scratch`], [`product_high`] and [`remainder`] are all one
-/// register — and a residence seated in one of those would be overwritten in
-/// the middle of a body by a row that never said so.
-///
-/// What is left is the three a call may destroy and no row of this emitter
-/// names outside a call: the write-back a residence already owes at a call
-/// covers the destruction, and a record's opening spends no byte saving them.
-/// Three of `HELD`'s ten. `%rcx` and `%rdx` are out because they carry roles
-/// a row reaches for without announcing it — a shift reads its count out of
-/// [`shift_count`], and [`second_scratch`], [`product_high`] and
-/// [`remainder`] are all one register — and the five preserved ones are out
-/// because a record of this machine opens no frame and would have to buy a
-/// save and a restore for each.
-///
-/// What is left is the three a call may destroy. `%r8` and `%r9` are named by
-/// exactly one row, the four-argument call, and that row marks every seat
-/// stale at its head before it forms a single argument, so what it writes
-/// there is written over nothing. `%r10` is named by no row at all.
-/// One register and not three, and the count is a measurement. `%rcx` and
-/// `%rdx` carry roles a row reaches for without announcing it — a shift reads
-/// its count out of [`shift_count`], and [`second_scratch`], [`product_high`]
-/// and [`remainder`] are all one register — and the five preserved ones would
-/// each cost a save and a restore in a record that opens no frame.
-///
-/// That left `%r8`, `%r9` and `%r10`, and the first two are a miscompile.
-/// The four-argument call names them, and it names them *between* the point
-/// it marks every seat stale and the point it reads them back: a seat served
-/// after the argument move and before the call reads what the argument put
-/// there. Seated in `%r8` and `%r9`, `copy-4-kib` and `epipe-stage-1` both
-/// stopped on a signal; seated in `%r10` alone, all seven names answer
-/// exactly what they answer with no seat at all.
-/// **Why the other five are the preserved bank and not more scratch.** A
-/// seat the record writes holds a value the cell does not, so it owes the
-/// cell a write wherever somebody else could read it — and a caller-saved
-/// register owes a second thing beside that: the callee destroys it, so
-/// every call costs a write out and a read back whatever the debt is. The
-/// five the platform makes the *callee* preserve owe neither. Measured over
-/// the two hot bodies of this image, `%rbx` and `%r12` through `%r15` are
-/// referenced **zero** times on either arm, `Dlmalloc::malloc` calls nothing
-/// at all and `Dlmalloc::free` calls once, so what a record spends on them
-/// is one push where it opens and one pop where it returns.
-///
-/// The first seat is still `%r10` and still caller-saved, because the offer
-/// is ordered unwritten first and the unwritten cell is read back after a
-/// call for one instruction and never written at all.
-/// # What the preserved bank buys
-///
-/// Every cell the walk calls written is seated [`Home::Register`] in one of
-/// the five, and the file traffic of the two hot bodies falls by three
-/// thousand two hundred and eleven: `Dlmalloc::free` from 1,334 touches to
-/// 505 and `Dlmalloc::malloc` from 4,448 to 2,066, against 110 and 173 more
-/// instructions. The object goes from 18,690,032 bytes with no seat to
-/// 18,644,976, and the two bodies from 12,354 and 39,184 to 11,460 and
-/// 34,580.
-///
-/// Two things had to stand first and both are values rather than guesses.
-/// The debt is owed at [`Leaving::Flow`], [`Leaving::Indirect`] and
-/// [`Leaving::Body`] and **not** at [`Leaving::Landing`]: paying it at all
-/// sixty-four transfer rows put 1,140 instructions into the two bodies and
-/// pushed the object to 20,127,728, past the arm with no seat at all. And a
-/// record that pushes an odd number of the five stands eight bytes off the
-/// boundary the platform requires at a call, which is what
-/// [`Assembler::padding`] answers.
-///
-/// [`Assembler::padding`]: Assembler::padding
-pub(crate) const RESIDENCE: [Register; 6] = [
+/// R10 is caller-saved. The remaining seats are preserved by the record's
+/// ordinary entrance and return. R15 belongs exclusively to invocation-private
+/// storage and cannot hold a guest register, including in records without
+/// slots.
+pub(crate) const RESIDENCE: [Register; 5] = [
     Register::R10,
     Register::Rbx,
     Register::R12,
     Register::R13,
     Register::R14,
-    Register::R15,
 ];
 
 /// How many guest registers one record may seat.

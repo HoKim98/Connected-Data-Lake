@@ -1,6 +1,6 @@
 //! The WGSL architecture exposes only its emitter and machine.
 
-use ::alloc::{string::String, vec::Vec};
+use ::alloc::{collections::BTreeSet, string::String, vec::Vec};
 use ::core::fmt::Write;
 use ::polyasm_format::{
     ir::Program,
@@ -39,6 +39,7 @@ pub struct ShaderMachine {
     linear: Vec<u8>,
     opened: Option<u32>,
     records: Vec<u32>,
+    slots: BTreeSet<::polyasm_format::spill::Slot>,
     source: String,
 }
 
@@ -53,6 +54,7 @@ impl Default for ShaderMachine {
             linear: Vec::new(),
             opened: None,
             records: Vec::new(),
+            slots: BTreeSet::new(),
             source: String::new(),
         }
     }
@@ -85,7 +87,7 @@ impl ShaderMachine {
             return Err(Error::from_kind(ErrorKind::InvalidInput));
         }
         let mut source = self.declarations()?;
-        source.push_str("struct Invocation { integer: array<u32, 32>, floating: array<f32, 32>, status: u32, }\n@group(0) @binding(0) var<storage, read_write> invocations: array<Invocation>;\n");
+        source.push_str("struct Invocation { integer: array<Integer, 32>, floating: array<f32, 32>, status: u32, }\n@group(0) @binding(0) var<storage, read_write> invocations: array<Invocation>;\n");
         source.push_str(&self.source);
         writeln!(source,
             "@compute @workgroup_size({})\nfn polyasm_compute(@builtin(global_invocation_id) lane: vec3<u32>) {{\nif lane.x >= arrayLength(&invocations) {{ return; }}",
@@ -95,7 +97,7 @@ impl ShaderMachine {
             if self.integer_used.contains(register) {
                 writeln!(
                     source,
-                    "x{index} = invocations[lane.x].integer[{index}];"
+                    "x{index} = invocations[lane.x].integer[{index}].lower;\nx{index}_upper = invocations[lane.x].integer[{index}].upper;"
                 )
                 .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
             }
@@ -107,14 +109,14 @@ impl ShaderMachine {
                 .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
             }
         }
-        writeln!(source, "record_{}();\ninvocations[lane.x].status = select(0u, 1u, memory_fault);\nif memory_fault {{ return; }}", compute.record)
+        writeln!(source, "record_{}();\ninvocations[lane.x].status = execution_status;\nif execution_status != 0u {{ return; }}", compute.record)
             .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
         for register in Register::EVERY {
             let index = register.number();
             if self.integer_used.contains(register) {
                 writeln!(
                     source,
-                    "invocations[lane.x].integer[{index}] = x{index};"
+                    "invocations[lane.x].integer[{index}] = Integer(x{index}, x{index}_upper);"
                 )
                 .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
             }
@@ -164,7 +166,7 @@ impl ShaderMachine {
             if integer_abi.contains(register)
                 && !self.integer_used.contains(register)
             {
-                writeln!(source, "var<private> x{}: u32;", register.number())
+                writeln!(source, "var<private> x{index}: u32;\nvar<private> x{index}_upper: u32;", index = register.number())
                     .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
             }
             if floating_abi.contains(register)
@@ -206,7 +208,7 @@ impl ShaderMachine {
         };
         writeln!(
             source,
-            "record_{}();\nif memory_fault {{ discard; }}\nreturn {color};\n}}",
+            "record_{}();\nif execution_status != 0u {{ discard; }}\nreturn {color};\n}}",
             fragment.record
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
@@ -214,11 +216,12 @@ impl ShaderMachine {
     }
 
     fn declarations(&self) -> Result<String> {
-        let mut source = String::new();
+        let mut source =
+            String::from("struct Integer { lower: u32, upper: u32, }\n");
         let cells = self.linear.len().div_ceil(16).max(1);
         writeln!(
             source,
-            "const memory_bytes: u32 = {}u;\nvar<private> memory_fault: bool;",
+            "const memory_bytes: u32 = {}u;\nvar<private> execution_status: u32;",
             self.linear.len()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
@@ -244,7 +247,7 @@ impl ShaderMachine {
         for register in Register::EVERY {
             let index = register.number();
             if self.integer_used.contains(register) {
-                writeln!(source, "var<private> x{index}: u32;")
+                writeln!(source, "var<private> x{index}: u32;\nvar<private> x{index}_upper: u32;")
                     .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
             }
             if self.floating_used.contains(register) {

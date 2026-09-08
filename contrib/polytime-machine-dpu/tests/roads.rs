@@ -53,6 +53,9 @@ macro_rules! fixture {
     ($held:ident, (register $slot:literal), $kind:ty) => {
         $held.register($slot)
     };
+    ($held:ident, (spill_slot), $kind:ty) => {
+        ::polyasm_format::spill::Slot { index: 0 }
+    };
     ($held:ident, (signed), $kind:ty) => {
         <$kind>::try_from($held.immediate).unwrap_or_default()
     };

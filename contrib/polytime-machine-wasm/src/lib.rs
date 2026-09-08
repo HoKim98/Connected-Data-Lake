@@ -22,6 +22,13 @@
 //! Two of them are `i64` globals and the third is `v128`, which is why the
 //! third is declared only where the module has it.
 //!
+//! Invocation-private integer slots are Wasm function locals. Each referenced
+//! slot has one full-width value and one validity local; sparse slot identities
+//! consume only the locals actually used by that record. Calls and recursive
+//! calls receive fresh locals automatically. A restore without a spill on the
+//! executed path traps, and guest memory and frame operations cannot address
+//! or reset this storage.
+//!
 //! A transfer is a dispatch. WebAssembly has no branch to an arbitrary
 //! instruction; it has structured blocks a branch may only leave. A record
 //! whose steps transfer is therefore written as a `loop` around a `br_table`

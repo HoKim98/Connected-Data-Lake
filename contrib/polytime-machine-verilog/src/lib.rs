@@ -12,7 +12,8 @@
 //! [`::polytime_core::machine::Machine`] and nowhere else.
 //!
 //! Execution allocates nothing: the register file and return stack are fixed
-//! arrays, and linear memory is a slice the caller lends. Circuit assembly
+//! arrays, private slots are prepared from the image at construction, and
+//! linear memory is a slice the caller lends. Circuit assembly
 //! keeps emitted arm ranges in an allocation and combines them into one
 //! register file and one bounded return stack. The final module samples its
 //! `record` and packed `arguments` inputs while reset is asserted; argument

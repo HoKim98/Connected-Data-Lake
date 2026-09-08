@@ -7,9 +7,11 @@
 //! symbols and reuses one instance the way a benchmark does.
 
 use ::polyasm_format::{
+    bank::IntegerFile,
     executable::Opcode,
-    operands::carried,
-    register::Register,
+    operands::{OpCode, carried},
+    register::{Banked, Register},
+    spill::Slot,
     syscall::PointerWidth,
     work::{Table, Work},
 };
@@ -26,7 +28,7 @@ use ::wasm_direct_core::{
 
 mod common;
 
-const CODE: usize = 512;
+const CODE: usize = 2048;
 const MODULE: usize = 8192;
 const RECORDS: usize = 8;
 const REGISTERS: usize = 2;
@@ -38,11 +40,41 @@ type Fixture = WasmMachine<REGISTERS, CODE, RECORDS, STEPS>;
 #[cfg(feature = "std")]
 #[test]
 fn compiler_sized_machine_is_initialized_in_its_heap_allocation() {
-    let machine = Fixture::boxed(WasmMachineOptions::wasm32());
+    let mut machine = Fixture::boxed(WasmMachineOptions::wasm32());
     assert!(machine.instructions().is_empty());
     assert!(machine.opened().is_empty());
     assert_eq!(machine.declared(), 0);
     assert_eq!(machine.options(), &WasmMachineOptions::wasm32());
+    let answer = Banked {
+        register: Register::R0,
+        file: IntegerFile,
+    };
+    machine.open(0).unwrap();
+    machine
+        .emit(&OpCode::XSpill64(carried::XSpill64 {
+            value: answer,
+            slot: Slot { index: u16::MAX },
+        }))
+        .unwrap();
+    machine
+        .emit(&OpCode::Bswap16(carried::Bswap16 {
+            into: answer,
+            from: answer,
+        }))
+        .unwrap();
+    machine
+        .emit(&OpCode::XRestore64(carried::XRestore64 {
+            answer,
+            slot: Slot { index: u16::MAX },
+        }))
+        .unwrap();
+    machine.emit(&OpCode::Ret(carried::Ret {})).unwrap();
+    machine.close().unwrap();
+    assert_eq!(machine.opened()[0].private_slots, 1);
+    let mut bytes = [0; MODULE];
+    let size = machine.module(&mut bytes).unwrap();
+    wasmtime::Module::validate(&wasmtime::Engine::default(), &bytes[..size])
+        .unwrap();
 }
 
 /// Writes one small work whose arithmetic is independently covered by the
@@ -61,8 +93,35 @@ fn record(machine: &mut Fixture, ordinal: u32) {
         Register::R1,
     )
     .expect("the sum was written");
-    Emitter::emit_Ret(machine, &carried::Ret {})
-        .expect("the record return was written");
+    // Preserve the actual ABI answer through invocation-local storage while
+    // executing the dedicated narrow byte reversal before restoring it.
+    let answer = Banked {
+        register: Register::R0,
+        file: IntegerFile,
+    };
+    machine
+        .emit(&OpCode::XSpill64(carried::XSpill64 {
+            value: answer,
+            slot: Slot { index: u16::MAX },
+        }))
+        .unwrap();
+    machine
+        .emit(&OpCode::Bswap16(carried::Bswap16 {
+            into: answer,
+            from: answer,
+        }))
+        .unwrap();
+    machine
+        .emit(&OpCode::XRestore64(carried::XRestore64 {
+            answer,
+            slot: Slot { index: u16::MAX },
+        }))
+        .unwrap();
+    Emitter::emit(
+        machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the record return was written");
     Emitter::close(machine).expect("the record closed");
 }
 
@@ -74,8 +133,35 @@ fn linked_record(
 ) {
     Emitter::open(machine, ordinal).expect("a linked record opened");
     write(machine);
-    Emitter::emit_Ret(machine, &carried::Ret {})
-        .expect("the linked record return was written");
+    // Preserve the actual ABI answer through invocation-local storage while
+    // executing the dedicated narrow byte reversal before restoring it.
+    let answer = Banked {
+        register: Register::R0,
+        file: IntegerFile,
+    };
+    machine
+        .emit(&OpCode::XSpill64(carried::XSpill64 {
+            value: answer,
+            slot: Slot { index: u16::MAX },
+        }))
+        .unwrap();
+    machine
+        .emit(&OpCode::Bswap16(carried::Bswap16 {
+            into: answer,
+            from: answer,
+        }))
+        .unwrap();
+    machine
+        .emit(&OpCode::XRestore64(carried::XRestore64 {
+            answer,
+            slot: Slot { index: u16::MAX },
+        }))
+        .unwrap();
+    Emitter::emit(
+        machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the linked record return was written");
     Emitter::close(machine).expect("the linked record closed");
 }
 

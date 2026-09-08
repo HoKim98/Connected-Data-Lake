@@ -3,7 +3,7 @@
 use polyasm_format::{
     bank::IntegerFile,
     executable::Opcode,
-    operands::carried,
+    operands::{OpCode, carried},
     register::{Banked, Register},
 };
 use polytime_core::machine::{Emitter, Finishing};
@@ -41,15 +41,15 @@ fn a_complete_image_is_accepted_by_ptxas_when_it_is_available() {
         GpuMachine::<REGISTERS, RECORDS>::new(&mut object, options)
             .expect("the machine takes the image buffer");
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R0),
             immediate: 42,
-        },
+        }),
     )
     .expect("the constant is emitted");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
+    Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
         .expect("the record returns");
     Emitter::close(&mut machine).expect("the record closes");
     machine.emit_entry().expect("the launch entry is emitted");
@@ -103,7 +103,15 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
         }
         let selected = Selected {
             operation: u32::from(tag),
-            registers: [0, 1, 2, 3, 4, 5],
+            spill_slot: Some(::polyasm_format::spill::Slot { index: u16::MAX }),
+            registers: [
+                Register::R0,
+                Register::R1,
+                Register::R2,
+                Register::R3,
+                Register::R4,
+                Register::R5,
+            ],
             immediate: 1,
             auxiliary: 1,
             target: Some(0),
@@ -135,6 +143,13 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
         module.push_str("    .reg .b32 %shift;\n");
         module.push_str("    .reg .b32 %word;\n");
         module.push_str("    .local .align 8 .b8 frame[256];\n");
+        module.push_str("    .local .align 8 .b64 private_values[128];\n");
+        module.push_str("    .reg .pred %private_valid<128>;\n");
+        for slot in 0..128 {
+            module.push_str(&format!(
+                "    setp.ne.u32 %private_valid{slot}, 0, 0;\n"
+            ));
+        }
         module.push_str("    ld.param.u64 %base, [memory];\n");
         module.push_str("    cvta.local.u64 %sp, frame;\n");
         module.push_str("    add.s64 %sp, %sp, 256;\n");
@@ -151,6 +166,13 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
     let source = directory.join(format!("{stem}.ptx"));
     let object = directory.join(format!("{stem}.cubin"));
     fs::write(&source, module).expect("the selected PTX fixture is written");
+    fs::copy(&source, directory.join("gpu-selected-all.ptx"))
+        .expect("retain selected PTX");
+    fs::write(
+        directory.join("gpu-selected-census.json"),
+        format!("{{\"assembled_rows\":{lowered}}}\n"),
+    )
+    .expect("retain selected instruction count");
     let assembled = Command::new("ptxas")
         .arg("--gpu-name=sm_70")
         .arg(&source)
@@ -158,6 +180,15 @@ fn every_selected_instruction_is_accepted_by_ptxas_when_it_is_available() {
         .arg(&object)
         .output()
         .expect("ptxas starts");
+    if assembled.status.success() {
+        fs::copy(&object, directory.join("gpu-selected-all.cubin"))
+            .expect("retain selected cubin");
+    }
+    fs::write(
+        directory.join("gpu-selected-all.ptxas.log"),
+        &assembled.stderr,
+    )
+    .expect("retain selected assembler diagnostics");
     let _ = fs::remove_file(&source);
     let _ = fs::remove_file(&object);
 

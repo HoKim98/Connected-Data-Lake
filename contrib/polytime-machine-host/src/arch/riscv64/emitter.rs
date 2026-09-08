@@ -47,6 +47,7 @@ struct Opened {
 /// One RV64GC native emission.
 #[derive(Debug)]
 pub struct Emission<'lent> {
+    pub(super) private: crate::private::Layout,
     pub(crate) assembler: Assembler<'lent>,
     pub(crate) options: NativeMachineOptions,
     capabilities: Capabilities,
@@ -86,6 +87,7 @@ impl<'lent> Emission<'lent> {
                 error!(Unsupported, "the register file is too wide")
             })?;
         Ok(Self {
+            private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
                 written: 0,
@@ -173,6 +175,70 @@ impl Emitter for Emission<'_> {
     type Emit = ();
 
     const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let carried::XSpill64 { slot, value } = *operands;
+        let offset = self.private.offset(slot)?;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: value.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: scratch(),
+            base: Register::S11,
+            offset,
+        })?;
+        self.assembler.addi(IntegerImmediate {
+            destination: scratch(),
+            source: Register::Zero,
+            immediate: 1,
+        })?;
+        self.assembler.sd(IntegerStore {
+            source: scratch(),
+            base: Register::S11,
+            offset: offset + 8,
+        })
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let carried::XRestore64 { answer, slot } = *operands;
+        let offset = self.private.offset(slot)?;
+        self.assembler.ld(IntegerLoad {
+            destination: scratch(),
+            base: Register::S11,
+            offset: offset + 8,
+        })?;
+        let initialized = self.assembler.pending_branch(Branch {
+            condition: BranchCondition::NotEqual,
+            lhs: scratch(),
+            rhs: Register::Zero,
+        })?;
+        self.assembler.word(0x0010_0073)?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved {
+            transfer: initialized,
+            landing,
+        })?;
+        self.assembler.ld(IntegerLoad {
+            destination: scratch(),
+            base: Register::S11,
+            offset,
+        })?;
+        self.assembler.store_guest(GuestStore {
+            destination: answer.register,
+            source: scratch(),
+            width: Width::Doubleword,
+        })
+    }
 
     #[inline]
     fn emit_Nop(&mut self, operands: &carried::Nop<'_>) -> Result<()> {
@@ -10020,6 +10086,47 @@ impl Emitter for Emission<'_> {
         self.assembler.store_guest(GuestStore {
             destination: into.register,
             source: Register::Ra,
+            width: Width::Doubleword,
+        })
+    }
+
+    /// Reverses the low two bytes using only the base RV64 integer ISA.
+    #[inline]
+    fn emit_Bswap16(&mut self, operands: &carried::Bswap16<'_>) -> Result<()> {
+        let carried::Bswap16 { into, from } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: from.register,
+            width: Width::Word,
+        })?;
+        self.assembler.andi(IntegerImmediate {
+            destination: second_scratch(),
+            source: scratch(),
+            immediate: 0xff,
+        })?;
+        self.assembler.slli(ShiftImmediate {
+            destination: second_scratch(),
+            source: second_scratch(),
+            amount: 8,
+        })?;
+        self.assembler.srli(ShiftImmediate {
+            destination: scratch(),
+            source: scratch(),
+            amount: 8,
+        })?;
+        self.assembler.andi(IntegerImmediate {
+            destination: scratch(),
+            source: scratch(),
+            immediate: 0xff,
+        })?;
+        self.assembler.or(IntegerRegisters {
+            destination: second_scratch(),
+            lhs: second_scratch(),
+            rhs: scratch(),
+        })?;
+        self.assembler.store_guest(GuestStore {
+            destination: into.register,
+            source: second_scratch(),
             width: Width::Doubleword,
         })
     }
@@ -43302,6 +43409,7 @@ impl Emitter for Emission<'_> {
         while self.assembler.written % vector_bytes() != 0 {
             self.assembler.nop()?;
         }
+        self.private = crate::private::Layout::default();
         self.opened = Some(Opened {
             record,
             code: self.assembler.written,
@@ -43338,6 +43446,7 @@ impl Emitter for Emission<'_> {
                 landing,
             })?;
         }
+        self.private_entrance(opened.code)?;
         let length =
             self.assembler.written.checked_sub(opened.code).ok_or_else(
                 || error!(InvalidData, "an RV64GC record precedes itself"),

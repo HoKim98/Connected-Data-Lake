@@ -177,13 +177,13 @@ impl<const MODE: AccessMode> EPipeBuf<MODE> {
     /// Returns a modifiable buffer.
     #[inline]
     pub async fn to_mut(mut self) -> EPipeBufMut<MODE> {
-        // return as-is if there are no other replicas
-        if self.guard.refcnt() == 1 {
-            return EPipeBufMut(self);
-        }
-
         // allocate
         let mut guard = loop {
+            // A replica can be released while allocation yields. Reuse the
+            // original chunk once this is its last reference.
+            if self.guard.refcnt() == 1 {
+                return EPipeBufMut(self);
+            }
             match self.guard.with_mut(|alloc| alloc.alloc()) {
                 Ok(buf) => break buf,
                 Err(_) => yield_now().await,
@@ -191,7 +191,7 @@ impl<const MODE: AccessMode> EPipeBuf<MODE> {
         };
 
         // copy
-        let src = self.guard.as_slice();
+        let src = self.as_slice();
         guard.as_mut_slice()[..src.len()].copy_from_slice(src);
 
         // return

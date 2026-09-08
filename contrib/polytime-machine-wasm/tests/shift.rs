@@ -96,33 +96,48 @@ fn shifted(machine: &mut Fixture, opcode: Opcode, by: u8) {
         register: FROM,
         file: IntegerFile,
     };
-    let written = match opcode {
-        Opcode::Xshl32U6 => Emitter::emit_Xshl32U6(
-            machine,
-            &carried::Xshl32U6 { into, from, by },
-        ),
-        Opcode::Xshl64U6 => Emitter::emit_Xshl64U6(
-            machine,
-            &carried::Xshl64U6 { into, from, by },
-        ),
-        Opcode::Xshr32SU6 => Emitter::emit_Xshr32SU6(
-            machine,
-            &carried::Xshr32SU6 { into, from, by },
-        ),
-        Opcode::Xshr64SU6 => Emitter::emit_Xshr64SU6(
-            machine,
-            &carried::Xshr64SU6 { into, from, by },
-        ),
-        Opcode::Xshr32UU6 => Emitter::emit_Xshr32UU6(
-            machine,
-            &carried::Xshr32UU6 { into, from, by },
-        ),
-        Opcode::Xshr64UU6 => Emitter::emit_Xshr64UU6(
-            machine,
-            &carried::Xshr64UU6 { into, from, by },
-        ),
-        other => panic!("{other:?} packs no shift amount in its third slot"),
-    };
+    let written =
+        match opcode {
+            Opcode::Xshl32U6 => Emitter::emit(
+                machine,
+                &::polyasm_format::operands::OpCode::Xshl32U6(
+                    carried::Xshl32U6 { into, from, by },
+                ),
+            ),
+            Opcode::Xshl64U6 => Emitter::emit(
+                machine,
+                &::polyasm_format::operands::OpCode::Xshl64U6(
+                    carried::Xshl64U6 { into, from, by },
+                ),
+            ),
+            Opcode::Xshr32SU6 => Emitter::emit(
+                machine,
+                &::polyasm_format::operands::OpCode::Xshr32SU6(
+                    carried::Xshr32SU6 { into, from, by },
+                ),
+            ),
+            Opcode::Xshr64SU6 => Emitter::emit(
+                machine,
+                &::polyasm_format::operands::OpCode::Xshr64SU6(
+                    carried::Xshr64SU6 { into, from, by },
+                ),
+            ),
+            Opcode::Xshr32UU6 => Emitter::emit(
+                machine,
+                &::polyasm_format::operands::OpCode::Xshr32UU6(
+                    carried::Xshr32UU6 { into, from, by },
+                ),
+            ),
+            Opcode::Xshr64UU6 => Emitter::emit(
+                machine,
+                &::polyasm_format::operands::OpCode::Xshr64UU6(
+                    carried::Xshr64UU6 { into, from, by },
+                ),
+            ),
+            other => {
+                panic!("{other:?} packs no shift amount in its third slot")
+            }
+        };
     written.unwrap_or_else(|error| panic!("{opcode:?} is refused: {error}"));
 }
 
@@ -133,15 +148,15 @@ fn shifted(machine: &mut Fixture, opcode: Opcode, by: u8) {
 /// the same `i64.const` the whole-width value would have.
 fn planting(machine: &mut Fixture, value: u128) {
     let held = u64::try_from(value).expect("the planted word is a register");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: Banked {
                 register: FROM,
                 file: IntegerFile,
             },
             immediate: held.cast_signed(),
-        },
+        }),
     )
     .expect("the planted word");
 }
@@ -217,7 +232,11 @@ fn directed(opcode: Opcode, planted: u128, amount: u8, name: &str) -> u64 {
     Emitter::open(&mut machine, 0).expect("a record opened");
     planting(&mut machine, planted);
     shifted(&mut machine, opcode, amount);
-    Emitter::emit_Ret(&mut machine, &carried::Ret {}).expect("a return");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("a return");
     Emitter::close(&mut machine).expect("the record closed");
     ran(&validated(&machine, name), name)
 }
@@ -404,7 +423,11 @@ fn a_selection_writes_the_body_the_directive_road_wrote_for_the_same_shift() {
         Emitter::open(&mut machine, 0).expect("a record opened");
         planting(&mut machine, PLANTED);
         shifted(&mut machine, opcode, AMOUNT);
-        Emitter::emit_Ret(&mut machine, &carried::Ret {}).expect("a return");
+        Emitter::emit(
+            &mut machine,
+            &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+        )
+        .expect("a return");
         Emitter::close(&mut machine).expect("the record closed");
         let directed = machine.record(0).expect("the record is written");
 

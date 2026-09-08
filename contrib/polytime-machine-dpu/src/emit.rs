@@ -829,8 +829,7 @@ pub fn open(
     name(sink, options, record)?;
     sink.text(":")?;
     sink.newline()?;
-    instruction(sink, "stp x29, x30, [sp, #-16]!")?;
-    instruction(sink, "mov x29, sp")
+    sink.text("    stp x29, x30, [sp, #-32]!\n    str x28, [sp, #16]\n    mov x29, sp\n    sub sp, sp, #2048\n    mov x28, sp\n    mov x20, #128\n    mov x21, x28\n1:\n    str xzr, [x21, #8]\n    add x21, x21, #16\n    subs x20, x20, #1\n    b.ne 1b\n")
 }
 
 /// Writes everything after the last instruction of one record's procedure.
@@ -1599,7 +1598,8 @@ fn extended(
 /// Writes one answer out of a record's procedure.
 pub fn ret(sink: &mut Sink<'_>) -> Result<()> {
     instruction(sink, "mov sp, x29")?;
-    instruction(sink, "ldp x29, x30, [sp], #16")?;
+    instruction(sink, "ldr x28, [sp, #16]")?;
+    instruction(sink, "ldp x29, x30, [sp], #32")?;
     instruction(sink, "ret")
 }
 

@@ -268,6 +268,12 @@ fn is_load(opcode: Opcode) -> bool {
             | Opcode::XLoad16LeS32O32
             | Opcode::XLoad32LeO32
             | Opcode::XLoad64LeO32
+            | Opcode::XLoad8U32O64
+            | Opcode::XLoad8S32O64
+            | Opcode::XLoad16LeU32O64
+            | Opcode::XLoad16LeS32O64
+            | Opcode::XLoad32LeO64
+            | Opcode::XLoad64LeO64
             | Opcode::XLoad8U32Z
             | Opcode::XLoad8S32Z
             | Opcode::XLoad16LeU32Z
@@ -287,6 +293,10 @@ fn is_store(opcode: Opcode) -> bool {
             | Opcode::XStore16LeO32
             | Opcode::XStore32LeO32
             | Opcode::XStore64LeO32
+            | Opcode::XStore8O64
+            | Opcode::XStore16LeO64
+            | Opcode::XStore32LeO64
+            | Opcode::XStore64LeO64
             | Opcode::XStore8Z
             | Opcode::XStore16LeZ
             | Opcode::XStore32LeZ

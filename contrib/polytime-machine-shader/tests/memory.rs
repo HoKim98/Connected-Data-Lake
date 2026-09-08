@@ -203,21 +203,30 @@ fn private_memory_is_initialized_unaligned_endian_explicit_and_lane_local() {
     for (input, output) in inputs.iter().zip(outputs) {
         assert_eq!(output.status, ExecutionStatus::Returned);
         assert_eq!(output.integer[Register::R3], 0x81);
-        assert_eq!(output.integer[Register::R4], (-127i32).cast_unsigned());
+        assert_eq!(
+            output.integer[Register::R4],
+            (-127i32).cast_unsigned() as u64
+        );
         assert_eq!(output.integer[Register::R5], 0xabfe);
-        assert_eq!(output.integer[Register::R6], (-341i32).cast_unsigned());
+        assert_eq!(
+            output.integer[Register::R6],
+            (-341i32).cast_unsigned() as u64
+        );
         assert_eq!(output.integer[Register::R7], 0x7856_3412);
         assert_eq!(
             output.integer[Register::R8],
-            input.floating[Register::R0].to_bits().swap_bytes()
+            u64::from(input.floating[Register::R0].to_bits().swap_bytes())
         );
         assert_eq!(
             output.integer[Register::R9],
-            (-13.5f32).to_bits().swap_bytes()
+            u64::from((-13.5f32).to_bits().swap_bytes())
         );
         assert_eq!(output.integer[Register::R10], 0x80ff);
-        assert_eq!(output.integer[Register::R11], (-128i32).cast_unsigned());
-        assert_eq!(output.integer[Register::R12], u32::MAX);
+        assert_eq!(
+            output.integer[Register::R11],
+            (-128i32).cast_unsigned() as u64
+        );
+        assert_eq!(output.integer[Register::R12], u64::from(u32::MAX));
         assert_eq!(output.integer[Register::R13], 0);
         assert_eq!(output.floating[Register::R2], input.floating[Register::R0]);
         assert_eq!(output.floating[Register::R3], -13.5);
@@ -264,7 +273,7 @@ fn memory_fault_unwinds_calls_without_committing_register_results() {
             .into_iter()
             .map(|address| {
                 let mut invocation = Invocation::default();
-                invocation.integer[Register::R0] = address;
+                invocation.integer[Register::R0] = u64::from(address);
                 invocation.floating[Register::R0] = 0.25;
                 invocation
             })
@@ -275,7 +284,7 @@ fn memory_fault_unwinds_calls_without_committing_register_results() {
             machine: &machine,
         });
         for (input, output) in inputs.iter().zip(outputs) {
-            let address = i64::from(input.integer[Register::R0])
+            let address = i64::try_from(input.integer[Register::R0]).unwrap()
                 + i64::from(displacement);
             if (0..=13).contains(&address) {
                 assert_eq!(output.status, ExecutionStatus::Returned);
@@ -560,7 +569,7 @@ fn initial_memory_keeps_distant_unaligned_bytes_without_init_statements() {
         .into_iter()
         .map(|address| {
             let mut invocation = Invocation::default();
-            invocation.integer[Register::R0] = address;
+            invocation.integer[Register::R0] = u64::from(address);
             invocation
         })
         .collect();
@@ -576,6 +585,6 @@ fn initial_memory_keeps_distant_unaligned_bytes_without_init_statements() {
             .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
             .unwrap_or(0);
         assert_eq!(output.status, ExecutionStatus::Returned);
-        assert_eq!(output.integer[Register::R1], expected);
+        assert_eq!(output.integer[Register::R1], u64::from(expected));
     }
 }

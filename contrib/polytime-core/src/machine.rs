@@ -3370,6 +3370,13 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::XmovLr<'_>,
     ) -> Result<()>;
 
+    /// Reverses the source low two bytes and zeroes result bits 16..64.
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()>;
+
     #[inline]
     fn emit_Bswap32(
         &mut self,
@@ -5989,6 +5996,7 @@ pub trait Emitter: Environment {
             OpCode::Xpcadd(operands) => self.emit_Xpcadd(operands),
             OpCode::XmovFp(operands) => self.emit_XmovFp(operands),
             OpCode::XmovLr(operands) => self.emit_XmovLr(operands),
+            OpCode::Bswap16(operands) => self.emit_Bswap16(operands),
             OpCode::Bswap32(operands) => self.emit_Bswap32(operands),
             OpCode::Bswap64(operands) => self.emit_Bswap64(operands),
             OpCode::Xadd32UoverflowTrap(operands) => {
@@ -8857,6 +8865,14 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::XmovLr<'_>,
     ) -> Result<()> {
         (**self).emit_XmovLr(operands)
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        (**self).emit_Bswap16(operands)
     }
 
     #[inline]
@@ -13985,6 +14001,14 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operands: &::polyasm_format::operands::carried::XmovLr<'_>,
     ) -> Result<()> {
         (**self).emit_XmovLr(operands)
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        (**self).emit_Bswap16(operands)
     }
 
     #[inline]
@@ -20390,6 +20414,18 @@ mod tests {
             self.reached.push(Reached {
                 operands: format!("{operands:?}"),
                 row: Opcode::XmovLr,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_Bswap16(
+            &mut self,
+            operands: &carried::Bswap16<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::Bswap16,
             });
             Ok(())
         }
@@ -27645,6 +27681,18 @@ mod tests {
         }
 
         #[inline]
+        fn emit_Bswap16(
+            &mut self,
+            _operands: &carried::Bswap16<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn emit_Bswap32(
             &mut self,
             _operands: &carried::Bswap32<'_>,
@@ -33903,6 +33951,14 @@ mod tests {
         }
 
         #[inline]
+        fn emit_Bswap16(
+            &mut self,
+            _operands: &carried::Bswap16<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
         fn emit_Bswap32(
             &mut self,
             _operands: &carried::Bswap32<'_>,
@@ -36796,12 +36852,22 @@ mod tests {
     /// row of same-typed registers, the two addressed rows whose adjacent
     /// `u8` slots mean opposite things, the one row that borrows its
     /// landings, and the two rows that carry a record and a counter.
-    fn walked() -> ([OpCode<'static>; 16], [Opcode; 16]) {
+    fn walked() -> ([OpCode<'static>; 17], [Opcode; 17]) {
         const LANDINGS: [Option<u32>; 3] = [Some(4), Some(9), None];
 
         (
             [
                 OpCode::Nop(carried::Nop {}),
+                OpCode::Bswap16(carried::Bswap16 {
+                    into: Banked {
+                        register: Register::R31,
+                        file: IntegerFile,
+                    },
+                    from: Banked {
+                        register: Register::R0,
+                        file: IntegerFile,
+                    },
+                }),
                 OpCode::XDiv32S(carried::XDiv32S {
                     into: Banked {
                         register: Register::R0,
@@ -36933,6 +36999,7 @@ mod tests {
             ],
             [
                 Opcode::Nop,
+                Opcode::Bswap16,
                 Opcode::XDiv32S,
                 Opcode::XLoad32LeO32,
                 Opcode::XLoad32LeG32,

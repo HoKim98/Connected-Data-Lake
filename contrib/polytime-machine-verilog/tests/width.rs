@@ -77,53 +77,53 @@ fn arm(opcode: Opcode) -> String {
         file: IntegerFile,
     };
     match opcode {
-        Opcode::Xadd32 => Emitter::emit_Xadd32(
+        Opcode::Xadd32 => Emitter::emit(
             &mut design,
-            &operands::Xadd32 { into, lhs, rhs },
+            &operands::OpCode::Xadd32(operands::Xadd32 { into, lhs, rhs }),
         ),
-        Opcode::Xadd64 => Emitter::emit_Xadd64(
+        Opcode::Xadd64 => Emitter::emit(
             &mut design,
-            &operands::Xadd64 { into, lhs, rhs },
+            &operands::OpCode::Xadd64(operands::Xadd64 { into, lhs, rhs }),
         ),
-        Opcode::Xsub32 => Emitter::emit_Xsub32(
+        Opcode::Xsub32 => Emitter::emit(
             &mut design,
-            &operands::Xsub32 { into, lhs, rhs },
+            &operands::OpCode::Xsub32(operands::Xsub32 { into, lhs, rhs }),
         ),
-        Opcode::Xsub64 => Emitter::emit_Xsub64(
+        Opcode::Xsub64 => Emitter::emit(
             &mut design,
-            &operands::Xsub64 { into, lhs, rhs },
+            &operands::OpCode::Xsub64(operands::Xsub64 { into, lhs, rhs }),
         ),
-        Opcode::XMul32 => Emitter::emit_XMul32(
+        Opcode::XMul32 => Emitter::emit(
             &mut design,
-            &operands::XMul32 { into, lhs, rhs },
+            &operands::OpCode::XMul32(operands::XMul32 { into, lhs, rhs }),
         ),
-        Opcode::XMul64 => Emitter::emit_XMul64(
+        Opcode::XMul64 => Emitter::emit(
             &mut design,
-            &operands::XMul64 { into, lhs, rhs },
+            &operands::OpCode::XMul64(operands::XMul64 { into, lhs, rhs }),
         ),
-        Opcode::XBand32 => Emitter::emit_XBand32(
+        Opcode::XBand32 => Emitter::emit(
             &mut design,
-            &operands::XBand32 { into, lhs, rhs },
+            &operands::OpCode::XBand32(operands::XBand32 { into, lhs, rhs }),
         ),
-        Opcode::XBand64 => Emitter::emit_XBand64(
+        Opcode::XBand64 => Emitter::emit(
             &mut design,
-            &operands::XBand64 { into, lhs, rhs },
+            &operands::OpCode::XBand64(operands::XBand64 { into, lhs, rhs }),
         ),
-        Opcode::XBor32 => Emitter::emit_XBor32(
+        Opcode::XBor32 => Emitter::emit(
             &mut design,
-            &operands::XBor32 { into, lhs, rhs },
+            &operands::OpCode::XBor32(operands::XBor32 { into, lhs, rhs }),
         ),
-        Opcode::XBor64 => Emitter::emit_XBor64(
+        Opcode::XBor64 => Emitter::emit(
             &mut design,
-            &operands::XBor64 { into, lhs, rhs },
+            &operands::OpCode::XBor64(operands::XBor64 { into, lhs, rhs }),
         ),
-        Opcode::XBxor32 => Emitter::emit_XBxor32(
+        Opcode::XBxor32 => Emitter::emit(
             &mut design,
-            &operands::XBxor32 { into, lhs, rhs },
+            &operands::OpCode::XBxor32(operands::XBxor32 { into, lhs, rhs }),
         ),
-        Opcode::XBxor64 => Emitter::emit_XBxor64(
+        Opcode::XBxor64 => Emitter::emit(
             &mut design,
-            &operands::XBxor64 { into, lhs, rhs },
+            &operands::OpCode::XBxor64(operands::XBxor64 { into, lhs, rhs }),
         ),
         _ => panic!("the width fixture names no {opcode:?}"),
     }

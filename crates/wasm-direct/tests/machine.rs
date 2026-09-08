@@ -34,7 +34,7 @@ fn fixture(fixture: Fixture<'_>) -> PathBuf {
         rows,
     } = fixture;
     let mut machine =
-        PolyasmMachine::<8, 4096, 128>::new(PolyasmMachineOptions {
+        PolyasmMachine::<32, 4096, 128>::new(PolyasmMachineOptions {
             memory_bytes: 65536,
             ..PolyasmMachineOptions::default()
         });
@@ -76,6 +76,94 @@ fn success(output: Output) {
 
 fn available(program: &str) -> bool {
     Command::new(program).arg("--version").output().is_ok()
+}
+
+#[test]
+fn ubpf_frames_use_a_disjoint_stack_in_polyasm_and_raw_artifacts() {
+    let directory = tempfile::tempdir().unwrap();
+    let original = 0xfedc_ba98_7654_3210_u64;
+    let extent = core::num::NonZeroU32::new(16);
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "ubpf-disjoint-stack",
+        rows: &[
+            OpCode::PushFrameSave(operands::PushFrameSave {
+                extent,
+                preserved: 0,
+            }),
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R2),
+                immediate: original.cast_signed(),
+            }),
+            OpCode::XmovFp(operands::XmovFp {
+                into: integer(Register::R1),
+            }),
+            OpCode::XStore64LeO32(operands::XStore64LeO32 {
+                value: integer(Register::R2),
+                base: integer(Register::R1),
+                displacement: 0,
+            }),
+            OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 0,
+            }),
+            OpCode::PopFrameRestore(operands::PopFrameRestore {
+                extent,
+                preserved: 0,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    let initial = vec![0xa5; 65536];
+    let memory = directory.path().join("linear.bin");
+    let output = directory.path().join("after.bin");
+    std::fs::write(&memory, &initial).unwrap();
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "ubpf"],
+    }));
+    let expected = format!("r0={original}");
+    for input in [&source, &source.with_extension("bpf")] {
+        let arguments = vec![
+            "run",
+            "--machine",
+            "ubpf",
+            "--machine-expect",
+            &expected,
+            "--machine-memory",
+            memory.to_str().unwrap(),
+            "--machine-memory-output",
+            output.to_str().unwrap(),
+        ];
+        success(run(Run {
+            source: input,
+            arguments: &arguments,
+        }));
+        assert_eq!(std::fs::read(&output).unwrap(), initial);
+        #[cfg(feature = "bench")]
+        {
+            let csv = directory.path().join("PERF.csv");
+            let mut arguments = arguments;
+            arguments[0] = "bench";
+            arguments.extend_from_slice(&[
+                "--sample-size",
+                "3",
+                "--machine-perf",
+                csv.to_str().unwrap(),
+            ]);
+            success(run(Run {
+                source: input,
+                arguments: &arguments,
+            }));
+            assert_eq!(std::fs::read(&output).unwrap(), initial);
+            assert!(
+                std::fs::read_to_string(csv)
+                    .unwrap()
+                    .contains("bpf-independent-runtime")
+            );
+        }
+    }
 }
 
 #[test]
@@ -258,12 +346,13 @@ fn independent_bpf_artifacts_preserve_inputs_memory_and_sample_resets() {
     let mut bytes = [0; 16];
     bytes[8..].copy_from_slice(&41_u64.to_le_bytes());
     std::fs::write(&memory, bytes).unwrap();
+    // The sole virtual input R1 is passed through the first native channel.
     let arguments = vec![
         "run",
         "--machine",
         "ubpf",
         "--machine-register",
-        "r1=8",
+        "r0=8",
         "--machine-expect",
         "r0=42",
         "--machine-memory",
@@ -340,6 +429,92 @@ fn ubpf_and_verilog_apply_typed_initial_integer_registers() {
                 "r0=42",
             ],
         }));
+    }
+}
+
+#[test]
+fn ubpf_binds_virtual_inputs_before_native_register_placement() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "virtual-inputs",
+        rows: &[
+            OpCode::Xadd64(operands::Xadd64 {
+                into: integer(Register::R0),
+                lhs: integer(Register::R12),
+                rhs: integer(Register::R31),
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    success(run(Run {
+        source: &source,
+        arguments: &[
+            "run",
+            "--machine",
+            "ubpf",
+            "--machine-register",
+            "r12=40",
+            "--machine-register",
+            "r31=2",
+            "--machine-expect",
+            "r0=42",
+        ],
+    }));
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "ubpf"],
+    }));
+    success(run(Run {
+        source: &source.with_extension("bpf"),
+        arguments: &[
+            "run",
+            "--machine",
+            "ubpf",
+            "--machine-register",
+            "r0=40",
+            "--machine-register",
+            "r1=2",
+            "--machine-expect",
+            "r0=42",
+        ],
+    }));
+    assert!(
+        !run(Run {
+            source: &source,
+            arguments: &[
+                "run",
+                "--machine",
+                "ubpf",
+                "--machine-register",
+                "r0=40",
+            ],
+        })
+        .status
+        .success()
+    );
+    #[cfg(feature = "bench")]
+    {
+        let csv = directory.path().join("PERF.csv");
+        success(run(Run {
+            source: &source,
+            arguments: &[
+                "bench",
+                "--machine",
+                "ubpf",
+                "--machine-register",
+                "r12=40",
+                "--machine-register",
+                "r31=2",
+                "--machine-expect",
+                "r0=42",
+                "--sample-size",
+                "3",
+                "--machine-perf",
+                csv.to_str().unwrap(),
+            ],
+        }));
+        assert!(std::fs::read_to_string(csv).unwrap().contains(",3,"));
     }
 }
 
@@ -453,7 +628,7 @@ fn dpu_qemu_owns_deadlines_and_refuses_conflicting_runner_options() {
         directory: directory.path(),
         name: "dpu-infinite-loop",
         rows: &[
-            OpCode::Br(operands::Br { target: 0 }),
+            OpCode::Jump(operands::Jump { target: 0 }),
             OpCode::Ret(operands::Ret {}),
         ],
     });
@@ -826,6 +1001,114 @@ fn shader_dispatch_checks_the_values_returned_from_wgpu() {
     );
 }
 
+#[test]
+fn shader_artifacts_preserve_full_width_inputs_and_private_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let original = 0xfedc_ba98_7654_002a_u64;
+    let slot = polyasm_format::spill::Slot { index: u16::MAX };
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "shader-bswap-private",
+        rows: &[
+            OpCode::XSpill64(operands::XSpill64 {
+                slot,
+                value: integer(Register::R0),
+            }),
+            OpCode::Bswap16(operands::Bswap16 {
+                into: integer(Register::R0),
+                from: integer(Register::R0),
+            }),
+            OpCode::XRestore64(operands::XRestore64 {
+                answer: integer(Register::R1),
+                slot,
+            }),
+            OpCode::Bswap64(operands::Bswap64 {
+                into: integer(Register::R2),
+                from: integer(Register::R1),
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "shader"],
+    }));
+    let initial = format!("r0={original}");
+    let restored = format!("r1={original}");
+    let reversed = format!("r2={}", original.swap_bytes());
+    let truncated = format!("r1={}", original as u32);
+    for input in [&source, &source.with_extension("wgsl")] {
+        success(run(Run {
+            source: input,
+            arguments: &[
+                "run",
+                "--machine",
+                "shader",
+                "--shader-fallback-adapter",
+                "--shader-invocations",
+                "257",
+                "--machine-register",
+                &initial,
+                "--machine-expect",
+                "r0=10752",
+                "--machine-expect",
+                &restored,
+                "--machine-expect",
+                &reversed,
+            ],
+        }));
+        assert!(
+            !run(Run {
+                source: input,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    "shader",
+                    "--shader-fallback-adapter",
+                    "--machine-register",
+                    &initial,
+                    "--machine-expect",
+                    &truncated,
+                ],
+            })
+            .status
+            .success()
+        );
+        #[cfg(feature = "bench")]
+        {
+            let csv = directory.path().join("PERF.csv");
+            success(run(Run {
+                source: input,
+                arguments: &[
+                    "bench",
+                    "--machine",
+                    "shader",
+                    "--shader-fallback-adapter",
+                    "--shader-invocations",
+                    "257",
+                    "--machine-register",
+                    &initial,
+                    "--machine-expect",
+                    "r0=10752",
+                    "--machine-expect",
+                    &restored,
+                    "--machine-expect",
+                    &reversed,
+                    "--sample-size",
+                    "2",
+                    "--machine-perf",
+                    csv.to_str().unwrap(),
+                ],
+            }));
+            assert!(
+                std::fs::read_to_string(csv)
+                    .unwrap()
+                    .contains("polytime-machine-shader")
+            );
+        }
+    }
+}
+
 #[cfg(feature = "polyverse")]
 #[test]
 fn polyverse_jit_and_aot_present_real_frames() {
@@ -1054,27 +1337,29 @@ fn linux_bpf_allocates_full_width_values_before_native_emission() {
         name: "native-pressure",
         rows: &rows,
     });
-    success(run(Run {
-        source: &source,
-        arguments: &["build", "--machine", "linux-ebpf"],
-    }));
     let artifact = source.with_extension("bpf");
-    for input in [&source, &artifact] {
-        success(
-            Command::new("sudo")
-                .args([
-                    "-n",
-                    env!("CARGO_BIN_EXE_wasm-direct"),
-                    "run",
-                    "--machine",
-                    "linux-ebpf",
-                    "--machine-expect",
-                    "r0=90",
-                ])
-                .arg(input)
-                .output()
-                .unwrap(),
-        );
+    for target in ["linux-ebpf", "ubpf"] {
+        success(run(Run {
+            source: &source,
+            arguments: &["build", "--machine", target],
+        }));
+        for input in [&source, &artifact] {
+            success(
+                Command::new("sudo")
+                    .args([
+                        "-n",
+                        env!("CARGO_BIN_EXE_wasm-direct"),
+                        "run",
+                        "--machine",
+                        target,
+                        "--machine-expect",
+                        "r0=90",
+                    ])
+                    .arg(input)
+                    .output()
+                    .unwrap(),
+            );
+        }
     }
 }
 
@@ -1156,6 +1441,128 @@ fn linux_xdp_loads_the_emitted_program_and_checks_the_kernel_result() {
         assert!(report.contains("polytime-machine-xdp"));
         assert!(report.contains("polytime-machine-ebpf"));
         assert_eq!(report.matches("bpf-kernel-test-run").count(), 2);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cpu_polyasm_and_elf_preserve_full_width_byte_reversal_and_private_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let original = 0xfedc_ba98_7654_002a_u64;
+    let slot = polyasm_format::spill::Slot { index: u16::MAX };
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "cpu-bswap-private",
+        rows: &[
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R1),
+                immediate: original.cast_signed(),
+            }),
+            OpCode::XSpill64(operands::XSpill64 {
+                slot,
+                value: integer(Register::R1),
+            }),
+            OpCode::Bswap16(operands::Bswap16 {
+                into: integer(Register::R1),
+                from: integer(Register::R1),
+            }),
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R2),
+                immediate: 0x2a00,
+            }),
+            OpCode::Xeq64(operands::Xeq64 {
+                into: integer(Register::R0),
+                lhs: integer(Register::R1),
+                rhs: integer(Register::R2),
+            }),
+            OpCode::BrIfNot(operands::BrIfNot {
+                condition: integer(Register::R0),
+                target: 12,
+            }),
+            OpCode::XRestore64(operands::XRestore64 {
+                answer: integer(Register::R3),
+                slot,
+            }),
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R4),
+                immediate: original.cast_signed(),
+            }),
+            OpCode::Xeq64(operands::Xeq64 {
+                into: integer(Register::R0),
+                lhs: integer(Register::R3),
+                rhs: integer(Register::R4),
+            }),
+            OpCode::BrIfNot(operands::BrIfNot {
+                condition: integer(Register::R0),
+                target: 12,
+            }),
+            OpCode::Xconst32(operands::Xconst32 {
+                into: integer(Register::R0),
+                immediate: 42,
+            }),
+            OpCode::Ret(operands::Ret {}),
+            OpCode::Xconst32(operands::Xconst32 {
+                into: integer(Register::R0),
+                immediate: 99,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    for machine in ["x86_64", "aarch64", "rv64"] {
+        success(run(Run {
+            source: &source,
+            arguments: &["build", "--machine", machine],
+        }));
+        let artifact = source.with_extension("elf");
+        for input in [&source, &artifact] {
+            success(run(Run {
+                source: input,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    machine,
+                    "--machine-expect-exit",
+                    "42",
+                ],
+            }));
+            assert!(
+                !run(Run {
+                    source: input,
+                    arguments: &[
+                        "run",
+                        "--machine",
+                        machine,
+                        "--machine-expect-exit",
+                        "41",
+                    ],
+                })
+                .status
+                .success()
+            );
+            #[cfg(feature = "bench")]
+            {
+                let csv = directory.path().join("PERF.csv");
+                success(run(Run {
+                    source: input,
+                    arguments: &[
+                        "bench",
+                        "--machine",
+                        machine,
+                        "--machine-expect-exit",
+                        "42",
+                        "--sample-size",
+                        "3",
+                        "--machine-perf",
+                        csv.to_str().unwrap(),
+                    ],
+                }));
+                assert!(
+                    std::fs::read_to_string(csv)
+                        .unwrap()
+                        .contains(&format!("polytime-machine-{machine}"))
+                );
+            }
+        }
     }
 }
 

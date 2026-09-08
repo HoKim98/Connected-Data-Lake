@@ -5716,6 +5716,23 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        row: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::Bswap16,
+            operands: ::alloc::vec![
+                row.into.register.number(),
+                row.from.register.number(),
+            ],
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Bswap32(
         &mut self,
         row: &::polyasm_format::operands::carried::Bswap32<'_>,

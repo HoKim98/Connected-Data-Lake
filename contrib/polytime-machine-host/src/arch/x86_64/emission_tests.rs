@@ -325,7 +325,10 @@ fn scalar_double_results_preserve_bits_aliases_and_other_banks() {
         0x7ff8_1234_5678_abcd,
         0x7ff0_0000_0000_0042,
     ];
-    let floating = |register| Banked { register, file: FloatFile };
+    let floating = |register| Banked {
+        register,
+        file: FloatFile,
+    };
     let base = crate::file::Region::Floating.slot() as usize;
     for multiply in [false, true] {
         for destination in [Guest::R0, Guest::R1, Guest::R2, Guest::R31] {
@@ -350,7 +353,8 @@ fn scalar_double_results_preserve_bits_aliases_and_other_banks() {
                     rhs: floating(Guest::R29),
                 })?;
                 emission.emit_Ret(&carried::Ret {})
-            }).expect("scalar arithmetic followed by a dependent read");
+            })
+            .expect("scalar arithmetic followed by a dependent read");
             for lhs in values {
                 for rhs in values {
                     let mut expected = f64::from_bits(lhs);
@@ -371,25 +375,31 @@ fn scalar_double_results_preserve_bits_aliases_and_other_banks() {
                         }
                     }
                     let first_bits = expected.to_bits();
-                    // Match the dependent add without Rust NaN canonicalization.
+                    // Match the dependent add without Rust NaN
+                    // canonicalization.
                     unsafe {
                         ::core::arch::asm!("addsd {left}, {right}",
                             left = inout(xmm_reg) expected,
                             right = in(xmm_reg) 0.0_f64,
                             options(nostack, nomem));
                     }
-                    let mut file = vec![0xfeed_1234_dead_beef_u64;
-                        crate::file::register_file_bytes() / 8];
+                    let mut file = vec![
+                        0xfeed_1234_dead_beef_u64;
+                        crate::file::register_file_bytes() / 8
+                    ];
                     file[base] = lhs;
                     file[base + 1] = rhs;
                     file[base + 29] = 0;
                     let mut expected_file = file.clone();
-                    expected_file[base + usize::from(destination.number())] = first_bits;
+                    expected_file[base + usize::from(destination.number())] =
+                        first_bits;
                     expected_file[base + 30] = expected.to_bits();
                     let mut linear = [0xa5_u8; 64];
                     assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
-                    assert_eq!(file, expected_file,
-                        "multiply={multiply}, destination={destination:?}, lhs={lhs:x}, rhs={rhs:x}");
+                    assert_eq!(
+                        file, expected_file,
+                        "multiply={multiply}, destination={destination:?}, lhs={lhs:x}, rhs={rhs:x}"
+                    );
                     assert_eq!(linear, [0xa5_u8; 64]);
                 }
             }
@@ -3472,4 +3482,114 @@ fn each_ending_names_the_half_of_the_permission_it_overwrote() {
         "the step directed next is where handing over None granted a dead \
          permission, so it is the step the seven have to be refused at",
     );
+}
+
+#[test]
+fn indirect_records_own_distinct_private_slots() {
+    let crate::private::tests::IndirectImage { bytes, callee } =
+        crate::private::tests::indirect_image();
+    let mut file = vec![0_u64; crate::file::register_file_bytes() / 8];
+    let mut linear = [0_u8; 256];
+
+    let mut memory =
+        VirtualMemory::anonymous(PAGE).expect("a page that will not map");
+    let room = memory.as_mut_slice();
+    for (cell, byte) in room.iter_mut().zip(bytes.iter().copied()) {
+        *cell = MaybeUninit::new(byte);
+    }
+    let executable = memory
+        .into_executable()
+        .expect("a page that will not turn executable");
+    let entered: extern "C" fn(*mut u64, *mut u8) -> u32 =
+        // SAFETY: the mapping holds one complete record beginning at its
+        // first byte, entered with the register file and linear memory in the
+        // two host argument registers and ending in a return.
+        unsafe { transmute(executable.as_ptr()) };
+    file[crate::NativeMachineOptions::default().indirect_dispatch_slot
+        as usize] = (executable.as_ptr() as usize + 0 + callee) as u64;
+    let status = entered(file.as_mut_ptr(), linear.as_mut_ptr());
+    assert_eq!(
+        status,
+        crate::NativeMachineOptions::default().status_returned
+    );
+    assert_eq!(file[usize::from(Guest::R0.number())], 0xfedc_ba98_7654_322a);
+    assert_eq!(
+        file[usize::from(Guest::R2.number())],
+        !0xfedc_ba98_7654_322a
+    );
+    assert_eq!(file[usize::from(Guest::R5.number())], 0xcdd5);
+}
+
+#[test]
+fn bswap16_exhaustive_inputs_clear_upper_bits_including_in_place() {
+    use polyasm_format::operands::{self, OpCode};
+    let returned = crate::NativeMachineOptions::default().status_returned;
+    for destination in [Guest::R0, Guest::R1] {
+        let bytes = spelled(|emission| {
+            emission.emit(&OpCode::Bswap16(operands::Bswap16 {
+                into: Banked {
+                    register: destination,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: Guest::R1,
+                    file: IntegerFile,
+                },
+            }))?;
+            emission.emit(&OpCode::Ret(operands::Ret {}))
+        })
+        .unwrap();
+        let mut file = vec![0_u64; crate::file::register_file_bytes() / 8];
+        let mut linear = [0_u8; 256];
+
+        let mut memory =
+            VirtualMemory::anonymous(PAGE).expect("a page that will not map");
+        let room = memory.as_mut_slice();
+        for (cell, byte) in room.iter_mut().zip(bytes.iter().copied()) {
+            *cell = MaybeUninit::new(byte);
+        }
+        let executable = memory
+            .into_executable()
+            .expect("a page that will not turn executable");
+        let entered: extern "C" fn(*mut u64, *mut u8) -> u32 =
+        // SAFETY: the mapping holds one complete record beginning at its
+        // first byte, entered with the register file and linear memory in the
+        // two host argument registers and ending in a return.
+        unsafe { transmute(executable.as_ptr()) };
+
+        for upper in [
+            0,
+            0xffff_ffff_ffff_0000,
+            0x8000_0000_0000_0000,
+            0x1234_5678_9abc_0000,
+        ] {
+            for low in u16::MIN..=u16::MAX {
+                file.fill(0xa55a_5aa5_dead_beef);
+                let original = upper | u64::from(low);
+                file[usize::from(Guest::R1.number())] = original;
+                let status = entered(file.as_mut_ptr(), linear.as_mut_ptr());
+                assert_eq!(status, returned);
+                assert_eq!(
+                    file[usize::from(destination.number())],
+                    u64::from(low.swap_bytes()),
+                    "source={original:#018x}, destination={destination:?}"
+                );
+                for register in Guest::EVERY {
+                    if register == destination {
+                        continue;
+                    }
+                    let expected = if register == Guest::R1 {
+                        original
+                    } else {
+                        0xa55a_5aa5_dead_beef
+                    };
+                    assert_eq!(
+                        file[usize::from(register.number())],
+                        expected,
+                        "untouched {register:?}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -1164,3 +1164,147 @@ fn lifecycle_stub_enters_a_linked_record_with_its_native_abi() {
 fn every_guest_register_name_fits_the_emission_fixture() {
     assert!(register_file_bytes() / 8 >= REGISTER_SET_WIDTH);
 }
+
+#[test]
+fn indirect_records_own_distinct_private_slots() {
+    let crate::private::tests::IndirectImage { bytes, callee } =
+        crate::private::tests::indirect_image();
+    let mut file = vec![0_u64; crate::file::register_file_bytes() / 8];
+    let mut linear = [0_u8; 256];
+
+    const WRAPPER: [u32; 8] = [
+        0xa9be_53f3,
+        0xf900_0bfe,
+        0xaa00_03f3,
+        0xaa01_03f4,
+        0x9400_0004,
+        0xf940_0bfe,
+        0xa8c2_53f3,
+        0xd65f_03c0,
+    ];
+    let mut memory = VirtualMemory::anonymous(LENT)
+        .expect("an executable AArch64 page that will not map");
+    let room = memory.as_mut_slice();
+    let mut written = 0;
+    for word in WRAPPER {
+        for byte in word.to_le_bytes() {
+            room[written] = MaybeUninit::new(byte);
+            written += 1;
+        }
+    }
+    for byte in bytes.iter().copied() {
+        room[written] = MaybeUninit::new(byte);
+        written += 1;
+    }
+    let executable = memory
+        .into_executable()
+        .expect("an AArch64 page that will not turn executable");
+    let entered: extern "C" fn(*mut u64, *mut u8) -> u32 =
+        // SAFETY: the mapping begins with a complete ABI wrapper, followed
+        // by the emitted record that wrapper calls.
+        unsafe { ::core::mem::transmute(executable.as_ptr()) };
+    file[crate::NativeMachineOptions::default().indirect_dispatch_slot
+        as usize] = (executable.as_ptr() as usize
+        + WRAPPER.len() * ::core::mem::size_of::<u32>()
+        + callee) as u64;
+    let status = entered(file.as_mut_ptr(), linear.as_mut_ptr());
+    assert_eq!(
+        status,
+        crate::NativeMachineOptions::default().status_returned
+    );
+    assert_eq!(file[usize::from(Guest::R0.number())], 0xfedc_ba98_7654_322a);
+    assert_eq!(
+        file[usize::from(Guest::R2.number())],
+        !0xfedc_ba98_7654_322a
+    );
+    assert_eq!(file[usize::from(Guest::R5.number())], 0xcdd5);
+}
+
+#[test]
+fn bswap16_exhaustive_inputs_clear_upper_bits_including_in_place() {
+    use polyasm_format::operands::{self, OpCode};
+    let returned = crate::NativeMachineOptions::default().status_returned;
+    for destination in [Guest::R0, Guest::R1] {
+        let bytes = emitted(|emission| {
+            emission.emit(&OpCode::Bswap16(operands::Bswap16 {
+                into: Banked {
+                    register: destination,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: Guest::R1,
+                    file: IntegerFile,
+                },
+            }))
+        });
+        let mut file = vec![0_u64; crate::file::register_file_bytes() / 8];
+        let mut linear = [0_u8; 256];
+
+        const WRAPPER: [u32; 8] = [
+            0xa9be_53f3,
+            0xf900_0bfe,
+            0xaa00_03f3,
+            0xaa01_03f4,
+            0x9400_0004,
+            0xf940_0bfe,
+            0xa8c2_53f3,
+            0xd65f_03c0,
+        ];
+        let mut memory = VirtualMemory::anonymous(LENT)
+            .expect("an executable AArch64 page that will not map");
+        let room = memory.as_mut_slice();
+        let mut written = 0;
+        for word in WRAPPER {
+            for byte in word.to_le_bytes() {
+                room[written] = MaybeUninit::new(byte);
+                written += 1;
+            }
+        }
+        for byte in bytes.iter().copied() {
+            room[written] = MaybeUninit::new(byte);
+            written += 1;
+        }
+        let executable = memory
+            .into_executable()
+            .expect("an AArch64 page that will not turn executable");
+        let entered: extern "C" fn(*mut u64, *mut u8) -> u32 =
+        // SAFETY: the mapping begins with a complete ABI wrapper, followed
+        // by the emitted record that wrapper calls.
+        unsafe { ::core::mem::transmute(executable.as_ptr()) };
+
+        for upper in [
+            0,
+            0xffff_ffff_ffff_0000,
+            0x8000_0000_0000_0000,
+            0x1234_5678_9abc_0000,
+        ] {
+            for low in u16::MIN..=u16::MAX {
+                file.fill(0xa55a_5aa5_dead_beef);
+                let original = upper | u64::from(low);
+                file[usize::from(Guest::R1.number())] = original;
+                let status = entered(file.as_mut_ptr(), linear.as_mut_ptr());
+                assert_eq!(status, returned);
+                assert_eq!(
+                    file[usize::from(destination.number())],
+                    u64::from(low.swap_bytes()),
+                    "source={original:#018x}, destination={destination:?}"
+                );
+                for register in Guest::EVERY {
+                    if register == destination {
+                        continue;
+                    }
+                    let expected = if register == Guest::R1 {
+                        original
+                    } else {
+                        0xa55a_5aa5_dead_beef
+                    };
+                    assert_eq!(
+                        file[usize::from(register.number())],
+                        expected,
+                        "untouched {register:?}"
+                    );
+                }
+            }
+        }
+    }
+}

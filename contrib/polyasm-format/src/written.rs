@@ -365,7 +365,7 @@ mod tests {
         );
         assert_eq!(nothing, 71, "the rows that write nothing are seventy-one");
         assert_eq!(memory, 61, "the rows that write only memory are sixty-one");
-        assert_eq!(into, 344, "the rows that write `into` are not the count");
+        assert_eq!(into, 345, "the rows that write `into` are not the count");
         assert_eq!(value, 81, "the loads that write `value` are eighty-one");
         assert_eq!(lhs, 6, "the rows that write their own operand are six");
         assert_eq!(
@@ -438,9 +438,9 @@ mod tests {
             .collect();
         assert_eq!(
             unary.len(),
-            75,
+            76,
             "the two-register rows that do write their first slot are \
-             seventy-five, and the two that do not are what parts them",
+             seventy-six, and the two that do not are what parts them",
         );
 
         assert_ne!(

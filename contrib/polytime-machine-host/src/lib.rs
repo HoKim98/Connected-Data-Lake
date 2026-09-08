@@ -65,6 +65,7 @@ pub mod fixed;
 pub mod native;
 pub mod options;
 pub mod portable;
+mod private;
 #[cfg(all(test, target_os = "linux"))]
 mod qemu_tests;
 pub mod record;

@@ -136,9 +136,9 @@ fn body_default_dispatches_memory_copy64_with_named_operands() {
 fn memory_copy8_serializes_and_decodes_as_its_named_opcode() {
     let mut machine = Fixture::default();
     Emitter::open(&mut machine, 0).expect("a record opens");
-    Emitter::emit_MemoryCopy8(
+    Emitter::emit(
         &mut machine,
-        &operands::MemoryCopy8 {
+        &OpCode::MemoryCopy8(operands::MemoryCopy8 {
             destination: Banked {
                 register: Register::R3,
                 file: IntegerFile,
@@ -147,7 +147,7 @@ fn memory_copy8_serializes_and_decodes_as_its_named_opcode() {
                 register: Register::R7,
                 file: IntegerFile,
             },
-        },
+        }),
     )
     .expect("the fixed copy emits");
     Emitter::close(&mut machine).expect("the record closes");
@@ -193,9 +193,9 @@ fn memory_copy8_serializes_and_decodes_as_its_named_opcode() {
 fn memory_copy64_serializes_and_decodes_as_its_named_opcode() {
     let mut machine = Fixture::default();
     Emitter::open(&mut machine, 0).expect("a record opens");
-    Emitter::emit_MemoryCopy64(
+    Emitter::emit(
         &mut machine,
-        &operands::MemoryCopy64 {
+        &OpCode::MemoryCopy64(operands::MemoryCopy64 {
             destination: Banked {
                 register: Register::R7,
                 file: IntegerFile,
@@ -204,7 +204,7 @@ fn memory_copy64_serializes_and_decodes_as_its_named_opcode() {
                 register: Register::R3,
                 file: IntegerFile,
             },
-        },
+        }),
     )
     .expect("the fixed copy emits");
     Emitter::close(&mut machine).expect("the record closes");

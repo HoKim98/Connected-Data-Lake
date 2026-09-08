@@ -107,6 +107,7 @@ fn encoded(
     immediate: i64,
 ) -> InstructionRecord {
     let selected = Encoded {
+        spill_slot: Some(::polyasm_format::spill::Slot { index: 0 }),
         operation: opcode,
         registers,
         immediate,

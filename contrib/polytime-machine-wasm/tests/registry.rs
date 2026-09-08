@@ -870,7 +870,7 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, requires_a_packet_context_abi),
             counted(&integers, has_no_instruction_at_all),
         ],
-        [449, 255, 5, 1, 63, 96, 1, 1, 21, 4],
+        [452, 258, 5, 1, 63, 96, 1, 1, 21, 4],
         "the integer census",
     );
     assert_eq!(

@@ -27,15 +27,14 @@ use ::polytime_core::{
 use ::polytime_machine_ebpf::{
     BpfMachineOptions, Fixup, INSTRUCTION_BYTES, Insn, Opened, Relocation,
     consts::{
-        ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG, CALL_PSEUDO,
-        CARRY, FRAME_POINTER, HALF_WORD_BITS, JMP, JMP32, LD, LDX,
-        LOW_WORD_MASK, MODE_ATOMIC, MODE_IMM, MODE_MEM, NIBBLE, NO_FRAME_BYTES,
-        OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA,
-        OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT,
-        OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR,
-        OP_RSH, OP_SUB, OP_XOR, REFUSED_STATUS, SIGN_SHIFT, SIGNED, SIZE_B,
-        SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER,
-        STX, UNRESOLVED_TRANSFER, WORD_BITS,
+        ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_XCHG, CALL_PSEUDO, FRAME_POINTER,
+        JMP, JMP32, LD, LDX, LOW_WORD_MASK, MODE_ATOMIC, MODE_IMM, MODE_MEM,
+        NIBBLE, NO_FRAME_BYTES, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_END,
+        OP_EXIT, OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE,
+        OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOV, OP_MUL, OP_NEG,
+        OP_OR, OP_RSH, OP_SUB, OP_XOR, REFUSED_STATUS, SIZE_B, SIZE_DW, SIZE_H,
+        SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER, STX,
+        UNRESOLVED_TRANSFER, WORD_BITS,
     },
     select::{Assembler, Bytes, Counted},
 };
@@ -118,20 +117,19 @@ impl CallRegisterPair {
     }
 }
 
-/// Which target-owned register an encoding needs, counted from `r9` down.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum ScratchRegister {
-    First,
-    Second,
-    Third,
-    Fourth,
-}
-
 /// The two words that carry one eBPF double-word immediate.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct ImmediateHalves {
     low: i32,
     high: i32,
+}
+
+/// A separately lent guest stack window, disjoint from linear memory.
+pub struct Stack<'a> {
+    /// Guest address of the first borrowed byte.
+    pub address: u64,
+    /// Writable stack storage for this invocation and its local calls.
+    pub bytes: &'a mut [u8],
 }
 
 /// One original packet boundary and its full-width derived address.
@@ -330,6 +328,7 @@ pub struct UbpfMachine<
     helper: Option<Helper>,
     unwind_helper: Option<u32>,
     linear: &'a mut [u8],
+    stack: Option<Stack<'a>>,
     packets: &'a [Context<'a>],
     provenance: [Option<PacketPointer>; MACHINE_REGISTERS],
     boundary_origin: u64,
@@ -347,8 +346,8 @@ pub struct UbpfMachine<
     steps: u32,
     open: Option<u32>,
     record_slot: usize,
-    frame_bytes: u32,
-    frame_peak: u32,
+    frame_steps: [crate::frame::Step; STEPS],
+    transfer_origins: [u32; STEPS],
 }
 
 impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
@@ -368,6 +367,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             helper: None,
             unwind_helper: None,
             linear,
+            stack: None,
             packets: &[],
             provenance: [None; MACHINE_REGISTERS],
             boundary_origin: 0,
@@ -390,8 +390,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             steps: 0,
             open: None,
             record_slot: 0,
-            frame_bytes: NO_FRAME_BYTES,
-            frame_peak: NO_FRAME_BYTES,
+            frame_steps: [crate::frame::Step::EMPTY; STEPS],
+            transfer_origins: [0; STEPS],
         }
     }
 
@@ -564,6 +564,40 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 )
             }
             match instruction {
+                Shape::BrTable32 => {
+                    let count =
+                        usize::try_from(insn.immediate).map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "a native table has no arm count"
+                            )
+                        })?;
+                    let end = slot.checked_add(count).ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "a native table exceeds its instruction arena"
+                        )
+                    })?;
+                    let arms = words.get(slot + 1..=end).ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "a native table lost its landing words"
+                        )
+                    })?;
+                    for (index, arm) in arms.iter().enumerate() {
+                        if shape(*arm)? != Shape::TableLanding {
+                            bail!(
+                                InvalidData,
+                                "a native table arm is not a landing word"
+                            )
+                        }
+                        continuations[slot + 1 + index] = true;
+                    }
+                    slot = end;
+                }
+                Shape::TableLanding => {
+                    bail!(InvalidData, "a native table landing has no table")
+                }
                 Shape::Atomic { .. } => {
                     atomic(insn.immediate)?;
                 }
@@ -635,6 +669,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                     if !matches!(
                         terminal,
                         Shape::Leave
+                            | Shape::TableLanding
                             | Shape::Transfer {
                                 operation: OP_JA,
                                 ..
@@ -648,15 +683,25 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 }
                 entry = slot;
             }
-            if continuations[slot] {
+            if continuations[slot] && shape(insn)? != Shape::TableLanding {
                 continue;
             }
-            if let Shape::Transfer {
-                distance,
-                operation,
-                ..
-            } = shape(insn)?
-            {
+            let transfer = match shape(insn)? {
+                Shape::Transfer {
+                    distance,
+                    operation,
+                    ..
+                } => Some((distance, operation)),
+                Shape::TableLanding
+                | Shape::BrIfXult64U32
+                | Shape::BrIfXulteq64U32
+                | Shape::BrIfXugt64U32
+                | Shape::BrIfXugteq64U32 => {
+                    Some((TransferDistance::Offset, OP_JGT))
+                }
+                _ => None,
+            };
+            if let Some((distance, operation)) = transfer {
                 let displacement = match distance {
                     TransferDistance::Offset => i64::from(insn.offset),
                     TransferDistance::Immediate => i64::from(insn.immediate),
@@ -689,6 +734,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         if !matches!(
             terminal,
             Shape::Leave
+                | Shape::TableLanding
                 | Shape::Transfer {
                     operation: OP_JA,
                     ..
@@ -718,14 +764,36 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         self.steps = 0;
         self.open = None;
         self.record_slot = 0;
-        self.frame_bytes = NO_FRAME_BYTES;
-        self.frame_peak = NO_FRAME_BYTES;
-        self.pointer = u64::from_usize(self.linear.len());
+        self.frame_steps = [crate::frame::Step::EMPTY; STEPS];
+        self.transfer_origins = [0; STEPS];
+        self.pointer = self
+            .stack
+            .as_ref()
+            .map_or(self.linear.len() as u64, |stack| {
+                stack.address + stack.bytes.len() as u64
+            });
         self.registers = [0; MACHINE_REGISTERS];
         self.provenance = [None; MACHINE_REGISTERS];
         self.stored_pointers = [None; STEPS];
         self.private_slots = [None; STEPS];
         self.retired = 0;
+    }
+
+    /// Lends the stack at its actual guest address without mapping the gap.
+    pub fn bind_stack(&mut self, stack: Stack<'a>) -> Result<()> {
+        if stack.bytes.is_empty() || stack.address < self.linear.len() as u64 {
+            bail!(InvalidInput, "the stack is empty or overlaps linear memory")
+        }
+        let top = stack
+            .address
+            .checked_add(stack.bytes.len() as u64)
+            .ok_or_else(|| {
+                error!(InvalidInput, "the stack address overflows")
+            })?;
+        self.stack = Some(stack);
+        self.pointer = top;
+        self.stored_pointers = [None; STEPS];
+        Ok(())
     }
 
     /// Counts physical words without assuming the kernel packet lowering size.
@@ -736,6 +804,248 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         let mut counting =
             Assembler::new(&self.emission, REGISTERS, Counted, 0);
         for selected in before {
+            if selected.table_target.is_some() {
+                counting.put(Insn::EMPTY)?;
+                continue;
+            }
+            match selected.opcode()? {
+                Opcode::XLoad8U32O32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XLoad8S32O32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XLoad16LeU32O32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XLoad16LeS32O32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XLoad32LeO32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XLoad64LeO32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XStore8O32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XStore16LeO32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XStore32LeO32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XStore64LeO32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::BrTable32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xmadd64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xsub64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xadd64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xadd32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xadd64U32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xmadd32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xsub32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xsub64U32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XMul32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XMul64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xshl32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xshr32S => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xshr32U => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xshl64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xshr64S => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xshr64U => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XDiv32S => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XDiv64S => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XDiv32U => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XDiv64U => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XRem32S => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XRem64S => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XRem32U => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XRem64U => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XBand32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XBand64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XBor32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XBor64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XBxor32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::XBxor64 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xadd128 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xsub128 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xwidemul64S => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xwidemul64U => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicAddI32Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicAddI64Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicAndI32Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicAndI64Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicOrI32Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicOrI64Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicXorI32Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::AtomicXorI64Little => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xacc64U32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Xand64U32 => {
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                Opcode::Bswap16 => {
+                    counting.put(Insn::EMPTY)?;
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
+                _ => {}
+            }
+            if matches!(
+                selected.opcode()?,
+                Opcode::BrIfXult64U32
+                    | Opcode::BrIfXulteq64U32
+                    | Opcode::BrIfXugt64U32
+                    | Opcode::BrIfXugteq64U32
+            ) {
+                counting.put(Insn::EMPTY)?;
+                continue;
+            }
             match selected.opcode()?.operand_layout() {
                 ::polyasm_format::executable::OperandLayout::IntegerSpill
                 | ::polyasm_format::executable::OperandLayout::IntegerRestore
@@ -802,24 +1112,6 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         Ok(physical)
     }
 
-    /// Answers one target-owned physical register, if the guest left it free.
-    #[inline]
-    fn scratch(&self, register: ScratchRegister) -> Result<BpfRegister> {
-        let physical = match register {
-            ScratchRegister::First => BpfRegister::R9,
-            ScratchRegister::Second => BpfRegister::R8,
-            ScratchRegister::Third => BpfRegister::R7,
-            ScratchRegister::Fourth => BpfRegister::R6,
-        };
-        if REGISTERS > physical.index() {
-            bail!(
-                Unsupported,
-                "the guest file leaves no requested target-owned eBPF register"
-            )
-        }
-        Ok(physical)
-    }
-
     /// Narrows one memory displacement to the field eBPF carries.
     #[inline]
     fn displacement(offset: i64) -> Result<i16> {
@@ -844,6 +1136,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             at: instruction,
             step: target_step,
         };
+        self.transfer_origins[self.fixup_count] = self.steps;
         self.fixup_count += 1;
         Ok(())
     }
@@ -908,7 +1201,15 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             .ok_or_else(|| {
                 error!(InvalidInput, "the guest named an address it has not")
             })?;
-        if address.saturating_add(bytes.to_usize()) > self.linear.len() {
+        let end = address
+            .checked_add(bytes.to_usize())
+            .ok_or_else(|| error!(InvalidInput, "a guest access overflows"))?;
+        if end > self.linear.len()
+            && !self.stack.as_ref().is_some_and(|stack| {
+                address as u64 >= stack.address
+                    && end as u64 <= stack.address + stack.bytes.len() as u64
+            })
+        {
             bail!(InvalidInput, "the guest addressed past its memory")
         }
         Ok(address)
@@ -972,7 +1273,17 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         {
             *slot = address
                 .checked_add(index)
-                .and_then(|at| self.linear.get(at))
+                .and_then(|at| {
+                    self.stack
+                        .as_ref()
+                        .filter(|stack| at as u64 >= stack.address)
+                        .map_or_else(
+                            || self.linear.get(at),
+                            |stack| {
+                                stack.bytes.get(at - stack.address as usize)
+                            },
+                        )
+                })
                 .copied()
                 .ok_or_else(|| {
                     error!(InvalidData, "a load reached past the window")
@@ -1006,7 +1317,17 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         for (index, byte) in cells.iter().take(bytes.to_usize()).enumerate() {
             let slot = address
                 .checked_add(index)
-                .and_then(|at| self.linear.get_mut(at))
+                .and_then(|at| {
+                    if let Some(stack) = self
+                        .stack
+                        .as_mut()
+                        .filter(|stack| at as u64 >= stack.address)
+                    {
+                        stack.bytes.get_mut(at - stack.address as usize)
+                    } else {
+                        self.linear.get_mut(at)
+                    }
+                })
                 .ok_or_else(|| {
                     error!(InvalidData, "a store reached past the window")
                 })?;
@@ -1219,8 +1540,16 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             ordering: Ordering::Sequential,
             windows: Windows {
                 linear_bytes: u64::from_usize(self.linear.len()),
-                stack_base: 0,
-                stack_bytes: u64::from(self.options.frame_bytes),
+                stack_base: self
+                    .stack
+                    .as_ref()
+                    .map_or(0, |stack| stack.address),
+                stack_bytes: self
+                    .stack
+                    .as_ref()
+                    .map_or(u64::from(self.options.frame_bytes), |stack| {
+                        stack.bytes.len() as u64
+                    }),
                 read_only_bytes: 0,
                 max_access_bytes: u64::BITS / u8::BITS,
             },
@@ -1242,15 +1571,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             .find(|context| context.address == lookup.address)
     }
 
-    /// Answers the guest file, which is the front of the eBPF file.
-    ///
-    /// Not the whole array. This runtime holds all eleven eBPF registers
-    /// because the words it runs name them: a conditional move, a
-    /// doubled-width sum and a widening multiply are all written with
-    /// registers between the guest file and the frame pointer. Those are the
-    /// emitter's and not the guest's, so what is answered here stops where
-    /// the guest file does, and a caller reading a register back reads one
-    /// the guest can name.
+    /// Lends the requested writable channels; the frame pointer is separate.
+    /// Mutably lending values invalidates pointer proofs before external
+    /// writes.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
         self.provenance = [None; MACHINE_REGISTERS];
@@ -1283,10 +1606,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             entry: slot,
             call_depth: DEPTH,
             frame_bytes: self.options.frame_bytes,
-            guest_bytes: self.linear.len(),
+            guest_bytes: self
+                .stack
+                .as_ref()
+                .map_or(self.linear.len(), |stack| stack.bytes.len()),
         })?;
         let mut depth = 0_usize;
-        self.pointer = u64::from_usize(self.linear.len());
+        self.pointer = self
+            .stack
+            .as_ref()
+            .map_or(self.linear.len() as u64, |stack| {
+                stack.address + stack.bytes.len() as u64
+            });
         self.retired = 0;
         self.provenance = [None; MACHINE_REGISTERS];
         self.stored_pointers = [None; STEPS];
@@ -1300,7 +1631,1109 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             let destination = BpfRegister::decode(insn.destination())?;
             let source = BpfRegister::decode(insn.source())?;
             let immediate = i64::from(insn.immediate).to_unsigned();
+            #[cfg(feature = "tracing")]
+            ::tracing::trace!(slot, instruction = ?insn, destination_value = ?self.read(destination), source_value = ?self.read(source), "independent instruction");
             match shape(insn)? {
+                Shape::XLoad8U32O32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XLoad8U32O32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(1).ok_or_else(|| {
+                        error!(InvalidInput, "XLoad8U32O32 extent overflows")
+                    })?;
+                    let window = if let Some(pointer) = self.provenance[source.index()] {
+                        if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
+                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                        }
+                        let context = self.packets.iter().find(|context| context.identity == pointer.identity)
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
+                        let first = context.storage.address.value + context.data_start.bytes;
+                        if (address as u64) < first || pointer.limit.is_none_or(|limit| end as u64 > limit) {
+                            bail!(InvalidInput, "a packet load exceeds its proven prefix")
+                        }
+                        let position = (address as u64).checked_sub(context.storage.address.value)
+                            .and_then(|position| usize::try_from(position).ok())
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
+                        context.storage.bytes.get(position..position + 1)
+                    } else if let Some(stack) = self.stack.as_ref().filter(|stack| address as u64 >= stack.address) {
+                        stack.bytes.get(address - stack.address as usize..end - stack.address as usize)
+                    } else { self.linear.get(address..end) }
+                        .ok_or_else(|| error!(InvalidInput, "XLoad8U32O32 leaves its guest window"))?;
+                    let mut bytes = [0; 8];
+                    bytes[..1].copy_from_slice(window);
+                    let value = u64::from_le_bytes(bytes);
+                    self.write(destination, value)?;
+                }
+                Shape::XLoad8S32O32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XLoad8S32O32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(1).ok_or_else(|| {
+                        error!(InvalidInput, "XLoad8S32O32 extent overflows")
+                    })?;
+                    let window = if let Some(pointer) = self.provenance[source.index()] {
+                        if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
+                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                        }
+                        let context = self.packets.iter().find(|context| context.identity == pointer.identity)
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
+                        let first = context.storage.address.value + context.data_start.bytes;
+                        if (address as u64) < first || pointer.limit.is_none_or(|limit| end as u64 > limit) {
+                            bail!(InvalidInput, "a packet load exceeds its proven prefix")
+                        }
+                        let position = (address as u64).checked_sub(context.storage.address.value)
+                            .and_then(|position| usize::try_from(position).ok())
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
+                        context.storage.bytes.get(position..position + 1)
+                    } else if let Some(stack) = self.stack.as_ref().filter(|stack| address as u64 >= stack.address) {
+                        stack.bytes.get(address - stack.address as usize..end - stack.address as usize)
+                    } else { self.linear.get(address..end) }
+                        .ok_or_else(|| error!(InvalidInput, "XLoad8S32O32 leaves its guest window"))?;
+                    let mut bytes = [0; 8];
+                    bytes[..1].copy_from_slice(window);
+                    let value = u64::from_le_bytes(bytes);
+                    let value = value as u8 as i8 as i32 as u32 as u64;
+                    self.write(destination, value)?;
+                }
+                Shape::XLoad16LeU32O32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XLoad16LeU32O32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(2).ok_or_else(|| {
+                        error!(InvalidInput, "XLoad16LeU32O32 extent overflows")
+                    })?;
+                    let window = if let Some(pointer) = self.provenance[source.index()] {
+                        if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
+                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                        }
+                        let context = self.packets.iter().find(|context| context.identity == pointer.identity)
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
+                        let first = context.storage.address.value + context.data_start.bytes;
+                        if (address as u64) < first || pointer.limit.is_none_or(|limit| end as u64 > limit) {
+                            bail!(InvalidInput, "a packet load exceeds its proven prefix")
+                        }
+                        let position = (address as u64).checked_sub(context.storage.address.value)
+                            .and_then(|position| usize::try_from(position).ok())
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
+                        context.storage.bytes.get(position..position + 2)
+                    } else if let Some(stack) = self.stack.as_ref().filter(|stack| address as u64 >= stack.address) {
+                        stack.bytes.get(address - stack.address as usize..end - stack.address as usize)
+                    } else { self.linear.get(address..end) }
+                        .ok_or_else(|| error!(InvalidInput, "XLoad16LeU32O32 leaves its guest window"))?;
+                    let mut bytes = [0; 8];
+                    bytes[..2].copy_from_slice(window);
+                    let value = u64::from_le_bytes(bytes);
+                    self.write(destination, value)?;
+                }
+                Shape::XLoad16LeS32O32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XLoad16LeS32O32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(2).ok_or_else(|| {
+                        error!(InvalidInput, "XLoad16LeS32O32 extent overflows")
+                    })?;
+                    let window = if let Some(pointer) = self.provenance[source.index()] {
+                        if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
+                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                        }
+                        let context = self.packets.iter().find(|context| context.identity == pointer.identity)
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
+                        let first = context.storage.address.value + context.data_start.bytes;
+                        if (address as u64) < first || pointer.limit.is_none_or(|limit| end as u64 > limit) {
+                            bail!(InvalidInput, "a packet load exceeds its proven prefix")
+                        }
+                        let position = (address as u64).checked_sub(context.storage.address.value)
+                            .and_then(|position| usize::try_from(position).ok())
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
+                        context.storage.bytes.get(position..position + 2)
+                    } else if let Some(stack) = self.stack.as_ref().filter(|stack| address as u64 >= stack.address) {
+                        stack.bytes.get(address - stack.address as usize..end - stack.address as usize)
+                    } else { self.linear.get(address..end) }
+                        .ok_or_else(|| error!(InvalidInput, "XLoad16LeS32O32 leaves its guest window"))?;
+                    let mut bytes = [0; 8];
+                    bytes[..2].copy_from_slice(window);
+                    let value = u64::from_le_bytes(bytes);
+                    let value = value as u16 as i16 as i32 as u32 as u64;
+                    self.write(destination, value)?;
+                }
+                Shape::XLoad32LeO32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XLoad32LeO32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(4).ok_or_else(|| {
+                        error!(InvalidInput, "XLoad32LeO32 extent overflows")
+                    })?;
+                    let window = if let Some(pointer) = self.provenance[source.index()] {
+                        if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
+                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                        }
+                        let context = self.packets.iter().find(|context| context.identity == pointer.identity)
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
+                        let first = context.storage.address.value + context.data_start.bytes;
+                        if (address as u64) < first || pointer.limit.is_none_or(|limit| end as u64 > limit) {
+                            bail!(InvalidInput, "a packet load exceeds its proven prefix")
+                        }
+                        let position = (address as u64).checked_sub(context.storage.address.value)
+                            .and_then(|position| usize::try_from(position).ok())
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
+                        context.storage.bytes.get(position..position + 4)
+                    } else if let Some(stack) = self.stack.as_ref().filter(|stack| address as u64 >= stack.address) {
+                        stack.bytes.get(address - stack.address as usize..end - stack.address as usize)
+                    } else { self.linear.get(address..end) }
+                        .ok_or_else(|| error!(InvalidInput, "XLoad32LeO32 leaves its guest window"))?;
+                    let mut bytes = [0; 8];
+                    bytes[..4].copy_from_slice(window);
+                    let value = u64::from_le_bytes(bytes);
+                    self.write(destination, value)?;
+                }
+                Shape::XLoad64LeO32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XLoad64LeO32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(8).ok_or_else(|| {
+                        error!(InvalidInput, "XLoad64LeO32 extent overflows")
+                    })?;
+                    let window = if let Some(pointer) = self.provenance[source.index()] {
+                        if pointer.address != self.read(source)? || pointer.address > u64::from(u32::MAX) {
+                            bail!(InvalidInput, "a 32-bit guest load cannot truncate packet provenance")
+                        }
+                        let context = self.packets.iter().find(|context| context.identity == pointer.identity)
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
+                        let first = context.storage.address.value + context.data_start.bytes;
+                        if (address as u64) < first || pointer.limit.is_none_or(|limit| end as u64 > limit) {
+                            bail!(InvalidInput, "a packet load exceeds its proven prefix")
+                        }
+                        let position = (address as u64).checked_sub(context.storage.address.value)
+                            .and_then(|position| usize::try_from(position).ok())
+                            .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
+                        context.storage.bytes.get(position..position + 8)
+                    } else if let Some(stack) = self.stack.as_ref().filter(|stack| address as u64 >= stack.address) {
+                        stack.bytes.get(address - stack.address as usize..end - stack.address as usize)
+                    } else { self.linear.get(address..end) }
+                        .ok_or_else(|| error!(InvalidInput, "XLoad64LeO32 leaves its guest window"))?;
+                    let mut bytes = [0; 8];
+                    bytes[..8].copy_from_slice(window);
+                    let value = u64::from_le_bytes(bytes);
+                    let identity = self.provenance[source.index()]
+                        .is_none()
+                        .then(|| {
+                            self.stored_pointers
+                                .iter()
+                                .flatten()
+                                .find(|pointer| pointer.address == address)
+                                .map(|stored| stored.pointer)
+                        })
+                        .flatten();
+                    self.write(destination, value)?;
+                    self.provenance[destination.index()] = identity;
+                }
+                Shape::XStore8O32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(InvalidInput, "XStore8O32 address overflows")
+                        })?;
+                    let end = address.checked_add(1).ok_or_else(|| {
+                        error!(InvalidInput, "XStore8O32 extent overflows")
+                    })?;
+                    if self.provenance[source.index()].is_some() {
+                        bail!(
+                            InvalidInput,
+                            "borrowed packet storage is not writable"
+                        )
+                    }
+                    let value = self.read(destination)?.to_le_bytes();
+                    let window = if let Some(stack) = self
+                        .stack
+                        .as_mut()
+                        .filter(|stack| address as u64 >= stack.address)
+                    {
+                        stack.bytes.get_mut(
+                            address - stack.address as usize
+                                ..end - stack.address as usize,
+                        )
+                    } else {
+                        self.linear.get_mut(address..end)
+                    }
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "XStore8O32 leaves its guest window"
+                        )
+                    })?;
+                    window.copy_from_slice(&value[..1]);
+                    for stored in &mut self.stored_pointers {
+                        if stored.is_some_and(|pointer| {
+                            pointer.address < end
+                                && address < pointer.address + 8
+                        }) {
+                            *stored = None;
+                        }
+                    }
+                }
+                Shape::XStore16LeO32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XStore16LeO32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(2).ok_or_else(|| {
+                        error!(InvalidInput, "XStore16LeO32 extent overflows")
+                    })?;
+                    if self.provenance[source.index()].is_some() {
+                        bail!(
+                            InvalidInput,
+                            "borrowed packet storage is not writable"
+                        )
+                    }
+                    let value = self.read(destination)?.to_le_bytes();
+                    let window = if let Some(stack) = self
+                        .stack
+                        .as_mut()
+                        .filter(|stack| address as u64 >= stack.address)
+                    {
+                        stack.bytes.get_mut(
+                            address - stack.address as usize
+                                ..end - stack.address as usize,
+                        )
+                    } else {
+                        self.linear.get_mut(address..end)
+                    }
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "XStore16LeO32 leaves its guest window"
+                        )
+                    })?;
+                    window.copy_from_slice(&value[..2]);
+                    for stored in &mut self.stored_pointers {
+                        if stored.is_some_and(|pointer| {
+                            pointer.address < end
+                                && address < pointer.address + 8
+                        }) {
+                            *stored = None;
+                        }
+                    }
+                }
+                Shape::XStore32LeO32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XStore32LeO32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(4).ok_or_else(|| {
+                        error!(InvalidInput, "XStore32LeO32 extent overflows")
+                    })?;
+                    if self.provenance[source.index()].is_some() {
+                        bail!(
+                            InvalidInput,
+                            "borrowed packet storage is not writable"
+                        )
+                    }
+                    let value = self.read(destination)?.to_le_bytes();
+                    let window = if let Some(stack) = self
+                        .stack
+                        .as_mut()
+                        .filter(|stack| address as u64 >= stack.address)
+                    {
+                        stack.bytes.get_mut(
+                            address - stack.address as usize
+                                ..end - stack.address as usize,
+                        )
+                    } else {
+                        self.linear.get_mut(address..end)
+                    }
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "XStore32LeO32 leaves its guest window"
+                        )
+                    })?;
+                    window.copy_from_slice(&value[..4]);
+                    for stored in &mut self.stored_pointers {
+                        if stored.is_some_and(|pointer| {
+                            pointer.address < end
+                                && address < pointer.address + 8
+                        }) {
+                            *stored = None;
+                        }
+                    }
+                }
+                Shape::XStore64LeO32 => {
+                    let address = u64::from(self.read(source)? as u32)
+                        .checked_add_signed(i64::from(insn.immediate))
+                        .and_then(|address| usize::try_from(address).ok())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "XStore64LeO32 address overflows"
+                            )
+                        })?;
+                    let end = address.checked_add(8).ok_or_else(|| {
+                        error!(InvalidInput, "XStore64LeO32 extent overflows")
+                    })?;
+                    if self.provenance[source.index()].is_some() {
+                        bail!(
+                            InvalidInput,
+                            "borrowed packet storage is not writable"
+                        )
+                    }
+                    let value = self.read(destination)?.to_le_bytes();
+                    let identity = self.provenance[destination.index()];
+                    let window = if let Some(stack) = self
+                        .stack
+                        .as_mut()
+                        .filter(|stack| address as u64 >= stack.address)
+                    {
+                        stack.bytes.get_mut(
+                            address - stack.address as usize
+                                ..end - stack.address as usize,
+                        )
+                    } else {
+                        self.linear.get_mut(address..end)
+                    }
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "XStore64LeO32 leaves its guest window"
+                        )
+                    })?;
+                    window.copy_from_slice(&value[..8]);
+                    for stored in &mut self.stored_pointers {
+                        if stored.is_some_and(|pointer| {
+                            pointer.address < end
+                                && address < pointer.address + 8
+                        }) {
+                            *stored = None;
+                        }
+                    }
+                    if let Some(pointer) = identity {
+                        let slot = self
+                            .stored_pointers
+                            .iter_mut()
+                            .find(|slot| slot.is_none())
+                            .ok_or_else(|| {
+                                error!(
+                                    OutOfMemory,
+                                    "the packet pointer storage arena is full"
+                                )
+                            })?;
+                        *slot = Some(StoredPointer { address, pointer });
+                    }
+                }
+                Shape::Xadd32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left.wrapping_add(right);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xadd64U32 => {
+                    let left = self.read(source)? as u64;
+                    let right = u64::from(insn.immediate as u32);
+                    let answer = left.wrapping_add(right);
+                    let mut identity = self.provenance[source.index()];
+                    if let Some(pointer) = &mut identity {
+                        if !self.packets.iter().any(|context| {
+                            context.identity == pointer.identity
+                                && answer >= context.storage.address.value
+                                && answer - context.storage.address.value
+                                    <= context.storage.bytes.len() as u64
+                        }) {
+                            bail!(
+                                InvalidInput,
+                                "packet pointer immediate arithmetic leaves its allocation"
+                            )
+                        }
+                        pointer.address = answer;
+                    }
+                    self.write(destination, answer)?;
+                    self.provenance[destination.index()] = identity;
+                }
+                Shape::Xmadd32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let addend = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 4) & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left.wrapping_mul(right).wrapping_add(addend);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xsub32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left.wrapping_sub(right);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xsub64U32 => {
+                    let left = self.read(source)? as u64;
+                    let right = u64::from(insn.immediate as u32);
+                    let answer = left.wrapping_sub(right);
+                    let mut identity = self.provenance[source.index()];
+                    if let Some(pointer) = &mut identity {
+                        if !self.packets.iter().any(|context| {
+                            context.identity == pointer.identity
+                                && answer >= context.storage.address.value
+                                && answer - context.storage.address.value
+                                    <= context.storage.bytes.len() as u64
+                        }) {
+                            bail!(
+                                InvalidInput,
+                                "packet pointer immediate arithmetic leaves its allocation"
+                            )
+                        }
+                        pointer.address = answer;
+                    }
+                    self.write(destination, answer)?;
+                    self.provenance[destination.index()] = identity;
+                }
+                Shape::XMul32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left.wrapping_mul(right);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XMul64 => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = left.wrapping_mul(right);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xshl32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left.wrapping_shl((right & 31) as u32);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xshr32S => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = ((left as i32) >> (right & 31)) as u32;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xshr32U => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left >> (right & 31);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xshl64 => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = left.wrapping_shl((right & 63) as u32);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xshr64S => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = ((left as i64) >> (right & 63)) as u64;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xshr64U => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = left >> (right & 63);
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XDiv32S => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = if right == 0 {
+                        0
+                    } else {
+                        (left as i32).wrapping_div(right as i32) as u32
+                    };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XDiv64S => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = if right == 0 {
+                        0
+                    } else {
+                        (left as i64).wrapping_div(right as i64) as u64
+                    };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XDiv32U => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = if right == 0 { 0 } else { left / right };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XDiv64U => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = if right == 0 { 0 } else { left / right };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XRem32S => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = if right == 0 {
+                        left
+                    } else {
+                        (left as i32).wrapping_rem(right as i32) as u32
+                    };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XRem64S => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = if right == 0 {
+                        left
+                    } else {
+                        (left as i64).wrapping_rem(right as i64) as u64
+                    };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XRem32U => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = if right == 0 { left } else { left % right };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XRem64U => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = if right == 0 { left } else { left % right };
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XBand32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left & right;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XBand64 => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = left & right;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XBor32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left | right;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XBor64 => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = left | right;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XBxor32 => {
+                    let left = self.read(source)? as u32;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u32;
+                    let answer = left ^ right;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::XBxor64 => {
+                    let left = self.read(source)? as u64;
+                    let right = self.read(BpfRegister::decode(
+                        (insn.immediate as u32 & 0xf) as u8,
+                    )?)? as u64;
+                    let answer = left ^ right;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::Xadd128 => {
+                    let lhs_low = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                    )?)?;
+                    let lhs_high = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 4) & 0xf) as u8,
+                    )?)?;
+                    let rhs_low = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 8) & 0xf) as u8,
+                    )?)?;
+                    let rhs_high = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 12) & 0xf) as u8,
+                    )?)?;
+                    let left =
+                        (u128::from(lhs_high) << 64) | u128::from(lhs_low);
+                    let right =
+                        (u128::from(rhs_high) << 64) | u128::from(rhs_low);
+                    let answer = left.wrapping_add(right);
+                    self.write(destination, answer as u64)?;
+                    self.write(source, (answer >> 64) as u64)?;
+                }
+                Shape::Xsub128 => {
+                    let lhs_low = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                    )?)?;
+                    let lhs_high = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 4) & 0xf) as u8,
+                    )?)?;
+                    let rhs_low = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 8) & 0xf) as u8,
+                    )?)?;
+                    let rhs_high = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 12) & 0xf) as u8,
+                    )?)?;
+                    let left =
+                        (u128::from(lhs_high) << 64) | u128::from(lhs_low);
+                    let right =
+                        (u128::from(rhs_high) << 64) | u128::from(rhs_low);
+                    let answer = left.wrapping_sub(right);
+                    self.write(destination, answer as u64)?;
+                    self.write(source, (answer >> 64) as u64)?;
+                }
+                Shape::Xwidemul64S => {
+                    let lhs = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                    )?)?;
+                    let rhs = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 4) & 0xf) as u8,
+                    )?)?;
+                    let answer =
+                        ((lhs as i64 as i128) * (rhs as i64 as i128)) as u128;
+                    self.write(destination, answer as u64)?;
+                    self.write(source, (answer >> 64) as u64)?;
+                }
+                Shape::Xwidemul64U => {
+                    let lhs = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                    )?)?;
+                    let rhs = self.read(BpfRegister::decode(
+                        ((insn.immediate as u32 >> 4) & 0xf) as u8,
+                    )?)?;
+                    let answer = u128::from(lhs) * u128::from(rhs);
+                    self.write(destination, answer as u64)?;
+                    self.write(source, (answer >> 64) as u64)?;
+                }
+                Shape::AtomicAddI32Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 4)?;
+                    let operand = self.read(operand_register)? as u32;
+                    let answer = (held as u32).wrapping_add(operand);
+                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::AtomicAddI64Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 8)?;
+                    let operand = self.read(operand_register)? as u64;
+                    let answer = (held as u64).wrapping_add(operand);
+                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::AtomicAndI32Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 4)?;
+                    let operand = self.read(operand_register)? as u32;
+                    let answer = (held as u32) & operand;
+                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::AtomicAndI64Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 8)?;
+                    let operand = self.read(operand_register)? as u64;
+                    let answer = (held as u64) & operand;
+                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::AtomicOrI32Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 4)?;
+                    let operand = self.read(operand_register)? as u32;
+                    let answer = (held as u32) | operand;
+                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::AtomicOrI64Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 8)?;
+                    let operand = self.read(operand_register)? as u64;
+                    let answer = (held as u64) | operand;
+                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::AtomicXorI32Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 4)?;
+                    let operand = self.read(operand_register)? as u32;
+                    let answer = (held as u32) ^ operand;
+                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::AtomicXorI64Little => {
+                    let operand_register = BpfRegister::decode(
+                        ((insn.immediate as u32 >> 16) & 0xf) as u8,
+                    )?;
+                    let held = self.peek(source, insn.offset, 8)?;
+                    let operand = self.read(operand_register)? as u64;
+                    let answer = (held as u64) ^ operand;
+                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    self.write(destination, held)?;
+                }
+                Shape::Xacc64U32 => {
+                    let left = self.read(source)? as u64;
+                    let right = u64::from(insn.immediate as u32);
+                    let answer = left.wrapping_add(right);
+                    let mut identity = self.provenance[source.index()];
+                    if let Some(pointer) = &mut identity {
+                        if !self.packets.iter().any(|context| {
+                            context.identity == pointer.identity
+                                && answer >= context.storage.address.value
+                                && answer - context.storage.address.value
+                                    <= context.storage.bytes.len() as u64
+                        }) {
+                            bail!(
+                                InvalidInput,
+                                "packet pointer immediate arithmetic leaves its allocation"
+                            )
+                        }
+                        pointer.address = answer;
+                    }
+                    self.write(destination, answer)?;
+                    self.provenance[destination.index()] = identity;
+                }
+                Shape::Xand64U32 => {
+                    let left = self.read(source)? as u64;
+                    let right = u64::from(insn.immediate as u32);
+                    let answer = left & right;
+                    self.write(destination, answer as u64)?;
+                }
+                Shape::BrTable32 => {
+                    let count =
+                        usize::try_from(insn.immediate).map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "a native table has no arm count"
+                            )
+                        })?;
+                    let index = self.read(destination)? as u32 as usize;
+                    let arm = slot
+                        .checked_add(1)
+                        .and_then(|slot| slot.checked_add(index.min(count - 1)))
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "a native table leaves its instruction arena"
+                            )
+                        })?;
+                    let landing =
+                        self.instructions().get(arm).copied().ok_or_else(
+                            || {
+                                error!(
+                                    InvalidData,
+                                    "a native table lost its selected arm"
+                                )
+                            },
+                        )?;
+                    if shape(landing)? != Shape::TableLanding {
+                        bail!(
+                            InvalidData,
+                            "a native table arm is not a landing word"
+                        )
+                    }
+                    slot = usize::try_from(
+                        (arm as i64) + i64::from(landing.offset) + 1,
+                    )
+                    .map_err(|_| {
+                        error!(
+                            InvalidData,
+                            "a native table arm leaves the program"
+                        )
+                    })?;
+                    continue;
+                }
+                Shape::TableLanding => {
+                    bail!(InvalidData, "a run reached native table data")
+                }
+                Shape::Xadd64 => {
+                    let right_register =
+                        BpfRegister::decode((insn.offset & 0xf) as u8)?;
+                    let left = self.read(source)?;
+                    let right = self.read(right_register)?;
+                    let value = left.wrapping_add(right);
+                    let left_pointer = self.provenance[source.index()];
+                    let right_pointer = self.provenance[right_register.index()];
+                    if left_pointer.is_some() && right_pointer.is_some() {
+                        bail!(
+                            InvalidInput,
+                            "packet pointer addition combines two origins"
+                        )
+                    }
+                    let mut identity = left_pointer.or(right_pointer);
+                    if let Some(pointer) = &mut identity {
+                        let displacement =
+                            if left_pointer.is_some() { right } else { left };
+                        let original =
+                            if left_pointer.is_some() { left } else { right };
+                        if original.checked_add_signed(displacement as i64)
+                            != Some(value)
+                            || !self.packets.iter().any(|context| {
+                                context.identity == pointer.identity
+                                    && value >= context.storage.address.value
+                                    && value - context.storage.address.value
+                                        <= context.storage.bytes.len() as u64
+                            })
+                        {
+                            bail!(
+                                InvalidInput,
+                                "packet pointer addition leaves its allocation"
+                            )
+                        }
+                        pointer.address = value;
+                    }
+                    self.write(destination, value)?;
+                    self.provenance[destination.index()] = identity;
+                }
+                Shape::Xsub64 => {
+                    let right_register =
+                        BpfRegister::decode((insn.offset & 0xf) as u8)?;
+                    let left = self.read(source)?;
+                    let right = self.read(right_register)?;
+                    let value = left.wrapping_sub(right);
+                    let left_pointer = self.provenance[source.index()];
+                    let right_pointer = self.provenance[right_register.index()];
+                    let mut identity = left_pointer;
+                    if let Some(right_pointer) = right_pointer {
+                        if left_pointer.map(|pointer| pointer.identity)
+                            != Some(right_pointer.identity)
+                        {
+                            bail!(
+                                InvalidInput,
+                                "packet pointer subtraction crosses allocations"
+                            )
+                        }
+                        identity = None;
+                    } else if let Some(pointer) = &mut identity {
+                        if (right as i64).checked_neg().and_then(
+                            |displacement| {
+                                left.checked_add_signed(displacement)
+                            },
+                        ) != Some(value)
+                            || !self.packets.iter().any(|context| {
+                                context.identity == pointer.identity
+                                    && value >= context.storage.address.value
+                                    && value - context.storage.address.value
+                                        <= context.storage.bytes.len() as u64
+                            })
+                        {
+                            bail!(
+                                InvalidInput,
+                                "packet pointer subtraction leaves its allocation"
+                            )
+                        }
+                        pointer.address = value;
+                    }
+                    self.write(destination, value)?;
+                    self.provenance[destination.index()] = identity;
+                }
+                Shape::Xmadd64 => {
+                    let right_register =
+                        BpfRegister::decode((insn.offset & 0xf) as u8)?;
+                    let addend_register =
+                        BpfRegister::decode(insn.immediate as u8)?;
+                    let left = self.read(source)?;
+                    let right = self.read(right_register)?;
+                    let addend = self.read(addend_register)?;
+                    let product = left.wrapping_mul(right);
+                    let value = product.wrapping_add(addend);
+                    if self.provenance[source.index()].is_some()
+                        || self.provenance[right_register.index()].is_some()
+                    {
+                        bail!(
+                            InvalidInput,
+                            "packet pointer multiplication has no scalar displacement"
+                        )
+                    }
+                    let mut identity = self.provenance[addend_register.index()];
+                    if let Some(pointer) = &mut identity {
+                        if left.checked_mul(right) != Some(product)
+                            || addend.checked_add_signed(product as i64)
+                                != Some(value)
+                            || !self.packets.iter().any(|context| {
+                                context.identity == pointer.identity
+                                    && value >= context.storage.address.value
+                                    && value - context.storage.address.value
+                                        <= context.storage.bytes.len() as u64
+                            })
+                        {
+                            bail!(
+                                InvalidInput,
+                                "packet pointer multiply-add leaves its allocation"
+                            )
+                        }
+                        pointer.address = value;
+                    }
+                    self.write(destination, value)?;
+                    self.provenance[destination.index()] = identity;
+                }
+                Shape::BrIfXugteq64U32 => {
+                    if self.read(destination)?
+                        >= u64::from(insn.immediate as u32)
+                    {
+                        slot = usize::try_from(
+                            (slot as i64) + i64::from(insn.offset) + 1,
+                        )
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "an unsigned native transfer left the program"
+                            )
+                        })?;
+                        continue;
+                    }
+                }
+                Shape::BrIfXugt64U32 => {
+                    if self.read(destination)?
+                        > u64::from(insn.immediate as u32)
+                    {
+                        slot = usize::try_from(
+                            (slot as i64) + i64::from(insn.offset) + 1,
+                        )
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "an unsigned native transfer left the program"
+                            )
+                        })?;
+                        continue;
+                    }
+                }
+                Shape::BrIfXulteq64U32 => {
+                    if self.read(destination)?
+                        <= u64::from(insn.immediate as u32)
+                    {
+                        slot = usize::try_from(
+                            (slot as i64) + i64::from(insn.offset) + 1,
+                        )
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "an unsigned native transfer left the program"
+                            )
+                        })?;
+                        continue;
+                    }
+                }
+                Shape::BrIfXult64U32 => {
+                    if self.read(destination)?
+                        < u64::from(insn.immediate as u32)
+                    {
+                        slot = usize::try_from(
+                            (slot as i64) + i64::from(insn.offset) + 1,
+                        )
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "an unsigned native transfer left the program"
+                            )
+                        })?;
+                        continue;
+                    }
+                }
                 Shape::XSpill64 => {
                     let private_slot = ::polyasm_format::spill::Slot {
                         index: u16::try_from(insn.immediate).map_err(|_| {
@@ -3206,6 +4639,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.pointer = self
                         .pointer
                         .checked_sub(u64::from(self.options.frame_bytes))
+                        .filter(|pointer| {
+                            self.stack
+                                .as_ref()
+                                .is_none_or(|stack| *pointer >= stack.address)
+                        })
                         .ok_or_else(|| {
                             error!(OutOfMemory, "the guest stack ran out")
                         })?;
@@ -3500,6 +4938,41 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         selecting: Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
         let Selecting { into, opcode } = selecting;
+        if let OpCode::BrTable32(operands) = opcode {
+            let count = operands.arms.len();
+            if count == 0 || count > i32::MAX as usize {
+                bail!(
+                    InvalidInput,
+                    "a native table needs a bounded default arm"
+                )
+            }
+            let room = into.get_mut(..count + 1).ok_or_else(|| {
+                error!(OutOfMemory, "selection has no room for all table arms")
+            })?;
+            if operands.arms.iter().any(Option::is_none) {
+                bail!(InvalidData, "a native table arm names no step")
+            }
+            room[0] = Selected {
+                opcode: Some(Opcode::BrTable32),
+                registers: [
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                auxiliary: count as u32,
+                ..Selected::default()
+            };
+            for (slot, target) in room[1..].iter_mut().zip(operands.arms) {
+                *slot = Selected {
+                    table_target: *target,
+                    ..Selected::default()
+                };
+            }
+            return Ok(count + 1);
+        }
         let Some(slot) = into.first_mut() else {
             bail!(
                 OutOfMemory,
@@ -3508,6 +4981,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         };
         *slot = match opcode {
             OpCode::XSpill64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XSpill64),
                 registers: [
                     Some(operands.value.register),
@@ -3521,6 +4995,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 ..Selected::default()
             },
             OpCode::XRestore64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XRestore64),
                 registers: [
                     Some(operands.answer.register),
@@ -3534,6 +5009,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 ..Selected::default()
             },
             OpCode::Nop(_operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Nop),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -3545,6 +5021,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Ret(_operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Ret),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -3556,6 +5033,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Call(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Call),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -3567,6 +5045,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Call1(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Call1),
                 registers: [
                     Some(operands.argument0.register),
@@ -3585,6 +5064,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Call2(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Call2),
                 registers: [
                     Some(operands.argument0.register),
@@ -3603,6 +5083,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Call3(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Call3),
                 registers: [
                     Some(operands.argument0.register),
@@ -3621,6 +5102,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Call4(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Call4),
                 registers: [
                     Some(operands.argument0.register),
@@ -3639,6 +5121,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::CallIndirect(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::CallIndirect),
                 registers: [
                     Some(operands.target.register),
@@ -3657,6 +5140,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Jump(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Jump),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -3668,6 +5152,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIf(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIf),
                 registers: [
                     Some(operands.condition.register),
@@ -3686,6 +5171,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfNot(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfNot),
                 registers: [
                     Some(operands.condition.register),
@@ -3704,6 +5190,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXeq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXeq32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3722,6 +5209,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXneq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXneq32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3740,6 +5228,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslt32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3758,6 +5247,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslteq32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3776,6 +5266,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXult32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXult32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3794,6 +5285,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXulteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXulteq32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3812,6 +5304,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXeq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXeq64),
                 registers: [
                     Some(operands.lhs.register),
@@ -3830,6 +5323,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXneq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXneq64),
                 registers: [
                     Some(operands.lhs.register),
@@ -3848,6 +5342,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslt64),
                 registers: [
                     Some(operands.lhs.register),
@@ -3866,6 +5361,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslteq64),
                 registers: [
                     Some(operands.lhs.register),
@@ -3884,6 +5380,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXult64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXult64),
                 registers: [
                     Some(operands.lhs.register),
@@ -3902,6 +5399,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXulteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXulteq64),
                 registers: [
                     Some(operands.lhs.register),
@@ -3920,6 +5418,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXeq32I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXeq32I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -3938,6 +5437,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXeq32I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXeq32I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3958,6 +5458,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXneq32I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXneq32I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -3976,6 +5477,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXneq32I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXneq32I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -3996,6 +5498,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslt32I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslt32I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4014,6 +5517,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslt32I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslt32I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4034,6 +5538,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgt32I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgt32I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4052,6 +5557,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgt32I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgt32I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4072,6 +5578,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslteq32I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslteq32I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4090,6 +5597,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslteq32I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslteq32I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4110,6 +5618,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgteq32I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgteq32I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4128,6 +5637,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgteq32I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgteq32I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4148,6 +5658,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXult32U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXult32U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4166,6 +5677,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXult32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXult32U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4184,6 +5696,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXulteq32U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXulteq32U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4202,6 +5715,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXulteq32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXulteq32U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4220,6 +5734,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugt32U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugt32U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4238,6 +5753,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugt32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugt32U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4256,6 +5772,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugteq32U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugteq32U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4274,6 +5791,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugteq32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugteq32U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4292,6 +5810,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXeq64I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXeq64I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4310,6 +5829,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXeq64I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXeq64I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4330,6 +5850,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXneq64I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXneq64I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4348,6 +5869,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXneq64I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXneq64I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4368,6 +5890,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslt64I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslt64I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4386,6 +5909,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslt64I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslt64I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4406,6 +5930,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgt64I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgt64I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4424,6 +5949,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgt64I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgt64I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4444,6 +5970,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslteq64I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslteq64I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4462,6 +5989,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXslteq64I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXslteq64I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4482,6 +6010,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgteq64I8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgteq64I8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4500,6 +6029,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgteq64I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgteq64I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4520,6 +6050,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXult64U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXult64U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4538,6 +6069,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXult64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXult64U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4556,6 +6088,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXulteq64U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXulteq64U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4574,6 +6107,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXulteq64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXulteq64U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4592,6 +6126,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugt64U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugt64U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4610,6 +6145,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugt64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugt64U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4628,6 +6164,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugteq64U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugteq64U8),
                 registers: [
                     Some(operands.lhs.register),
@@ -4646,6 +6183,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugteq64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugteq64U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -4664,6 +6202,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrTable32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrTable32),
                 registers: [
                     Some(operands.index.register),
@@ -4682,6 +6221,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmov(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmov),
                 registers: [
                     Some(operands.into.register),
@@ -4700,6 +6240,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xzero(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xzero),
                 registers: [
                     Some(operands.into.register),
@@ -4718,6 +6259,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xone(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xone),
                 registers: [
                     Some(operands.into.register),
@@ -4736,6 +6278,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xconst8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xconst8),
                 registers: [
                     Some(operands.into.register),
@@ -4754,6 +6297,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xconst16(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xconst16),
                 registers: [
                     Some(operands.into.register),
@@ -4772,6 +6316,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xconst32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xconst32),
                 registers: [
                     Some(operands.into.register),
@@ -4790,6 +6335,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xconst64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xconst64),
                 registers: [
                     Some(operands.into.register),
@@ -4808,6 +6354,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd32),
                 registers: [
                     Some(operands.into.register),
@@ -4826,6 +6373,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd32U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd32U8),
                 registers: [
                     Some(operands.into.register),
@@ -4844,6 +6392,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd32U32),
                 registers: [
                     Some(operands.into.register),
@@ -4862,6 +6411,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd64),
                 registers: [
                     Some(operands.into.register),
@@ -4880,6 +6430,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd64U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd64U8),
                 registers: [
                     Some(operands.into.register),
@@ -4898,6 +6449,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd64U32),
                 registers: [
                     Some(operands.into.register),
@@ -4916,6 +6468,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmadd32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmadd32),
                 registers: [
                     Some(operands.into.register),
@@ -4934,6 +6487,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmadd64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmadd64),
                 registers: [
                     Some(operands.into.register),
@@ -4952,6 +6506,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsub32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsub32),
                 registers: [
                     Some(operands.into.register),
@@ -4970,6 +6525,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsub32U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsub32U8),
                 registers: [
                     Some(operands.into.register),
@@ -4988,6 +6544,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsub32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsub32U32),
                 registers: [
                     Some(operands.into.register),
@@ -5006,6 +6563,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsub64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsub64),
                 registers: [
                     Some(operands.into.register),
@@ -5024,6 +6582,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsub64U8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsub64U8),
                 registers: [
                     Some(operands.into.register),
@@ -5042,6 +6601,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsub64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsub64U32),
                 registers: [
                     Some(operands.into.register),
@@ -5060,6 +6620,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XMul32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XMul32),
                 registers: [
                     Some(operands.into.register),
@@ -5078,6 +6639,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmul32S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmul32S8),
                 registers: [
                     Some(operands.into.register),
@@ -5096,6 +6658,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmul32S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmul32S32),
                 registers: [
                     Some(operands.into.register),
@@ -5114,6 +6677,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XMul64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XMul64),
                 registers: [
                     Some(operands.into.register),
@@ -5132,6 +6696,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmul64S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmul64S8),
                 registers: [
                     Some(operands.into.register),
@@ -5150,6 +6715,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmul64S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmul64S32),
                 registers: [
                     Some(operands.into.register),
@@ -5168,6 +6734,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xctz32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xctz32),
                 registers: [
                     Some(operands.into.register),
@@ -5186,6 +6753,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xctz64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xctz64),
                 registers: [
                     Some(operands.into.register),
@@ -5204,6 +6772,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xclz32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xclz32),
                 registers: [
                     Some(operands.into.register),
@@ -5222,6 +6791,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xclz64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xclz64),
                 registers: [
                     Some(operands.into.register),
@@ -5240,6 +6810,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xpopcnt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xpopcnt32),
                 registers: [
                     Some(operands.into.register),
@@ -5258,6 +6829,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xpopcnt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xpopcnt64),
                 registers: [
                     Some(operands.into.register),
@@ -5276,6 +6848,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xrotl32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xrotl32),
                 registers: [
                     Some(operands.into.register),
@@ -5294,6 +6867,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xrotl64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xrotl64),
                 registers: [
                     Some(operands.into.register),
@@ -5312,6 +6886,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xrotr32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xrotr32),
                 registers: [
                     Some(operands.into.register),
@@ -5330,6 +6905,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xrotr64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xrotr64),
                 registers: [
                     Some(operands.into.register),
@@ -5348,6 +6924,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshl32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshl32),
                 registers: [
                     Some(operands.into.register),
@@ -5366,6 +6943,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr32S),
                 registers: [
                     Some(operands.into.register),
@@ -5384,6 +6962,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr32U),
                 registers: [
                     Some(operands.into.register),
@@ -5402,6 +6981,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshl64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshl64),
                 registers: [
                     Some(operands.into.register),
@@ -5420,6 +7000,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr64S),
                 registers: [
                     Some(operands.into.register),
@@ -5438,6 +7019,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr64U),
                 registers: [
                     Some(operands.into.register),
@@ -5456,6 +7038,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshl32U6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshl32U6),
                 registers: [
                     Some(operands.into.register),
@@ -5474,6 +7057,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr32SU6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr32SU6),
                 registers: [
                     Some(operands.into.register),
@@ -5492,6 +7076,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr32UU6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr32UU6),
                 registers: [
                     Some(operands.into.register),
@@ -5510,6 +7095,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshl64U6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshl64U6),
                 registers: [
                     Some(operands.into.register),
@@ -5528,6 +7114,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr64SU6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr64SU6),
                 registers: [
                     Some(operands.into.register),
@@ -5546,6 +7133,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xshr64UU6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xshr64UU6),
                 registers: [
                     Some(operands.into.register),
@@ -5564,6 +7152,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xneg32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xneg32),
                 registers: [
                     Some(operands.into.register),
@@ -5582,6 +7171,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xneg64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xneg64),
                 registers: [
                     Some(operands.into.register),
@@ -5600,6 +7190,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xeq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xeq64),
                 registers: [
                     Some(operands.into.register),
@@ -5618,6 +7209,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xneq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xneq64),
                 registers: [
                     Some(operands.into.register),
@@ -5636,6 +7228,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xslt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xslt64),
                 registers: [
                     Some(operands.into.register),
@@ -5654,6 +7247,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xslteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xslteq64),
                 registers: [
                     Some(operands.into.register),
@@ -5672,6 +7266,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xult64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xult64),
                 registers: [
                     Some(operands.into.register),
@@ -5690,6 +7285,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xulteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xulteq64),
                 registers: [
                     Some(operands.into.register),
@@ -5708,6 +7304,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xeq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xeq32),
                 registers: [
                     Some(operands.into.register),
@@ -5726,6 +7323,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xneq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xneq32),
                 registers: [
                     Some(operands.into.register),
@@ -5744,6 +7342,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xslt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xslt32),
                 registers: [
                     Some(operands.into.register),
@@ -5762,6 +7361,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xslteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xslteq32),
                 registers: [
                     Some(operands.into.register),
@@ -5780,6 +7380,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xult32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xult32),
                 registers: [
                     Some(operands.into.register),
@@ -5798,6 +7399,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xulteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xulteq32),
                 registers: [
                     Some(operands.into.register),
@@ -5816,6 +7418,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32O32),
                 registers: [
                     Some(operands.value.register),
@@ -5834,6 +7437,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32O32),
                 registers: [
                     Some(operands.value.register),
@@ -5852,6 +7456,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32O32),
                 registers: [
                     Some(operands.value.register),
@@ -5870,6 +7475,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32O32),
                 registers: [
                     Some(operands.value.register),
@@ -5888,6 +7494,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -5906,6 +7513,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -5924,6 +7532,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8O32),
                 registers: [
                     Some(operands.value.register),
@@ -5942,6 +7551,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -5960,6 +7570,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -5978,6 +7589,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -5996,6 +7608,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32Z(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32Z),
                 registers: [
                     Some(operands.value.register),
@@ -6014,6 +7627,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32Z(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32Z),
                 registers: [
                     Some(operands.value.register),
@@ -6032,6 +7646,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32Z(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32Z),
                 registers: [
                     Some(operands.value.register),
@@ -6050,6 +7665,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32Z(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32Z),
                 registers: [
                     Some(operands.value.register),
@@ -6068,6 +7684,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -6086,6 +7703,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -6104,6 +7722,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8Z(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8Z),
                 registers: [
                     Some(operands.value.register),
@@ -6122,6 +7741,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -6140,6 +7760,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -6158,6 +7779,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -6176,6 +7798,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32G32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32G32),
                 registers: [
                     Some(operands.value.register),
@@ -6194,6 +7817,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32G32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32G32),
                 registers: [
                     Some(operands.value.register),
@@ -6212,6 +7836,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32G32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32G32),
                 registers: [
                     Some(operands.value.register),
@@ -6230,6 +7855,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32G32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32G32),
                 registers: [
                     Some(operands.value.register),
@@ -6248,6 +7874,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -6266,6 +7893,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -6284,6 +7912,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8G32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8G32),
                 registers: [
                     Some(operands.value.register),
@@ -6302,6 +7931,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -6320,6 +7950,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -6338,6 +7969,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -6356,6 +7988,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32G32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32G32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6374,6 +8007,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32G32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32G32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6392,6 +8026,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32G32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32G32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6410,6 +8045,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32G32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32G32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6428,6 +8064,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeG32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeG32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6446,6 +8083,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeG32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeG32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6464,6 +8102,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8G32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8G32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6482,6 +8121,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeG32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeG32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6500,6 +8140,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeG32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeG32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6518,6 +8159,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeG32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeG32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -6536,6 +8178,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PushFrame(_operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PushFrame),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -6547,6 +8190,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PopFrame(_operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PopFrame),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -6558,6 +8202,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PushFrameSave(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PushFrameSave),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -6572,6 +8217,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PopFrameRestore(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PopFrameRestore),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -6586,6 +8232,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::StackAlloc32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::StackAlloc32),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -6597,6 +8244,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::StackFree32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::StackFree32),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -6608,6 +8256,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Zext8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Zext8),
                 registers: [
                     Some(operands.into.register),
@@ -6626,6 +8275,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Zext16(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Zext16),
                 registers: [
                     Some(operands.into.register),
@@ -6644,6 +8294,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Zext32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Zext32),
                 registers: [
                     Some(operands.into.register),
@@ -6662,6 +8313,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Sext8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Sext8),
                 registers: [
                     Some(operands.into.register),
@@ -6680,6 +8332,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Sext16(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Sext16),
                 registers: [
                     Some(operands.into.register),
@@ -6698,6 +8351,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Sext32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Sext32),
                 registers: [
                     Some(operands.into.register),
@@ -6716,6 +8370,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XAbs32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XAbs32),
                 registers: [
                     Some(operands.into.register),
@@ -6734,6 +8389,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XAbs64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XAbs64),
                 registers: [
                     Some(operands.into.register),
@@ -6752,6 +8408,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XDiv32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XDiv32S),
                 registers: [
                     Some(operands.into.register),
@@ -6770,6 +8427,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XDiv64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XDiv64S),
                 registers: [
                     Some(operands.into.register),
@@ -6788,6 +8446,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XDiv32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XDiv32U),
                 registers: [
                     Some(operands.into.register),
@@ -6806,6 +8465,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XDiv64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XDiv64U),
                 registers: [
                     Some(operands.into.register),
@@ -6824,6 +8484,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XRem32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XRem32S),
                 registers: [
                     Some(operands.into.register),
@@ -6842,6 +8503,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XRem64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XRem64S),
                 registers: [
                     Some(operands.into.register),
@@ -6860,6 +8522,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XRem32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XRem32U),
                 registers: [
                     Some(operands.into.register),
@@ -6878,6 +8541,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XRem64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XRem64U),
                 registers: [
                     Some(operands.into.register),
@@ -6896,6 +8560,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBand32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBand32),
                 registers: [
                     Some(operands.into.register),
@@ -6914,6 +8579,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xband32S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xband32S8),
                 registers: [
                     Some(operands.into.register),
@@ -6932,6 +8598,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xband32S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xband32S32),
                 registers: [
                     Some(operands.into.register),
@@ -6950,6 +8617,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBand64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBand64),
                 registers: [
                     Some(operands.into.register),
@@ -6968,6 +8636,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xband64S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xband64S8),
                 registers: [
                     Some(operands.into.register),
@@ -6986,6 +8655,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xband64S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xband64S32),
                 registers: [
                     Some(operands.into.register),
@@ -7004,6 +8674,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBor32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBor32),
                 registers: [
                     Some(operands.into.register),
@@ -7022,6 +8693,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbor32S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbor32S8),
                 registers: [
                     Some(operands.into.register),
@@ -7040,6 +8712,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbor32S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbor32S32),
                 registers: [
                     Some(operands.into.register),
@@ -7058,6 +8731,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBor64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBor64),
                 registers: [
                     Some(operands.into.register),
@@ -7076,6 +8750,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbor64S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbor64S8),
                 registers: [
                     Some(operands.into.register),
@@ -7094,6 +8769,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbor64S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbor64S32),
                 registers: [
                     Some(operands.into.register),
@@ -7112,6 +8788,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBxor32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBxor32),
                 registers: [
                     Some(operands.into.register),
@@ -7130,6 +8807,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbxor32S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbxor32S8),
                 registers: [
                     Some(operands.into.register),
@@ -7148,6 +8826,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbxor32S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbxor32S32),
                 registers: [
                     Some(operands.into.register),
@@ -7166,6 +8845,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBxor64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBxor64),
                 registers: [
                     Some(operands.into.register),
@@ -7184,6 +8864,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbxor64S8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbxor64S8),
                 registers: [
                     Some(operands.into.register),
@@ -7202,6 +8883,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbxor64S32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbxor64S32),
                 registers: [
                     Some(operands.into.register),
@@ -7220,6 +8902,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBnot32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBnot32),
                 registers: [
                     Some(operands.into.register),
@@ -7238,6 +8921,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XBnot64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XBnot64),
                 registers: [
                     Some(operands.into.register),
@@ -7256,6 +8940,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmin32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmin32U),
                 registers: [
                     Some(operands.into.register),
@@ -7274,6 +8959,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmin32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmin32S),
                 registers: [
                     Some(operands.into.register),
@@ -7292,6 +8978,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmax32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmax32U),
                 registers: [
                     Some(operands.into.register),
@@ -7310,6 +8997,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmax32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmax32S),
                 registers: [
                     Some(operands.into.register),
@@ -7328,6 +9016,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmin64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmin64U),
                 registers: [
                     Some(operands.into.register),
@@ -7346,6 +9035,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmin64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmin64S),
                 registers: [
                     Some(operands.into.register),
@@ -7364,6 +9054,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmax64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmax64U),
                 registers: [
                     Some(operands.into.register),
@@ -7382,6 +9073,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xmax64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xmax64S),
                 registers: [
                     Some(operands.into.register),
@@ -7400,6 +9092,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XSelect32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XSelect32),
                 registers: [
                     Some(operands.into.register),
@@ -7418,6 +9111,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XSelect64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XSelect64),
                 registers: [
                     Some(operands.into.register),
@@ -7437,6 +9131,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             },
             OpCode::Trap(operands) => Selected {
                 private_slot: None,
+                table_target: None,
                 opcode: Some(Opcode::Trap),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -7447,6 +9142,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: operands.site,
             },
             OpCode::CallIndirectHost(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::CallIndirectHost),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -7458,6 +9154,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xpcadd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xpcadd),
                 registers: [
                     Some(operands.into.register),
@@ -7476,6 +9173,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XmovFp(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XmovFp),
                 registers: [
                     Some(operands.into.register),
@@ -7494,6 +9192,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XmovLr(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XmovLr),
                 registers: [
                     Some(operands.into.register),
@@ -7511,7 +9210,27 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 private_slot: None,
                 pc: 0,
             },
+            OpCode::Bswap16(operands) => Selected {
+                table_target: None,
+                opcode: Some(Opcode::Bswap16),
+                registers: [
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                shift: None,
+                private_slot: None,
+                pc: 0,
+            },
             OpCode::Bswap32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Bswap32),
                 registers: [
                     Some(operands.into.register),
@@ -7530,6 +9249,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Bswap64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Bswap64),
                 registers: [
                     Some(operands.into.register),
@@ -7548,6 +9268,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd32UoverflowTrap(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd32UoverflowTrap),
                 registers: [
                     Some(operands.into.register),
@@ -7566,6 +9287,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd64UoverflowTrap(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd64UoverflowTrap),
                 registers: [
                     Some(operands.into.register),
@@ -7584,6 +9306,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XMulHi64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XMulHi64S),
                 registers: [
                     Some(operands.into.register),
@@ -7602,6 +9325,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XMulHi64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XMulHi64U),
                 registers: [
                     Some(operands.into.register),
@@ -7620,6 +9344,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbmask32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbmask32),
                 registers: [
                     Some(operands.into.register),
@@ -7638,6 +9363,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xbmask64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xbmask64),
                 registers: [
                     Some(operands.into.register),
@@ -7656,6 +9382,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16BeU32O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16BeU32O32),
                 registers: [
                     Some(operands.value.register),
@@ -7674,6 +9401,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16BeS32O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16BeS32O32),
                 registers: [
                     Some(operands.value.register),
@@ -7692,6 +9420,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7710,6 +9439,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7728,6 +9458,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7746,6 +9477,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7764,6 +9496,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7782,6 +9515,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload32BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload32BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7800,6 +9534,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload64BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload64BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7818,6 +9553,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore32BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore32BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7836,6 +9572,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore64BeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore64BeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7854,6 +9591,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload32LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload32LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7872,6 +9610,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload64LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload64LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7890,6 +9629,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore32LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore32LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7908,6 +9648,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore64LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore64LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -7926,6 +9667,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload32LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload32LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -7944,6 +9686,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload64LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload64LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -7962,6 +9705,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore32LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore32LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -7980,6 +9724,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore64LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore64LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -7998,6 +9743,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload32LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload32LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -8016,6 +9762,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fload64LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fload64LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -8034,6 +9781,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore32LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore32LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -8052,6 +9800,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fstore64LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fstore64LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -8070,6 +9819,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad128O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad128O32),
                 registers: [
                     Some(operands.value.register),
@@ -8088,6 +9838,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Vstore128LeO32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Vstore128LeO32),
                 registers: [
                     Some(operands.value.register),
@@ -8106,6 +9857,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad128Z(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad128Z),
                 registers: [
                     Some(operands.value.register),
@@ -8124,6 +9876,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Vstore128LeZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Vstore128LeZ),
                 registers: [
                     Some(operands.value.register),
@@ -8142,6 +9895,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad128G32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad128G32),
                 registers: [
                     Some(operands.value.register),
@@ -8160,6 +9914,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Vstore128LeG32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Vstore128LeG32),
                 registers: [
                     Some(operands.value.register),
@@ -8178,6 +9933,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fmov(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fmov),
                 registers: [
                     Some(operands.into.register),
@@ -8196,6 +9952,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Vmov(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Vmov),
                 registers: [
                     Some(operands.into.register),
@@ -8214,6 +9971,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BitcastIntFromFloat32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BitcastIntFromFloat32),
                 registers: [
                     Some(operands.into.register),
@@ -8232,6 +9990,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BitcastIntFromFloat64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BitcastIntFromFloat64),
                 registers: [
                     Some(operands.into.register),
@@ -8250,6 +10009,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BitcastFloatFromInt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BitcastFloatFromInt32),
                 registers: [
                     Some(operands.into.register),
@@ -8268,6 +10028,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BitcastFloatFromInt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BitcastFloatFromInt64),
                 registers: [
                     Some(operands.into.register),
@@ -8286,6 +10047,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FConst32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FConst32),
                 registers: [
                     Some(operands.into.register),
@@ -8304,6 +10066,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FConst64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FConst64),
                 registers: [
                     Some(operands.into.register),
@@ -8322,6 +10085,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Feq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Feq32),
                 registers: [
                     Some(operands.into.register),
@@ -8340,6 +10104,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fneq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fneq32),
                 registers: [
                     Some(operands.into.register),
@@ -8358,6 +10123,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Flt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Flt32),
                 registers: [
                     Some(operands.into.register),
@@ -8376,6 +10142,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Flteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Flteq32),
                 registers: [
                     Some(operands.into.register),
@@ -8394,6 +10161,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Feq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Feq64),
                 registers: [
                     Some(operands.into.register),
@@ -8412,6 +10180,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fneq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fneq64),
                 registers: [
                     Some(operands.into.register),
@@ -8430,6 +10199,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Flt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Flt64),
                 registers: [
                     Some(operands.into.register),
@@ -8448,6 +10218,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Flteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Flteq64),
                 registers: [
                     Some(operands.into.register),
@@ -8466,6 +10237,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FSelect32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FSelect32),
                 registers: [
                     Some(operands.into.register),
@@ -8484,6 +10256,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FSelect64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FSelect64),
                 registers: [
                     Some(operands.into.register),
@@ -8502,6 +10275,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F32FromF64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F32FromF64),
                 registers: [
                     Some(operands.into.register),
@@ -8520,6 +10294,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F64FromF32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F64FromF32),
                 registers: [
                     Some(operands.into.register),
@@ -8538,6 +10313,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F32FromX32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F32FromX32S),
                 registers: [
                     Some(operands.into.register),
@@ -8556,6 +10332,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F32FromX32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F32FromX32U),
                 registers: [
                     Some(operands.into.register),
@@ -8574,6 +10351,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F32FromX64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F32FromX64S),
                 registers: [
                     Some(operands.into.register),
@@ -8592,6 +10370,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F32FromX64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F32FromX64U),
                 registers: [
                     Some(operands.into.register),
@@ -8610,6 +10389,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F64FromX32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F64FromX32S),
                 registers: [
                     Some(operands.into.register),
@@ -8628,6 +10408,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F64FromX32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F64FromX32U),
                 registers: [
                     Some(operands.into.register),
@@ -8646,6 +10427,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F64FromX64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F64FromX64S),
                 registers: [
                     Some(operands.into.register),
@@ -8664,6 +10446,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::F64FromX64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::F64FromX64U),
                 registers: [
                     Some(operands.into.register),
@@ -8682,6 +10465,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF32S),
                 registers: [
                     Some(operands.into.register),
@@ -8700,6 +10484,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF32U),
                 registers: [
                     Some(operands.into.register),
@@ -8718,6 +10503,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF64S),
                 registers: [
                     Some(operands.into.register),
@@ -8736,6 +10522,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF64U),
                 registers: [
                     Some(operands.into.register),
@@ -8754,6 +10541,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF32S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF32S),
                 registers: [
                     Some(operands.into.register),
@@ -8772,6 +10560,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF32U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF32U),
                 registers: [
                     Some(operands.into.register),
@@ -8790,6 +10579,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF64S),
                 registers: [
                     Some(operands.into.register),
@@ -8808,6 +10598,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF64U),
                 registers: [
                     Some(operands.into.register),
@@ -8826,6 +10617,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF32SSat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF32SSat),
                 registers: [
                     Some(operands.into.register),
@@ -8844,6 +10636,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF32USat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF32USat),
                 registers: [
                     Some(operands.into.register),
@@ -8862,6 +10655,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF64SSat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF64SSat),
                 registers: [
                     Some(operands.into.register),
@@ -8880,6 +10674,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X32FromF64USat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X32FromF64USat),
                 registers: [
                     Some(operands.into.register),
@@ -8898,6 +10693,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF32SSat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF32SSat),
                 registers: [
                     Some(operands.into.register),
@@ -8916,6 +10712,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF32USat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF32USat),
                 registers: [
                     Some(operands.into.register),
@@ -8934,6 +10731,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF64SSat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF64SSat),
                 registers: [
                     Some(operands.into.register),
@@ -8952,6 +10750,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::X64FromF64USat(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::X64FromF64USat),
                 registers: [
                     Some(operands.into.register),
@@ -8970,6 +10769,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FCopySign32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FCopySign32),
                 registers: [
                     Some(operands.into.register),
@@ -8988,6 +10788,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FCopySign64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FCopySign64),
                 registers: [
                     Some(operands.into.register),
@@ -9006,6 +10807,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fadd32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fadd32),
                 registers: [
                     Some(operands.into.register),
@@ -9024,6 +10826,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fsub32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fsub32),
                 registers: [
                     Some(operands.into.register),
@@ -9042,6 +10845,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fmul32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fmul32),
                 registers: [
                     Some(operands.into.register),
@@ -9060,6 +10864,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fdiv32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fdiv32),
                 registers: [
                     Some(operands.into.register),
@@ -9078,6 +10883,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fmaximum32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fmaximum32),
                 registers: [
                     Some(operands.into.register),
@@ -9096,6 +10902,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fminimum32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fminimum32),
                 registers: [
                     Some(operands.into.register),
@@ -9114,6 +10921,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Ftrunc32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Ftrunc32),
                 registers: [
                     Some(operands.into.register),
@@ -9132,6 +10940,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Ffloor32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Ffloor32),
                 registers: [
                     Some(operands.into.register),
@@ -9150,6 +10959,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fceil32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fceil32),
                 registers: [
                     Some(operands.into.register),
@@ -9168,6 +10978,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fnearest32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fnearest32),
                 registers: [
                     Some(operands.into.register),
@@ -9186,6 +10997,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fsqrt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fsqrt32),
                 registers: [
                     Some(operands.into.register),
@@ -9204,6 +11016,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fneg32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fneg32),
                 registers: [
                     Some(operands.into.register),
@@ -9222,6 +11035,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fabs32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fabs32),
                 registers: [
                     Some(operands.into.register),
@@ -9240,6 +11054,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fadd64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fadd64),
                 registers: [
                     Some(operands.into.register),
@@ -9258,6 +11073,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fsub64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fsub64),
                 registers: [
                     Some(operands.into.register),
@@ -9276,6 +11092,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fmul64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fmul64),
                 registers: [
                     Some(operands.into.register),
@@ -9294,6 +11111,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fdiv64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fdiv64),
                 registers: [
                     Some(operands.into.register),
@@ -9312,6 +11130,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fmaximum64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fmaximum64),
                 registers: [
                     Some(operands.into.register),
@@ -9330,6 +11149,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fminimum64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fminimum64),
                 registers: [
                     Some(operands.into.register),
@@ -9348,6 +11168,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Ftrunc64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Ftrunc64),
                 registers: [
                     Some(operands.into.register),
@@ -9366,6 +11187,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Ffloor64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Ffloor64),
                 registers: [
                     Some(operands.into.register),
@@ -9384,6 +11206,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fceil64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fceil64),
                 registers: [
                     Some(operands.into.register),
@@ -9402,6 +11225,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fnearest64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fnearest64),
                 registers: [
                     Some(operands.into.register),
@@ -9420,6 +11244,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fsqrt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fsqrt64),
                 registers: [
                     Some(operands.into.register),
@@ -9438,6 +11263,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fneg64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fneg64),
                 registers: [
                     Some(operands.into.register),
@@ -9456,6 +11282,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Fabs64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Fabs64),
                 registers: [
                     Some(operands.into.register),
@@ -9474,6 +11301,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Vconst128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Vconst128),
                 registers: [
                     Some(operands.into.register),
@@ -9492,6 +11320,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad8x8SZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad8x8SZ),
                 registers: [
                     Some(operands.value.register),
@@ -9510,6 +11339,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad8x8UZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad8x8UZ),
                 registers: [
                     Some(operands.value.register),
@@ -9528,6 +11358,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad16x4LeSZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad16x4LeSZ),
                 registers: [
                     Some(operands.value.register),
@@ -9546,6 +11377,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad16x4LeUZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad16x4LeUZ),
                 registers: [
                     Some(operands.value.register),
@@ -9564,6 +11396,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad32x2LeSZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad32x2LeSZ),
                 registers: [
                     Some(operands.value.register),
@@ -9582,6 +11415,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VLoad32x2LeUZ(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VLoad32x2LeUZ),
                 registers: [
                     Some(operands.value.register),
@@ -9600,6 +11434,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XExtractV8x16(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XExtractV8x16),
                 registers: [
                     Some(operands.into.register),
@@ -9618,6 +11453,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XExtractV16x8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XExtractV16x8),
                 registers: [
                     Some(operands.into.register),
@@ -9636,6 +11472,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XExtractV32x4(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XExtractV32x4),
                 registers: [
                     Some(operands.into.register),
@@ -9654,6 +11491,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XExtractV64x2(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XExtractV64x2),
                 registers: [
                     Some(operands.into.register),
@@ -9672,6 +11510,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FExtractV32x4(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FExtractV32x4),
                 registers: [
                     Some(operands.into.register),
@@ -9690,6 +11529,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FExtractV64x2(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FExtractV64x2),
                 registers: [
                     Some(operands.into.register),
@@ -9708,6 +11548,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VInsertX8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VInsertX8),
                 registers: [
                     Some(operands.into.register),
@@ -9726,6 +11567,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VInsertX16(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VInsertX16),
                 registers: [
                     Some(operands.into.register),
@@ -9744,6 +11586,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VInsertX32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VInsertX32),
                 registers: [
                     Some(operands.into.register),
@@ -9762,6 +11605,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VInsertX64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VInsertX64),
                 registers: [
                     Some(operands.into.register),
@@ -9780,6 +11624,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VInsertF32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VInsertF32),
                 registers: [
                     Some(operands.into.register),
@@ -9798,6 +11643,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VInsertF64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VInsertF64),
                 registers: [
                     Some(operands.into.register),
@@ -9816,6 +11662,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VShuffle(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VShuffle),
                 registers: [
                     Some(operands.into.register),
@@ -9834,6 +11681,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xadd128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xadd128),
                 registers: [
                     Some(operands.into_low.register),
@@ -9852,6 +11700,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsub128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsub128),
                 registers: [
                     Some(operands.into_low.register),
@@ -9870,6 +11719,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xwidemul64S(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xwidemul64S),
                 registers: [
                     Some(operands.into_low.register),
@@ -9888,6 +11738,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xwidemul64U(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xwidemul64U),
                 registers: [
                     Some(operands.into_low.register),
@@ -9906,6 +11757,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicLoadI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicLoadI8),
                 registers: [
                     Some(operands.into.register),
@@ -9924,6 +11776,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicLoadI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicLoadI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -9942,6 +11795,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicLoadI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicLoadI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -9960,6 +11814,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicLoadI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicLoadI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -9978,6 +11833,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicLoadI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicLoadI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -9996,6 +11852,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicLoadI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicLoadI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -10014,6 +11871,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicLoadI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicLoadI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -10032,6 +11890,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicStoreI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicStoreI8),
                 registers: [
                     None,
@@ -10050,6 +11909,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicStoreI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicStoreI16Little),
                 registers: [
                     None,
@@ -10068,6 +11928,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicStoreI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicStoreI16Big),
                 registers: [
                     None,
@@ -10086,6 +11947,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicStoreI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicStoreI32Little),
                 registers: [
                     None,
@@ -10104,6 +11966,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicStoreI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicStoreI32Big),
                 registers: [
                     None,
@@ -10122,6 +11985,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicStoreI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicStoreI64Little),
                 registers: [
                     None,
@@ -10140,6 +12004,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicStoreI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicStoreI64Big),
                 registers: [
                     None,
@@ -10158,6 +12023,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicCompareAndSwapI8),
                 registers: [
                     Some(operands.into.register),
@@ -10176,6 +12042,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicCompareAndSwapI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -10194,6 +12061,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicCompareAndSwapI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -10212,6 +12080,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicCompareAndSwapI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -10230,6 +12099,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicCompareAndSwapI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -10248,6 +12118,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicCompareAndSwapI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -10266,6 +12137,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicCompareAndSwapI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -10284,6 +12156,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAddI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAddI8),
                 registers: [
                     Some(operands.into.register),
@@ -10302,6 +12175,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAddI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAddI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -10320,6 +12194,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAddI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAddI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -10338,6 +12213,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAddI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAddI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -10356,6 +12232,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAddI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAddI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -10374,6 +12251,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAddI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAddI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -10392,6 +12270,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAddI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAddI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -10410,6 +12289,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSubI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSubI8),
                 registers: [
                     Some(operands.into.register),
@@ -10428,6 +12308,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSubI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSubI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -10446,6 +12327,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSubI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSubI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -10464,6 +12346,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSubI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSubI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -10482,6 +12365,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSubI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSubI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -10500,6 +12384,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSubI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSubI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -10518,6 +12403,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSubI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSubI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -10536,6 +12422,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAndI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAndI8),
                 registers: [
                     Some(operands.into.register),
@@ -10554,6 +12441,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAndI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAndI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -10572,6 +12460,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAndI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAndI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -10590,6 +12479,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAndI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAndI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -10608,6 +12498,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAndI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAndI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -10626,6 +12517,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAndI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAndI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -10644,6 +12536,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicAndI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicAndI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -10662,6 +12555,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicNandI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicNandI8),
                 registers: [
                     Some(operands.into.register),
@@ -10680,6 +12574,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicNandI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicNandI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -10698,6 +12593,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicNandI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicNandI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -10716,6 +12612,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicNandI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicNandI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -10734,6 +12631,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicNandI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicNandI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -10752,6 +12650,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicNandI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicNandI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -10770,6 +12669,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicNandI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicNandI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -10788,6 +12688,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicOrI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicOrI8),
                 registers: [
                     Some(operands.into.register),
@@ -10806,6 +12707,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicOrI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicOrI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -10824,6 +12726,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicOrI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicOrI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -10842,6 +12745,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicOrI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicOrI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -10860,6 +12764,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicOrI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicOrI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -10878,6 +12783,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicOrI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicOrI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -10896,6 +12802,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicOrI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicOrI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -10914,6 +12821,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicXorI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicXorI8),
                 registers: [
                     Some(operands.into.register),
@@ -10932,6 +12840,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicXorI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicXorI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -10950,6 +12859,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicXorI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicXorI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -10968,6 +12878,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicXorI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicXorI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -10986,6 +12897,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicXorI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicXorI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -11004,6 +12916,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicXorI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicXorI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -11022,6 +12935,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicXorI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicXorI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -11040,6 +12954,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicExchangeI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicExchangeI8),
                 registers: [
                     Some(operands.into.register),
@@ -11058,6 +12973,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicExchangeI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicExchangeI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -11076,6 +12992,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicExchangeI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicExchangeI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -11094,6 +13011,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicExchangeI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicExchangeI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -11112,6 +13030,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicExchangeI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicExchangeI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -11130,6 +13049,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicExchangeI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicExchangeI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -11148,6 +13068,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicExchangeI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicExchangeI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -11166,6 +13087,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMinI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMinI8),
                 registers: [
                     Some(operands.into.register),
@@ -11184,6 +13106,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMinI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMinI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -11202,6 +13125,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMinI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMinI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -11220,6 +13144,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMinI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMinI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -11238,6 +13163,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMinI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMinI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -11256,6 +13182,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMinI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMinI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -11274,6 +13201,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMinI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMinI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -11292,6 +13220,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMaxI8),
                 registers: [
                     Some(operands.into.register),
@@ -11310,6 +13239,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMaxI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -11328,6 +13258,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMaxI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -11346,6 +13277,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMaxI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -11364,6 +13296,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMaxI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -11382,6 +13315,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMaxI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -11400,6 +13334,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicSignedMaxI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -11418,6 +13353,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMinI8),
                 registers: [
                     Some(operands.into.register),
@@ -11436,6 +13372,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMinI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -11454,6 +13391,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMinI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -11472,6 +13410,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMinI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -11490,6 +13429,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMinI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -11508,6 +13448,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMinI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -11526,6 +13467,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMinI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -11544,6 +13486,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMaxI8),
                 registers: [
                     Some(operands.into.register),
@@ -11562,6 +13505,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI16Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMaxI16Little),
                 registers: [
                     Some(operands.into.register),
@@ -11580,6 +13524,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI16Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMaxI16Big),
                 registers: [
                     Some(operands.into.register),
@@ -11598,6 +13543,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI32Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMaxI32Little),
                 registers: [
                     Some(operands.into.register),
@@ -11616,6 +13562,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI32Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMaxI32Big),
                 registers: [
                     Some(operands.into.register),
@@ -11634,6 +13581,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI64Little(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMaxI64Little),
                 registers: [
                     Some(operands.into.register),
@@ -11652,6 +13600,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI64Big(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicUnsignedMaxI64Big),
                 registers: [
                     Some(operands.into.register),
@@ -11670,6 +13619,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::AtomicFence(_operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::AtomicFence),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -11681,6 +13631,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorSplat8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorSplat8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11699,6 +13650,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorLoadX128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorLoadX128),
                 registers: [
                     Some(operands.value.register),
@@ -11717,6 +13669,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorStoreX128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorStoreX128),
                 registers: [
                     Some(operands.value.register),
@@ -11735,6 +13688,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorCompareEq8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorCompareEq8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11753,6 +13707,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorAndX128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorAndX128),
                 registers: [
                     Some(operands.into.register),
@@ -11771,6 +13726,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorOrX128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorOrX128),
                 registers: [
                     Some(operands.into.register),
@@ -11789,6 +13745,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorBitmask8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorBitmask8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11807,6 +13764,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorSwizzle8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorSwizzle8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11825,6 +13783,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftLeft8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11843,6 +13802,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftRightUnsigned8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11861,6 +13821,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftRightSigned8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11879,6 +13840,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShuffle8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShuffle8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11897,6 +13859,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorCompareSlt8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorCompareSlt8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11915,6 +13878,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorCompareSlteq8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorCompareSlteq8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11933,6 +13897,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorCompareUlt8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorCompareUlt8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11951,6 +13916,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorCompareUlteq8X128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorCompareUlteq8X128),
                 registers: [
                     Some(operands.into.register),
@@ -11969,6 +13935,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorSplat8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorSplat8X256),
                 registers: [
                     Some(operands.into.register),
@@ -11987,6 +13954,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorLoadX256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorLoadX256),
                 registers: [
                     Some(operands.value.register),
@@ -12005,6 +13973,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorStoreX256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorStoreX256),
                 registers: [
                     Some(operands.value.register),
@@ -12023,6 +13992,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorCompareEq8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorCompareEq8X256),
                 registers: [
                     Some(operands.into.register),
@@ -12041,6 +14011,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorAndX256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorAndX256),
                 registers: [
                     Some(operands.into.register),
@@ -12059,6 +14030,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorOrX256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorOrX256),
                 registers: [
                     Some(operands.into.register),
@@ -12077,6 +14049,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorBitmask8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorBitmask8X256),
                 registers: [
                     Some(operands.into.register),
@@ -12095,6 +14068,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorSwizzle8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorSwizzle8X256),
                 registers: [
                     Some(operands.into.register),
@@ -12113,6 +14087,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftLeft8X256),
                 registers: [
                     Some(operands.into.register),
@@ -12131,6 +14106,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftRightUnsigned8X256),
                 registers: [
                     Some(operands.into.register),
@@ -12149,6 +14125,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftRightSigned8X256),
                 registers: [
                     Some(operands.into.register),
@@ -12167,6 +14144,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShuffle8X256(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShuffle8X256),
                 registers: [
                     Some(operands.into.register),
@@ -12185,6 +14163,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorSplat8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorSplat8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12203,6 +14182,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorLoadX512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorLoadX512),
                 registers: [
                     Some(operands.value.register),
@@ -12221,6 +14201,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorStoreX512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorStoreX512),
                 registers: [
                     Some(operands.value.register),
@@ -12239,6 +14220,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorCompareEq8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorCompareEq8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12257,6 +14239,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorAndX512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorAndX512),
                 registers: [
                     Some(operands.into.register),
@@ -12275,6 +14258,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorOrX512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorOrX512),
                 registers: [
                     Some(operands.into.register),
@@ -12293,6 +14277,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorBitmask8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorBitmask8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12311,6 +14296,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorSwizzle8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorSwizzle8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12329,6 +14315,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftLeft8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12347,6 +14334,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftRightUnsigned8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12365,6 +14353,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShiftRightSigned8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12383,6 +14372,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorShuffle8X512(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorShuffle8X512),
                 registers: [
                     Some(operands.into.register),
@@ -12401,6 +14391,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32O64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32O64),
                 registers: [
                     Some(operands.value.register),
@@ -12419,6 +14410,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32O64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32O64),
                 registers: [
                     Some(operands.value.register),
@@ -12437,6 +14429,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32O64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32O64),
                 registers: [
                     Some(operands.value.register),
@@ -12455,6 +14448,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32O64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32O64),
                 registers: [
                     Some(operands.value.register),
@@ -12473,6 +14467,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeO64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeO64),
                 registers: [
                     Some(operands.value.register),
@@ -12491,6 +14486,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeO64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeO64),
                 registers: [
                     Some(operands.value.register),
@@ -12509,6 +14505,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8O64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8O64),
                 registers: [
                     Some(operands.value.register),
@@ -12527,6 +14524,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeO64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeO64),
                 registers: [
                     Some(operands.value.register),
@@ -12545,6 +14543,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeO64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeO64),
                 registers: [
                     Some(operands.value.register),
@@ -12563,6 +14562,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeO64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeO64),
                 registers: [
                     Some(operands.value.register),
@@ -12581,6 +14581,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32G64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32G64),
                 registers: [
                     Some(operands.value.register),
@@ -12599,6 +14600,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32G64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32G64),
                 registers: [
                     Some(operands.value.register),
@@ -12617,6 +14619,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32G64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32G64),
                 registers: [
                     Some(operands.value.register),
@@ -12635,6 +14638,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32G64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32G64),
                 registers: [
                     Some(operands.value.register),
@@ -12653,6 +14657,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeG64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeG64),
                 registers: [
                     Some(operands.value.register),
@@ -12671,6 +14676,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeG64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeG64),
                 registers: [
                     Some(operands.value.register),
@@ -12689,6 +14695,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8G64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8G64),
                 registers: [
                     Some(operands.value.register),
@@ -12707,6 +14714,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeG64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeG64),
                 registers: [
                     Some(operands.value.register),
@@ -12725,6 +14733,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeG64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeG64),
                 registers: [
                     Some(operands.value.register),
@@ -12743,6 +14752,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeG64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeG64),
                 registers: [
                     Some(operands.value.register),
@@ -12761,6 +14771,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64O32),
                 registers: [
                     Some(operands.value.register),
@@ -12779,6 +14790,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64Z(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64Z),
                 registers: [
                     Some(operands.value.register),
@@ -12797,6 +14809,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64G32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64G32),
                 registers: [
                     Some(operands.value.register),
@@ -12815,6 +14828,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64G32Bne(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64G32Bne),
                 registers: [
                     Some(operands.value.register),
@@ -12833,6 +14847,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64O64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64O64),
                 registers: [
                     Some(operands.value.register),
@@ -12851,6 +14866,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64G64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64G64),
                 registers: [
                     Some(operands.value.register),
@@ -12869,6 +14885,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32BeS64O32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32BeS64O32),
                 registers: [
                     Some(operands.value.register),
@@ -12887,6 +14904,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::VectorXorX128(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::VectorXorX128),
                 registers: [
                     Some(operands.into.register),
@@ -12905,6 +14923,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32X32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32X32),
                 registers: [
                     Some(operands.value.register),
@@ -12923,6 +14942,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32X32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32X32),
                 registers: [
                     Some(operands.value.register),
@@ -12941,6 +14961,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32X32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32X32),
                 registers: [
                     Some(operands.value.register),
@@ -12959,6 +14980,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32X32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32X32),
                 registers: [
                     Some(operands.value.register),
@@ -12977,6 +14999,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeX32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeX32),
                 registers: [
                     Some(operands.value.register),
@@ -12995,6 +15018,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeX32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeX32),
                 registers: [
                     Some(operands.value.register),
@@ -13013,6 +15037,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64X32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64X32),
                 registers: [
                     Some(operands.value.register),
@@ -13031,6 +15056,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8X32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8X32),
                 registers: [
                     Some(operands.value.register),
@@ -13049,6 +15075,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeX32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeX32),
                 registers: [
                     Some(operands.value.register),
@@ -13067,6 +15094,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeX32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeX32),
                 registers: [
                     Some(operands.value.register),
@@ -13085,6 +15113,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeX32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeX32),
                 registers: [
                     Some(operands.value.register),
@@ -13103,6 +15132,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8U32X64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8U32X64),
                 registers: [
                     Some(operands.value.register),
@@ -13121,6 +15151,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad8S32X64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad8S32X64),
                 registers: [
                     Some(operands.value.register),
@@ -13139,6 +15170,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeU32X64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeU32X64),
                 registers: [
                     Some(operands.value.register),
@@ -13157,6 +15189,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad16LeS32X64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad16LeS32X64),
                 registers: [
                     Some(operands.value.register),
@@ -13175,6 +15208,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeX64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeX64),
                 registers: [
                     Some(operands.value.register),
@@ -13193,6 +15227,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad64LeX64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad64LeX64),
                 registers: [
                     Some(operands.value.register),
@@ -13211,6 +15246,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XLoad32LeS64X64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XLoad32LeS64X64),
                 registers: [
                     Some(operands.value.register),
@@ -13229,6 +15265,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore8X64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore8X64),
                 registers: [
                     Some(operands.value.register),
@@ -13247,6 +15284,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore16LeX64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore16LeX64),
                 registers: [
                     Some(operands.value.register),
@@ -13265,6 +15303,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore32LeX64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore32LeX64),
                 registers: [
                     Some(operands.value.register),
@@ -13283,6 +15322,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XStore64LeX64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XStore64LeX64),
                 registers: [
                     Some(operands.value.register),
@@ -13301,6 +15341,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsgt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsgt32),
                 registers: [
                     Some(operands.into.register),
@@ -13319,6 +15360,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsgteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsgteq32),
                 registers: [
                     Some(operands.into.register),
@@ -13337,6 +15379,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xugt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xugt32),
                 registers: [
                     Some(operands.into.register),
@@ -13355,6 +15398,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xugteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xugteq32),
                 registers: [
                     Some(operands.into.register),
@@ -13373,6 +15417,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsgt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsgt64),
                 registers: [
                     Some(operands.into.register),
@@ -13391,6 +15436,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xsgteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xsgteq64),
                 registers: [
                     Some(operands.into.register),
@@ -13409,6 +15455,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xugt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xugt64),
                 registers: [
                     Some(operands.into.register),
@@ -13427,6 +15474,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xugteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xugteq64),
                 registers: [
                     Some(operands.into.register),
@@ -13445,6 +15493,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgt32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13463,6 +15512,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgteq32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13481,6 +15531,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugt32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugt32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13499,6 +15550,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugteq32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugteq32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13517,6 +15569,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgt64),
                 registers: [
                     Some(operands.lhs.register),
@@ -13535,6 +15588,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXsgteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXsgteq64),
                 registers: [
                     Some(operands.lhs.register),
@@ -13553,6 +15607,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugt64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugt64),
                 registers: [
                     Some(operands.lhs.register),
@@ -13571,6 +15626,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::BrIfXugteq64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::BrIfXugteq64),
                 registers: [
                     Some(operands.lhs.register),
@@ -13589,6 +15645,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::MemoryCopy(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::MemoryCopy),
                 registers: [
                     Some(operands.destination.register),
@@ -13607,6 +15664,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::MemoryMove(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::MemoryMove),
                 registers: [
                     Some(operands.destination.register),
@@ -13625,6 +15683,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::MemorySet(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::MemorySet),
                 registers: [
                     Some(operands.destination.register),
@@ -13643,6 +15702,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::MemoryCompare(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::MemoryCompare),
                 registers: [
                     Some(operands.answer.register),
@@ -13661,6 +15721,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::MemoryCopy8(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::MemoryCopy8),
                 registers: [
                     Some(operands.destination.register),
@@ -13679,6 +15740,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::MemoryCopy64(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::MemoryCopy64),
                 registers: [
                     Some(operands.destination.register),
@@ -13697,6 +15759,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::DataAddress(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::DataAddress),
                 registers: [
                     Some(operands.into.register),
@@ -13715,6 +15778,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::FunctionAddress(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::FunctionAddress),
                 registers: [
                     Some(operands.into.register),
@@ -13733,6 +15797,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xlowbits32U6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xlowbits32U6),
                 registers: [
                     Some(operands.into.register),
@@ -13751,6 +15816,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xlowbits64U6(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xlowbits64U6),
                 registers: [
                     Some(operands.into.register),
@@ -13769,6 +15835,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XaddBrIfXneq32I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XaddBrIfXneq32I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13787,6 +15854,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::XaddBrIfXneq64I32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::XaddBrIfXneq64I32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13805,6 +15873,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xacc32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xacc32U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13823,6 +15892,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xacc64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xacc64U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13841,6 +15911,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xand32U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xand32U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13859,6 +15930,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::Xand64U32(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::Xand64U32),
                 registers: [
                     Some(operands.lhs.register),
@@ -13903,6 +15975,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 )
             }
             OpCode::PacketDataLoad8Abs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataLoad8Abs),
                 registers: [
                     Some(operands.answer.register),
@@ -13921,6 +15994,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataLoad16BeAbs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataLoad16BeAbs),
                 registers: [
                     Some(operands.answer.register),
@@ -13939,6 +16013,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataLoad32BeAbs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataLoad32BeAbs),
                 registers: [
                     Some(operands.answer.register),
@@ -13957,6 +16032,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataLoad8Ind(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataLoad8Ind),
                 registers: [
                     Some(operands.answer.register),
@@ -13975,6 +16051,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataLoad16BeInd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataLoad16BeInd),
                 registers: [
                     Some(operands.answer.register),
@@ -13993,6 +16070,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataLoad32BeInd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataLoad32BeInd),
                 registers: [
                     Some(operands.answer.register),
@@ -14011,6 +16089,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketMacLoad8Abs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketMacLoad8Abs),
                 registers: [
                     Some(operands.answer.register),
@@ -14029,6 +16108,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketMacLoad16BeAbs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketMacLoad16BeAbs),
                 registers: [
                     Some(operands.answer.register),
@@ -14047,6 +16127,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketMacLoad32BeAbs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketMacLoad32BeAbs),
                 registers: [
                     Some(operands.answer.register),
@@ -14065,6 +16146,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketMacLoad8Ind(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketMacLoad8Ind),
                 registers: [
                     Some(operands.answer.register),
@@ -14083,6 +16165,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketMacLoad16BeInd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketMacLoad16BeInd),
                 registers: [
                     Some(operands.answer.register),
@@ -14101,6 +16184,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketMacLoad32BeInd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketMacLoad32BeInd),
                 registers: [
                     Some(operands.answer.register),
@@ -14119,6 +16203,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketNetworkLoad8Abs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketNetworkLoad8Abs),
                 registers: [
                     Some(operands.answer.register),
@@ -14137,6 +16222,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketNetworkLoad16BeAbs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketNetworkLoad16BeAbs),
                 registers: [
                     Some(operands.answer.register),
@@ -14155,6 +16241,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketNetworkLoad32BeAbs(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketNetworkLoad32BeAbs),
                 registers: [
                     Some(operands.answer.register),
@@ -14173,6 +16260,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketNetworkLoad8Ind(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketNetworkLoad8Ind),
                 registers: [
                     Some(operands.answer.register),
@@ -14191,6 +16279,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketNetworkLoad16BeInd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketNetworkLoad16BeInd),
                 registers: [
                     Some(operands.answer.register),
@@ -14209,6 +16298,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketNetworkLoad32BeInd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketNetworkLoad32BeInd),
                 registers: [
                     Some(operands.answer.register),
@@ -14227,6 +16317,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataStart(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataStart),
                 registers: [
                     Some(operands.answer.register),
@@ -14245,6 +16336,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataEnd(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataEnd),
                 registers: [
                     Some(operands.answer.register),
@@ -14263,6 +16355,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 pc: 0,
             },
             OpCode::PacketDataRange(operands) => Selected {
+                table_target: None,
                 opcode: Some(Opcode::PacketDataRange),
                 registers: [
                     Some(operands.answer.register),
@@ -14289,19 +16382,73 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let Finishing { emits, into } = finishing;
         let mut assembler =
             Assembler::new(&self.emission, REGISTERS, Bytes::new(into), 0);
+        let mut table_remaining = 0;
         for (index, emit) in emits.iter().enumerate() {
+            if let Some(target) = emit.table_target {
+                if table_remaining == 0 || emit.opcode.is_some() {
+                    bail!(InvalidData, "a selected table landing has no table")
+                }
+                let there = emits
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, selected)| selected.table_target.is_none())
+                    .nth(target as usize)
+                    .map(|(index, _)| index)
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "a selected table arm leaves its record"
+                        )
+                    })?;
+                let after = self.selected_slot(SelectionPosition {
+                    emits,
+                    upto: index + 1,
+                })?;
+                let there = self
+                    .selected_slot(SelectionPosition { emits, upto: there })?;
+                assembler.put(Insn {
+                    opcode: 0x68,
+                    registers: 0x90,
+                    offset: i16::try_from(i64::from(there) - i64::from(after))
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "a selected table arm exceeds its displacement"
+                            )
+                        })?,
+                    immediate: 0,
+                })?;
+                table_remaining -= 1;
+                continue;
+            }
+            if table_remaining != 0 {
+                bail!(InvalidData, "a selected table lost its landing data")
+            }
             let distance = match emit.target {
                 Some(target) => {
-                    let here = self.selected_slot(SelectionPosition {
+                    let after = self.selected_slot(SelectionPosition {
                         emits,
-                        upto: index,
+                        upto: index + 1,
                     })?;
                     let there = self.selected_slot(SelectionPosition {
                         emits,
-                        upto: target.to_usize(),
+                        upto: emits
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, selected)| {
+                                selected.table_target.is_none()
+                            })
+                            .nth(target.to_usize())
+                            .map(|(index, _)| index)
+                            .ok_or_else(|| {
+                                error!(
+                                    InvalidData,
+                                    "a selected branch leaves its record"
+                                )
+                            })?,
                     })?;
                     Some(
-                        i16::try_from(i64::from(there) - i64::from(here) - 1)
+                        i16::try_from(i64::from(there) - i64::from(after))
                             .map_err(|_| {
                             error!(
                                 InvalidData,
@@ -14313,6 +16460,1755 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 None => None,
             };
             match emit.opcode()? {
+                Opcode::XLoad8U32O32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad8U32O32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad8U32O32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XLoad8U32O32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XLoad8U32O32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XLoad8S32O32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad8S32O32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad8S32O32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XLoad8S32O32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XLoad8S32O32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XLoad16LeU32O32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad16LeU32O32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad16LeU32O32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XLoad16LeU32O32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XLoad16LeU32O32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XLoad16LeS32O32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad16LeS32O32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad16LeS32O32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XLoad16LeS32O32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XLoad16LeS32O32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XLoad32LeO32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad32LeO32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad32LeO32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XLoad32LeO32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XLoad32LeO32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XLoad64LeO32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad64LeO32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XLoad64LeO32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XLoad64LeO32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XLoad64LeO32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XStore8O32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XStore8O32 lost value")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XStore8O32 lost base")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XStore8O32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XStore8O32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XStore16LeO32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XStore16LeO32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XStore16LeO32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XStore16LeO32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XStore16LeO32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XStore32LeO32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XStore32LeO32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XStore32LeO32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XStore32LeO32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XStore32LeO32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::XStore64LeO32 => {
+                    assembler.put(Insn {
+                        opcode: 0x12,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XStore64LeO32 lost value"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "XStore64LeO32 lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XStore64LeO32.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "XStore64LeO32 lost displacement"
+                                )
+                            },
+                        )?,
+                    })?;
+                }
+                Opcode::BrTable32 => {
+                    if emit.auxiliary == 0 || emit.auxiliary > i32::MAX as u32 {
+                        bail!(
+                            InvalidData,
+                            "a selected table has no bounded default arm"
+                        )
+                    }
+                    table_remaining = emit.auxiliary;
+                    assembler.put(Insn {
+                        opcode: 0x58,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a selected table lost its index"
+                                    )
+                                })?,
+                            )?,
+                            source: BpfRegister::R9,
+                        }
+                        .byte(),
+                        offset: 0,
+                        immediate: emit.auxiliary as i32,
+                    })?;
+                }
+                Opcode::Xmadd64 => {
+                    assembler.put(Insn {
+                        opcode: 0xa8,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xmadd64 lost a register"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xmadd64 lost a register"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: 0x1500
+                            | i16::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xmadd64 lost a register"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ),
+                        immediate: i32::from(
+                            (self.guest(emit.registers[3].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "Xmadd64 lost a register"
+                                    )
+                                },
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xsub64 => {
+                    assembler.put(Insn {
+                        opcode: 0x98,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xsub64 lost a register"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xsub64 lost a register"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: 0x1500
+                            | i16::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xsub64 lost a register"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ),
+                        immediate: 0,
+                    })?;
+                }
+                Opcode::Xadd64 => {
+                    assembler.put(Insn {
+                        opcode: 0x88,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xadd64 lost a register"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xadd64 lost a register"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: 0x1500
+                            | i16::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xadd64 lost a register"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ),
+                        immediate: 0,
+                    })?;
+                }
+                Opcode::Xadd32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xadd32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xadd32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xadd32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xadd32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xadd64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xadd64U32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xadd64U32 lost from")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xadd64U32.tag() as i16,
+                        immediate: emit.auxiliary as i32,
+                    })?;
+                }
+                Opcode::Xmadd32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xmadd32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xmadd32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xmadd32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xmadd32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ) | (i32::from(
+                            (self.guest(emit.registers[3].ok_or_else(
+                                || error!(InvalidData, "Xmadd32 lost addend"),
+                            )?)?)
+                            .number(),
+                        ) << 4),
+                    })?;
+                }
+                Opcode::Xsub32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xsub32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xsub32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xsub32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xsub32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xsub64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xsub64U32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xsub64U32 lost from")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xsub64U32.tag() as i16,
+                        immediate: emit.auxiliary as i32,
+                    })?;
+                }
+                Opcode::XMul32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XMul32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XMul32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XMul32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XMul32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XMul64 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XMul64 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XMul64 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XMul64.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XMul64 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xshl32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xshl32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xshl32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xshl32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xshl32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xshr32S => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr32S lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr32S lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xshr32S.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xshr32S lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xshr32U => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr32U lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr32U lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xshr32U.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xshr32U lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xshl64 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xshl64 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xshl64 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xshl64.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xshl64 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xshr64S => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr64S lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr64S lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xshr64S.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xshr64S lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xshr64U => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr64U lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Xshr64U lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xshr64U.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xshr64U lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XDiv32S => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv32S lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv32S lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XDiv32S.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XDiv32S lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XDiv64S => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv64S lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv64S lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XDiv64S.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XDiv64S lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XDiv32U => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv32U lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv32U lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XDiv32U.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XDiv32U lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XDiv64U => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv64U lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XDiv64U lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XDiv64U.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XDiv64U lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XRem32S => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XRem32S lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XRem32S lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XRem32S.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XRem32S lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XRem64S => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XRem64S lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XRem64S lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XRem64S.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XRem64S lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XRem32U => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XRem32U lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XRem32U lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XRem32U.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XRem32U lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XRem64U => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XRem64U lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XRem64U lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XRem64U.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XRem64U lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XBand32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XBand32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XBand32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XBand32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XBand32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XBand64 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XBand64 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XBand64 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XBand64.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XBand64 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XBor32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XBor32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XBor32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XBor32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XBor32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XBor64 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XBor64 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XBor64 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XBor64.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XBor64 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XBxor32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XBxor32 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XBxor32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XBxor32.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XBxor32 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::XBxor64 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "XBxor64 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "XBxor64 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::XBxor64.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "XBxor64 lost rhs"),
+                            )?)?)
+                            .number(),
+                        ),
+                    })?;
+                }
+                Opcode::Xadd128 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xadd128 lost into_low")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xadd128 lost into_high"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xadd128.tag() as i16,
+                        immediate: (i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xadd128 lost lhs_low"),
+                            )?)?)
+                            .number(),
+                        ) << 0)
+                            | (i32::from(
+                                (self.guest(emit.registers[3].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xadd128 lost lhs_high"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 4)
+                            | (i32::from(
+                                (self.guest(emit.registers[4].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xadd128 lost rhs_low"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 8)
+                            | (i32::from(
+                                (self.guest(emit.registers[5].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xadd128 lost rhs_high"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 12),
+                    })?;
+                }
+                Opcode::Xsub128 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xsub128 lost into_low")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xsub128 lost into_high"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xsub128.tag() as i16,
+                        immediate: (i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xsub128 lost lhs_low"),
+                            )?)?)
+                            .number(),
+                        ) << 0)
+                            | (i32::from(
+                                (self.guest(emit.registers[3].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xsub128 lost lhs_high"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 4)
+                            | (i32::from(
+                                (self.guest(emit.registers[4].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xsub128 lost rhs_low"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 8)
+                            | (i32::from(
+                                (self.guest(emit.registers[5].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "Xsub128 lost rhs_high"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 12),
+                    })?;
+                }
+                Opcode::Xwidemul64S => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xwidemul64S lost into_low"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xwidemul64S lost into_high"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xwidemul64S.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xwidemul64S lost lhs"),
+                            )?)?)
+                            .number(),
+                        ) | (i32::from(
+                            (self.guest(emit.registers[3].ok_or_else(
+                                || error!(InvalidData, "Xwidemul64S lost rhs"),
+                            )?)?)
+                            .number(),
+                        ) << 4),
+                    })?;
+                }
+                Opcode::Xwidemul64U => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xwidemul64U lost into_low"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "Xwidemul64U lost into_high"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xwidemul64U.tag() as i16,
+                        immediate: i32::from(
+                            (self.guest(emit.registers[2].ok_or_else(
+                                || error!(InvalidData, "Xwidemul64U lost lhs"),
+                            )?)?)
+                            .number(),
+                        ) | (i32::from(
+                            (self.guest(emit.registers[3].ok_or_else(
+                                || error!(InvalidData, "Xwidemul64U lost rhs"),
+                            )?)?)
+                            .number(),
+                        ) << 4),
+                    })?;
+                }
+                Opcode::AtomicAddI32Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAddI32Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAddI32Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicAddI32Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicAddI32Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::AtomicAddI64Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAddI64Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAddI64Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicAddI64Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicAddI64Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::AtomicAndI32Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAndI32Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAndI32Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicAndI32Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicAndI32Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::AtomicAndI64Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAndI64Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicAndI64Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicAndI64Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicAndI64Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::AtomicOrI32Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicOrI32Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicOrI32Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicOrI32Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicOrI32Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::AtomicOrI64Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicOrI64Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicOrI64Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicOrI64Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicOrI64Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::AtomicXorI32Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicXorI32Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicXorI32Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicXorI32Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicXorI32Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::AtomicXorI64Little => {
+                    assembler.put(Insn {
+                        opcode: 0x11,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicXorI64Little lost into"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "AtomicXorI64Little lost base"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Self::displacement(emit.immediate)?,
+                        immediate: i32::from(Opcode::AtomicXorI64Little.tag())
+                            | (i32::from(
+                                (self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "AtomicXorI64Little lost operand"
+                                        )
+                                    },
+                                )?)?)
+                                .number(),
+                            ) << 16),
+                    })?;
+                }
+                Opcode::Xacc64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xacc64U32 lost lhs")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xacc64U32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xacc64U32.tag() as i16,
+                        immediate: emit.auxiliary as i32,
+                    })?;
+                }
+                Opcode::Xand64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0x10,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xand64U32 lost lhs")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Xand64U32 lost lhs")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: Opcode::Xand64U32.tag() as i16,
+                        immediate: emit.auxiliary as i32,
+                    })?;
+                }
+                Opcode::Bswap16 => {
+                    assembler.put(Insn {
+                        opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Bswap16 lost into")
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(InvalidData, "Bswap16 lost from")
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: 0,
+                        immediate: 0,
+                    })?;
+                    assembler.put(Insn {
+                        opcode: ALU64 | OP_END | SOURCE_IMMEDIATE,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(InvalidData, "Bswap16 lost into")
+                                })?,
+                            )?,
+                            source: BpfRegister::R0,
+                        }
+                        .byte(),
+                        offset: 0,
+                        immediate: 16,
+                    })?;
+                }
+                Opcode::BrIfXugteq64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0xb8,
+                        registers: RegisterPair {
+                            destination: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "an unsigned branch lost its lhs register"))?)?,
+                            source: BpfRegister::R9,
+                        }.byte(),
+                        offset: distance.ok_or_else(|| error!(InvalidData, "an unsigned branch lost its target"))?,
+                        immediate: u32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "an unsigned branch constant exceeds u32"))? as i32,
+                    })?;
+                }
+                Opcode::BrIfXugt64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0x78,
+                        registers: RegisterPair {
+                            destination: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "an unsigned branch lost its lhs register"))?)?,
+                            source: BpfRegister::R9,
+                        }.byte(),
+                        offset: distance.ok_or_else(|| error!(InvalidData, "an unsigned branch lost its target"))?,
+                        immediate: u32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "an unsigned branch constant exceeds u32"))? as i32,
+                    })?;
+                }
+                Opcode::BrIfXulteq64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0x38,
+                        registers: RegisterPair {
+                            destination: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "an unsigned branch lost its lhs register"))?)?,
+                            source: BpfRegister::R9,
+                        }.byte(),
+                        offset: distance.ok_or_else(|| error!(InvalidData, "an unsigned branch lost its target"))?,
+                        immediate: u32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "an unsigned branch constant exceeds u32"))? as i32,
+                    })?;
+                }
+                Opcode::BrIfXult64U32 => {
+                    assembler.put(Insn {
+                        opcode: 0x08,
+                        registers: RegisterPair {
+                            destination: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "an unsigned branch lost its lhs register"))?)?,
+                            source: BpfRegister::R9,
+                        }.byte(),
+                        offset: distance.ok_or_else(|| error!(InvalidData, "an unsigned branch lost its target"))?,
+                        immediate: u32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "an unsigned branch constant exceeds u32"))? as i32,
+                    })?;
+                }
                 Opcode::XSpill64 => {
                     assembler.put(Insn {
                         opcode: crate::private::SPILL,
@@ -15055,6 +18951,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 _ => assembler.lower(&emit.encoding()?, distance)?,
             }
         }
+        if table_remaining != 0 {
+            bail!(InvalidData, "a selected table ends before its landing data")
+        }
         Ok(assembler
             .written()
             .to_usize()
@@ -15133,6 +19032,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: 0,
             immediate: 0,
         })?;
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the terminal effect exceeds the record capacity"
+                )
+            })?
+            .continues = false;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -15171,16 +19079,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Call1 { argument0, record } = *operands;
-        let spill_end = self
-            .frame_bytes
-            .checked_add(8)
-            .filter(|bytes| *bytes <= self.options.frame_bytes)
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
             .ok_or_else(|| {
-                error!(OutOfMemory, "call arguments exceed the available frame")
-            })?;
-        self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+                error!(
+                    OutOfMemory,
+                    "the call effect exceeds the record capacity"
+                )
+            })?
+            .change = crate::frame::Change::Arguments {
+            count: 1,
+            first: self.written,
+        };
+        let argument0_slot = -8;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15231,16 +19142,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             argument1,
             record,
         } = *operands;
-        let spill_end = self
-            .frame_bytes
-            .checked_add(16)
-            .filter(|bytes| *bytes <= self.options.frame_bytes)
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
             .ok_or_else(|| {
-                error!(OutOfMemory, "call arguments exceed the available frame")
-            })?;
-        self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+                error!(
+                    OutOfMemory,
+                    "the call effect exceeds the record capacity"
+                )
+            })?
+            .change = crate::frame::Change::Arguments {
+            count: 2,
+            first: self.written,
+        };
+        let argument0_slot = -8;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15251,8 +19165,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: argument0_slot,
             immediate: 0,
         })?;
-        let argument1_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        let argument1_slot = -16;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15314,16 +19227,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             argument2,
             record,
         } = *operands;
-        let spill_end = self
-            .frame_bytes
-            .checked_add(24)
-            .filter(|bytes| *bytes <= self.options.frame_bytes)
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
             .ok_or_else(|| {
-                error!(OutOfMemory, "call arguments exceed the available frame")
-            })?;
-        self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+                error!(
+                    OutOfMemory,
+                    "the call effect exceeds the record capacity"
+                )
+            })?
+            .change = crate::frame::Change::Arguments {
+            count: 3,
+            first: self.written,
+        };
+        let argument0_slot = -8;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15334,8 +19250,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: argument0_slot,
             immediate: 0,
         })?;
-        let argument1_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        let argument1_slot = -16;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15346,8 +19261,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: argument1_slot,
             immediate: 0,
         })?;
-        let argument2_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 24)?;
+        let argument2_slot = -24;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15420,16 +19334,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             argument3,
             record,
         } = *operands;
-        let spill_end = self
-            .frame_bytes
-            .checked_add(32)
-            .filter(|bytes| *bytes <= self.options.frame_bytes)
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
             .ok_or_else(|| {
-                error!(OutOfMemory, "call arguments exceed the available frame")
-            })?;
-        self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+                error!(
+                    OutOfMemory,
+                    "the call effect exceeds the record capacity"
+                )
+            })?
+            .change = crate::frame::Change::Arguments {
+            count: 4,
+            first: self.written,
+        };
+        let argument0_slot = -8;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15440,8 +19357,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: argument0_slot,
             immediate: 0,
         })?;
-        let argument1_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        let argument1_slot = -16;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15452,8 +19368,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: argument1_slot,
             immediate: 0,
         })?;
-        let argument2_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 24)?;
+        let argument2_slot = -24;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15464,8 +19379,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: argument2_slot,
             immediate: 0,
         })?;
-        let argument3_slot =
-            Self::displacement(-i64::from(self.frame_bytes) - 32)?;
+        let argument3_slot = -32;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
             registers: RegisterPair {
@@ -15568,6 +19482,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             instruction: at,
             target_step: target,
         })?;
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the terminal effect exceeds the record capacity"
+                )
+            })?
+            .continues = false;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -16942,37 +20865,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let ::polyasm_format::operands::BrIfXult64U32 { lhs, rhs, target } =
             *operands;
         let lhs = self.guest(lhs.register)?;
-        let comparison = self.scratch(ScratchRegister::First)?;
-        let halves = ImmediateHalves::from_value(u64::from(rhs));
-        self.encode(Insn {
-            opcode: LD | MODE_IMM | SIZE_DW,
-            registers: RegisterPair {
-                destination: comparison,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.low,
-        })?;
-        self.encode(Insn {
-            opcode: 0,
-            registers: RegisterPair {
-                destination: BpfRegister::R0,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.high,
-        })?;
         let at = self.encode(Insn {
-            opcode: JMP | OP_JLT | SOURCE_REGISTER,
+            opcode: 0x08,
             registers: RegisterPair {
                 destination: lhs,
-                source: comparison,
+                source: BpfRegister::R9,
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: 0,
+            immediate: rhs as i32,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -17021,37 +20922,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let ::polyasm_format::operands::BrIfXulteq64U32 { lhs, rhs, target } =
             *operands;
         let lhs = self.guest(lhs.register)?;
-        let comparison = self.scratch(ScratchRegister::First)?;
-        let halves = ImmediateHalves::from_value(u64::from(rhs));
-        self.encode(Insn {
-            opcode: LD | MODE_IMM | SIZE_DW,
-            registers: RegisterPair {
-                destination: comparison,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.low,
-        })?;
-        self.encode(Insn {
-            opcode: 0,
-            registers: RegisterPair {
-                destination: BpfRegister::R0,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.high,
-        })?;
         let at = self.encode(Insn {
-            opcode: JMP | OP_JLE | SOURCE_REGISTER,
+            opcode: 0x38,
             registers: RegisterPair {
                 destination: lhs,
-                source: comparison,
+                source: BpfRegister::R9,
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: 0,
+            immediate: rhs as i32,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -17100,37 +20979,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let ::polyasm_format::operands::BrIfXugt64U32 { lhs, rhs, target } =
             *operands;
         let lhs = self.guest(lhs.register)?;
-        let comparison = self.scratch(ScratchRegister::First)?;
-        let halves = ImmediateHalves::from_value(u64::from(rhs));
-        self.encode(Insn {
-            opcode: LD | MODE_IMM | SIZE_DW,
-            registers: RegisterPair {
-                destination: comparison,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.low,
-        })?;
-        self.encode(Insn {
-            opcode: 0,
-            registers: RegisterPair {
-                destination: BpfRegister::R0,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.high,
-        })?;
         let at = self.encode(Insn {
-            opcode: JMP | OP_JGT | SOURCE_REGISTER,
+            opcode: 0x78,
             registers: RegisterPair {
                 destination: lhs,
-                source: comparison,
+                source: BpfRegister::R9,
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: 0,
+            immediate: rhs as i32,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -17179,37 +21036,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let ::polyasm_format::operands::BrIfXugteq64U32 { lhs, rhs, target } =
             *operands;
         let lhs = self.guest(lhs.register)?;
-        let comparison = self.scratch(ScratchRegister::First)?;
-        let halves = ImmediateHalves::from_value(u64::from(rhs));
-        self.encode(Insn {
-            opcode: LD | MODE_IMM | SIZE_DW,
-            registers: RegisterPair {
-                destination: comparison,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.low,
-        })?;
-        self.encode(Insn {
-            opcode: 0,
-            registers: RegisterPair {
-                destination: BpfRegister::R0,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.high,
-        })?;
         let at = self.encode(Insn {
-            opcode: JMP | OP_JGE | SOURCE_REGISTER,
+            opcode: 0xb8,
             registers: RegisterPair {
                 destination: lhs,
-                source: comparison,
+                source: BpfRegister::R9,
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: 0,
+            immediate: rhs as i32,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -17226,9 +21061,50 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrTable32<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::BrTable32 { index: _, arms: _ } =
-            *operands;
-        bail!(Unsupported, "eBPF has no instruction for `BrTable32`")
+        let ::polyasm_format::operands::BrTable32 { index, arms } = *operands;
+        let count = i32::try_from(arms.len())
+            .ok()
+            .filter(|count| *count > 0)
+            .ok_or_else(|| {
+            error!(InvalidInput, "a native table needs a bounded default arm")
+        })?;
+        self.encode(Insn {
+            opcode: 0x58,
+            registers: RegisterPair {
+                destination: self.guest(index.register)?,
+                source: BpfRegister::R9,
+            }
+            .byte(),
+            offset: 0,
+            immediate: count,
+        })?;
+        arms.iter().try_for_each(|target| {
+            let at = self.encode(Insn {
+                opcode: 0x68,
+                registers: 0x90,
+                offset: 0,
+                immediate: 0,
+            })?;
+            self.note(PendingTransfer {
+                instruction: at,
+                target_step: target.ok_or_else(|| {
+                    error!(InvalidData, "a native table arm names no step")
+                })?,
+            })
+        })?;
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the terminal effect exceeds the record capacity"
+                )
+            })?
+            .continues = false;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -17453,36 +21329,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xadd32.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -17577,35 +21432,14 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x88,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
+            offset: 0x1500 | i16::from(rhs.number()),
             immediate: 0,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
@@ -17665,47 +21499,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         } = *operands;
         let into = self.guest(into.register)?;
         let from = self.guest(from.register)?;
-        let right = self.scratch(ScratchRegister::First)?;
-        let halves = ImmediateHalves::from_value(u64::from(immediate));
         self.encode(Insn {
-            opcode: LD | MODE_IMM | SIZE_DW,
-            registers: RegisterPair {
-                destination: right,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.low,
-        })?;
-        self.encode(Insn {
-            opcode: 0,
-            registers: RegisterPair {
-                destination: BpfRegister::R0,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.high,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
                 destination: into,
                 source: from,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: right,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xadd64U32.tag() as i16,
+            immediate: immediate as i32,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -17728,46 +21530,16 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
         let addend = self.guest(addend.register)?;
-        let product = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: product,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: product,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: addend,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: product,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xmadd32.tag() as i16,
+            immediate: i32::from(rhs.number())
+                | (i32::from(addend.number()) << 4),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -17790,46 +21562,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
         let addend = self.guest(addend.register)?;
-        let product = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0xa8,
             registers: RegisterPair {
-                destination: product,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: product,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: addend,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: product,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: 0x1500 | i16::from(rhs.number()),
+            immediate: i32::from(addend.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -17846,36 +21587,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_SUB | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xsub32.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -17970,35 +21690,14 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x98,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_SUB | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
+            offset: 0x1500 | i16::from(rhs.number()),
             immediate: 0,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
@@ -18058,47 +21757,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         } = *operands;
         let into = self.guest(into.register)?;
         let from = self.guest(from.register)?;
-        let right = self.scratch(ScratchRegister::First)?;
-        let halves = ImmediateHalves::from_value(u64::from(immediate));
         self.encode(Insn {
-            opcode: LD | MODE_IMM | SIZE_DW,
-            registers: RegisterPair {
-                destination: right,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.low,
-        })?;
-        self.encode(Insn {
-            opcode: 0,
-            registers: RegisterPair {
-                destination: BpfRegister::R0,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: halves.high,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
                 destination: into,
                 source: from,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_SUB | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: right,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xsub64U32.tag() as i16,
+            immediate: immediate as i32,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18115,36 +21782,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XMul32.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18239,36 +21885,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XMul64.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18471,36 +22096,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_LSH | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xshl32.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18517,36 +22121,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_ARSH | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xshr32S.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18563,36 +22146,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_RSH | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xshr32U.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18609,36 +22171,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xshl64.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18655,36 +22196,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ARSH | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xshr64S.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -18701,36 +22221,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xshr64U.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19029,22 +22528,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP | OP_JEQ | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19053,22 +22561,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19085,22 +22583,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP | OP_JNE | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19109,22 +22616,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19141,22 +22638,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP | OP_JSLT | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19165,22 +22671,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19197,22 +22693,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP | OP_JSLE | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19221,22 +22726,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19253,22 +22748,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP | OP_JLT | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19277,22 +22781,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19309,22 +22803,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP | OP_JLE | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19333,22 +22836,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19365,22 +22858,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP32 | OP_JEQ | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19389,22 +22891,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19421,22 +22913,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP32 | OP_JNE | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19445,22 +22946,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19477,22 +22968,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP32 | OP_JSLT | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19501,22 +23001,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19533,22 +23023,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP32 | OP_JSLE | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19557,22 +23056,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19589,22 +23078,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP32 | OP_JLT | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19613,22 +23111,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19645,22 +23133,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: result,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 1,
-        })?;
         self.encode(Insn {
             opcode: JMP32 | OP_JLE | SOURCE_REGISTER,
             registers: RegisterPair {
                 destination: lhs,
                 source: rhs,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: JMP | OP_JA,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
             }
             .byte(),
             offset: SKIPS_ONE,
@@ -19669,22 +23166,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: BpfRegister::R0,
             }
             .byte(),
             offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            immediate: 1,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -19698,11 +23185,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8U32O32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XLoad8U32O32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XLoad8U32O32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19711,11 +23211,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8S32O32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XLoad8S32O32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XLoad8S32O32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19724,14 +23237,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeU32O32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(
-            Unsupported,
-            "userspace BPF has no `XLoad16LeU32O32` encoding"
-        )
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XLoad16LeU32O32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19740,14 +23263,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeS32O32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(
-            Unsupported,
-            "userspace BPF has no `XLoad16LeS32O32` encoding"
-        )
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XLoad16LeS32O32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19756,11 +23289,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeO32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XLoad32LeO32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XLoad32LeO32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19769,11 +23315,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad64LeO32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XLoad64LeO32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XLoad64LeO32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19782,11 +23341,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XStore8O32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XStore8O32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XStore8O32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19795,11 +23367,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XStore16LeO32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XStore16LeO32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XStore16LeO32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19808,11 +23393,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XStore32LeO32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XStore32LeO32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XStore32LeO32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -19821,11 +23419,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XStore64LeO32 {
-            value: _,
-            base: _,
-            displacement: _,
+            value,
+            base,
+            displacement,
         } = *operands;
-        bail!(Unsupported, "userspace BPF has no `XStore64LeO32` encoding")
+        self.encode(Insn {
+            opcode: 0x12,
+            registers: RegisterPair {
+                destination: self.guest(value.register)?,
+                source: self.guest(base.register)?,
+            }
+            .byte(),
+            offset: Opcode::XStore64LeO32.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -20325,11 +23936,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             preserved: _,
         } = *operands;
         let bytes = extent.map(::core::num::NonZeroU32::get).unwrap_or(0);
-        let held = self.frame_bytes.checked_add(bytes).ok_or_else(|| {
-            error!(InvalidInput, "a frame reservation outran its own counter")
-        })?;
-        self.frame_bytes = held;
-        self.frame_peak = self.frame_peak.max(held);
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the frame effect exceeds the record capacity"
+                )
+            })?
+            .change = crate::frame::Change::Reserve { bytes };
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -20346,13 +23961,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             preserved: _,
         } = *operands;
         let bytes = extent.map(::core::num::NonZeroU32::get).unwrap_or(0);
-        self.frame_bytes =
-            self.frame_bytes.checked_sub(bytes).ok_or_else(|| {
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
                 error!(
-                    InvalidInput,
-                    "a frame closed by {bytes} bytes, more than it had open"
+                    OutOfMemory,
+                    "the frame effect exceeds the record capacity"
                 )
-            })?;
+            })?
+            .change = crate::frame::Change::Release { bytes };
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -20366,11 +23983,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     ) -> Result<()> {
         let ::polyasm_format::operands::StackAlloc32 { word: bytes } =
             *operands;
-        let held = self.frame_bytes.checked_add(bytes).ok_or_else(|| {
-            error!(InvalidInput, "a frame reservation outran its own counter")
-        })?;
-        self.frame_bytes = held;
-        self.frame_peak = self.frame_peak.max(held);
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the frame effect exceeds the record capacity"
+                )
+            })?
+            .change = crate::frame::Change::Reserve { bytes };
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -20383,13 +24004,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::StackFree32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::StackFree32 { word: bytes } = *operands;
-        self.frame_bytes =
-            self.frame_bytes.checked_sub(bytes).ok_or_else(|| {
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
                 error!(
-                    InvalidInput,
-                    "a frame closed by {bytes} bytes, more than it had open"
+                    OutOfMemory,
+                    "the frame effect exceeds the record capacity"
                 )
-            })?;
+            })?
+            .change = crate::frame::Change::Release { bytes };
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -20647,37 +24270,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_DIV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: SIGNED,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XDiv32S.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -20694,37 +24295,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_DIV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: SIGNED,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XDiv64S.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -20741,36 +24320,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_DIV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XDiv32U.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -20787,36 +24345,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_DIV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XDiv64U.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -20833,37 +24370,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_MOD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: SIGNED,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XRem32S.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -20880,37 +24395,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: SIGNED,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XRem64S.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -20927,36 +24420,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_MOD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XRem32U.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -20973,36 +24445,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XRem64U.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -21019,36 +24470,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_AND | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XBand32.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -21143,36 +24573,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_AND | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XBand64.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -21267,36 +24676,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_OR | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XBor32.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -21391,36 +24779,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_OR | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XBor64.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -21515,36 +24882,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU32 | OP_XOR | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XBxor32.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -21639,36 +24985,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let into = self.guest(into.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-        let result = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: result,
+                destination: into,
                 source: lhs,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_XOR | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: result,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: into,
-                source: result,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::XBxor64.tag() as i16,
+            immediate: i32::from(rhs.number()),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -21941,21 +25266,30 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let condition = self.guest(condition.register)?;
         let when_true = self.guest(when_true.register)?;
         let when_false = self.guest(when_false.register)?;
-        let selected = self.scratch(ScratchRegister::First)?;
+        self.encode(Insn {
+            opcode: JMP32 | OP_JNE | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: condition,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
             registers: RegisterPair {
-                destination: selected,
-                source: when_true,
+                destination: into,
+                source: when_false,
             }
             .byte(),
             offset: 0,
             immediate: 0,
         })?;
         self.encode(Insn {
-            opcode: JMP32 | OP_JNE | SOURCE_IMMEDIATE,
+            opcode: JMP | OP_JA,
             registers: RegisterPair {
-                destination: condition,
+                destination: BpfRegister::R0,
                 source: BpfRegister::R0,
             }
             .byte(),
@@ -21965,18 +25299,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
             registers: RegisterPair {
-                destination: selected,
-                source: when_false,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
                 destination: into,
-                source: selected,
+                source: when_true,
             }
             .byte(),
             offset: 0,
@@ -22003,21 +25327,30 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let condition = self.guest(condition.register)?;
         let when_true = self.guest(when_true.register)?;
         let when_false = self.guest(when_false.register)?;
-        let selected = self.scratch(ScratchRegister::First)?;
+        self.encode(Insn {
+            opcode: JMP | OP_JNE | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: condition,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 2,
+            immediate: 0,
+        })?;
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
             registers: RegisterPair {
-                destination: selected,
-                source: when_true,
+                destination: into,
+                source: when_false,
             }
             .byte(),
             offset: 0,
             immediate: 0,
         })?;
         self.encode(Insn {
-            opcode: JMP | OP_JNE | SOURCE_IMMEDIATE,
+            opcode: JMP | OP_JA,
             registers: RegisterPair {
-                destination: condition,
+                destination: BpfRegister::R0,
                 source: BpfRegister::R0,
             }
             .byte(),
@@ -22027,18 +25360,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
             registers: RegisterPair {
-                destination: selected,
-                source: when_false,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
                 destination: into,
-                source: selected,
+                source: when_true,
             }
             .byte(),
             offset: 0,
@@ -22079,6 +25402,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: 0,
             immediate: 0,
         })?;
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the terminal effect exceeds the record capacity"
+                )
+            })?
+            .continues = false;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -22116,11 +25448,34 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Xpcadd {
-            into: _,
-            address: _,
-        } = *operands;
-        bail!(Unsupported, "eBPF has no instruction for `Xpcadd`")
+        let ::polyasm_format::operands::Xpcadd { into, address } = *operands;
+        let into = self.guest(into.register)?;
+        let value = u64::from(address);
+        let halves = ImmediateHalves::from_value(value);
+        self.encode(Insn {
+            opcode: LD | MODE_IMM | SIZE_DW,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: halves.low,
+        })?;
+        self.encode(Insn {
+            opcode: 0,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: halves.high,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -22140,6 +25495,27 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: 0,
             immediate: 0,
         })?;
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the address effect exceeds the record capacity"
+                )
+            })?
+            .change = crate::frame::Change::Address {
+            instruction: self.written,
+        };
+        self.encode(Insn {
+            opcode: ALU64 | OP_ADD | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -22153,6 +25529,40 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     ) -> Result<()> {
         let ::polyasm_format::operands::XmovLr { into: _ } = *operands;
         bail!(Unsupported, "userspace BPF has no `XmovLr` encoding")
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::Bswap16 { into, from } = *operands;
+        let into = self.guest(into.register)?;
+        let from = self.guest(from.register)?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            registers: RegisterPair {
+                destination: into,
+                source: from,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: ALU64 | OP_END | SOURCE_IMMEDIATE,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: 16,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -24114,101 +27524,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xadd128 {
-            into_low: low,
-            into_high: high,
+            into_low,
+            into_high,
             lhs_low,
             lhs_high,
             rhs_low,
             rhs_high,
         } = *operands;
-        let low = self.guest(low.register)?;
-        let high = self.guest(high.register)?;
+        let into_low = self.guest(into_low.register)?;
+        let into_high = self.guest(into_high.register)?;
         let lhs_low = self.guest(lhs_low.register)?;
         let lhs_high = self.guest(lhs_high.register)?;
         let rhs_low = self.guest(rhs_low.register)?;
         let rhs_high = self.guest(rhs_high.register)?;
-
-        let staged_low = self.scratch(ScratchRegister::First)?;
-        let staged_high = self.scratch(ScratchRegister::Second)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: staged_low,
-                source: lhs_low,
+                destination: into_low,
+                source: into_high,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_high,
-                source: lhs_high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_high,
-                source: rhs_high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_low,
-                source: rhs_low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: JMP | OP_JGE | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_low,
-                source: rhs_low,
-            }
-            .byte(),
-            offset: SKIPS_ONE,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: staged_high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: CARRY,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: staged_high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: staged_low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xadd128.tag() as i16,
+            immediate: (i32::from(lhs_low.number()) << 0)
+                | (i32::from(lhs_high.number()) << 4)
+                | (i32::from(rhs_low.number()) << 8)
+                | (i32::from(rhs_high.number()) << 12),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -24222,101 +27562,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xsub128 {
-            into_low: low,
-            into_high: high,
+            into_low,
+            into_high,
             lhs_low,
             lhs_high,
             rhs_low,
             rhs_high,
         } = *operands;
-        let low = self.guest(low.register)?;
-        let high = self.guest(high.register)?;
+        let into_low = self.guest(into_low.register)?;
+        let into_high = self.guest(into_high.register)?;
         let lhs_low = self.guest(lhs_low.register)?;
         let lhs_high = self.guest(lhs_high.register)?;
         let rhs_low = self.guest(rhs_low.register)?;
         let rhs_high = self.guest(rhs_high.register)?;
-
-        let staged_low = self.scratch(ScratchRegister::First)?;
-        let staged_high = self.scratch(ScratchRegister::Second)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: staged_low,
-                source: lhs_low,
+                destination: into_low,
+                source: into_high,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_high,
-                source: lhs_high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_SUB | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_high,
-                source: rhs_high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: JMP | OP_JGE | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_low,
-                source: rhs_low,
-            }
-            .byte(),
-            offset: SKIPS_ONE,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_SUB | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: staged_high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: CARRY,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_SUB | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: staged_low,
-                source: rhs_low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: staged_high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: staged_low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xsub128.tag() as i16,
+            immediate: (i32::from(lhs_low.number()) << 0)
+                | (i32::from(lhs_high.number()) << 4)
+                | (i32::from(rhs_low.number()) << 8)
+                | (i32::from(rhs_high.number()) << 12),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -24330,569 +27600,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xwidemul64S {
-            into_low: low,
-            into_high: high,
+            into_low,
+            into_high,
             lhs,
             rhs,
         } = *operands;
-        let low = self.guest(low.register)?;
-        let high = self.guest(high.register)?;
+        let into_low = self.guest(into_low.register)?;
+        let into_high = self.guest(into_high.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-
-        let held_lhs = self.scratch(ScratchRegister::First)?;
-        let held_rhs = self.scratch(ScratchRegister::Second)?;
-        let middle = self.scratch(ScratchRegister::Third)?;
-        let upper = self.scratch(ScratchRegister::Fourth)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: held_lhs,
-                source: lhs,
+                destination: into_low,
+                source: into_high,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: held_rhs,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: middle,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: middle,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: upper,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: middle,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: middle,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: middle,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: middle,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ARSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: SIGN_SHIFT,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_AND | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_SUB | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ARSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: SIGN_SHIFT,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_AND | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_SUB | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: upper,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xwidemul64S.tag() as i16,
+            immediate: i32::from(lhs.number()) | (i32::from(rhs.number()) << 4),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -24906,489 +27631,24 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xwidemul64U {
-            into_low: low,
-            into_high: high,
+            into_low,
+            into_high,
             lhs,
             rhs,
         } = *operands;
-        let low = self.guest(low.register)?;
-        let high = self.guest(high.register)?;
+        let into_low = self.guest(into_low.register)?;
+        let into_high = self.guest(into_high.register)?;
         let lhs = self.guest(lhs.register)?;
         let rhs = self.guest(rhs.register)?;
-
-        let held_lhs = self.scratch(ScratchRegister::First)?;
-        let held_rhs = self.scratch(ScratchRegister::Second)?;
-        let middle = self.scratch(ScratchRegister::Third)?;
-        let upper = self.scratch(ScratchRegister::Fourth)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x10,
             registers: RegisterPair {
-                destination: held_lhs,
-                source: lhs,
+                destination: into_low,
+                source: into_high,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: held_rhs,
-                source: rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: middle,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: middle,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: upper,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: middle,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_LSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: middle,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: low,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: high,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: high,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: low,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_RSH | SOURCE_IMMEDIATE,
-            registers: RegisterPair {
-                destination: middle,
-                source: BpfRegister::R0,
-            }
-            .byte(),
-            offset: 0,
-            immediate: HALF_WORD_BITS,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_ADD | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: upper,
-                source: middle,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_lhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MUL | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: low,
-                source: held_rhs,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: high,
-                source: upper,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Opcode::Xwidemul64U.tag() as i16,
+            immediate: i32::from(lhs.number()) | (i32::from(rhs.number()) << 4),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25826,40 +28086,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_W,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_ADD) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicAddI32Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25895,40 +28134,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_DW,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_ADD) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicAddI64Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -26128,40 +28346,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_W,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_AND) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicAndI32Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -26197,40 +28394,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_DW,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_AND) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicAndI64Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -26430,40 +28606,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_W,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_OR) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicOrI32Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -26499,40 +28654,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_DW,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_OR) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicOrI64Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -26616,40 +28750,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_W,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_XOR) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicXorI32Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -26685,40 +28798,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             operand,
             displacement,
         } = *operands;
+        let into = self.guest(into.register)?;
         let base = self.guest(base.register)?;
         let operand = self.guest(operand.register)?;
-        let displacement = Self::displacement(i64::from(displacement))?;
-        let into = self.guest(into.register)?;
-        let exchange = self.scratch(ScratchRegister::First)?;
         self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
-            registers: RegisterPair {
-                destination: exchange,
-                source: operand,
-            }
-            .byte(),
-            offset: 0,
-            immediate: 0,
-        })?;
-        self.encode(Insn {
-            opcode: STX | MODE_ATOMIC | SIZE_DW,
-            registers: RegisterPair {
-                destination: base,
-                source: exchange,
-            }
-            .byte(),
-            offset: displacement,
-            immediate: i32::from(OP_XOR) | ATOMIC_FETCH,
-        })?;
-        self.encode(Insn {
-            opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+            opcode: 0x11,
             registers: RegisterPair {
                 destination: into,
-                source: exchange,
+                source: base,
             }
             .byte(),
-            offset: 0,
-            immediate: 0,
+            offset: Self::displacement(i64::from(displacement))?,
+            immediate: i32::from(Opcode::AtomicXorI64Little.tag())
+                | (i32::from(operand.number()) << 16),
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -29578,9 +31670,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Xacc64U32 { lhs: _, rhs: _ } =
-            *operands;
-        bail!(Unsupported, "eBPF has no instruction for `Xacc64U32`")
+        let ::polyasm_format::operands::Xacc64U32 { lhs, rhs } = *operands;
+        let lhs = self.guest(lhs.register)?;
+        self.encode(Insn {
+            opcode: 0x10,
+            registers: RegisterPair {
+                destination: lhs,
+                source: lhs,
+            }
+            .byte(),
+            offset: Opcode::Xacc64U32.tag() as i16,
+            immediate: rhs as i32,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -29598,9 +31703,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Xand64U32 { lhs: _, rhs: _ } =
-            *operands;
-        bail!(Unsupported, "eBPF has no instruction for `Xand64U32`")
+        let ::polyasm_format::operands::Xand64U32 { lhs, rhs } = *operands;
+        let lhs = self.guest(lhs.register)?;
+        self.encode(Insn {
+            opcode: 0x10,
+            registers: RegisterPair {
+                destination: lhs,
+                source: lhs,
+            }
+            .byte(),
+            offset: Opcode::Xand64U32.tag() as i16,
+            immediate: rhs as i32,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -30244,8 +32362,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         self.record_slot = self.written;
         self.fixup_count = 0;
         self.steps = 0;
-        self.frame_bytes = NO_FRAME_BYTES;
-        self.frame_peak = NO_FRAME_BYTES;
+        self.frame_steps = [crate::frame::Step::EMPTY; STEPS];
+        self.transfer_origins = [0; STEPS];
         self.labels = [None; STEPS];
         Ok(())
     }
@@ -30283,6 +32401,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             };
             transfer.offset = distance;
         }
+        let frame_peak =
+            crate::frame::resolve::<STEPS>(crate::frame::Resolving {
+                steps: self
+                    .frame_steps
+                    .get(..self.steps.to_usize())
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "the frame graph exceeds its step capacity"
+                        )
+                    })?,
+                transfers: &self.fixups[..self.fixup_count],
+                origins: &self.transfer_origins[..self.fixup_count],
+                code: &mut self.code,
+                maximum: self.options.frame_bytes,
+            })?;
         let (Some(count), Some(first)) = (
             self.written
                 .checked_sub(self.record_slot)
@@ -30298,7 +32432,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             record,
             first,
             count,
-            frame_bytes: self.frame_peak,
+            frame_bytes: frame_peak,
         };
         self.opened_count += 1;
         self.fixup_count = 0;
@@ -30359,6 +32493,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             offset: 0,
             immediate: 0,
         })?;
+        self.frame_steps
+            .get_mut(self.steps.to_usize())
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "the terminal effect exceeds the record capacity"
+                )
+            })?
+            .continues = false;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -30401,7 +32544,7 @@ mod tests {
         operands::{OpCode, carried},
         register::{Banked, Register},
     };
-    use ::polytime_core::machine::{Labeled, Selecting};
+    use ::polytime_core::machine::Selecting;
     use ::polytime_machine_ebpf::{
         Insn,
         select::{Assembler, Slots},
@@ -30799,7 +32942,7 @@ mod tests {
                                 options,
                             );
                             let emission = machine.emission;
-                            let mut selected = [Selected::default()];
+                            let mut selected = [Selected::default(); 128];
                             let mut expected_words = [Insn::EMPTY; 128];
                             let expected = Emitter::select(
                                 &machine,
@@ -30810,7 +32953,12 @@ mod tests {
                             )
                             .and_then(|count| {
                                 assert_eq!(
-                                    count, 1,
+                                    count,
+                                    if opcode == Opcode::BrTable32 {
+                                        arms.len() + 1
+                                    } else {
+                                        1
+                                    },
                                     "{opcode:?} selected more than one row"
                                 );
                                 let distance = selected[0].target.map(|_| 0);
@@ -30826,14 +32974,7 @@ mod tests {
 
                             Emitter::open(&mut machine, 0)
                                 .expect("the direct record opens");
-                            let direct = Emitter::emit(&mut machine, &built)
-                                .and_then(|()| {
-                                    Emitter::emit_label(
-                                        &mut machine,
-                                        Labeled { step: 1 },
-                                    )?;
-                                    Emitter::close(&mut machine).map(|_| ())
-                                });
+                            let direct = Emitter::emit(&mut machine, &built);
 
                             if opcode == Opcode::Call {
                                 assert!(
@@ -30878,9 +33019,9 @@ mod tests {
             walked += 1;
         }
 
-        assert_eq!(walked, 606, "the registry walk omitted a typed row");
+        assert_eq!(walked, 607, "the registry walk omitted a typed row");
         assert!(
-            executions > 606 * option_sets.len() * register_sets.len(),
+            executions > 607 * option_sets.len() * register_sets.len(),
             "the policy/register/immediate matrix omitted its wide operands"
         );
     }

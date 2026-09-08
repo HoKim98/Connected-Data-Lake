@@ -32,6 +32,7 @@ use ::polyasm_format::{
     operands::OpCode,
     place::{Placement, placement},
     register::Register,
+    spill::Slot,
     transfer::branches,
 };
 use ::polytime_core::Result;
@@ -60,6 +61,9 @@ pub struct Selected {
     /// spelling of the instruction set: an opcode added to `polyasm-format`
     /// needs no change here.
     pub operation: u32,
+
+    /// Invocation-private identity, separate from integer immediates.
+    pub spill_slot: Slot,
 
     /// The guest registers the step's schema named, in schema order.
     ///
@@ -93,6 +97,7 @@ impl Default for Selected {
     fn default() -> Self {
         Self {
             operation: 0,
+            spill_slot: Slot { index: 0 },
             registers: [Register::R0; SCHEMA_SLOTS],
             immediate: 0,
             auxiliary: 0,
@@ -138,6 +143,9 @@ macro_rules! carried {
     };
     ($selected:ident, $value:expr, (unsigned)) => {
         $selected.auxiliary = u32::from($value);
+    };
+    ($selected:ident, $value:expr, (spill_slot)) => {
+        $selected.spill_slot = $value;
     };
     ($selected:ident, $value:expr, (wide)) => {
         let _ = $value;
@@ -609,13 +617,204 @@ pub(crate) fn lower(
         return emit::host_call(sink, options, position, selected.auxiliary);
     }
     match opcode {
+        Opcode::Bswap16 => {
+            (options.register_bits >= 16).then_some(()).ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Bswap16 requires its complete register width"
+                )
+            })?;
+            (u32::from(first.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            (u32::from(second.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                ")?;
+            sink.register(*first)?;
+            sink.text(" <= {48'd0, ")?;
+            sink.register(*second)?;
+            sink.text("[7:0], ")?;
+            sink.register(*second)?;
+            sink.text("[15:8]};\n                pc <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n            end\n")?;
+            Ok(())
+        }
+        Opcode::Bswap32 => {
+            (options.register_bits >= 32).then_some(()).ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Bswap32 requires its complete register width"
+                )
+            })?;
+            (u32::from(first.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            (u32::from(second.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                ")?;
+            sink.register(*first)?;
+            sink.text(" <= {32'd0, ")?;
+            sink.register(*second)?;
+            sink.text("[7:0], ")?;
+            sink.register(*second)?;
+            sink.text("[15:8], ")?;
+            sink.register(*second)?;
+            sink.text("[23:16], ")?;
+            sink.register(*second)?;
+            sink.text("[31:24]};\n                pc <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n            end\n")?;
+            Ok(())
+        }
+        Opcode::Bswap64 => {
+            (options.register_bits >= 64).then_some(()).ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "Bswap64 requires its complete register width"
+                )
+            })?;
+            (u32::from(first.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            (u32::from(second.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                ")?;
+            sink.register(*first)?;
+            sink.text(" <= {")?;
+            sink.register(*second)?;
+            sink.text("[7:0], ")?;
+            sink.register(*second)?;
+            sink.text("[15:8], ")?;
+            sink.register(*second)?;
+            sink.text("[23:16], ")?;
+            sink.register(*second)?;
+            sink.text("[31:24], ")?;
+            sink.register(*second)?;
+            sink.text("[39:32], ")?;
+            sink.register(*second)?;
+            sink.text("[47:40], ")?;
+            sink.register(*second)?;
+            sink.text("[55:48], ")?;
+            sink.register(*second)?;
+            sink.text("[63:56]};\n                pc <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n            end\n")?;
+            Ok(())
+        }
+        Opcode::XSpill64 => {
+            (options.register_bits == 64).then_some(()).ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "XSpill64 requires its complete register width"
+                )
+            })?;
+            (u32::from(first.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                private_values[call_depth * PRIVATE_SLOTS + PRIVATE_SLOT_")?;
+            sink.decimal(u64::from(selected.spill_slot.index))?;
+            sink.text("] <= ")?;
+            sink.register(*first)?;
+            sink.text(
+                ";\n                private_valid[call_depth*PRIVATE_SLOTS + PRIVATE_SLOT_",
+            )?;
+            sink.decimal(u64::from(selected.spill_slot.index))?;
+            sink.text("] <= 1'b1;\n                pc <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n            end\n")?;
+            Ok(())
+        }
+        Opcode::XRestore64 => {
+            (options.register_bits == 64).then_some(()).ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "XRestore64 requires its complete register width"
+                )
+            })?;
+            (u32::from(first.number()) < registers)
+                .then_some(())
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "the operand is outside the register file"
+                    )
+                })?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text(
+                "                if (private_valid[call_depth*PRIVATE_SLOTS + PRIVATE_SLOT_",
+            )?;
+            sink.decimal(u64::from(selected.spill_slot.index))?;
+            sink.text("]) begin\n                    ")?;
+            sink.register(*first)?;
+            sink.text(
+                " <= private_values[call_depth * PRIVATE_SLOTS + PRIVATE_SLOT_",
+            )?;
+            sink.decimal(u64::from(selected.spill_slot.index))?;
+            sink.text("];\n                    pc <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n                end else begin\n                    trapped <= 1'b1;\n                    trap_kind <= 8'd1;\n                    done <= 1'b1;\n                end\n            end\n")?;
+            Ok(())
+        }
         Opcode::Call => {
             sink.text("            ")?;
             sink.sized_decimal(options.address_bits, u64::from(position))?;
             sink.text(": begin\n")?;
             sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
             sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
             sink.sized_decimal(
                 options.address_bits,
                 u64::from(selected.target.ok_or_else(|| {
@@ -632,7 +831,7 @@ pub(crate) fn lower(
             sink.text(": begin\n")?;
             sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
             sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
             sink.sized_decimal(
                 options.address_bits,
                 u64::from(selected.target.ok_or_else(|| {
@@ -652,7 +851,7 @@ pub(crate) fn lower(
             sink.text(": begin\n")?;
             sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
             sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
             sink.sized_decimal(
                 options.address_bits,
                 u64::from(selected.target.ok_or_else(|| {
@@ -675,7 +874,7 @@ pub(crate) fn lower(
             sink.text(": begin\n")?;
             sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
             sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
             sink.sized_decimal(
                 options.address_bits,
                 u64::from(selected.target.ok_or_else(|| {
@@ -701,7 +900,7 @@ pub(crate) fn lower(
             sink.text(": begin\n")?;
             sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
             sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        private_valid[(call_depth + 1)*PRIVATE_SLOTS +: PRIVATE_SLOTS] <= {PRIVATE_SLOTS{1'b0}};\n                        current_record <= ")?;
             sink.sized_decimal(
                 options.address_bits,
                 u64::from(selected.target.ok_or_else(|| {
@@ -792,9 +991,7 @@ pub(crate) fn lower(
         | Opcode::Xclz32
         | Opcode::Xclz64
         | Opcode::Xpopcnt32
-        | Opcode::Xpopcnt64
-        | Opcode::Bswap32
-        | Opcode::Bswap64 => emit::unary(
+        | Opcode::Xpopcnt64 => emit::unary(
             sink, options, position, registers, operation, *first, *second,
         ),
         Opcode::XSelect32 | Opcode::XSelect64 => emit::conditional_move(

@@ -91,6 +91,7 @@ impl Width {
     #[inline]
     pub fn answering(opcode: Opcode) -> Option<Self> {
         Some(match precision(opcode)? {
+            Tested::Sixteen => return None,
             Tested::Low => Self::Single,
             Tested::Whole => Self::Double,
         })
@@ -540,6 +541,10 @@ pub fn lower(
             sink.indent(BODY)?;
             sink.text("cmp ")?;
             match tested {
+                Tested::Sixteen => bail!(
+                    InvalidInput,
+                    "no floating select tests a sixteen-bit predicate"
+                ),
                 Tested::Low => sink.narrow(second)?,
                 Tested::Whole => sink.wide(second)?,
             }

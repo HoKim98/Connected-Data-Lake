@@ -2709,6 +2709,47 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     "private restores require complete-record storage admission"
                 )
             }
+            Opcode::Bswap16 => {
+                let into = self
+                    .register_assignment
+                    .get(..self.registers)
+                    .and_then(|registers| registers.get(usize::from(*first)))
+                    .copied()
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            InvalidInput,
+                            "the byte reversal destination has no native register"
+                        )
+                    })?;
+                let from = self
+                    .register_assignment
+                    .get(..self.registers)
+                    .and_then(|registers| registers.get(usize::from(*second)))
+                    .copied()
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            InvalidInput,
+                            "the byte reversal source has no native register"
+                        )
+                    })?;
+                self.put(Insn {
+                    opcode: 0xbf,
+                    registers: into.number() | (from.number() << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: [
+                        0xd4 | (u8::from(crate::consts::LITTLE_ENDIAN_TARGET)
+                            << 3),
+                        0xd7,
+                    ][usize::from(self.options.byte_swap)],
+                    registers: into.number(),
+                    offset: 0,
+                    immediate: 16,
+                })?;
+                Ok(())
+            }
             Opcode::Nop => Ok(()),
             Opcode::Jump => {
                 let Some(distance) = distance else {

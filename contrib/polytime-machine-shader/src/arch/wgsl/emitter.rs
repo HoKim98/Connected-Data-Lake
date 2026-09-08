@@ -59,6 +59,7 @@ impl Emitter for ShaderMachine {
         }
         self.opened = Some(record);
         self.body.clear();
+        self.slots.clear();
         Ok(())
     }
 
@@ -69,7 +70,17 @@ impl Emitter for ShaderMachine {
             .take()
             .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
         let length = self.body.len();
-        writeln!(self.source, "fn record_{record}() {{\n{}\n}}", self.body)
+        writeln!(self.source, "fn record_{record}() {{")
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
+        for slot in &self.slots {
+            writeln!(
+                self.source,
+                "var slot_{index}: Integer;\nvar initialized_{index}: bool;",
+                index = slot.index
+            )
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
+        }
+        writeln!(self.source, "{}\n}}", self.body)
             .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
         self.records.push(record);
         Ok(length)
@@ -114,7 +125,7 @@ impl Emitter for ShaderMachine {
     ) -> Result<()> {
         writeln!(
             self.body,
-            "record_{record}();\nif memory_fault {{ return; }}",
+            "record_{record}();\nif execution_status != 0u {{ return; }}",
             record = operands.record
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -619,7 +630,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from};",
+            "x{into} = x{from};\nx{into}_upper = x{from}_upper;",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )
@@ -634,7 +645,7 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.into.register);
         writeln!(
             self.body,
-            "x{into} = 0u;",
+            "x{into} = 0u;\nx{into}_upper = 0u;",
             into = operands.into.register.number()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -648,7 +659,7 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.into.register);
         writeln!(
             self.body,
-            "x{into} = 1u;",
+            "x{into} = 1u;\nx{into}_upper = 0u;",
             into = operands.into.register.number()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -662,8 +673,10 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.into.register);
         writeln!(
             self.body,
-            "x{into} = {immediate}u;",
+            "x{into} = {immediate}u;\nx{into}_upper = {upper}u;",
             into = operands.into.register.number(),
+            upper =
+                (i64::from(operands.immediate).cast_unsigned() >> 32) as u32,
             immediate = i32::from(operands.immediate).cast_unsigned()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -677,8 +690,10 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.into.register);
         writeln!(
             self.body,
-            "x{into} = {immediate}u;",
+            "x{into} = {immediate}u;\nx{into}_upper = {upper}u;",
             into = operands.into.register.number(),
+            upper =
+                (i64::from(operands.immediate).cast_unsigned() >> 32) as u32,
             immediate = i32::from(operands.immediate).cast_unsigned()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -692,8 +707,10 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.into.register);
         writeln!(
             self.body,
-            "x{into} = {immediate}u;",
+            "x{into} = {immediate}u;\nx{into}_upper = {upper}u;",
             into = operands.into.register.number(),
+            upper =
+                (i64::from(operands.immediate).cast_unsigned() >> 32) as u32,
             immediate = operands.immediate.cast_unsigned()
         )
         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
@@ -702,9 +719,17 @@ impl Emitter for ShaderMachine {
     #[inline]
     fn emit_Xconst64(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::Xconst64<'_>,
+        operands: &::polyasm_format::operands::carried::Xconst64<'_>,
     ) -> Result<()> {
-        Err(Error::from_kind(ErrorKind::Unsupported))
+        self.integer_used = self.integer_used.with(operands.into.register);
+        writeln!(
+            self.body,
+            "x{into} = {lower}u;\nx{into}_upper = {upper}u;",
+            into = operands.into.register.number(),
+            lower = operands.immediate.cast_unsigned() as u32,
+            upper = (operands.immediate.cast_unsigned() >> 32) as u32
+        )
+        .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }
 
     #[inline]
@@ -719,7 +744,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} + x{rhs};",
+            "x{into} = x{lhs} + x{rhs};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -738,7 +763,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} + {immediate}u;",
+            "x{into} = x{from} + {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -757,7 +782,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} + {immediate}u;",
+            "x{into} = x{from} + {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -802,7 +827,7 @@ impl Emitter for ShaderMachine {
             .with(operands.addend.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} * x{rhs} + x{addend};",
+            "x{into} = x{lhs} * x{rhs} + x{addend};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number(),
@@ -831,7 +856,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} - x{rhs};",
+            "x{into} = x{lhs} - x{rhs};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -850,7 +875,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} - {immediate}u;",
+            "x{into} = x{from} - {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -869,7 +894,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} - {immediate}u;",
+            "x{into} = x{from} - {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -913,7 +938,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} * x{rhs};",
+            "x{into} = x{lhs} * x{rhs};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -932,7 +957,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} * {immediate}u;",
+            "x{into} = x{from} * {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = i32::from(operands.immediate).cast_unsigned()
@@ -951,7 +976,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} * {immediate}u;",
+            "x{into} = x{from} * {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -994,7 +1019,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = countTrailingZeros(x{from});",
+            "x{into} = countTrailingZeros(x{from});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )
@@ -1020,7 +1045,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = countLeadingZeros(x{from});",
+            "x{into} = countLeadingZeros(x{from});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )
@@ -1046,7 +1071,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = countOneBits(x{from});",
+            "x{into} = countOneBits(x{from});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )
@@ -1135,7 +1160,7 @@ impl Emitter for ShaderMachine {
             .with(operands.into.register)
             .with(operands.lhs.register)
             .with(operands.rhs.register);
-        writeln!(self.body, "x{into} = (x{lhs} << (x{rhs} & 31u)) | (x{lhs} >> ((32u - x{rhs}) & 31u));", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
+        writeln!(self.body, "x{into} = (x{lhs} << (x{rhs} & 31u)) | (x{lhs} >> ((32u - x{rhs}) & 31u));\nx{into}_upper = 0u;", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
             .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }
 
@@ -1157,7 +1182,7 @@ impl Emitter for ShaderMachine {
             .with(operands.into.register)
             .with(operands.lhs.register)
             .with(operands.rhs.register);
-        writeln!(self.body, "x{into} = (x{lhs} >> (x{rhs} & 31u)) | (x{lhs} << ((32u - x{rhs}) & 31u));", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
+        writeln!(self.body, "x{into} = (x{lhs} >> (x{rhs} & 31u)) | (x{lhs} << ((32u - x{rhs}) & 31u));\nx{into}_upper = 0u;", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
             .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }
 
@@ -1181,7 +1206,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} << (x{rhs} & 31u);",
+            "x{into} = x{lhs} << (x{rhs} & 31u);\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -1201,7 +1226,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = bitcast<u32>(bitcast<i32>(x{lhs}) >> (x{rhs} & 31u));",
+            "x{into} = bitcast<u32>(bitcast<i32>(x{lhs}) >> (x{rhs} & 31u));\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -1221,7 +1246,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} >> (x{rhs} & 31u);",
+            "x{into} = x{lhs} >> (x{rhs} & 31u);\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -1312,7 +1337,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = 0u - x{from};",
+            "x{into} = 0u - x{from};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )
@@ -1387,7 +1412,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, x{lhs} == x{rhs});",
+            "x{into} = select(0u, 1u, x{lhs} == x{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -1407,7 +1432,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, x{lhs} != x{rhs});",
+            "x{into} = select(0u, 1u, x{lhs} != x{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -1425,7 +1450,7 @@ impl Emitter for ShaderMachine {
             .with(operands.into.register)
             .with(operands.lhs.register)
             .with(operands.rhs.register);
-        writeln!(self.body, "x{into} = select(0u, 1u, bitcast<i32>(x{lhs}) < bitcast<i32>(x{rhs}));", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
+        writeln!(self.body, "x{into} = select(0u, 1u, bitcast<i32>(x{lhs}) < bitcast<i32>(x{rhs}));\nx{into}_upper = 0u;", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
             .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }
 
@@ -1439,7 +1464,7 @@ impl Emitter for ShaderMachine {
             .with(operands.into.register)
             .with(operands.lhs.register)
             .with(operands.rhs.register);
-        writeln!(self.body, "x{into} = select(0u, 1u, bitcast<i32>(x{lhs}) <= bitcast<i32>(x{rhs}));", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
+        writeln!(self.body, "x{into} = select(0u, 1u, bitcast<i32>(x{lhs}) <= bitcast<i32>(x{rhs}));\nx{into}_upper = 0u;", into = operands.into.register.number(), lhs = operands.lhs.register.number(), rhs = operands.rhs.register.number())
             .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }
 
@@ -1455,7 +1480,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, x{lhs} < x{rhs});",
+            "x{into} = select(0u, 1u, x{lhs} < x{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -1475,7 +1500,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, x{lhs} <= x{rhs});",
+            "x{into} = select(0u, 1u, x{lhs} <= x{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -1621,7 +1646,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 1u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u);\nx{value} = value;\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 1u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u);\nx{value} = value;\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -1638,7 +1663,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 1u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u);\nx{value} = bitcast<u32>(bitcast<i32>(value << 24u) >> 24u);\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 1u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u);\nx{value} = bitcast<u32>(bitcast<i32>(value << 24u) >> 24u);\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -1655,7 +1680,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u);\nx{value} = value;\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u);\nx{value} = value;\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -1672,7 +1697,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u);\nx{value} = bitcast<u32>(bitcast<i32>(value << 16u) >> 16u);\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u);\nx{value} = bitcast<u32>(bitcast<i32>(value << 16u) >> 16u);\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -1689,7 +1714,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u) << 24u);\nx{value} = value;\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u) << 24u);\nx{value} = value;\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -1714,7 +1739,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 1u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 1u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -1731,7 +1756,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -1748,7 +1773,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2078,7 +2103,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from};",
+            "x{into} = x{from};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )
@@ -2201,7 +2226,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} & x{rhs};",
+            "x{into} = x{lhs} & x{rhs};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -2220,7 +2245,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} & {immediate}u;",
+            "x{into} = x{from} & {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = i32::from(operands.immediate).cast_unsigned()
@@ -2239,7 +2264,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} & {immediate}u;",
+            "x{into} = x{from} & {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -2283,7 +2308,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} | x{rhs};",
+            "x{into} = x{lhs} | x{rhs};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -2302,7 +2327,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} | {immediate}u;",
+            "x{into} = x{from} | {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = i32::from(operands.immediate).cast_unsigned()
@@ -2321,7 +2346,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} | {immediate}u;",
+            "x{into} = x{from} | {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -2365,7 +2390,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = x{lhs} ^ x{rhs};",
+            "x{into} = x{lhs} ^ x{rhs};\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -2384,7 +2409,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} ^ {immediate}u;",
+            "x{into} = x{from} ^ {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = i32::from(operands.immediate).cast_unsigned()
@@ -2403,7 +2428,7 @@ impl Emitter for ShaderMachine {
             .with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = x{from} ^ {immediate}u;",
+            "x{into} = x{from} ^ {immediate}u;\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number(),
             immediate = operands.immediate
@@ -2528,7 +2553,7 @@ impl Emitter for ShaderMachine {
             .with(operands.if_false.register);
         writeln!(
             self.body,
-            "x{into} = select(x{if_false}, x{if_true}, x{condition} != 0u);",
+            "x{into} = select(x{if_false}, x{if_true}, x{condition} != 0u);\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             condition = operands.condition.register.number(),
             if_true = operands.if_true.register.number(),
@@ -2586,19 +2611,69 @@ impl Emitter for ShaderMachine {
     }
 
     #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        self.integer_used = self
+            .integer_used
+            .with(operands.into.register)
+            .with(operands.from.register);
+        writeln!(self.body, "x{into} = ((x{from} & 255u) << 8u) | ((x{from} >> 8u) & 255u);\nx{into}_upper = 0u;",
+            into = operands.into.register.number(), from = operands.from.register.number())
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
+    }
+
+    #[inline]
     fn emit_Bswap32(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::Bswap32<'_>,
+        operands: &::polyasm_format::operands::carried::Bswap32<'_>,
     ) -> Result<()> {
-        Err(Error::from_kind(ErrorKind::Unsupported))
+        self.integer_used = self
+            .integer_used
+            .with(operands.into.register)
+            .with(operands.from.register);
+        writeln!(self.body, "x{into} = (x{from} << 24u) | ((x{from} & 65280u) << 8u) | ((x{from} >> 8u) & 65280u) | (x{from} >> 24u);\nx{into}_upper = 0u;",
+            into = operands.into.register.number(), from = operands.from.register.number())
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }
 
     #[inline]
     fn emit_Bswap64(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::Bswap64<'_>,
+        operands: &::polyasm_format::operands::carried::Bswap64<'_>,
     ) -> Result<()> {
-        Err(Error::from_kind(ErrorKind::Unsupported))
+        self.integer_used = self
+            .integer_used
+            .with(operands.into.register)
+            .with(operands.from.register);
+        writeln!(self.body, "{{\nlet lower = x{from};\nlet upper = x{from}_upper;\nx{into} = (upper << 24u) | ((upper & 65280u) << 8u) | ((upper >> 8u) & 65280u) | (upper >> 24u);\nx{into}_upper = (lower << 24u) | ((lower & 65280u) << 8u) | ((lower >> 8u) & 65280u) | (lower >> 24u);\n}}",
+            into = operands.into.register.number(), from = operands.from.register.number())
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        self.integer_used = self.integer_used.with(operands.value.register);
+        self.slots.insert(operands.slot);
+        writeln!(self.body, "slot_{slot} = Integer(x{value}, x{value}_upper);\ninitialized_{slot} = true;",
+            slot = operands.slot.index, value = operands.value.register.number())
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        self.integer_used = self.integer_used.with(operands.answer.register);
+        self.slots.insert(operands.slot);
+        writeln!(self.body, "if !initialized_{slot} {{ execution_status = 2u; return; }}\nx{answer} = slot_{slot}.lower;\nx{answer}_upper = slot_{slot}.upper;",
+            slot = operands.slot.index, answer = operands.answer.register.number())
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))
     }
 
     #[inline]
@@ -2663,7 +2738,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u);\nx{value} = value;\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u);\nx{value} = value;\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2680,7 +2755,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u);\nx{value} = bitcast<u32>(bitcast<i32>(value << 16u) >> 16u);\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u);\nx{value} = bitcast<u32>(bitcast<i32>(value << 16u) >> 16u);\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2697,7 +2772,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 24u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u);\nx{value} = value;\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 24u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u);\nx{value} = value;\nx{value}_upper = 0u;\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2722,7 +2797,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 2u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2739,7 +2814,7 @@ impl Emitter for ShaderMachine {
             .with(operands.base.register)
             .with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = x{value};\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2762,7 +2837,7 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.base.register);
         self.floating_used = self.floating_used.with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 24u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u);\nf{value} = bitcast<f32>(value);\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = (((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) << 24u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 8u) | ((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u);\nf{value} = bitcast<f32>(value);\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2785,7 +2860,7 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.base.register);
         self.floating_used = self.floating_used.with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = bitcast<u32>(f{value});\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = bitcast<u32>(f{value});\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2808,7 +2883,7 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.base.register);
         self.floating_used = self.floating_used.with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u) << 24u);\nf{value} = bitcast<f32>(value);\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = ((memory[(address) >> 4u][((address) >> 2u) & 3u] >> (((address) & 3u) * 8u)) & 255u) | (((memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] >> (((address + 1u) & 3u) * 8u)) & 255u) << 8u) | (((memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] >> (((address + 2u) & 3u) * 8u)) & 255u) << 16u) | (((memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] >> (((address + 3u) & 3u) * 8u)) & 255u) << 24u);\nf{value} = bitcast<f32>(value);\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2831,7 +2906,7 @@ impl Emitter for ShaderMachine {
         self.integer_used = self.integer_used.with(operands.base.register);
         self.floating_used = self.floating_used.with(operands.value.register);
         writeln!(self.body,
-            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ memory_fault = true; return; }}\nlet value = bitcast<u32>(f{value});\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
+            "{{\nlet base = x{base};\nlet offset = {displacement}u;\nlet address = base + offset;\nif (((offset & 2147483648u) == 0u) && address < base) || (((offset & 2147483648u) != 0u) && address > base) || address > memory_bytes || 4u > memory_bytes - address {{ execution_status = 1u; return; }}\nlet value = bitcast<u32>(f{value});\nmemory[(address) >> 4u][((address) >> 2u) & 3u] = (memory[(address) >> 4u][((address) >> 2u) & 3u] & ~(255u << (((address) & 3u) * 8u))) | (((value & 255u) & 255u) << (((address) & 3u) * 8u));\nmemory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] = (memory[(address + 1u) >> 4u][((address + 1u) >> 2u) & 3u] & ~(255u << (((address + 1u) & 3u) * 8u))) | ((((value >> 8u) & 255u) & 255u) << (((address + 1u) & 3u) * 8u));\nmemory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] = (memory[(address + 2u) >> 4u][((address + 2u) >> 2u) & 3u] & ~(255u << (((address + 2u) & 3u) * 8u))) | ((((value >> 16u) & 255u) & 255u) << (((address + 2u) & 3u) * 8u));\nmemory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] = (memory[(address + 3u) >> 4u][((address + 3u) >> 2u) & 3u] & ~(255u << (((address + 3u) & 3u) * 8u))) | ((((value >> 24u) & 255u) & 255u) << (((address + 3u) & 3u) * 8u));\n}}",
             base = operands.base.register.number(),
             displacement = operands.displacement.cast_unsigned(),
             value = operands.value.register.number())
@@ -2995,7 +3070,7 @@ impl Emitter for ShaderMachine {
         self.floating_used = self.floating_used.with(operands.from.register);
         writeln!(
             self.body,
-            "x{into} = bitcast<u32>(f{from});",
+            "x{into} = bitcast<u32>(f{from});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             from = operands.from.register.number()
         )
@@ -3075,7 +3150,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, f{lhs} == f{rhs});",
+            "x{into} = select(0u, 1u, f{lhs} == f{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -3095,7 +3170,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, f{lhs} != f{rhs});",
+            "x{into} = select(0u, 1u, f{lhs} != f{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -3115,7 +3190,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, f{lhs} < f{rhs});",
+            "x{into} = select(0u, 1u, f{lhs} < f{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()
@@ -3135,7 +3210,7 @@ impl Emitter for ShaderMachine {
             .with(operands.rhs.register);
         writeln!(
             self.body,
-            "x{into} = select(0u, 1u, f{lhs} <= f{rhs});",
+            "x{into} = select(0u, 1u, f{lhs} <= f{rhs});\nx{into}_upper = 0u;",
             into = operands.into.register.number(),
             lhs = operands.lhs.register.number(),
             rhs = operands.rhs.register.number()

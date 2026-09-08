@@ -1037,7 +1037,7 @@ mod tests {
     fn the_banks_handed_over_are_the_banks_the_row_declares() {
         let rows = handed();
 
-        assert_eq!(rows.len(), 606, "the walk did not reach every row");
+        assert_eq!(rows.len(), 607, "the walk did not reach every row");
         for row in rows {
             assert_eq!(
                 row.banks,
@@ -1146,7 +1146,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1911,
+            checked, 1913,
             "the registry hands over a different count of operands, so this \
              walk no longer covers what it claims to"
         );
@@ -1213,7 +1213,7 @@ mod tests {
         }
 
         assert_eq!(
-            checked, 1462,
+            checked, 1464,
             "the registry hands over a different count of register slots"
         );
     }
@@ -1267,13 +1267,13 @@ mod tests {
 
         assert_eq!(
             (checked, registers.len()),
-            (1462, 1462),
+            (1464, 1464),
             "the types name a different count of register operands than the \
              sources hand over",
         );
         assert_eq!(
             others,
-            1911 - 1462,
+            1913 - 1464,
             "the operands that are not registers are a different count, so \
              the rule telling the two apart has moved",
         );

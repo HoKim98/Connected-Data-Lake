@@ -59,6 +59,8 @@ pub enum ExecutionStatus {
     #[default]
     Returned = 0,
     MemoryOutOfBounds = 1,
+    /// Restore had no reaching spill in this record invocation.
+    UndefinedPrivateSlot = 2,
 }
 
 /// AOT WGSL accepted unchanged by native and browser wgpu.
@@ -87,13 +89,14 @@ pub struct FragmentShader {
 
 /// One invocation's register file, also its transport representation.
 ///
-/// The WGSL layout is 260 bytes with four-byte alignment. Host transfer spells
-/// every scalar as little-endian bytes; it never casts Rust struct memory.
-/// Integer operations here are the existing 32-bit PolyASM operations. A
-/// 64-bit operation is refused, because portable WGSL has no 64-bit integer.
+/// The WGSL layout is 388 bytes with four-byte alignment. Each integer is
+/// a named `{ lower: u32, upper: u32 }` pair; host transfer encodes its
+/// complete value in little-endian order. Portable WGSL needs no optional
+/// 64-bit type. Arithmetic widths are selected by the opcode, independently of
+/// storage.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Invocation {
-    pub integer: RegisterFile<u32>,
+    pub integer: RegisterFile<u64>,
     pub floating: RegisterFile<f32>,
     pub status: ExecutionStatus,
 }
@@ -130,7 +133,7 @@ impl<Value> IndexMut<Register> for RegisterFile<Value> {
 }
 
 impl Invocation {
-    pub const BYTES: usize = 260;
+    pub const BYTES: usize = 388;
 }
 
 /// The already-emitted text of one instruction, for `Machine::region`.

@@ -7,6 +7,7 @@
 
 mod emitter;
 mod executable;
+mod private;
 mod stub;
 
 #[cfg(all(test, target_arch = "aarch64"))]

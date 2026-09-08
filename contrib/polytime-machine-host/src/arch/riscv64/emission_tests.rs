@@ -859,7 +859,7 @@ fn record_calls_preserve_ra_and_propagate_traps() {
 
 #[test]
 fn linked_data_addresses_keep_their_linear_memory_offset() {
-    let bytes = emitted(|emission| {
+    let bytes = record(|emission| {
         emission.emit(&polyasm_format::operands::OpCode::DataAddress(
             carried::DataAddress {
                 into: integer(Guest::R0),
@@ -1366,4 +1366,297 @@ fn allocation_stub_copies_the_descriptor_and_returns_the_state() {
     // SAFETY: `resolver_offset` lies inside the executable mapping.
     let dispatcher = unsafe { executable.as_ptr().add(resolver_offset) };
     assert_eq!(file[dispatch_slot], dispatcher as usize as u64);
+}
+
+#[test]
+fn indirect_records_own_distinct_private_slots() {
+    let crate::private::tests::IndirectImage { bytes, callee } =
+        crate::private::tests::indirect_image();
+    let mut file = vec![0_u64; crate::file::register_file_bytes() / 8];
+    let mut linear = [0_u8; 256];
+
+    let memory = VirtualMemory::anonymous(LENT)
+        .expect("an executable RV64 page should map");
+    let record_landing;
+    {
+        // SAFETY: the mapping is uniquely owned and writable until the W^X
+        // transition below.
+        let room =
+            unsafe { slice::from_raw_parts_mut(memory.base(), memory.len()) };
+        let mut assembler = Assembler {
+            into: room,
+            written: 0,
+        };
+        assembler
+            .addi(super::IntegerImmediate {
+                destination: Register::Sp,
+                source: Register::Sp,
+                immediate: -32,
+            })
+            .expect("the wrapper frame should emit");
+        assembler
+            .sd(IntegerStore {
+                source: Register::Ra,
+                base: Register::Sp,
+                offset: 24,
+            })
+            .expect("the wrapper link save should emit");
+        assembler
+            .sd(IntegerStore {
+                source: Register::S1,
+                base: Register::Sp,
+                offset: 16,
+            })
+            .expect("the wrapper register-file save should emit");
+        assembler
+            .sd(IntegerStore {
+                source: Register::S2,
+                base: Register::Sp,
+                offset: 8,
+            })
+            .expect("the wrapper linear-memory save should emit");
+        assembler
+            .addi(super::IntegerImmediate {
+                destination: Register::S1,
+                source: Register::A0,
+                immediate: 0,
+            })
+            .expect("the wrapper register-file argument should emit");
+        assembler
+            .addi(super::IntegerImmediate {
+                destination: Register::S2,
+                source: Register::A1,
+                immediate: 0,
+            })
+            .expect("the wrapper linear-memory argument should emit");
+        let call = assembler
+            .pending_jump(Link::Yes)
+            .expect("the wrapper call should emit");
+        assembler
+            .ld(IntegerLoad {
+                destination: Register::Ra,
+                base: Register::Sp,
+                offset: 24,
+            })
+            .expect("the wrapper link restore should emit");
+        assembler
+            .ld(IntegerLoad {
+                destination: Register::S1,
+                base: Register::Sp,
+                offset: 16,
+            })
+            .expect("the wrapper register-file restore should emit");
+        assembler
+            .ld(IntegerLoad {
+                destination: Register::S2,
+                base: Register::Sp,
+                offset: 8,
+            })
+            .expect("the wrapper linear-memory restore should emit");
+        assembler
+            .addi(super::IntegerImmediate {
+                destination: Register::Sp,
+                source: Register::Sp,
+                immediate: 32,
+            })
+            .expect("the wrapper frame release should emit");
+        assembler.returns().expect("the wrapper return should emit");
+        record_landing = assembler.written;
+        assembler
+            .resolve(Resolved {
+                transfer: call,
+                landing: record_landing,
+            })
+            .expect("the wrapper call should resolve");
+        let end = record_landing + bytes.len();
+        assembler.into[record_landing..end].copy_from_slice(&bytes);
+    }
+    let executable = memory
+        .into_executable()
+        .expect("the RV64 test page should become executable");
+    let entered: unsafe extern "C" fn(*mut u64, *mut u8) -> u32 =
+        // SAFETY: the mapping starts with the complete ABI wrapper emitted
+        // above and remains executable for the duration of the call.
+        unsafe { mem::transmute(executable.as_ptr()) };
+    // SAFETY: both pointers remain valid and exclusively borrowed throughout
+    // the emitted call.
+    file[crate::NativeMachineOptions::default().indirect_dispatch_slot
+        as usize] =
+        (executable.as_ptr() as usize + record_landing + callee) as u64;
+    let status = unsafe { entered(file.as_mut_ptr(), linear.as_mut_ptr()) };
+    assert_eq!(
+        status,
+        crate::NativeMachineOptions::default().status_returned
+    );
+    assert_eq!(file[usize::from(Guest::R0.number())], 0xfedc_ba98_7654_322a);
+    assert_eq!(
+        file[usize::from(Guest::R2.number())],
+        !0xfedc_ba98_7654_322a
+    );
+    assert_eq!(file[usize::from(Guest::R5.number())], 0xcdd5);
+}
+
+#[test]
+fn bswap16_exhaustive_inputs_clear_upper_bits_including_in_place() {
+    use polyasm_format::operands::{self, OpCode};
+    let returned = crate::NativeMachineOptions::default().status_returned;
+    for destination in [Guest::R0, Guest::R1] {
+        let bytes = record(|emission| {
+            emission.emit(&OpCode::Bswap16(operands::Bswap16 {
+                into: Banked {
+                    register: destination,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: Guest::R1,
+                    file: IntegerFile,
+                },
+            }))
+        });
+        let mut file = vec![0_u64; crate::file::register_file_bytes() / 8];
+        let mut linear = [0_u8; 256];
+
+        let memory = VirtualMemory::anonymous(LENT)
+            .expect("an executable RV64 page should map");
+        let record_landing;
+        {
+            // SAFETY: the mapping is uniquely owned and writable until the W^X
+            // transition below.
+            let room = unsafe {
+                slice::from_raw_parts_mut(memory.base(), memory.len())
+            };
+            let mut assembler = Assembler {
+                into: room,
+                written: 0,
+            };
+            assembler
+                .addi(super::IntegerImmediate {
+                    destination: Register::Sp,
+                    source: Register::Sp,
+                    immediate: -32,
+                })
+                .expect("the wrapper frame should emit");
+            assembler
+                .sd(IntegerStore {
+                    source: Register::Ra,
+                    base: Register::Sp,
+                    offset: 24,
+                })
+                .expect("the wrapper link save should emit");
+            assembler
+                .sd(IntegerStore {
+                    source: Register::S1,
+                    base: Register::Sp,
+                    offset: 16,
+                })
+                .expect("the wrapper register-file save should emit");
+            assembler
+                .sd(IntegerStore {
+                    source: Register::S2,
+                    base: Register::Sp,
+                    offset: 8,
+                })
+                .expect("the wrapper linear-memory save should emit");
+            assembler
+                .addi(super::IntegerImmediate {
+                    destination: Register::S1,
+                    source: Register::A0,
+                    immediate: 0,
+                })
+                .expect("the wrapper register-file argument should emit");
+            assembler
+                .addi(super::IntegerImmediate {
+                    destination: Register::S2,
+                    source: Register::A1,
+                    immediate: 0,
+                })
+                .expect("the wrapper linear-memory argument should emit");
+            let call = assembler
+                .pending_jump(Link::Yes)
+                .expect("the wrapper call should emit");
+            assembler
+                .ld(IntegerLoad {
+                    destination: Register::Ra,
+                    base: Register::Sp,
+                    offset: 24,
+                })
+                .expect("the wrapper link restore should emit");
+            assembler
+                .ld(IntegerLoad {
+                    destination: Register::S1,
+                    base: Register::Sp,
+                    offset: 16,
+                })
+                .expect("the wrapper register-file restore should emit");
+            assembler
+                .ld(IntegerLoad {
+                    destination: Register::S2,
+                    base: Register::Sp,
+                    offset: 8,
+                })
+                .expect("the wrapper linear-memory restore should emit");
+            assembler
+                .addi(super::IntegerImmediate {
+                    destination: Register::Sp,
+                    source: Register::Sp,
+                    immediate: 32,
+                })
+                .expect("the wrapper frame release should emit");
+            assembler.returns().expect("the wrapper return should emit");
+            record_landing = assembler.written;
+            assembler
+                .resolve(Resolved {
+                    transfer: call,
+                    landing: record_landing,
+                })
+                .expect("the wrapper call should resolve");
+            let end = record_landing + bytes.len();
+            assembler.into[record_landing..end].copy_from_slice(&bytes);
+        }
+        let executable = memory
+            .into_executable()
+            .expect("the RV64 test page should become executable");
+        let entered: unsafe extern "C" fn(*mut u64, *mut u8) -> u32 =
+        // SAFETY: the mapping starts with the complete ABI wrapper emitted
+        // above and remains executable for the duration of the call.
+        unsafe { mem::transmute(executable.as_ptr()) };
+        // SAFETY: both pointers remain valid and exclusively borrowed
+        // throughout the emitted call.
+
+        for upper in [
+            0,
+            0xffff_ffff_ffff_0000,
+            0x8000_0000_0000_0000,
+            0x1234_5678_9abc_0000,
+        ] {
+            for low in u16::MIN..=u16::MAX {
+                file.fill(0xa55a_5aa5_dead_beef);
+                let original = upper | u64::from(low);
+                file[usize::from(Guest::R1.number())] = original;
+                let status =
+                    unsafe { entered(file.as_mut_ptr(), linear.as_mut_ptr()) };
+                assert_eq!(status, returned);
+                assert_eq!(
+                    file[usize::from(destination.number())],
+                    u64::from(low.swap_bytes()),
+                    "source={original:#018x}, destination={destination:?}"
+                );
+                for register in Guest::EVERY {
+                    if register == destination {
+                        continue;
+                    }
+                    let expected = if register == Guest::R1 {
+                        original
+                    } else {
+                        0xa55a_5aa5_dead_beef
+                    };
+                    assert_eq!(
+                        file[usize::from(register.number())],
+                        expected,
+                        "untouched {register:?}"
+                    );
+                }
+            }
+        }
+    }
 }

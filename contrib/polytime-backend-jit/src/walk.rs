@@ -7086,6 +7086,17 @@ impl Emitter for Counting {
     }
 
     #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Bswap32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap32<'_>,
@@ -11694,25 +11705,16 @@ fn arrivals(named: Arrivals<'_, '_>) -> Result<()> {
     Ok(())
 }
 
-/// Whether one step is the one that leaves a register's upper half zero.
+/// Whether this unary row guarantees a zero upper half.
 ///
-/// The three widening moves and nothing else. Each writes a value whose upper
-/// thirty-two bits are zero by what the format says the step *means*, so the
-/// answer holds of the value and not of any host that carries it: it is still
-/// true after the value is written into the register file and read back out.
-///
-/// The thirty-two-bit arithmetic of some hosts leaves the same zeros behind,
-/// and none of it is named here. That is a property of one host's encoding and
-/// not of the step, and a walk that read it would be stating a machine's
-/// instruction selection a second time. The set this answers is therefore
-/// smaller than the truth, which is the direction that costs an instruction
-/// rather than a value.
+/// The extension rows and the dedicated sixteen-bit byte reversal define a
+/// complete zero-filled result, independently of the machine's encoding.
 fn widening(named: &Directed<'_>) -> bool {
     let &Directed { shape, step } = named;
     matches!(shape, Shape::Unary)
         && matches!(
             step.opcode,
-            Opcode::Zext8 | Opcode::Zext16 | Opcode::Zext32
+            Opcode::Bswap16 | Opcode::Zext8 | Opcode::Zext16 | Opcode::Zext32
         )
 }
 
@@ -13228,3 +13230,7 @@ impl<P: Program + ?Sized> Machine<P> for Counting {
 #[cfg(test)]
 #[path = "walk/packet.rs"]
 mod packet_tests;
+
+#[cfg(test)]
+#[path = "walk/bswap.rs"]
+mod bswap_tests;

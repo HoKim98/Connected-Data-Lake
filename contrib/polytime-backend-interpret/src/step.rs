@@ -3813,6 +3813,7 @@ fn single(opcode: Opcode, value: u64) -> Option<u64> {
         Opcode::Xctz64 => value.trailing_zeros().to_u64(),
         Opcode::Xpopcnt32 => low(value).count_ones().to_u64(),
         Opcode::Xpopcnt64 => value.count_ones().to_u64(),
+        Opcode::Bswap16 => lowest_half_word(value).swap_bytes().to_u64(),
         Opcode::Bswap32 => wide(low(value).swap_bytes()),
         Opcode::Bswap64 => value.swap_bytes(),
         _ => return None,

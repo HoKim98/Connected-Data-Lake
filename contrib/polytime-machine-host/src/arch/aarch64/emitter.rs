@@ -40,6 +40,7 @@ struct Opened {
 /// One AArch64 native emission.
 #[derive(Debug)]
 pub struct Emission<'lent> {
+    pub(super) private: crate::private::Layout,
     pub(crate) assembler: Assembler<'lent>,
     pub(crate) options: NativeMachineOptions,
     capabilities: Capabilities,
@@ -79,6 +80,7 @@ impl<'lent> Emission<'lent> {
                 error!(Unsupported, "the register file is too wide")
             })?;
         Ok(Self {
+            private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
                 written: 0,
@@ -166,6 +168,71 @@ impl Emitter for Emission<'_> {
     type Emit = ();
 
     const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let carried::XSpill64 { slot, value } = *operands;
+        let offset = self.private.offset(slot)?;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: value.register,
+            width: Width::Doubleword,
+        })?;
+        self.assembler.word(
+            0xf900_0000
+                | ((offset as u32 / 8) << 10)
+                | (super::Register::X28.bits() << 5)
+                | scratch().bits(),
+        )?;
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: 1,
+        })?;
+        self.assembler.word(
+            0xf900_0000
+                | (((offset as u32 + 8) / 8) << 10)
+                | (super::Register::X28.bits() << 5)
+                | scratch().bits(),
+        )
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let carried::XRestore64 { answer, slot } = *operands;
+        let offset = self.private.offset(slot)?;
+        self.assembler.word(
+            0xf940_0000
+                | (((offset as u32 + 8) / 8) << 10)
+                | (super::Register::X28.bits() << 5)
+                | scratch().bits(),
+        )?;
+        self.assembler.word(0xf100_001f | (scratch().bits() << 5))?;
+        let initialized =
+            self.assembler.pending_conditional(Condition::NotEqual)?;
+        self.assembler.word(0xd420_0000)?;
+        let landing = self.assembler.written;
+        self.assembler.resolve(Resolved {
+            transfer: initialized,
+            landing,
+        })?;
+        self.assembler.word(
+            0xf940_0000
+                | ((offset as u32 / 8) << 10)
+                | (super::Register::X28.bits() << 5)
+                | scratch().bits(),
+        )?;
+        self.assembler.store_guest(GuestStore {
+            destination: answer.register,
+            source: scratch(),
+            width: Width::Doubleword,
+        })
+    }
 
     #[inline]
     fn emit_Nop(&mut self, operands: &carried::Nop<'_>) -> Result<()> {
@@ -7950,6 +8017,26 @@ impl Emitter for Emission<'_> {
         self.assembler.store_guest(GuestStore {
             destination: into.register,
             source: super::Register::X30,
+            width: Width::Doubleword,
+        })
+    }
+
+    /// Reverses the low two bytes and clears every bit above them.
+    #[inline]
+    fn emit_Bswap16(&mut self, operands: &carried::Bswap16<'_>) -> Result<()> {
+        let carried::Bswap16 { into, from } = *operands;
+        self.assembler.load_guest(GuestLoad {
+            destination: scratch(),
+            source: from.register,
+            width: Width::Word,
+        })?;
+        self.assembler
+            .word(0x5ac0_0800 | (scratch().bits() << 5) | scratch().bits())?;
+        self.assembler
+            .word(0x5310_7c00 | (scratch().bits() << 5) | scratch().bits())?;
+        self.assembler.store_guest(GuestStore {
+            destination: into.register,
+            source: scratch(),
             width: Width::Doubleword,
         })
     }
@@ -22698,6 +22785,7 @@ impl Emitter for Emission<'_> {
         while self.assembler.written % vector_bytes() != 0 {
             self.assembler.nop()?;
         }
+        self.private = crate::private::Layout::default();
         self.opened = Some(Opened {
             record,
             code: self.assembler.written,
@@ -22734,6 +22822,7 @@ impl Emitter for Emission<'_> {
                 landing,
             })?;
         }
+        self.private_entrance(opened.code)?;
         let length =
             self.assembler.written.checked_sub(opened.code).ok_or_else(
                 || error!(InvalidData, "an AArch64 record precedes itself"),

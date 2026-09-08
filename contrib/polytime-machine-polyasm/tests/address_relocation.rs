@@ -113,16 +113,16 @@ fn body_function_address_keeps_its_coordinates_and_function_relocation() {
 fn polyasm_machine_function_address_enters_the_image_as_its_own_row() {
     let mut machine = Fixture::default();
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_FunctionAddress(
+    Emitter::emit(
         &mut machine,
-        &operands::FunctionAddress {
+        &OpCode::FunctionAddress(operands::FunctionAddress {
             into: Banked {
                 register: Register::R7,
                 file: IntegerFile,
             },
             target_index: 1,
             target_offset: 0,
-        },
+        }),
     )
     .expect("the function address emits");
     Emitter::close(&mut machine).expect("the record closes");
@@ -145,16 +145,16 @@ fn polyasm_machine_function_address_enters_the_image_as_its_own_row() {
 fn polyasm_machine_data_address_enters_the_image_as_its_own_row() {
     let mut machine = Fixture::default();
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_DataAddress(
+    Emitter::emit(
         &mut machine,
-        &operands::DataAddress {
+        &OpCode::DataAddress(operands::DataAddress {
             into: Banked {
                 register: Register::R3,
                 file: IntegerFile,
             },
             target_index: 17,
             target_offset: 29,
-        },
+        }),
     )
     .expect("the data address emits");
     Emitter::close(&mut machine).expect("the record closes");

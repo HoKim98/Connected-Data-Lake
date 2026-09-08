@@ -5,7 +5,7 @@ use std::hint::black_box;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use polyasm_format::{
     bank::IntegerFile,
-    operands::carried,
+    operands::{OpCode, carried},
     register::{Banked, Register},
 };
 use polytime_machine_gpu::{Emitter, GpuMachine, GpuMachineOptions};
@@ -44,13 +44,13 @@ fn emission(criterion: &mut Criterion) {
         Emitter::open(&mut machine, 0)
             .expect("the record the loop below emits into is opened");
         bencher.iter(|| {
-            black_box(Emitter::emit_Xadd64(
+            black_box(Emitter::emit(
                 &mut machine,
-                black_box(&carried::Xadd64 {
+                black_box(&OpCode::Xadd64(carried::Xadd64 {
                     into: integer(Register::R1),
                     lhs: integer(Register::R2),
                     rhs: integer(Register::R3),
-                }),
+                })),
             ))
         });
         Emitter::close(&mut machine)
@@ -60,13 +60,13 @@ fn emission(criterion: &mut Criterion) {
         Emitter::open(&mut machine, 1)
             .expect("the record the loop below emits into is opened");
         bencher.iter(|| {
-            black_box(Emitter::emit_BrIfXult64(
+            black_box(Emitter::emit(
                 &mut machine,
-                black_box(&carried::BrIfXult64 {
+                black_box(&OpCode::BrIfXult64(carried::BrIfXult64 {
                     lhs: integer(Register::R1),
                     rhs: integer(Register::R2),
                     target: 0,
-                }),
+                })),
             ))
         });
         Emitter::close(&mut machine)
@@ -84,12 +84,12 @@ fn emission(criterion: &mut Criterion) {
                 black_box(Emitter::open(&mut measured, 0))
                     .expect("the measured record opens");
                 for step in 0..DIRECTIVES {
-                    black_box(Emitter::emit_Xconst64(
+                    black_box(Emitter::emit(
                         &mut measured,
-                        &carried::Xconst64 {
+                        &OpCode::Xconst64(carried::Xconst64 {
                             into: integer(Register::R1),
                             immediate: i64::from(step),
-                        },
+                        }),
                     ))
                     .expect("the measured directive is emitted");
                 }

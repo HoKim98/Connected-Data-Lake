@@ -94,3 +94,28 @@ impl DpuMachineOptions {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
 }
+
+/// Emission owns its policy; a selected body borrows that same policy.
+pub(crate) enum Configuration<'a> {
+    Owned(DpuMachineOptions),
+    Borrowed(&'a DpuMachineOptions),
+}
+
+impl Configuration<'_> {
+    #[inline]
+    pub(crate) const fn value(&self) -> &DpuMachineOptions {
+        match self {
+            Self::Owned(options) => options,
+            Self::Borrowed(options) => options,
+        }
+    }
+}
+
+impl ::core::ops::Deref for Configuration<'_> {
+    type Target = DpuMachineOptions;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.value()
+    }
+}

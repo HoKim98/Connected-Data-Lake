@@ -54,6 +54,7 @@
 use polyasm_format::{
     access::{Value, access},
     executable::Opcode,
+    register::Register,
     width::{Width as Tested, condition, precision},
 };
 use polytime_core::Result;
@@ -95,6 +96,7 @@ impl Width {
     #[inline]
     pub fn answering(opcode: Opcode) -> Option<Self> {
         Some(match precision(opcode)? {
+            Tested::Sixteen => return None,
             Tested::Low => Self::Single,
             Tested::Whole => Self::Double,
         })
@@ -483,7 +485,7 @@ pub fn declare(sink: &mut Sink<'_>, registers: u32) -> Result<()> {
 pub fn lower(
     sink: &mut Sink<'_>,
     shape: Shape,
-    registers: [u8; FLOAT_SLOTS],
+    registers: [Register; FLOAT_SLOTS],
     constant: Option<u64>,
 ) -> Result<()> {
     let [first, second, third, fourth] = registers;
@@ -601,12 +603,20 @@ pub fn lower(
         Shape::Select { width, tested } => {
             sink.indent(BODY)?;
             sink.text(match tested {
+                Tested::Sixteen => bail!(
+                    InvalidData,
+                    "a floating selection has no sixteen-bit condition"
+                ),
                 Tested::Low => "setp.ne.u32 ",
                 Tested::Whole => "setp.ne.u64 ",
             })?;
             sink.predicate(0)?;
             sink.text(", ")?;
             match tested {
+                Tested::Sixteen => bail!(
+                    InvalidData,
+                    "a floating selection has no sixteen-bit condition"
+                ),
                 Tested::Low => sink.text(BITS)?,
                 Tested::Whole => sink.register(second)?,
             }
@@ -678,7 +688,7 @@ pub fn lower(
 pub fn narrowed(
     sink: &mut Sink<'_>,
     tested: Tested,
-    register: u8,
+    register: Register,
 ) -> Result<()> {
     if !tested.is_narrowed() {
         return Ok(());
@@ -701,7 +711,7 @@ pub fn transfer(
     sink: &mut Sink<'_>,
     width: Width,
     load: bool,
-    register: u8,
+    register: Register,
     address: &str,
 ) -> Result<()> {
     let suffix = match width {
@@ -742,8 +752,8 @@ fn bitcast(
     sink: &mut Sink<'_>,
     to_float: bool,
     width: Width,
-    into: u8,
-    from: u8,
+    into: Register,
+    from: Register,
 ) -> Result<()> {
     match (width, to_float) {
         (Width::Double, true) => {

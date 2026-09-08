@@ -782,7 +782,7 @@ mod tests {
 
         assert_eq!(
             (mapped, agreeing + packed, agreeing, packed),
-            (every_opcode().len(), mapped, 483, 123),
+            (every_opcode().len(), mapped, 484, 123),
             "the map does not cover every row the registry names",
         );
     }
@@ -996,7 +996,7 @@ mod tests {
                 neither,
                 branching + calling + unconditional + stray + neither,
             ),
-            (62, 5, 3, 0, 536, every_opcode().len()),
+            (62, 5, 3, 0, 537, every_opcode().len()),
             "the transfer readings do not agree with the maps' tails",
         );
     }

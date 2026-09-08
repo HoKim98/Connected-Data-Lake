@@ -80,12 +80,31 @@ read-only bytecode toggling, and the four safe-profile scenarios remain absent.
 
 Linux case 443, `ld_abs: check calling conv, r7`, executes with explicitly
 lent packet storage and skb header origins. The independent runtime now
-matches all 127 accepted corpus cases. Its full default and tracing test runs each pass
-62 tests with zero failures or skips. The independent native range encoding
-preserves unsigned bounds and packet pointer proofs; actual Rust O0
-predicates execute 504 times per configuration. Wide-register filter and
-O3 bodies remain refused and are not counted as executions. Evidence is in
-`/mnt/build/connected-data-lake/ubpf-packet-range/validation-summary.json`.
+matches all 127 accepted corpus cases. The default and tracing suite summaries
+are recorded separately in the current validation artifacts.
+All 127 accepted Linux corpus cases and all 313 positive ISA fixtures are
+executed again on this revision. The private-slot tests cover all ten
+writable registers, full 64-bit values, sparse identities through `u16::MAX`,
+undefined paths, recursion, overlapping call arguments, guest-memory
+isolation, and packet pointer/proof lifetime.
+
+The independent native arithmetic and atomic instructions retain all ten
+R0..R9 channels. No scratch channel is reserved. Regression tests compare the
+complete register file and memory across direct and selected emission,
+including overlapping double-width destinations. Selected branch tables retain
+all arms and relocate logical labels across variable native word counts.
+
+The original six Cranelift Cargo entries execute through production allocation,
+canonical linked data and a separately lent production stack window: 168 packet
+cases pass per configuration. The six LLVM entries now emit and enter the
+independent runtime, but only their 72 short-packet cases pass. The remaining
+96 cases reach an `XLoad8U32O32` with a proven packet address above 32 bits and
+are refused. The opcode registry declares that address width; this runtime does
+not replace it with an implicit 64-bit read. The LLVM frontend must emit the
+64-bit address opcode before these are successful native entry executions.
+
+Current validation artifacts are under
+`/mnt/build/connected-data-lake/ubpf-native-entry-validation`.
 
 `errors/err-unknown-opcode.data` expects rejection of byte `0x06`. That encoding
 is the Linux ISA v4 `JA32` instruction. This runtime implements it, including

@@ -31,6 +31,7 @@
 use polyasm_format::{
     access::{AddressFamily, Direction, Value},
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
+    register::Register,
     width::{Extension, Width as IntegerWidth, condition, extension, width},
 };
 use polytime_core::Result;
@@ -67,11 +68,11 @@ pub fn named(operation: u32) -> Result<Opcode> {
 /// the refusal names the guest register, well before an assembler
 /// diagnostic about a body nobody wrote by hand.
 #[inline]
-pub fn admits(registers: u32, register: u8) -> Result<()> {
-    if u32::from(register) >= registers {
+pub fn admits(registers: u32, register: Register) -> Result<()> {
+    if u32::from(register.number()) >= registers {
         bail!(
             InvalidInput,
-            "%r{register} is past the {registers} registers this body declares"
+            "{register:?} is past the {registers} registers this body declares"
         )
     }
     Ok(())
@@ -372,7 +373,7 @@ pub fn access(operation: u32) -> Result<Access> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ScaledIndex {
     /// The guest register that supplies the index.
-    pub register: u8,
+    pub register: Register,
 
     /// How far its low word is shifted before it is added.
     pub shift: u8,
@@ -385,7 +386,7 @@ pub struct Address {
     pub family: AddressFamily,
 
     /// The guest register that supplies the base.
-    pub base: u8,
+    pub base: Register,
 
     /// The scaled index, present only for an indexed family.
     pub index: Option<ScaledIndex>,
@@ -399,8 +400,8 @@ impl Address {
     #[inline]
     pub fn selected(
         family: AddressFamily,
-        base: u8,
-        index: u8,
+        base: Register,
+        index: Register,
         scale: u32,
         displacement: i64,
     ) -> Result<Self> {
@@ -497,7 +498,7 @@ pub fn float_accessed(operation: u32) -> Result<FloatAccess> {
 pub fn float_transfer(
     sink: &mut Sink<'_>,
     shape: FloatAccess,
-    register: u8,
+    register: Register,
     addressed: Address,
 ) -> Result<()> {
     address(sink, addressed)?;
@@ -513,7 +514,7 @@ pub fn float_transfer(
 pub fn floating(
     sink: &mut Sink<'_>,
     shape: float::Shape,
-    registers: [u8; FLOAT_SLOTS],
+    registers: [Register; FLOAT_SLOTS],
     constant: Option<u64>,
 ) -> Result<()> {
     if let float::Shape::Select { tested, .. } = shape {
@@ -567,6 +568,13 @@ pub fn open(
         sink.text(declaration.1)?;
         sink.text(";\n")?;
     }
+    sink.text("    .local .align 8 .b64 private_values[128];\n")?;
+    sink.text("    .reg .pred %private_valid<128>;\n")?;
+    for slot in 0..128_u64 {
+        sink.text("    setp.ne.u32 %private_valid")?;
+        sink.decimal(slot)?;
+        sink.text(", 0, 0;\n")?;
+    }
     sink.indent(BODY)?;
     sink.text(".local .align 8 .b8 ")?;
     sink.text(FRAME)?;
@@ -601,7 +609,7 @@ pub fn close(sink: &mut Sink<'_>) -> Result<()> {
 }
 
 /// Writes one constant into a register.
-pub fn constant(sink: &mut Sink<'_>, into: u8, value: u64) -> Result<()> {
+pub fn constant(sink: &mut Sink<'_>, into: Register, value: u64) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("mov.u64 ")?;
     sink.register(into)?;
@@ -612,7 +620,11 @@ pub fn constant(sink: &mut Sink<'_>, into: u8, value: u64) -> Result<()> {
 }
 
 /// Writes one register-to-register move.
-pub fn moved(sink: &mut Sink<'_>, into: u8, from: u8) -> Result<()> {
+pub fn moved(
+    sink: &mut Sink<'_>,
+    into: Register,
+    from: Register,
+) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("mov.u64 ")?;
     sink.register(into)?;
@@ -626,9 +638,9 @@ pub fn moved(sink: &mut Sink<'_>, into: u8, from: u8) -> Result<()> {
 pub fn binary(
     sink: &mut Sink<'_>,
     shape: Operation,
-    into: u8,
-    left: u8,
-    right: u8,
+    into: Register,
+    left: Register,
+    right: Register,
 ) -> Result<()> {
     if let Some(setp) = shape.predicate {
         return compared(sink, setp, shape.width, into, left, right);
@@ -730,8 +742,8 @@ pub fn binary(
 pub fn binary_constant(
     sink: &mut Sink<'_>,
     shape: Operation,
-    into: u8,
-    left: u8,
+    into: Register,
+    left: Register,
     immediate: i64,
 ) -> Result<()> {
     if shape.predicate.is_some() {
@@ -789,9 +801,9 @@ fn compared(
     sink: &mut Sink<'_>,
     setp: &str,
     width: IntegerWidth,
-    into: u8,
-    left: u8,
-    right: u8,
+    into: Register,
+    left: Register,
+    right: Register,
 ) -> Result<()> {
     if width.is_narrowed() {
         sink.indent(BODY)?;
@@ -921,7 +933,7 @@ fn address(sink: &mut Sink<'_>, addressed: Address) -> Result<()> {
 pub fn load(
     sink: &mut Sink<'_>,
     shape: Access,
-    into: u8,
+    into: Register,
     addressed: Address,
 ) -> Result<()> {
     address(sink, addressed)?;
@@ -958,7 +970,7 @@ pub fn load(
 pub fn store(
     sink: &mut Sink<'_>,
     shape: Access,
-    from: u8,
+    from: Register,
     addressed: Address,
 ) -> Result<()> {
     address(sink, addressed)?;
@@ -995,7 +1007,7 @@ pub fn store(
 pub fn atomic_transfer(
     sink: &mut Sink<'_>,
     operation: u32,
-    register: u8,
+    register: Register,
     addressed: Address,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -1065,8 +1077,8 @@ pub fn branch(
     sink: &mut Sink<'_>,
     options: &GpuMachineOptions,
     shape: Comparison,
-    left: u8,
-    right: u8,
+    left: Register,
+    right: Register,
     immediate: i64,
     target: u32,
 ) -> Result<()> {
@@ -1133,7 +1145,7 @@ pub fn landing(sink: &mut Sink<'_>, step: u32) -> Result<()> {
 }
 
 /// Writes one read of the frame pointer.
-pub fn frame_pointer(sink: &mut Sink<'_>, into: u8) -> Result<()> {
+pub fn frame_pointer(sink: &mut Sink<'_>, into: Register) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("mov.u64 ")?;
     sink.register(into)?;
@@ -1156,44 +1168,14 @@ pub fn frame(sink: &mut Sink<'_>, bytes: u32, opening: bool) -> Result<()> {
     sink.newline()
 }
 
-/// Writes one call of another record.
-pub fn call(
-    sink: &mut Sink<'_>,
-    options: &GpuMachineOptions,
-    record: u32,
-) -> Result<()> {
-    sink.indent(BODY)?;
-    sink.text("{ .param .b64 %answer; .param .b64 %given;")?;
-    sink.newline()?;
-    sink.indent(BODY + 1)?;
-    sink.text("st.param.b64 [%given], ")?;
-    sink.text(BASE)?;
-    sink.text(";")?;
-    sink.newline()?;
-    sink.indent(BODY + 1)?;
-    sink.text("call.uni (%answer), ")?;
-    name(sink, options, record)?;
-    sink.text(", (%given);")?;
-    sink.newline()?;
-    sink.indent(BODY + 1)?;
-    sink.text("ld.param.b64 ")?;
-    sink.register(0)?;
-    sink.text(", [%answer];")?;
-    sink.newline()?;
-    sink.indent(BODY)?;
-    sink.text("}")?;
-    sink.newline()?;
-    Ok(())
-}
-
 /// Writes one atomic read-modify-write.
 pub fn atomic(
     sink: &mut Sink<'_>,
     options: &GpuMachineOptions,
     operation: u32,
-    into: u8,
+    into: Register,
     addressed: Address,
-    operand: u8,
+    operand: Register,
 ) -> Result<()> {
     let opcode = named(operation)?;
     if opcode == Opcode::AtomicFence {
@@ -1324,8 +1306,8 @@ pub fn trap(sink: &mut Sink<'_>) -> Result<()> {
 pub fn unary(
     sink: &mut Sink<'_>,
     operation: u32,
-    into: u8,
-    from: u8,
+    into: Register,
+    from: Register,
 ) -> Result<()> {
     let opcode = named(operation)?;
     if let Some(reads) = extension(opcode) {
@@ -1394,8 +1376,8 @@ pub fn unary(
 fn extended(
     sink: &mut Sink<'_>,
     reads: Extension,
-    into: u8,
-    from: u8,
+    into: Register,
+    from: Register,
 ) -> Result<()> {
     if reads.is_signed() {
         sink.indent(BODY)?;
@@ -1441,7 +1423,7 @@ pub fn ret(sink: &mut Sink<'_>) -> Result<()> {
     sink.text("st.param.b64 [")?;
     sink.text(ANSWER)?;
     sink.text("], ")?;
-    sink.register(0)?;
+    sink.register(Register::R0)?;
     sink.text(";")?;
     sink.newline()?;
     sink.indent(BODY)?;

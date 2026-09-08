@@ -32,12 +32,13 @@ pub struct BpfMachineOptions {
     /// Whether a byte swap is the one word that reverses on every kernel.
     ///
     /// `bswap` reverses the bytes it is handed whatever order the kernel
-    /// reads numbers in, which is what PolyASM's `Bswap32` and `Bswap64`
-    /// mean. It arrived in the fourth instruction set revision, so leaving
-    /// this off spells the byte-order conversion that is a reversal on the
-    /// target this machine writes for — `be` where that target reads numbers
-    /// little-endian and `le` where it reads them big-endian — which every
-    /// revision runs and which answers the same sixty-four bits.
+    /// reads numbers in, which is what PolyASM's `Bswap16`, `Bswap32` and
+    /// `Bswap64` mean. It arrived in the fourth instruction set revision,
+    /// so leaving this off spells the byte-order conversion that is a
+    /// reversal on the target this machine writes for — `be` where that
+    /// target reads numbers little-endian and `le` where it reads them
+    /// big-endian — which every revision runs and which answers the same
+    /// sixty-four bits.
     ///
     /// The choice is the same shape as [`Self::signed_division`]: which
     /// revision the kernel implements, answered by the caller because this

@@ -35,7 +35,7 @@
 //! Nothing here allocates: the object buffer is a slice the caller lends and
 //! the record table is a const-generic array.
 
-use polyasm_format::{executable::Opcode, ir::Program};
+use polyasm_format::{executable::Opcode, ir::Program, register::Register};
 use polytime_core::{
     Result,
     capability::{
@@ -56,7 +56,7 @@ use wasm_direct_core::{
 use crate::{
     consts::REGISTERS as CONVENTION,
     emit, float,
-    options::DpuMachineOptions,
+    options::{Configuration, DpuMachineOptions},
     select::{self, Selected},
     sink::Sink,
     vector,
@@ -78,7 +78,7 @@ pub struct DpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     opened: [u32; RECORDS],
     opened_at: usize,
     opened_count: usize,
-    options: DpuMachineOptions,
+    options: Configuration<'a>,
     registers: [u64; REGISTERS],
 }
 
@@ -147,7 +147,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             opened: [0; RECORDS],
             opened_at: 0,
             opened_count: 0,
-            options,
+            options: Configuration::Owned(options),
             registers: [0; REGISTERS],
         })
     }
@@ -167,7 +167,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// Answers the policy this machine spells by.
     #[inline]
     pub const fn options(&self) -> &DpuMachineOptions {
-        &self.options
+        self.options.value()
     }
 
     /// Writes the table an indirect call reads.
@@ -371,22 +371,6 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 Unsupported,
                 "this data-path unit has no generic indirect-host-call ABI"
             ),
-            Opcode::Call1 => bail!(
-                Unsupported,
-                "Call1 carries call arguments this data-path unit does not place"
-            ),
-            Opcode::Call2 => bail!(
-                Unsupported,
-                "Call2 carries call arguments this data-path unit does not place"
-            ),
-            Opcode::Call3 => bail!(
-                Unsupported,
-                "Call3 carries call arguments this data-path unit does not place"
-            ),
-            Opcode::Call4 => bail!(
-                Unsupported,
-                "Call4 carries call arguments this data-path unit does not place"
-            ),
             _ => {}
         }
         select::banked(opcode.opcode(), &self.options)?;
@@ -403,7 +387,19 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     #[inline]
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
-        let mut sink = Sink::new(into);
+        let mut writer = DpuMachine::<REGISTERS, RECORDS> {
+            emitted: 0,
+            finalized: false,
+            frame_bytes: 0,
+            linear: [],
+            object: into,
+            open: Some(0),
+            opened: [0; RECORDS],
+            opened_at: 0,
+            opened_count: 0,
+            options: Configuration::Borrowed(&self.options),
+            registers: [0; REGISTERS],
+        };
         let mut frame_bytes = 0_u32;
         for (index, selected) in emits.iter().enumerate() {
             let Some(at) = u32::try_from_usize(index) else {
@@ -413,7 +409,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 )
             };
             if select::landed(emits, at) {
-                emit::landing(&mut sink, &self.options, at)?;
+                writer
+                    .write(|sink, options| emit::landing(sink, options, at))?;
             }
             let opcode = selected.opcode()?;
             if let Some(direction) = ::polyasm_format::frame::frame(opcode) {
@@ -452,14 +449,19 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     )
                 }
             }
-            select::lower(
-                &mut sink,
-                &self.options,
-                Self::held_registers(),
-                selected,
-            )?;
+            match select::dedicated(selected)? {
+                Some(opcode) => writer.emit(&opcode)?,
+                None => writer.write(|sink, options| {
+                    select::lower(
+                        sink,
+                        options,
+                        Self::held_registers(),
+                        selected,
+                    )
+                })?,
+            }
         }
-        Ok(sink.written())
+        Ok(writer.emitted)
     }
 
     #[inline]
@@ -566,8 +568,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         let _ = operands;
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Nop.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -585,18 +595,23 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Ret<'_>,
     ) -> Result<()> {
         let _ = operands;
-        let selected = Selected {
-            operation: u32::from(Opcode::Ret.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
-            immediate: 0,
-            auxiliary: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        };
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        sink.text("    mov sp, x29\n    ldr x28, [sp, #16]\n    ldp x29, x30, [sp], #32\n    ret\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -604,7 +619,28 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call<'_>,
     ) -> Result<()> {
-        self.write(|sink, options| emit::call(sink, options, operands.record))
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        let options = &self.options;
+        sink.text("    bl ")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_r")?;
+        sink.decimal(u64::from(operands.record))?;
+        sink.newline()?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -612,11 +648,39 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this data-path unit does not place Call1 arguments"
-        )
+        (usize::from(operands.argument0.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument0 register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        let options = &self.options;
+        sink.text("    mov x0, ")?;
+        sink.wide(operands.argument0.register.number())?;
+        sink.text("\n")?;
+        sink.text("    bl ")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_r")?;
+        sink.decimal(u64::from(operands.record))?;
+        sink.newline()?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -624,11 +688,54 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this data-path unit does not place Call2 arguments"
-        )
+        (usize::from(operands.argument0.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument0 register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.argument1.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument1 register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        let options = &self.options;
+        sink.text("    sub sp, sp, #32\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument0.register.number())?;
+        sink.text(", [sp, #0]\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument1.register.number())?;
+        sink.text(", [sp, #8]\n")?;
+        sink.text(
+            "    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    add sp, sp, #32\n",
+        )?;
+        sink.text("    bl ")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_r")?;
+        sink.decimal(u64::from(operands.record))?;
+        sink.newline()?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -636,11 +743,63 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this data-path unit does not place Call3 arguments"
-        )
+        (usize::from(operands.argument0.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument0 register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.argument1.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument1 register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.argument2.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument2 register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        let options = &self.options;
+        sink.text("    sub sp, sp, #32\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument0.register.number())?;
+        sink.text(", [sp, #0]\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument1.register.number())?;
+        sink.text(", [sp, #8]\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument2.register.number())?;
+        sink.text(", [sp, #16]\n")?;
+        sink.text("    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    ldr x2, [sp, #16]\n    add sp, sp, #32\n")?;
+        sink.text("    bl ")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_r")?;
+        sink.decimal(u64::from(operands.record))?;
+        sink.newline()?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -648,11 +807,74 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "this data-path unit does not place Call4 arguments"
-        )
+        (usize::from(operands.argument0.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument0 register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.argument1.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument1 register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.argument2.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument2 register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.argument3.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the argument3 register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        let options = &self.options;
+        sink.text("    sub sp, sp, #32\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument0.register.number())?;
+        sink.text(", [sp, #0]\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument1.register.number())?;
+        sink.text(", [sp, #8]\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument2.register.number())?;
+        sink.text(", [sp, #16]\n")?;
+        sink.text("    str ")?;
+        sink.wide(operands.argument3.register.number())?;
+        sink.text(", [sp, #24]\n")?;
+        sink.text("    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    ldr x2, [sp, #16]\n    ldr x3, [sp, #24]\n    add sp, sp, #32\n")?;
+        sink.text("    bl ")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_r")?;
+        sink.decimal(u64::from(operands.record))?;
+        sink.newline()?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -660,18 +882,38 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::CallIndirect<'_>,
     ) -> Result<()> {
-        let selected = Selected {
-            operation: u32::from(Opcode::CallIndirect.tag()),
-            registers: [operands.target.register.number(), 0, 0, 0, 0, 0],
-            immediate: 0,
-            auxiliary: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        };
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        (usize::from(operands.target.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the target register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        let options = &self.options;
+        sink.text("    adrp x20, ")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_records\n    add x20, x20, :lo12:")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_records\n    ldr x21, [x20, ")?;
+        sink.wide(operands.target.register.number())?;
+        sink.text(", lsl #3]\n    blr x21\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -680,8 +922,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Jump<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Jump.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: Some(operands.target),
@@ -699,8 +949,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIf<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIf.tag()),
-            registers: [operands.condition.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.condition.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: Some(operands.target),
@@ -718,8 +976,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfNot<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfNot.tag()),
-            registers: [operands.condition.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.condition.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: Some(operands.target),
@@ -737,14 +1003,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXeq32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -763,14 +1030,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXneq32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -789,14 +1057,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslt32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -815,14 +1084,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslteq32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -841,14 +1111,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXult32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXult32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -867,14 +1138,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXulteq32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -893,14 +1165,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXeq64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -919,14 +1192,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXneq64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -945,14 +1219,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslt64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -971,14 +1246,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslteq64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -997,14 +1273,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXult64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXult64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -1023,14 +1300,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXulteq64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -1049,8 +1327,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXeq32I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1068,8 +1354,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXeq32I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1089,8 +1383,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXneq32I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1108,8 +1410,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXneq32I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1129,8 +1439,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslt32I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1148,8 +1466,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslt32I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1169,8 +1495,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgt32I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1188,8 +1522,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgt32I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1209,8 +1551,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslteq32I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1228,8 +1578,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslteq32I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1249,8 +1607,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgteq32I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1268,8 +1634,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgteq32I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1289,8 +1663,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXult32U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1308,8 +1690,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXult32U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1327,8 +1717,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXulteq32U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1346,8 +1744,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXulteq32U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1365,8 +1771,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugt32U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1384,8 +1798,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugt32U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1403,8 +1825,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugteq32U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1422,8 +1852,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugteq32U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1441,8 +1879,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXeq64I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1460,8 +1906,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXeq64I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1481,8 +1935,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXneq64I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1500,8 +1962,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXneq64I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1521,8 +1991,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslt64I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1540,8 +2018,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslt64I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1561,8 +2047,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgt64I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1580,8 +2074,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgt64I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1601,8 +2103,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslteq64I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1620,8 +2130,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXslteq64I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1641,8 +2159,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgteq64I8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1660,8 +2186,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgteq64I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(i32::from_ne_bytes(
                 operands.rhs.to_ne_bytes(),
             )),
@@ -1681,8 +2215,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXult64U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1700,8 +2242,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXult64U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1719,8 +2269,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXulteq64U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1738,8 +2296,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXulteq64U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1757,8 +2323,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugt64U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1776,8 +2350,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugt64U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1795,8 +2377,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugteq64U8.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1814,8 +2404,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugteq64U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.rhs),
             auxiliary: 0,
             target: Some(operands.target),
@@ -1833,8 +2431,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrTable32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrTable32.tag()),
-            registers: [operands.index.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -1852,14 +2458,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmov<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmov.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -1878,8 +2485,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xzero<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xzero.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -1897,8 +2512,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xone<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xone.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -1916,8 +2539,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xconst8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xconst8.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
             target: None,
@@ -1935,8 +2566,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xconst16<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xconst16.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
             target: None,
@@ -1954,8 +2593,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xconst32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xconst32.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
             target: None,
@@ -1973,8 +2620,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xconst64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xconst64.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: operands.immediate,
             auxiliary: 0,
             target: None,
@@ -1992,14 +2647,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2018,14 +2674,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd32U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd32U8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -2044,14 +2701,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd32U32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -2070,14 +2728,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2096,14 +2755,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd64U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd64U8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -2122,14 +2782,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd64U32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -2148,14 +2809,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmadd32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmadd32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                operands.addend.register.number(),
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                operands.addend.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2174,14 +2836,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmadd64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmadd64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                operands.addend.register.number(),
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                operands.addend.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2200,14 +2863,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsub32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2226,14 +2890,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub32U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsub32U8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -2252,14 +2917,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsub32U32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -2278,14 +2944,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsub64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2304,14 +2971,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub64U8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsub64U8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -2330,14 +2998,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsub64U32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -2356,14 +3025,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XMul32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XMul32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2382,14 +3052,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmul32S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmul32S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -2408,14 +3079,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmul32S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmul32S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -2434,14 +3106,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XMul64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XMul64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2460,14 +3133,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmul64S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmul64S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -2486,14 +3160,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmul64S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmul64S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -2512,14 +3187,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xctz32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xctz32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2538,14 +3214,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xctz64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xctz64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2564,14 +3241,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xclz32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xclz32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2590,14 +3268,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xclz64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xclz64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2616,14 +3295,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xpopcnt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xpopcnt32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2642,14 +3322,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xpopcnt64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2668,17 +3349,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xlowbits32U6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -2694,17 +3376,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xlowbits64U6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -2720,8 +3403,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XaddBrIfXneq32I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.rhs,
             target: Some(operands.landing),
@@ -2739,8 +3430,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XaddBrIfXneq64I32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.rhs,
             target: Some(operands.landing),
@@ -2758,8 +3457,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xacc32U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.rhs,
             target: None,
@@ -2777,8 +3484,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xacc64U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.rhs,
             target: None,
@@ -2796,8 +3511,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xand32U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.rhs,
             target: None,
@@ -2815,8 +3538,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xand64U32.tag()),
-            registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.lhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.rhs,
             target: None,
@@ -2834,14 +3565,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xrotl32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2860,14 +3592,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xrotl64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xrotl64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2886,14 +3619,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xrotr32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xrotr32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2912,14 +3646,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xrotr64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xrotr64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2938,14 +3673,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshl32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshl32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2964,14 +3700,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -2990,14 +3727,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3016,14 +3754,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshl64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshl64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3042,14 +3781,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3068,14 +3808,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3094,17 +3835,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshl32U6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshl32U6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -3120,17 +3862,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr32SU6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -3146,17 +3889,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr32UU6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -3172,17 +3916,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshl64U6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshl64U6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -3198,17 +3943,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr64SU6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -3224,17 +3970,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xshr64UU6.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.by,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
-            immediate: 0,
-            auxiliary: 0,
+            immediate: i64::from(operands.by),
+            auxiliary: u32::from(operands.by),
             target: None,
             callee: None,
             pc: 0,
@@ -3250,14 +3997,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xneg32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xneg32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3276,14 +4024,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xneg64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xneg64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3302,14 +4051,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xeq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xeq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3328,14 +4078,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xneq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xneq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3354,14 +4105,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xslt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xslt64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3380,14 +4132,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xslteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xslteq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3406,14 +4159,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xult64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xult64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3432,14 +4186,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xulteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xulteq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3458,14 +4213,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xeq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xeq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3484,14 +4240,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xneq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xneq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3510,14 +4267,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xslt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xslt32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3536,14 +4294,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xslteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xslteq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3562,14 +4321,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xult32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xult32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3588,14 +4348,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xulteq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3614,14 +4375,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsgt32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3640,14 +4402,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsgteq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3666,14 +4429,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xugt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xugt32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3692,14 +4456,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xugteq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3718,14 +4483,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsgt64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3744,14 +4510,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsgteq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3770,14 +4537,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xugt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xugt64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3796,14 +4564,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xugteq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3822,14 +4591,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgt32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3848,14 +4618,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgteq32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3874,14 +4645,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugt32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3900,14 +4672,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugteq32.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3926,14 +4699,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgt64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3952,14 +4726,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXsgteq64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -3978,14 +4753,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugt64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -4004,14 +4780,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BrIfXugteq64.tag()),
             registers: [
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -4030,14 +4807,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4056,14 +4834,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4082,14 +4861,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4108,14 +4888,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4134,14 +4915,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4160,14 +4942,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4186,14 +4969,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4212,14 +4996,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4238,14 +5023,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4264,14 +5050,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4290,14 +5077,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32Z<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32Z.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4316,14 +5104,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32Z<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32Z.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4342,14 +5131,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32Z<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32Z.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4368,14 +5158,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32Z<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32Z.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4394,14 +5185,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4420,14 +5212,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4446,14 +5239,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8Z<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8Z.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4472,14 +5266,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4498,14 +5293,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4524,14 +5320,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -4550,14 +5347,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32G32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4576,14 +5374,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32G32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4602,14 +5401,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32G32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4628,14 +5428,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32G32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4654,14 +5455,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4680,14 +5482,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4706,14 +5509,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8G32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8G32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4732,14 +5536,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4758,14 +5563,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4784,14 +5590,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4810,14 +5617,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32G32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4836,14 +5644,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32G32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4862,14 +5671,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32G32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4888,14 +5698,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32G32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4914,14 +5725,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeG32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4940,14 +5752,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeG32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4966,14 +5779,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8G32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -4992,14 +5806,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeG32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -5018,14 +5833,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeG32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -5044,14 +5860,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeG32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -5071,8 +5888,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         let _ = operands;
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::PushFrame.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -5091,8 +5916,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         let _ = operands;
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::PopFrame.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -5124,8 +5957,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )
         }
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::PushFrameSave.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(bytes),
             auxiliary: operands.preserved,
             target: None,
@@ -5155,8 +5996,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )
         };
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::PopFrameRestore.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(bytes),
             auxiliary: operands.preserved,
             target: None,
@@ -5187,8 +6036,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             )
         }
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::StackAlloc32.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.word,
             target: None,
@@ -5212,8 +6069,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             bail!(InvalidInput, "StackFree32 releases beyond the open frame")
         };
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::StackFree32.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.word,
             target: None,
@@ -5233,14 +6098,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Zext8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Zext8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5259,14 +6125,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Zext16<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Zext16.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5285,14 +6152,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Zext32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Zext32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5311,14 +6179,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Sext8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Sext8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5337,14 +6206,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Sext16<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Sext16.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5363,14 +6233,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Sext32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Sext32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5389,14 +6260,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XAbs32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XAbs32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5415,14 +6287,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XAbs64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XAbs64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5441,14 +6314,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XDiv32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XDiv32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5467,14 +6341,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XDiv64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XDiv64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5493,14 +6368,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XDiv32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XDiv32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5519,14 +6395,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XDiv64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XDiv64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5545,14 +6422,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XRem32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XRem32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5571,14 +6449,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XRem64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XRem64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5597,14 +6476,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XRem32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XRem32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5623,14 +6503,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XRem64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XRem64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5649,14 +6530,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBand32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBand32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5675,14 +6557,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xband32S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xband32S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -5701,14 +6584,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xband32S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xband32S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -5727,14 +6611,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBand64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBand64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5753,14 +6638,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xband64S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xband64S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -5779,14 +6665,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xband64S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xband64S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -5805,14 +6692,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBor32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBor32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5831,14 +6719,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbor32S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbor32S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -5857,14 +6746,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbor32S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbor32S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -5883,14 +6773,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBor64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBor64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5909,14 +6800,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbor64S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbor64S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -5935,14 +6827,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbor64S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbor64S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -5961,14 +6854,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBxor32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBxor32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -5987,14 +6881,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbxor32S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbxor32S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -6013,14 +6908,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbxor32S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbxor32S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -6039,14 +6935,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBxor64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBxor64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6065,14 +6962,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbxor64S8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbxor64S8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.immediate),
             auxiliary: 0,
@@ -6091,14 +6989,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbxor64S32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbxor64S32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.immediate,
@@ -6117,14 +7016,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBnot32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBnot32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6143,14 +7043,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XBnot64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XBnot64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6169,14 +7070,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmin32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmin32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6195,14 +7097,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmin32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmin32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6221,14 +7124,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmax32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmax32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6247,14 +7151,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmax32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmax32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6273,14 +7178,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmin64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmin64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6299,14 +7205,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmin64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmin64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6325,14 +7232,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmax64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmax64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6351,14 +7259,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xmax64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xmax64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6377,14 +7286,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XSelect32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XSelect32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.condition.register.number(),
-                operands.if_true.register.number(),
-                operands.if_false.register.number(),
-                0,
-                0,
+                operands.into.register,
+                operands.condition.register,
+                operands.if_true.register,
+                operands.if_false.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6403,14 +7313,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XSelect64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XSelect64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.condition.register.number(),
-                operands.if_true.register.number(),
-                operands.if_false.register.number(),
-                0,
-                0,
+                operands.into.register,
+                operands.condition.register,
+                operands.if_true.register,
+                operands.if_false.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6429,8 +7340,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Trap<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Trap.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -6459,18 +7378,39 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()> {
-        let selected = Selected {
-            operation: u32::from(Opcode::Xpcadd.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
-            immediate: 0,
-            auxiliary: operands.address,
-            target: None,
-            callee: None,
-            pc: 0,
-        };
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        (usize::from(operands.into.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the into register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        sink.text("    movz ")?;
+        sink.narrow(operands.into.register.number())?;
+        sink.text(", #")?;
+        sink.decimal(u64::from(operands.address & 0xffff))?;
+        sink.text("\n    movk ")?;
+        sink.narrow(operands.into.register.number())?;
+        sink.text(", #")?;
+        sink.decimal(u64::from(operands.address >> 16))?;
+        sink.text(", lsl #16\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -6479,8 +7419,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XmovFp<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XmovFp.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -6498,8 +7446,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XmovLr<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XmovLr.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -6509,6 +7465,139 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         self.write(|sink, options| {
             select::lower(sink, options, Self::held_registers(), &selected)
         })
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        (usize::from(operands.value.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the value register is outside this DPU guest file"
+                )
+            })?;
+        (operands.slot.index < 128).then_some(()).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "this DPU invocation holds 128 private slots; slot {} is outside it", operands.slot.index)
+        })?;
+        let offset = u32::from(operands.slot.index) * 16;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        sink.text("    str ")?;
+        sink.wide(operands.value.register.number())?;
+        sink.text(", [x28, #")?;
+        sink.decimal(u64::from(offset))?;
+        sink.text("]\n    mov x20, #1\n    str x20, [x28, #")?;
+        sink.decimal(u64::from(offset + 8))?;
+        sink.text("]\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        (usize::from(operands.answer.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the answer register is outside this DPU guest file"
+                )
+            })?;
+        (operands.slot.index < 128).then_some(()).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "this DPU invocation holds 128 private slots; slot {} is outside it", operands.slot.index)
+        })?;
+        let offset = u32::from(operands.slot.index) * 16;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        sink.text("    ldr x20, [x28, #")?;
+        sink.decimal(u64::from(offset + 8))?;
+        sink.text("]\n    cbnz x20, 1f\n    brk #1\n1:\n    ldr ")?;
+        sink.wide(operands.answer.register.number())?;
+        sink.text(", [x28, #")?;
+        sink.decimal(u64::from(offset))?;
+        sink.text("]\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        (usize::from(operands.into.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the into register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.from.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the from register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        sink.text("    rev16 ")?;
+        sink.narrow(operands.into.register.number())?;
+        sink.text(", ")?;
+        sink.narrow(operands.from.register.number())?;
+        sink.text("\n")?;
+        sink.text("    uxth ")?;
+        sink.narrow(operands.into.register.number())?;
+        sink.text(", ")?;
+        sink.narrow(operands.into.register.number())?;
+        sink.text("\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -6516,25 +7605,43 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap32<'_>,
     ) -> Result<()> {
-        let selected = Selected {
-            operation: u32::from(Opcode::Bswap32.tag()),
-            registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
-            ],
-            immediate: 0,
-            auxiliary: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        };
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        (usize::from(operands.into.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the into register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.from.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the from register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        sink.text("    rev ")?;
+        sink.narrow(operands.into.register.number())?;
+        sink.text(", ")?;
+        sink.narrow(operands.from.register.number())?;
+        sink.text("\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -6542,25 +7649,43 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap64<'_>,
     ) -> Result<()> {
-        let selected = Selected {
-            operation: u32::from(Opcode::Bswap64.tag()),
-            registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
-            ],
-            immediate: 0,
-            auxiliary: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        };
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        (usize::from(operands.into.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the into register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.from.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the from register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        sink.text("    rev ")?;
+        sink.wide(operands.into.register.number())?;
+        sink.text(", ")?;
+        sink.wide(operands.from.register.number())?;
+        sink.text("\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -6569,14 +7694,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd32UoverflowTrap.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6595,14 +7721,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd64UoverflowTrap.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6621,14 +7748,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XMulHi64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6647,14 +7775,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XMulHi64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6673,14 +7802,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbmask32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbmask32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6699,14 +7829,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xbmask64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xbmask64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -6725,14 +7856,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16BeU32O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16BeU32O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6751,14 +7883,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16BeS32O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16BeS32O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6777,14 +7910,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6803,14 +7937,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6829,14 +7964,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6855,14 +7991,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6881,14 +8018,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6907,14 +8045,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload32BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload32BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6933,14 +8072,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload64BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload64BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6959,14 +8099,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore32BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore32BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -6985,14 +8126,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore64BeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore64BeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7011,14 +8153,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload32LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload32LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7037,14 +8180,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload64LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload64LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7063,14 +8207,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore32LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore32LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7089,14 +8234,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore64LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore64LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7115,14 +8261,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload32LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7141,14 +8288,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload64LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload64LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7167,14 +8315,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore32LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore32LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7193,14 +8342,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore64LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore64LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7219,14 +8369,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload32LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -7245,14 +8396,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fload64LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -7271,14 +8423,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore32LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -7297,14 +8450,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fstore64LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -7323,14 +8477,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad128O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad128O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7349,14 +8504,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Vstore128LeO32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Vstore128LeO32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7375,14 +8531,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad128Z<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad128Z.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7401,14 +8558,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Vstore128LeZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Vstore128LeZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -7427,14 +8585,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad128G32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad128G32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -7453,14 +8612,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Vstore128LeG32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -7479,14 +8639,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fmov<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fmov.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7505,14 +8666,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Vmov<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Vmov.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7533,14 +8695,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BitcastIntFromFloat32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7561,14 +8724,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BitcastIntFromFloat64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7589,14 +8753,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BitcastFloatFromInt32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7617,14 +8782,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::BitcastFloatFromInt64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7643,8 +8809,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FConst32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FConst32.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: i64::from(operands.value),
             auxiliary: operands.value,
             target: None,
@@ -7662,8 +8836,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FConst64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FConst64.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: operands.immediate,
             auxiliary: 0,
             target: None,
@@ -7681,14 +8863,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Feq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Feq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7707,14 +8890,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fneq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fneq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7733,14 +8917,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Flt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Flt32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7759,14 +8944,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Flteq32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Flteq32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7785,14 +8971,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Feq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Feq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7811,14 +8998,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fneq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fneq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7837,14 +9025,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Flt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Flt64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7863,14 +9052,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Flteq64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Flteq64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7889,14 +9079,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FSelect32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FSelect32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.condition.register.number(),
-                operands.if_true.register.number(),
-                operands.if_false.register.number(),
-                0,
-                0,
+                operands.into.register,
+                operands.condition.register,
+                operands.if_true.register,
+                operands.if_false.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7915,14 +9106,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FSelect64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FSelect64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.condition.register.number(),
-                operands.if_true.register.number(),
-                operands.if_false.register.number(),
-                0,
-                0,
+                operands.into.register,
+                operands.condition.register,
+                operands.if_true.register,
+                operands.if_false.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7941,14 +9133,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F32FromF64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F32FromF64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7967,14 +9160,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F64FromF32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F64FromF32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -7993,14 +9187,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F32FromX32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F32FromX32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8019,14 +9214,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F32FromX32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F32FromX32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8045,14 +9241,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F32FromX64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F32FromX64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8071,14 +9268,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F32FromX64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F32FromX64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8097,14 +9295,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F64FromX32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F64FromX32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8123,14 +9322,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F64FromX32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F64FromX32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8149,14 +9349,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F64FromX64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F64FromX64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8175,14 +9376,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::F64FromX64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::F64FromX64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8201,14 +9403,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8227,14 +9430,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8253,14 +9457,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8279,14 +9484,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8305,14 +9511,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF32S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF32S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8331,14 +9538,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF32U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF32U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8357,14 +9565,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF64S.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8383,14 +9592,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF64U.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8409,14 +9619,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF32SSat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF32SSat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8435,14 +9646,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF32USat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF32USat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8461,14 +9673,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF64SSat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF64SSat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8487,14 +9700,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X32FromF64USat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X32FromF64USat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8513,14 +9727,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF32SSat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF32SSat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8539,14 +9754,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF32USat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF32USat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8565,14 +9781,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF64SSat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF64SSat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8591,14 +9808,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::X64FromF64USat<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::X64FromF64USat.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8617,14 +9835,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FCopySign32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FCopySign32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8643,14 +9862,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FCopySign64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FCopySign64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8669,14 +9889,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fadd32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fadd32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8695,14 +9916,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fsub32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fsub32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8721,14 +9943,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fmul32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fmul32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8747,14 +9970,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fdiv32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fdiv32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8773,14 +9997,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fmaximum32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fmaximum32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8799,14 +10024,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fminimum32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fminimum32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8825,14 +10051,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Ftrunc32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8851,14 +10078,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Ffloor32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8877,14 +10105,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fceil32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fceil32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8903,14 +10132,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fnearest32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8929,14 +10159,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fsqrt32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8955,14 +10186,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fneg32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fneg32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -8981,14 +10213,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fabs32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fabs32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9007,14 +10240,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fadd64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fadd64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9033,14 +10267,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fsub64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fsub64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9059,14 +10294,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fmul64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fmul64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9085,14 +10321,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fdiv64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fdiv64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9111,14 +10348,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fmaximum64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fmaximum64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9137,14 +10375,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fminimum64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fminimum64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9163,14 +10402,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Ftrunc64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9189,14 +10429,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Ffloor64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9215,14 +10456,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fceil64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fceil64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9241,14 +10483,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fnearest64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9267,14 +10510,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fsqrt64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9293,14 +10537,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fneg64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fneg64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9319,14 +10564,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Fabs64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Fabs64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9345,8 +10591,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Vconst128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Vconst128.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -9364,14 +10618,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad8x8SZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad8x8SZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -9390,14 +10645,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad8x8UZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad8x8UZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -9416,14 +10672,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad16x4LeSZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad16x4LeSZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -9442,14 +10699,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad16x4LeUZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad16x4LeUZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -9468,14 +10726,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad32x2LeSZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad32x2LeSZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -9494,14 +10753,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VLoad32x2LeUZ<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VLoad32x2LeUZ.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -9520,14 +10780,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XExtractV8x16<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XExtractV8x16.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -9546,14 +10807,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XExtractV16x8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XExtractV16x8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -9572,14 +10834,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XExtractV32x4<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XExtractV32x4.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -9598,14 +10861,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XExtractV64x2<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XExtractV64x2.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -9624,14 +10888,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FExtractV32x4<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FExtractV32x4.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -9650,14 +10915,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FExtractV64x2<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FExtractV64x2.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.immediate),
@@ -9676,14 +10942,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VInsertX8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VInsertX8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.lane_source.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                operands.lane_source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.lane),
@@ -9702,14 +10969,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VInsertX16<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VInsertX16.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.lane_source.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                operands.lane_source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.lane),
@@ -9728,14 +10996,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VInsertX32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VInsertX32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.lane_source.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                operands.lane_source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.lane),
@@ -9754,14 +11023,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VInsertX64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VInsertX64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.lane_source.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                operands.lane_source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.lane),
@@ -9780,14 +11050,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VInsertF32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VInsertF32.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.lane_source.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                operands.lane_source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.lane),
@@ -9806,14 +11077,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VInsertF64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VInsertF64.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                operands.lane_source.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                operands.lane_source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: u32::from(operands.lane),
@@ -9832,14 +11104,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VShuffle<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VShuffle.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9858,14 +11131,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xadd128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xadd128.tag()),
             registers: [
-                operands.into_low.register.number(),
-                operands.into_high.register.number(),
-                operands.lhs_low.register.number(),
-                operands.lhs_high.register.number(),
-                operands.rhs_low.register.number(),
-                operands.rhs_high.register.number(),
+                operands.into_low.register,
+                operands.into_high.register,
+                operands.lhs_low.register,
+                operands.lhs_high.register,
+                operands.rhs_low.register,
+                operands.rhs_high.register,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9884,14 +11158,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xsub128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xsub128.tag()),
             registers: [
-                operands.into_low.register.number(),
-                operands.into_high.register.number(),
-                operands.lhs_low.register.number(),
-                operands.lhs_high.register.number(),
-                operands.rhs_low.register.number(),
-                operands.rhs_high.register.number(),
+                operands.into_low.register,
+                operands.into_high.register,
+                operands.lhs_low.register,
+                operands.lhs_high.register,
+                operands.rhs_low.register,
+                operands.rhs_high.register,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9910,14 +11185,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xwidemul64S.tag()),
             registers: [
-                operands.into_low.register.number(),
-                operands.into_high.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
+                operands.into_low.register,
+                operands.into_high.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9936,14 +11212,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::Xwidemul64U.tag()),
             registers: [
-                operands.into_low.register.number(),
-                operands.into_high.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
+                operands.into_low.register,
+                operands.into_high.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -9962,14 +11239,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicLoadI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -9988,14 +11266,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicLoadI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10014,14 +11293,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicLoadI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10040,14 +11320,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicLoadI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10066,14 +11347,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicLoadI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10092,14 +11374,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicLoadI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10118,14 +11401,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicLoadI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10144,14 +11428,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicStoreI8.tag()),
             registers: [
-                0,
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                Register::R0,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10172,14 +11457,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicStoreI16Little.tag()),
             registers: [
-                0,
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                Register::R0,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10198,14 +11484,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicStoreI16Big.tag()),
             registers: [
-                0,
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                Register::R0,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10226,14 +11513,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicStoreI32Little.tag()),
             registers: [
-                0,
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                Register::R0,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10252,14 +11540,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicStoreI32Big.tag()),
             registers: [
-                0,
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                Register::R0,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10280,14 +11569,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicStoreI64Little.tag()),
             registers: [
-                0,
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                Register::R0,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10306,14 +11596,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicStoreI64Big.tag()),
             registers: [
-                0,
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                Register::R0,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10334,14 +11625,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicCompareAndSwapI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10360,14 +11652,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicCompareAndSwapI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10386,14 +11679,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicCompareAndSwapI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10412,14 +11706,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicCompareAndSwapI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10438,14 +11733,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicCompareAndSwapI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10464,14 +11760,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicCompareAndSwapI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10490,14 +11787,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicCompareAndSwapI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10516,14 +11814,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAddI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10542,14 +11841,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAddI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10568,14 +11868,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAddI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10594,14 +11895,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAddI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10620,14 +11922,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAddI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10646,14 +11949,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAddI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10672,14 +11976,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAddI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10698,14 +12003,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSubI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10724,14 +12030,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSubI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10750,14 +12057,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSubI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10776,14 +12084,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSubI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10802,14 +12111,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSubI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10828,14 +12138,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSubI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10854,14 +12165,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSubI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10880,14 +12192,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAndI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10906,14 +12219,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAndI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10932,14 +12246,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAndI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10958,14 +12273,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAndI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -10984,14 +12300,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAndI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11010,14 +12327,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAndI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11036,14 +12354,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicAndI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11062,14 +12381,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicNandI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11088,14 +12408,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicNandI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11114,14 +12435,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicNandI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11140,14 +12462,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicNandI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11166,14 +12489,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicNandI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11192,14 +12516,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicNandI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11218,14 +12543,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicNandI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11244,14 +12570,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicOrI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11270,14 +12597,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicOrI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11296,14 +12624,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicOrI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11322,14 +12651,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicOrI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11348,14 +12678,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicOrI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11374,14 +12705,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicOrI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11400,14 +12732,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicOrI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11426,14 +12759,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicXorI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11452,14 +12786,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicXorI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11478,14 +12813,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicXorI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11504,14 +12840,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicXorI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11530,14 +12867,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicXorI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11556,14 +12894,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicXorI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11582,14 +12921,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicXorI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11608,14 +12948,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicExchangeI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11636,14 +12977,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicExchangeI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11664,14 +13006,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicExchangeI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11692,14 +13035,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicExchangeI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11720,14 +13064,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicExchangeI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11748,14 +13093,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicExchangeI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11776,14 +13122,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicExchangeI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11802,14 +13149,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMinI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11828,14 +13176,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMinI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11856,14 +13205,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMinI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11882,14 +13232,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMinI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11910,14 +13261,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMinI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11936,14 +13288,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMinI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11964,14 +13317,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMinI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -11990,14 +13344,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMaxI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12016,14 +13371,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMaxI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12044,14 +13400,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMaxI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12070,14 +13427,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMaxI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12098,14 +13456,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMaxI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12124,14 +13483,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMaxI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12152,14 +13512,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicSignedMaxI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12178,14 +13539,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMinI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12204,14 +13566,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMinI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12232,14 +13595,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMinI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12258,14 +13622,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMinI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12286,14 +13651,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMinI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12312,14 +13678,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMinI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12340,14 +13707,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMinI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12366,14 +13734,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMaxI8.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12392,14 +13761,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMaxI16Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12420,14 +13790,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMaxI16Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12446,14 +13817,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMaxI32Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12474,14 +13846,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMaxI32Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12500,14 +13873,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMaxI64Little.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12528,14 +13902,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicUnsignedMaxI64Big.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.base.register.number(),
-                operands.operand.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.base.register,
+                operands.operand.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12555,8 +13930,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         let _ = operands;
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::AtomicFence.tag()),
-            registers: [0, 0, 0, 0, 0, 0],
+            registers: [
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: 0,
             target: None,
@@ -12574,14 +13957,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorSplat8X128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorSplat8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12600,14 +13984,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorLoadX128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorLoadX128.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12626,14 +14011,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorStoreX128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorStoreX128.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -12654,14 +14040,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorCompareEq8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12680,14 +14067,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorAndX128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorAndX128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12706,14 +14094,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorOrX128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorOrX128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12732,14 +14121,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorBitmask8X128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorBitmask8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12758,14 +14148,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorSwizzle8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12786,14 +14177,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftLeft8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12812,14 +14204,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftRightUnsigned8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12838,14 +14231,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftRightSigned8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12864,14 +14258,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShuffle8X128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShuffle8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12892,14 +14287,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorCompareSlt8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12920,14 +14316,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorCompareSlteq8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12948,14 +14345,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorCompareUlt8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -12976,14 +14374,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorCompareUlteq8X128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13002,14 +14401,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorSplat8X256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorSplat8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13028,14 +14428,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorLoadX256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorLoadX256.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13054,14 +14455,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorStoreX256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorStoreX256.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13082,14 +14484,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorCompareEq8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13108,14 +14511,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorAndX256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorAndX256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13134,14 +14538,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorOrX256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorOrX256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13160,14 +14565,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorBitmask8X256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorBitmask8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13186,14 +14592,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorSwizzle8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13214,14 +14621,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftLeft8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13240,14 +14648,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftRightUnsigned8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13266,14 +14675,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftRightSigned8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13292,14 +14702,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShuffle8X256<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShuffle8X256.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13318,14 +14729,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorSplat8X512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorSplat8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13344,14 +14756,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorLoadX512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorLoadX512.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13370,14 +14783,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorStoreX512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorStoreX512.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13398,14 +14812,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorCompareEq8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13424,14 +14839,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorAndX512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorAndX512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13450,14 +14866,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorOrX512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorOrX512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13476,14 +14893,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorBitmask8X512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorBitmask8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.from.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.from.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13502,14 +14920,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorSwizzle8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13530,14 +14949,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         >,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftLeft8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13556,14 +14976,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftRightUnsigned8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13582,14 +15003,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShiftRightSigned8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13608,14 +15030,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorShuffle8X512.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -13634,14 +15057,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32O64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13660,14 +15084,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32O64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32O64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13686,14 +15111,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32O64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32O64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13712,14 +15138,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32O64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32O64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13738,14 +15165,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeO64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeO64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13764,14 +15192,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeO64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13790,14 +15219,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8O64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8O64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13816,14 +15246,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeO64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeO64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13842,14 +15273,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeO64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeO64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13868,14 +15300,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeO64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -13894,14 +15327,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32G64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -13920,14 +15354,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32G64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -13946,14 +15381,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32G64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -13972,14 +15408,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32G64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -13998,14 +15435,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeG64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14024,14 +15462,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeG64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14050,14 +15489,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8G64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8G64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14076,14 +15516,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeG64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14102,14 +15543,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeG64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14128,14 +15570,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeG64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14154,14 +15597,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -14180,14 +15624,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64Z<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64Z.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -14206,14 +15651,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64G32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14232,14 +15678,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64G32Bne.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14258,14 +15705,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64O64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64O64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -14284,14 +15732,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64G64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.memory.register.number(),
-                operands.bound.register.number(),
-                operands.address.register.number(),
-                0,
-                0,
+                operands.value.register,
+                operands.memory.register,
+                operands.bound.register,
+                operands.address.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: operands.displacement,
@@ -14310,14 +15759,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32BeS64O32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32BeS64O32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: 0,
@@ -14336,14 +15786,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::VectorXorX128<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::VectorXorX128.tag()),
             registers: [
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                0,
-                0,
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -14362,14 +15813,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32X32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32X32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14388,14 +15840,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32X32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32X32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14414,14 +15867,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32X32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32X32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14440,14 +15894,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32X32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32X32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14466,14 +15921,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeX32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeX32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14492,14 +15948,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeX32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeX32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14518,14 +15975,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64X32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64X32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14544,14 +16002,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8X32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8X32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14570,14 +16029,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeX32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeX32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14596,14 +16056,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeX32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeX32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14622,14 +16083,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeX32<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeX32.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14648,14 +16110,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8U32X64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8U32X64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14674,14 +16137,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad8S32X64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad8S32X64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14700,14 +16164,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeU32X64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeU32X64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14726,14 +16191,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad16LeS32X64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad16LeS32X64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14752,14 +16218,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeX64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeX64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14778,14 +16245,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad64LeX64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad64LeX64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14804,14 +16272,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XLoad32LeS64X64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XLoad32LeS64X64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14830,14 +16299,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore8X64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore8X64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14856,14 +16326,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore16LeX64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore16LeX64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14882,14 +16353,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore32LeX64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore32LeX64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14908,14 +16380,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::XStore64LeX64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::XStore64LeX64.tag()),
             registers: [
-                operands.value.register.number(),
-                operands.base.register.number(),
-                operands.index.register.number(),
-                0,
-                0,
-                0,
+                operands.value.register,
+                operands.base.register,
+                operands.index.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: i64::from(operands.displacement),
             auxiliary: u32::from(operands.scale),
@@ -14934,14 +16407,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::MemoryCopy.tag()),
             registers: [
-                operands.destination.register.number(),
-                operands.source.register.number(),
-                operands.count.register.number(),
-                0,
-                0,
-                0,
+                operands.destination.register,
+                operands.source.register,
+                operands.count.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -14960,14 +16434,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::MemoryMove.tag()),
             registers: [
-                operands.destination.register.number(),
-                operands.source.register.number(),
-                operands.count.register.number(),
-                0,
-                0,
-                0,
+                operands.destination.register,
+                operands.source.register,
+                operands.count.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -14986,14 +16461,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::MemorySet<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::MemorySet.tag()),
             registers: [
-                operands.destination.register.number(),
-                operands.fill.register.number(),
-                operands.count.register.number(),
-                0,
-                0,
-                0,
+                operands.destination.register,
+                operands.fill.register,
+                operands.count.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -15012,14 +16488,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::MemoryCompare.tag()),
             registers: [
-                operands.answer.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                operands.count.register.number(),
-                0,
-                0,
+                operands.answer.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                operands.count.register,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -15038,14 +16515,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::MemoryCopy8<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::MemoryCopy8.tag()),
             registers: [
-                operands.destination.register.number(),
-                operands.source.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.destination.register,
+                operands.source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -15064,14 +16542,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::MemoryCopy64<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::MemoryCopy64.tag()),
             registers: [
-                operands.destination.register.number(),
-                operands.source.register.number(),
-                0,
-                0,
-                0,
-                0,
+                operands.destination.register,
+                operands.source.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
             ],
             immediate: 0,
             auxiliary: 0,
@@ -15090,8 +16569,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::DataAddress<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::DataAddress.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.target_index,
             target: None,
@@ -15109,8 +16596,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()> {
         let selected = Selected {
+            private_slot: None,
             operation: u32::from(Opcode::FunctionAddress.tag()),
-            registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+            registers: [
+                operands.into.register,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+                Register::R0,
+            ],
             immediate: 0,
             auxiliary: operands.target_index,
             target: None,

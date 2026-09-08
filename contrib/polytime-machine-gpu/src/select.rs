@@ -35,6 +35,7 @@ use polyasm_format::{
     immediate::Immediate,
     operands::OpCode,
     place::{Placement, placement},
+    register::Register,
     saved,
     transfer::{branches, calls, calls_direct},
 };
@@ -55,7 +56,7 @@ use crate::{
 /// selected into it. The default value is that empty buffer slot and never an
 /// instruction: every element up to the length `select` answers is written
 /// before it is read.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selected {
     /// The operation this instruction performs, as the opcode tag it came
     /// from.
@@ -70,7 +71,10 @@ pub struct Selected {
     /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
     /// whole. A schema naming fewer leaves the rest zero, and the opcode's
     /// own banks say which of them are live.
-    pub registers: [u8; SCHEMA_SLOTS],
+    pub registers: [Register; SCHEMA_SLOTS],
+
+    /// An invocation-private slot identity, distinct from arithmetic operands.
+    pub spill_slot: Option<::polyasm_format::spill::Slot>,
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -96,10 +100,28 @@ pub struct Selected {
     pub pc: u32,
 }
 
+impl Default for Selected {
+    fn default() -> Self {
+        Self {
+            operation: 0,
+            registers: [Register::R0; SCHEMA_SLOTS],
+            spill_slot: None,
+            immediate: 0,
+            auxiliary: 0,
+            target: None,
+            callee: None,
+            pc: 0,
+        }
+    }
+}
+
 /// Places one named operand into this GPU's flat selection.
 macro_rules! carried {
+    ($selected:ident, $value:expr, (spill_slot)) => {
+        $selected.spill_slot = Some($value);
+    };
     ($selected:ident, $value:expr, (register $slot:literal)) => {
-        $selected.registers[$slot] = $value.register.number();
+        $selected.registers[$slot] = $value.register;
     };
     ($selected:ident, $value:expr, (signed)) => {
         $selected.immediate = i64::from($value);
@@ -402,7 +424,14 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
 fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
     let answer = match opcode.operand_layout() {
         OperandLayout::TwoRegistersI8 => selected.immediate,
-        OperandLayout::TwoRegistersU8 => i64::from(selected.auxiliary),
+        OperandLayout::TwoRegistersU8 => {
+            i64::from(u8::try_from(selected.immediate).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "a byte immediate is outside its unsigned width"
+                )
+            })?)
+        }
         OperandLayout::TwoRegistersU32 => match opcode.immediate() {
             Some(Immediate::Signed) => {
                 i64::from(selected.auxiliary.cast_signed())
@@ -617,7 +646,7 @@ pub fn lower(
                 "a selection carries fewer registers than a float step names"
             )
         };
-        let slots: [u8; FLOAT_SLOTS] = [*first, *second, *third, *fourth];
+        let slots: [Register; FLOAT_SLOTS] = [*first, *second, *third, *fourth];
         let placed = match placement(opcode) {
             Some(_) => Some(constant_of(selected, opcode)?),
             None => None,
@@ -673,7 +702,7 @@ pub fn lower(
                          preservable register"
                     )
                 };
-                emit::admits(registers, register.number())?;
+                emit::admits(registers, register)?;
             }
             emit::frame(sink, framed.bytes, true)
         }
@@ -710,7 +739,7 @@ pub fn lower(
                          preservable register"
                     )
                 };
-                emit::admits(registers, register.number())?;
+                emit::admits(registers, register)?;
             }
             emit::frame(sink, framed.bytes, false)
         }

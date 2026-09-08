@@ -5256,6 +5256,25 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     }
 
     #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::Directed {
+            opcode: Opcode::Bswap16,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Bswap32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap32<'_>,

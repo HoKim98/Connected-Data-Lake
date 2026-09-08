@@ -662,7 +662,16 @@ impl<
                 at = leb::unsigned(into, at, u64::from(LOCAL_GROUPS))?;
                 at = leb::unsigned(into, at, 1)?;
                 at = leb::byte(into, at, TYPE_I32)?;
-                at = leb::unsigned(into, at, SCRATCH_LOCALS)?;
+                let private_slots = this
+                    .opened()
+                    .iter()
+                    .find(|opened| opened.record == record)
+                    .map_or(0, |opened| opened.private_slots);
+                at = leb::unsigned(
+                    into,
+                    at,
+                    SCRATCH_LOCALS + 2 * u64::from(private_slots),
+                )?;
                 at = leb::byte(into, at, TYPE_I64)?;
                 match this.record(record) {
                     Some(body) => leb::bytes(into, at, body),
@@ -774,7 +783,16 @@ impl<
                 at = leb::unsigned(into, at, u64::from(LOCAL_GROUPS))?;
                 at = leb::unsigned(into, at, 1)?;
                 at = leb::byte(into, at, TYPE_I32)?;
-                at = leb::unsigned(into, at, SCRATCH_LOCALS)?;
+                let private_slots = this
+                    .opened()
+                    .iter()
+                    .find(|opened| opened.record == record)
+                    .map_or(0, |opened| opened.private_slots);
+                at = leb::unsigned(
+                    into,
+                    at,
+                    SCRATCH_LOCALS + 2 * u64::from(private_slots),
+                )?;
                 at = leb::byte(into, at, TYPE_I64)?;
                 match this.record(record) {
                     Some(body) => leb::bytes(into, at, body),

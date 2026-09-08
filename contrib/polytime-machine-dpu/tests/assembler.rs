@@ -44,16 +44,19 @@ fn a_complete_image_is_accepted_by_the_aarch64_assembler_when_available() {
         DpuMachine::<REGISTERS, RECORDS>::new(&mut image, options)
             .expect("the machine takes the image buffer");
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R0),
             immediate: 42,
-        },
+        }),
     )
     .expect("the constant is emitted");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the record returns");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the record returns");
     Emitter::close(&mut machine).expect("the record closes");
     machine.emit_table().expect("the record table is emitted");
 
@@ -102,25 +105,28 @@ fn a_complete_image_executes_on_aarch64_when_the_toolchain_is_available() {
         DpuMachine::<REGISTERS, RECORDS>::new(&mut image, options)
             .expect("the machine takes the image buffer");
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R0),
             immediate: 40,
-        },
+        }),
     )
     .expect("the first operand is emitted");
-    Emitter::emit_Xadd64U8(
+    Emitter::emit(
         &mut machine,
-        &carried::Xadd64U8 {
+        &::polyasm_format::operands::OpCode::Xadd64U8(carried::Xadd64U8 {
             into: integer(Register::R0),
             from: integer(Register::R0),
             immediate: 2,
-        },
+        }),
     )
     .expect("the addition is emitted");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the record returns");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the record returns");
     Emitter::close(&mut machine).expect("the record closes");
 
     let mut module = String::from(
@@ -203,35 +209,40 @@ fn indexed_address_wraps_at_32_bits_before_the_window_base() {
         DpuMachine::<REGISTERS, RECORDS>::new(&mut image, options)
             .expect("the machine takes the image buffer");
     Emitter::open(&mut machine, 0).expect("the record opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R1),
             immediate: i64::from(u32::MAX),
-        },
+        }),
     )
     .expect("the wrapping base is emitted");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R2),
             immediate: 1,
-        },
+        }),
     )
     .expect("the index is emitted");
-    Emitter::emit_XLoad8U32X32(
+    Emitter::emit(
         &mut machine,
-        &carried::XLoad8U32X32 {
-            value: integer(Register::R0),
-            base: integer(Register::R1),
-            index: integer(Register::R2),
-            scale: 0,
-            displacement: 2,
-        },
+        &::polyasm_format::operands::OpCode::XLoad8U32X32(
+            carried::XLoad8U32X32 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                index: integer(Register::R2),
+                scale: 0,
+                displacement: 2,
+            },
+        ),
     )
     .expect("the indexed load is emitted");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the record returns");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the record returns");
     Emitter::close(&mut machine).expect("the record closes");
 
     let mut module = String::from(
@@ -318,49 +329,62 @@ fn a_saved_guest_register_survives_an_aarch64_record_call() {
     let extent = ::core::num::NonZeroU32::new(16);
 
     Emitter::open(&mut machine, 0).expect("the caller opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R16),
             immediate: 7,
-        },
+        }),
     )
     .expect("the caller value is emitted");
-    Emitter::emit_PushFrameSave(
+    Emitter::emit(
         &mut machine,
-        &carried::PushFrameSave { extent, preserved },
+        &::polyasm_format::operands::OpCode::PushFrameSave(
+            carried::PushFrameSave { extent, preserved },
+        ),
     )
     .expect("the saved frame opens");
-    Emitter::emit_Call(&mut machine, &carried::Call { record: 1 })
-        .expect("the callee is emitted");
-    Emitter::emit_PopFrameRestore(
+    Emitter::emit(
         &mut machine,
-        &carried::PopFrameRestore { extent, preserved },
+        &::polyasm_format::operands::OpCode::Call(carried::Call { record: 1 }),
+    )
+    .expect("the callee is emitted");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::PopFrameRestore(
+            carried::PopFrameRestore { extent, preserved },
+        ),
     )
     .expect("the saved frame closes");
-    Emitter::emit_Xmov(
+    Emitter::emit(
         &mut machine,
-        &carried::Xmov {
+        &::polyasm_format::operands::OpCode::Xmov(carried::Xmov {
             into: integer(Register::R0),
             from: integer(Register::R16),
-        },
+        }),
     )
     .expect("the preserved value becomes the answer");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the caller returns");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the caller returns");
     Emitter::close(&mut machine).expect("the caller closes");
 
     Emitter::open(&mut machine, 1).expect("the callee opens");
-    Emitter::emit_Xconst64(
+    Emitter::emit(
         &mut machine,
-        &carried::Xconst64 {
+        &::polyasm_format::operands::OpCode::Xconst64(carried::Xconst64 {
             into: integer(Register::R16),
             immediate: 99,
-        },
+        }),
     )
     .expect("the callee overwrites the saved register");
-    Emitter::emit_Ret(&mut machine, &carried::Ret {})
-        .expect("the callee returns");
+    Emitter::emit(
+        &mut machine,
+        &::polyasm_format::operands::OpCode::Ret(carried::Ret {}),
+    )
+    .expect("the callee returns");
     Emitter::close(&mut machine).expect("the callee closes");
 
     let mut module = String::from(
@@ -446,8 +470,16 @@ fn every_selected_instruction_is_accepted_by_the_aarch64_assembler() {
             continue;
         }
         let candidate = Selected {
+            private_slot: None,
             operation: u32::from(tag),
-            registers: [0, 1, 2, 3, 4, 5],
+            registers: [
+                ::polyasm_format::register::Register::R0,
+                ::polyasm_format::register::Register::R1,
+                ::polyasm_format::register::Register::R2,
+                ::polyasm_format::register::Register::R3,
+                ::polyasm_format::register::Register::R4,
+                ::polyasm_format::register::Register::R5,
+            ],
             immediate: -0x1234_5678,
             auxiliary: 0xfedc_ba98,
             target: Some(0),

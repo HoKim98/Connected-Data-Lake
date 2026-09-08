@@ -4404,6 +4404,23 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 pc: 0,
                 private_slot: None,
             },
+            OpCode::Bswap16(operands) => Selected {
+                operation: u32::from(Opcode::Bswap16.tag()),
+                registers: [
+                    operands.into.register.number(),
+                    operands.from.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+                private_slot: None,
+            },
             OpCode::Bswap32(operands) => Selected {
                 operation: u32::from(Opcode::Bswap32.tag()),
                 registers: [
@@ -16812,7 +16829,10 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()> {
         let _ = operands;
-        bail!(Unsupported, "eBPF has no instruction for `Xpcadd`")
+        bail!(
+            Unsupported,
+            "Xpcadd needs linked-data map ownership and relocation from the Linux loader"
+        )
     }
 
     #[inline]
@@ -16843,6 +16863,82 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         };
         self.assemble(|assembler| assembler.lower(&selected, None))?;
         self.stepped()
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a sixteen-bit byte reversal needs an open record"
+            )
+        })?;
+        let into = crate::abi::REGISTERS
+            .get(..REGISTERS)
+            .and_then(|registers| {
+                registers.get(usize::from(operands.into.register.number()))
+            })
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the byte reversal destination has no native register"
+                )
+            })?;
+        let from = crate::abi::REGISTERS
+            .get(..REGISTERS)
+            .and_then(|registers| {
+                registers.get(usize::from(operands.from.register.number()))
+            })
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the byte reversal source has no native register"
+                )
+            })?;
+        let next = self.written.checked_add(2).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "byte reversal instruction count overflow"
+            )
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "byte reversal step count overflow"
+            )
+        })?;
+        self.code
+            .get_mut(self.written..next)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "the byte reversal exceeds its instruction arena"
+                )
+            })?
+            .copy_from_slice(&[
+                Insn {
+                    opcode: 0xbf,
+                    registers: into.number() | (from.number() << 4),
+                    offset: 0,
+                    immediate: 0,
+                },
+                Insn {
+                    opcode: [
+                        0xd4 | (u8::from(crate::consts::LITTLE_ENDIAN_TARGET)
+                            << 3),
+                        0xd7,
+                    ][usize::from(self.options.byte_swap)],
+                    registers: into.number(),
+                    offset: 0,
+                    immediate: 16,
+                },
+            ]);
+        self.written = next;
+        self.steps = step;
+        Ok(())
     }
 
     #[inline]

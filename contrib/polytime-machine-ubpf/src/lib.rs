@@ -32,6 +32,7 @@ extern crate std;
 
 pub mod consts;
 pub mod elf;
+mod frame;
 mod global;
 pub mod machine;
 pub mod options;
@@ -48,7 +49,7 @@ pub use ::polytime_core::{
 };
 
 pub use self::{
-    machine::{Helper, HelperCalling, Return, UbpfMachine},
+    machine::{Helper, HelperCalling, Return, Stack, UbpfMachine},
     options::UbpfMachineOptions,
     packet::Packets,
     selection::Selected,

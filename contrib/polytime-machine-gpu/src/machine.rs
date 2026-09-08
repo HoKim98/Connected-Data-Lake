@@ -75,7 +75,7 @@ use polytime_core::{
     },
 };
 use wasm_direct_core::{
-    error::bail,
+    error::{bail, error},
     primitive::{Primitive, ShortPrimitive},
 };
 
@@ -117,6 +117,8 @@ pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
     opened_at: usize,
     opened_count: usize,
     options: GpuMachineOptions,
+    private_count: usize,
+    private_slots: [::polyasm_format::spill::Slot; 128],
     registers: [u64; REGISTERS],
 }
 
@@ -195,6 +197,8 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             opened_at: 0,
             opened_count: 0,
             options,
+            private_count: 0,
+            private_slots: [::polyasm_format::spill::Slot { index: 0 }; 128],
             registers: [0; REGISTERS],
         })
     }
@@ -445,6 +449,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let Finishing { emits, into } = finishing;
         let mut sink = Sink::new(into);
         let mut frame_bytes = 0_u32;
+        let mut private_slots =
+            [::polyasm_format::spill::Slot { index: 0 }; 128];
+        let mut private_count = 0;
         for (index, selected) in emits.iter().enumerate() {
             let Some(at) = u32::try_from_usize(index) else {
                 bail!(
@@ -456,6 +463,116 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                 emit::landing(&mut sink, at)?;
             }
             let opcode = selected.opcode()?;
+            let named = match opcode {
+                ::polyasm_format::executable::Opcode::Bswap16 => {
+                    Some(OpCode::Bswap16(
+                        ::polyasm_format::operands::carried::Bswap16 {
+                            into: ::polyasm_format::register::Banked {
+                                register: selected.registers[0],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                            from: ::polyasm_format::register::Banked {
+                                register: selected.registers[1],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                        },
+                    ))
+                }
+                ::polyasm_format::executable::Opcode::Bswap32 => {
+                    Some(OpCode::Bswap32(
+                        ::polyasm_format::operands::carried::Bswap32 {
+                            into: ::polyasm_format::register::Banked {
+                                register: selected.registers[0],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                            from: ::polyasm_format::register::Banked {
+                                register: selected.registers[1],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                        },
+                    ))
+                }
+                ::polyasm_format::executable::Opcode::Bswap64 => {
+                    Some(OpCode::Bswap64(
+                        ::polyasm_format::operands::carried::Bswap64 {
+                            into: ::polyasm_format::register::Banked {
+                                register: selected.registers[0],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                            from: ::polyasm_format::register::Banked {
+                                register: selected.registers[1],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                        },
+                    ))
+                }
+                ::polyasm_format::executable::Opcode::XSpill64 => {
+                    Some(OpCode::XSpill64(
+                        ::polyasm_format::operands::carried::XSpill64 {
+                            value: ::polyasm_format::register::Banked {
+                                register: selected.registers[0],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                            slot: selected.spill_slot.ok_or_else(|| {
+                                error!(
+                                    InvalidData,
+                                    "a private spill has no slot identity"
+                                )
+                            })?,
+                        },
+                    ))
+                }
+                ::polyasm_format::executable::Opcode::XRestore64 => {
+                    Some(OpCode::XRestore64(
+                        ::polyasm_format::operands::carried::XRestore64 {
+                            answer: ::polyasm_format::register::Banked {
+                                register: selected.registers[0],
+                                file: ::polyasm_format::bank::IntegerFile,
+                            },
+                            slot: selected.spill_slot.ok_or_else(|| {
+                                error!(
+                                    InvalidData,
+                                    "a private restore has no slot identity"
+                                )
+                            })?,
+                        },
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(named) = named {
+                let mut body = GpuMachine::<REGISTERS, 0> {
+                    emitted: 0,
+                    finalized: false,
+                    frame_bytes: 0,
+                    linear: [],
+                    object: sink.remaining(),
+                    open: Some(0),
+                    opened: [],
+                    opened_at: 0,
+                    opened_count: 0,
+                    // These five roles do not consult launch policy. Empty
+                    // strings borrow no allocation for this body-only sink.
+                    options: GpuMachineOptions {
+                        divergent_branches: self.options.divergent_branches,
+                        frame_bytes: self.options.frame_bytes,
+                        module_prefix: ::std::string::String::new(),
+                        scope: ::std::string::String::new(),
+                        target: ::std::string::String::new(),
+                        threads: self.options.threads,
+                    },
+                    private_count,
+                    private_slots,
+                    registers: [0; REGISTERS],
+                };
+                body.emit(&named)?;
+                private_count = body.private_count;
+                private_slots = body.private_slots;
+                let written = body.emitted;
+                sink.advance(written)?;
+                continue;
+            }
+
             if let Some(direction) = ::polyasm_format::frame::frame(opcode) {
                 let framed = select::framed(selected, opcode)?;
                 let moved = ::polyasm_format::frame::Move {
@@ -528,6 +645,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         }
         self.opened_at = self.emitted;
         self.frame_bytes = 0;
+        self.private_count = 0;
         let held_registers = Self::held_registers();
         let Self {
             emitted,
@@ -643,28 +761,34 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call<'_>,
     ) -> Result<()> {
-        let record = operands.record;
-        let Some(within) = self.open else {
-            bail!(InvalidInput, "a call arrived with no record open")
-        };
-        if record == within {
-            bail!(
-                Unsupported,
-                "record {record} calls itself, and a recursive call needs a \
-                 per-thread ABI stack the launch this machine writes states \
-                 no size for"
-            )
-        }
-        if !self.records().iter().any(|closed| closed.record == record) {
-            bail!(
-                Unsupported,
-                "record {record} has no function above this call, and PTX \
-                 resolves a callee by the name declared before it; this \
-                 machine writes one function for each record as the record \
-                 closes, so a record reaches only what closed ahead of it"
-            )
-        }
-        self.write(|sink, options| emit::call(sink, options, record))
+        let ::polyasm_format::operands::carried::Call { record } = *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "a call needs an open record")
+        })?;
+        self.records()
+            .iter()
+            .map(|closed| closed.record)
+            .chain(self.open)
+            .find(|declared| *declared == record)
+            .ok_or_else(|| {
+                error!(
+                    Unsupported,
+                    "the GPU callee has no preceding declaration"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    { .param .b64 %answer; .param .b64 %given;\n        st.param.b64 [%given], %base;\n        call.uni (%answer), ")?;
+        sink.text(&self.options.module_prefix)?;
+        sink.text("_r")?;
+        sink.decimal(u64::from(record))?;
+        sink.text(
+            ", (%given);\n        ld.param.b64 %r0, [%answer];\n    }\n",
+        )?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -3643,15 +3767,179 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     }
 
     #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::XSpill64 { slot, value } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(value.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "private storage names an unavailable register"
+                )
+            })?;
+        let position = self.private_slots[..self.private_count]
+            .iter()
+            .position(|held| *held == slot)
+            .unwrap_or(self.private_count);
+        self.private_slots.get(position).ok_or_else(|| {
+            error!(OutOfMemory, "this invocation exceeds 128 private slots")
+        })?;
+        let offset = u64::try_from(position).map_err(|_| {
+            error!(OutOfMemory, "private storage offset exceeds PTX")
+        })? * 8;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    st.local.u64 [private_values+")?;
+        sink.decimal(offset)?;
+        sink.text("], ")?;
+        sink.register(value.register)?;
+        sink.text(";\n    setp.eq.u32 %private_valid")?;
+        sink.decimal(u64::try_from(position).map_err(|_| {
+            error!(OutOfMemory, "private validity index exceeds PTX")
+        })?)?;
+        sink.text(", 0, 0;\n")?;
+        self.emitted += sink.written();
+        self.private_slots[position] = slot;
+        self.private_count = self.private_count.max(position + 1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::XRestore64 { slot, answer } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(answer.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "private storage names an unavailable register"
+                )
+            })?;
+        let position = self.private_slots[..self.private_count]
+            .iter()
+            .position(|held| *held == slot)
+            .unwrap_or(self.private_count);
+        self.private_slots.get(position).ok_or_else(|| {
+            error!(OutOfMemory, "this invocation exceeds 128 private slots")
+        })?;
+        let offset = u64::try_from(position).map_err(|_| {
+            error!(OutOfMemory, "private storage offset exceeds PTX")
+        })? * 8;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    @!%private_valid")?;
+        sink.decimal(u64::try_from(position).map_err(|_| {
+            error!(OutOfMemory, "private validity index exceeds PTX")
+        })?)?;
+        sink.text(" trap;\n    ld.local.u64 ")?;
+        sink.register(answer.register)?;
+        sink.text(", [private_values+")?;
+        sink.decimal(offset)?;
+        sink.text("];\n")?;
+        self.emitted += sink.written();
+        self.private_slots[position] = slot;
+        self.private_count = self.private_count.max(position + 1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_Bswap16(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::carried::Bswap16 { into, from } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(into.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "byte reversal names an unavailable destination"
+                )
+            })?;
+        self.registers
+            .get(usize::from(from.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "byte reversal names an unavailable source"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    cvt.u32.u64 %word, ")?;
+        sink.register(from.register)?;
+        sink.text(
+            ";\n    prmt.b32 %bits, %word, 0, 0x4401;\n    cvt.u64.u32 ",
+        )?;
+        sink.register(into.register)?;
+        sink.text(", %bits;\n")?;
+        self.emitted += sink.written();
+        Ok(())
+    }
+
+    #[inline]
     fn emit_Bswap32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap32<'_>,
     ) -> Result<()> {
-        let opcode = OpCode::Bswap32(*operands);
-        let selected = select::flattened(&opcode);
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        let ::polyasm_format::operands::carried::Bswap32 { into, from } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(into.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "byte reversal names an unavailable destination"
+                )
+            })?;
+        self.registers
+            .get(usize::from(from.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "byte reversal names an unavailable source"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    cvt.u32.u64 %word, ")?;
+        sink.register(from.register)?;
+        sink.text(
+            ";\n    prmt.b32 %bits, %word, 0, 0x0123;\n    cvt.u64.u32 ",
+        )?;
+        sink.register(into.register)?;
+        sink.text(", %bits;\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -3659,11 +3947,38 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap64<'_>,
     ) -> Result<()> {
-        let opcode = OpCode::Bswap64(*operands);
-        let selected = select::flattened(&opcode);
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        let ::polyasm_format::operands::carried::Bswap64 { into, from } =
+            *operands;
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "an instruction needs an open record")
+        })?;
+        self.registers
+            .get(usize::from(into.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "byte reversal names an unavailable destination"
+                )
+            })?;
+        self.registers
+            .get(usize::from(from.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "byte reversal names an unavailable source"
+                )
+            })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    mov.b64 {%word, %bits}, ")?;
+        sink.register(from.register)?;
+        sink.text(";\n    prmt.b32 %word, %word, 0, 0x0123;\n    prmt.b32 %bits, %bits, 0, 0x0123;\n    mov.b64 ")?;
+        sink.register(into.register)?;
+        sink.text(", {%bits, %word};\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]

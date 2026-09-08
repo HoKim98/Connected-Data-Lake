@@ -99,6 +99,136 @@ pub enum TransferDistance {
 /// times over.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
+    /// Native fixed `XLoad8U32O32` with 32-bit guest base and signed
+    /// displacement.
+    XLoad8U32O32,
+    /// Native fixed `XLoad8S32O32` with 32-bit guest base and signed
+    /// displacement.
+    XLoad8S32O32,
+    /// Native fixed `XLoad16LeU32O32` with 32-bit guest base and signed
+    /// displacement.
+    XLoad16LeU32O32,
+    /// Native fixed `XLoad16LeS32O32` with 32-bit guest base and signed
+    /// displacement.
+    XLoad16LeS32O32,
+    /// Native fixed `XLoad32LeO32` with 32-bit guest base and signed
+    /// displacement.
+    XLoad32LeO32,
+    /// Native fixed `XLoad64LeO32` with 32-bit guest base and signed
+    /// displacement.
+    XLoad64LeO32,
+    /// Native fixed `XStore8O32` with 32-bit guest base and signed
+    /// displacement.
+    XStore8O32,
+    /// Native fixed `XStore16LeO32` with 32-bit guest base and signed
+    /// displacement.
+    XStore16LeO32,
+    /// Native fixed `XStore32LeO32` with 32-bit guest base and signed
+    /// displacement.
+    XStore32LeO32,
+    /// Native fixed `XStore64LeO32` with 32-bit guest base and signed
+    /// displacement.
+    XStore64LeO32,
+    /// Independent native `Xadd32` with its exact canonical tag.
+    Xadd32,
+    /// Independent native `Xadd64U32` with its exact canonical tag.
+    Xadd64U32,
+    /// Independent native `Xmadd32` with its exact canonical tag.
+    Xmadd32,
+    /// Independent native `Xsub32` with its exact canonical tag.
+    Xsub32,
+    /// Independent native `Xsub64U32` with its exact canonical tag.
+    Xsub64U32,
+    /// Independent native `XMul32` with its exact canonical tag.
+    XMul32,
+    /// Independent native `XMul64` with its exact canonical tag.
+    XMul64,
+    /// Independent native `Xshl32` with its exact canonical tag.
+    Xshl32,
+    /// Independent native `Xshr32S` with its exact canonical tag.
+    Xshr32S,
+    /// Independent native `Xshr32U` with its exact canonical tag.
+    Xshr32U,
+    /// Independent native `Xshl64` with its exact canonical tag.
+    Xshl64,
+    /// Independent native `Xshr64S` with its exact canonical tag.
+    Xshr64S,
+    /// Independent native `Xshr64U` with its exact canonical tag.
+    Xshr64U,
+    /// Independent native `XDiv32S` with its exact canonical tag.
+    XDiv32S,
+    /// Independent native `XDiv64S` with its exact canonical tag.
+    XDiv64S,
+    /// Independent native `XDiv32U` with its exact canonical tag.
+    XDiv32U,
+    /// Independent native `XDiv64U` with its exact canonical tag.
+    XDiv64U,
+    /// Independent native `XRem32S` with its exact canonical tag.
+    XRem32S,
+    /// Independent native `XRem64S` with its exact canonical tag.
+    XRem64S,
+    /// Independent native `XRem32U` with its exact canonical tag.
+    XRem32U,
+    /// Independent native `XRem64U` with its exact canonical tag.
+    XRem64U,
+    /// Independent native `XBand32` with its exact canonical tag.
+    XBand32,
+    /// Independent native `XBand64` with its exact canonical tag.
+    XBand64,
+    /// Independent native `XBor32` with its exact canonical tag.
+    XBor32,
+    /// Independent native `XBor64` with its exact canonical tag.
+    XBor64,
+    /// Independent native `XBxor32` with its exact canonical tag.
+    XBxor32,
+    /// Independent native `XBxor64` with its exact canonical tag.
+    XBxor64,
+    /// Independent native `Xadd128` with its exact canonical tag.
+    Xadd128,
+    /// Independent native `Xsub128` with its exact canonical tag.
+    Xsub128,
+    /// Independent native `Xwidemul64S` with its exact canonical tag.
+    Xwidemul64S,
+    /// Independent native `Xwidemul64U` with its exact canonical tag.
+    Xwidemul64U,
+    /// Independent native `AtomicAddI32Little` with its exact canonical tag.
+    AtomicAddI32Little,
+    /// Independent native `AtomicAddI64Little` with its exact canonical tag.
+    AtomicAddI64Little,
+    /// Independent native `AtomicAndI32Little` with its exact canonical tag.
+    AtomicAndI32Little,
+    /// Independent native `AtomicAndI64Little` with its exact canonical tag.
+    AtomicAndI64Little,
+    /// Independent native `AtomicOrI32Little` with its exact canonical tag.
+    AtomicOrI32Little,
+    /// Independent native `AtomicOrI64Little` with its exact canonical tag.
+    AtomicOrI64Little,
+    /// Independent native `AtomicXorI32Little` with its exact canonical tag.
+    AtomicXorI32Little,
+    /// Independent native `AtomicXorI64Little` with its exact canonical tag.
+    AtomicXorI64Little,
+    /// Independent native `Xacc64U32` with its exact canonical tag.
+    Xacc64U32,
+    /// Independent native `Xand64U32` with its exact canonical tag.
+    Xand64U32,
+    /// One independent native TableLanding word.
+    TableLanding,
+    /// One independent native BrTable32 word.
+    BrTable32,
+    /// One independent native Xmadd64 word.
+    Xmadd64,
+    /// One independent native Xsub64 word.
+    Xsub64,
+    /// One independent native Xadd64 word.
+    Xadd64,
+    /// Full-width unsigned lhs compared against an exact zero-extended u32.
+    BrIfXult64U32,
+    /// Full-width unsigned lhs compared against an exact zero-extended u32.
+    BrIfXulteq64U32,
+    /// Full-width unsigned lhs compared against an exact zero-extended u32.
+    BrIfXugt64U32,
+    /// Full-width unsigned lhs compared against an exact zero-extended u32.
+    BrIfXugteq64U32,
     /// A read-modify-write of `width` bytes of memory.
     ///
     /// A variant carrying no width, and nothing else about the word either,
@@ -317,6 +447,337 @@ pub enum Shape {
 /// for a program this tree emitted means the emitter and the runtime have
 /// drifted, so it is refused loudly rather than skipped.
 pub fn shape(insn: Insn) -> Result<Shape> {
+    if insn.opcode == 0x11 {
+        let named = match insn.immediate as u16 {
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicAddI32Little
+                    .tag() =>
+            {
+                Shape::AtomicAddI32Little
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicAddI64Little
+                    .tag() =>
+            {
+                Shape::AtomicAddI64Little
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicAndI32Little
+                    .tag() =>
+            {
+                Shape::AtomicAndI32Little
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicAndI64Little
+                    .tag() =>
+            {
+                Shape::AtomicAndI64Little
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicOrI32Little
+                    .tag() =>
+            {
+                Shape::AtomicOrI32Little
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicOrI64Little
+                    .tag() =>
+            {
+                Shape::AtomicOrI64Little
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicXorI32Little
+                    .tag() =>
+            {
+                Shape::AtomicXorI32Little
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::AtomicXorI64Little
+                    .tag() =>
+            {
+                Shape::AtomicXorI64Little
+            }
+            _ => {
+                bail!(InvalidData, "unknown independent native instruction tag")
+            }
+        };
+        defined(insn, named)?;
+        return Ok(named);
+    }
+    if insn.opcode == 0x12 {
+        let named = match insn.offset as u16 {
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XLoad8U32O32.tag() =>
+            {
+                Shape::XLoad8U32O32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XLoad8S32O32.tag() =>
+            {
+                Shape::XLoad8S32O32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XLoad16LeU32O32
+                    .tag() =>
+            {
+                Shape::XLoad16LeU32O32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XLoad16LeS32O32
+                    .tag() =>
+            {
+                Shape::XLoad16LeS32O32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XLoad32LeO32.tag() =>
+            {
+                Shape::XLoad32LeO32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XLoad64LeO32.tag() =>
+            {
+                Shape::XLoad64LeO32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XStore8O32.tag() =>
+            {
+                Shape::XStore8O32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XStore16LeO32
+                    .tag() =>
+            {
+                Shape::XStore16LeO32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XStore32LeO32
+                    .tag() =>
+            {
+                Shape::XStore32LeO32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XStore64LeO32
+                    .tag() =>
+            {
+                Shape::XStore64LeO32
+            }
+            _ => {
+                bail!(InvalidData, "unknown independent memory instruction tag")
+            }
+        };
+        defined(insn, named)?;
+        return Ok(named);
+    }
+    if insn.opcode == 0x10 {
+        let named = match insn.offset as u16 {
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xadd32.tag() =>
+            {
+                Shape::Xadd32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xadd64U32.tag() =>
+            {
+                Shape::Xadd64U32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xmadd32.tag() =>
+            {
+                Shape::Xmadd32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xsub32.tag() =>
+            {
+                Shape::Xsub32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xsub64U32.tag() =>
+            {
+                Shape::Xsub64U32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XMul32.tag() =>
+            {
+                Shape::XMul32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XMul64.tag() =>
+            {
+                Shape::XMul64
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xshl32.tag() =>
+            {
+                Shape::Xshl32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xshr32S.tag() =>
+            {
+                Shape::Xshr32S
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xshr32U.tag() =>
+            {
+                Shape::Xshr32U
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xshl64.tag() =>
+            {
+                Shape::Xshl64
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xshr64S.tag() =>
+            {
+                Shape::Xshr64S
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xshr64U.tag() =>
+            {
+                Shape::Xshr64U
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XDiv32S.tag() =>
+            {
+                Shape::XDiv32S
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XDiv64S.tag() =>
+            {
+                Shape::XDiv64S
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XDiv32U.tag() =>
+            {
+                Shape::XDiv32U
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XDiv64U.tag() =>
+            {
+                Shape::XDiv64U
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XRem32S.tag() =>
+            {
+                Shape::XRem32S
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XRem64S.tag() =>
+            {
+                Shape::XRem64S
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XRem32U.tag() =>
+            {
+                Shape::XRem32U
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XRem64U.tag() =>
+            {
+                Shape::XRem64U
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XBand32.tag() =>
+            {
+                Shape::XBand32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XBand64.tag() =>
+            {
+                Shape::XBand64
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XBor32.tag() =>
+            {
+                Shape::XBor32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XBor64.tag() =>
+            {
+                Shape::XBor64
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XBxor32.tag() =>
+            {
+                Shape::XBxor32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::XBxor64.tag() =>
+            {
+                Shape::XBxor64
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xadd128.tag() =>
+            {
+                Shape::Xadd128
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xsub128.tag() =>
+            {
+                Shape::Xsub128
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xwidemul64S.tag() =>
+            {
+                Shape::Xwidemul64S
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xwidemul64U.tag() =>
+            {
+                Shape::Xwidemul64U
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xacc64U32.tag() =>
+            {
+                Shape::Xacc64U32
+            }
+            tag if tag
+                == ::polyasm_format::executable::Opcode::Xand64U32.tag() =>
+            {
+                Shape::Xand64U32
+            }
+            _ => {
+                bail!(InvalidData, "unknown independent native instruction tag")
+            }
+        };
+        defined(insn, named)?;
+        return Ok(named);
+    }
+    if insn.opcode == 0x68 {
+        defined(insn, Shape::TableLanding)?;
+        return Ok(Shape::TableLanding);
+    }
+    if insn.opcode == 0x58 {
+        defined(insn, Shape::BrTable32)?;
+        return Ok(Shape::BrTable32);
+    }
+    if insn.opcode == 0xa8 {
+        defined(insn, Shape::Xmadd64)?;
+        return Ok(Shape::Xmadd64);
+    }
+    if insn.opcode == 0x98 {
+        defined(insn, Shape::Xsub64)?;
+        return Ok(Shape::Xsub64);
+    }
+    if insn.opcode == 0x88 {
+        defined(insn, Shape::Xadd64)?;
+        return Ok(Shape::Xadd64);
+    }
+    if insn.opcode == 0x08 {
+        defined(insn, Shape::BrIfXult64U32)?;
+        return Ok(Shape::BrIfXult64U32);
+    }
+    if insn.opcode == 0x38 {
+        defined(insn, Shape::BrIfXulteq64U32)?;
+        return Ok(Shape::BrIfXulteq64U32);
+    }
+    if insn.opcode == 0x78 {
+        defined(insn, Shape::BrIfXugt64U32)?;
+        return Ok(Shape::BrIfXugt64U32);
+    }
+    if insn.opcode == 0xb8 {
+        defined(insn, Shape::BrIfXugteq64U32)?;
+        return Ok(Shape::BrIfXugteq64U32);
+    }
     if insn.opcode == crate::private::SPILL {
         defined(insn, Shape::XSpill64)?;
         return Ok(Shape::XSpill64);
@@ -512,6 +973,290 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
     let destination = insn.destination();
     let source = insn.source();
     let valid = match named {
+        Shape::XLoad8U32O32 => destination < 10 && source < 10,
+        Shape::XLoad8S32O32 => destination < 10 && source < 10,
+        Shape::XLoad16LeU32O32 => destination < 10 && source < 10,
+        Shape::XLoad16LeS32O32 => destination < 10 && source < 10,
+        Shape::XLoad32LeO32 => destination < 10 && source < 10,
+        Shape::XLoad64LeO32 => destination < 10 && source < 10,
+        Shape::XStore8O32 => destination < 10 && source < 10,
+        Shape::XStore16LeO32 => destination < 10 && source < 10,
+        Shape::XStore32LeO32 => destination < 10 && source < 10,
+        Shape::XStore64LeO32 => destination < 10 && source < 10,
+
+        Shape::Xadd32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xadd64U32 => destination < 10 && source < 10,
+        Shape::Xmadd32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 8 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32 >> 4) & 0xf) < 10
+        }
+        Shape::Xsub32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xsub64U32 => destination < 10 && source < 10,
+        Shape::XMul32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XMul64 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xshl32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xshr32S => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xshr32U => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xshl64 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xshr64S => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xshr64U => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XDiv32S => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XDiv64S => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XDiv32U => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XDiv64U => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XRem32S => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XRem64S => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XRem32U => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XRem64U => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XBand32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XBand64 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XBor32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XBor64 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XBxor32 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::XBxor64 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 4 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+        }
+        Shape::Xadd128 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 16 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32 >> 4) & 0xf) < 10
+                && ((insn.immediate as u32 >> 8) & 0xf) < 10
+                && ((insn.immediate as u32 >> 12) & 0xf) < 10
+        }
+        Shape::Xsub128 => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 16 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32 >> 4) & 0xf) < 10
+                && ((insn.immediate as u32 >> 8) & 0xf) < 10
+                && ((insn.immediate as u32 >> 12) & 0xf) < 10
+        }
+        Shape::Xwidemul64S => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 8 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32 >> 4) & 0xf) < 10
+        }
+        Shape::Xwidemul64U => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 8 == 0
+                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32 >> 4) & 0xf) < 10
+        }
+        Shape::AtomicAddI32Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::AtomicAddI64Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::AtomicAndI32Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::AtomicAndI64Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::AtomicOrI32Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::AtomicOrI64Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::AtomicXorI32Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::AtomicXorI64Little => {
+            destination < 10
+                && source < 10
+                && insn.immediate as u32 >> 20 == 0
+                && ((insn.immediate as u32 >> 16) & 0xf) < 10
+        }
+        Shape::Xacc64U32 => {
+            destination < 10 && source < 10 && destination == source
+        }
+        Shape::Xand64U32 => {
+            destination < 10 && source < 10 && destination == source
+        }
+        Shape::TableLanding => {
+            destination == 0 && source == 9 && insn.immediate == 0
+        }
+        Shape::BrTable32 => {
+            destination < 10
+                && source == 9
+                && insn.offset == 0
+                && insn.immediate > 0
+        }
+        Shape::Xmadd64 => {
+            destination < 10
+                && source < 10
+                && insn.offset & !0xf == 0x1500
+                && insn.offset & 0xf < 10
+                && (0..10).contains(&insn.immediate)
+        }
+        Shape::Xsub64 => {
+            destination < 10
+                && source < 10
+                && insn.offset & !0xf == 0x1500
+                && insn.offset & 0xf < 10
+                && insn.immediate == 0
+        }
+        Shape::Xadd64 => {
+            destination < 10
+                && source < 10
+                && insn.offset & !0xf == 0x1500
+                && insn.offset & 0xf < 10
+                && insn.immediate == 0
+        }
+        Shape::BrIfXult64U32 => destination < 10 && source == 9,
+        Shape::BrIfXulteq64U32 => destination < 10 && source == 9,
+        Shape::BrIfXugt64U32 => destination < 10 && source == 9,
+        Shape::BrIfXugteq64U32 => destination < 10 && source == 9,
         Shape::XSpill64 => {
             destination == 0
                 && source < 10

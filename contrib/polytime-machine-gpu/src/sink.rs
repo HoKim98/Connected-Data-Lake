@@ -4,6 +4,7 @@
 //! generator writes goes through one fail-closed writer over the caller's
 //! slice. Nothing here allocates, not even to spell a number.
 
+use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
@@ -29,6 +30,29 @@ impl<'a> Sink<'a> {
     #[inline]
     pub const fn written(&self) -> usize {
         self.written
+    }
+
+    #[inline]
+    pub(crate) fn remaining(&mut self) -> &mut [u8] {
+        &mut self.bytes[self.written..]
+    }
+
+    #[inline]
+    pub(crate) fn advance(&mut self, bytes: usize) -> Result<()> {
+        let end = self.written.checked_add(bytes).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                StorageFull,
+                "the PTX length overflowed"
+            )
+        })?;
+        self.bytes.get(self.written..end).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                StorageFull,
+                "the PTX buffer is full"
+            )
+        })?;
+        self.written = end;
+        Ok(())
     }
 
     /// Appends one string.
@@ -125,16 +149,16 @@ impl<'a> Sink<'a> {
     /// both: `%f3` and `%fd3` are two declarations and an instruction takes
     /// the one its type suffix names.
     #[inline]
-    pub fn float(&mut self, width: Width, index: u8) -> Result<()> {
+    pub fn float(&mut self, width: Width, index: Register) -> Result<()> {
         self.text(width.prefix())?;
-        self.decimal(u64::from(index))
+        self.decimal(u64::from(index.number()))
     }
 
     /// Appends one guest register, as the virtual register it becomes.
     #[inline]
-    pub fn register(&mut self, index: u8) -> Result<()> {
+    pub fn register(&mut self, index: Register) -> Result<()> {
         self.text("%r")?;
-        self.decimal(u64::from(index))
+        self.decimal(u64::from(index.number()))
     }
 
     /// Appends one predicate register.

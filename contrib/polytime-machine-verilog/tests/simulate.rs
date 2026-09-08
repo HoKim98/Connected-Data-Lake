@@ -319,7 +319,7 @@ fn kind(opcode: Opcode) -> Option<Kind> {
         Opcode::Xclz32 | Opcode::Xclz64 => Kind::CountLeadingZeros,
         Opcode::Xctz32 | Opcode::Xctz64 => Kind::CountTrailingZeros,
         Opcode::Xpopcnt32 | Opcode::Xpopcnt64 => Kind::PopulationCount,
-        Opcode::Bswap32 | Opcode::Bswap64 => Kind::ByteSwap,
+        Opcode::Bswap16 | Opcode::Bswap32 | Opcode::Bswap64 => Kind::ByteSwap,
         Opcode::Xlowbits32U6 | Opcode::Xlowbits64U6 => Kind::LowBits,
         Opcode::XSelect32 | Opcode::XSelect64 => Kind::Select,
         Opcode::Xmadd32 | Opcode::Xmadd64 => Kind::MultiplyAdd,
@@ -545,6 +545,10 @@ fn meaning(opcode: Opcode, reads: Reads, named: Kind, pair: &Pair) -> u64 {
     let (narrow, wide) = (low(left), low(right));
     let moved = carried.shift_count(right);
     match carried {
+        Width::Sixteen => {
+            assert_eq!(named, Kind::ByteSwap);
+            u64::from(u16::try_from(left & 0xffff).unwrap().swap_bytes())
+        }
         Width::Low => {
             let answer = match named {
                 Kind::Add => narrow.wrapping_add(wide),
@@ -747,7 +751,7 @@ fn design(opcode: Opcode) -> Result<String, String> {
     Emitter::open(&mut machine, 0).expect("the record opens");
     Emitter::emit(&mut machine, &instruction(opcode))
         .map_err(|error| format!("{error}"))?;
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+    Emitter::emit(&mut machine, &operands::OpCode::Ret(operands::Ret {}))
         .expect("the return is written");
     Emitter::close(&mut machine).expect("the record closes");
     String::from_utf8(machine.emitted().to_vec())
@@ -1011,18 +1015,15 @@ fn verdicts() -> Vec<Verdict> {
 
 /// How many rows the registry carries a width for.
 ///
-/// One hundred and seventy-six, in two halves of eighty-eight. The number is
-/// written here so
-/// that a walk which found nothing answers zero differences for the wrong
-/// reason.
-const WIDTH_BEARING: usize = 176;
+/// Two families of eighty-eight rows, plus the dedicated Bswap16 row.
+const WIDTH_BEARING: usize = 177;
 
 /// How many width-bearing rows write one value this arithmetic judge reads.
 ///
-/// One hundred and fourteen, in two halves of fifty-seven. The sixty
+/// Two families of fifty-seven rows, plus Bswap16. The sixty
 /// width-bearing transfers write no value, and the two stepped transfers are
 /// tested separately because they both write and branch.
-const VALUE_WIDTH_BEARING: usize = 114;
+const VALUE_WIDTH_BEARING: usize = 115;
 
 /// How many rows the registry carries an extension for.
 ///
@@ -1036,6 +1037,10 @@ const WALKED: usize = VALUE_WIDTH_BEARING + EXTENDING;
 
 #[test]
 fn the_registry_carries_the_widths_this_judge_walks() {
+    let sixteen = every_opcode()
+        .filter(|opcode| width(*opcode) == Some(Width::Sixteen))
+        .count();
+    assert_eq!(sixteen, 1, "Bswap16 is the sole sixteen-bit arithmetic row");
     let low = every_opcode()
         .filter(|opcode| width(*opcode) == Some(Width::Low))
         .count();
@@ -1047,10 +1052,10 @@ fn the_registry_carries_the_widths_this_judge_walks() {
         "one operation answers at one width and not both"
     );
     assert_eq!(
-        low + whole,
+        low + whole + sixteen,
         WIDTH_BEARING,
         "the registry carries {} width-bearing rows",
-        low + whole
+        low + whole + sixteen
     );
     let signed = every_opcode()
         .filter_map(extension)

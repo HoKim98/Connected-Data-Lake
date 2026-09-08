@@ -611,7 +611,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 515);
+        assert_eq!(covered, 516);
         assert_eq!(guarded, 39);
     }
 
@@ -935,12 +935,12 @@ mod tests {
             .count();
         assert_eq!(
             (rows, addressing, atomics),
-            (606, 228, 98),
+            (607, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
             atomics - 7,
-            rows - 515,
+            rows - 516,
             "the rows outside what the schema walk covers are not the \
              atomic stores and the read-modify-writes",
         );
