@@ -146,10 +146,8 @@ impl Program {
             let Ok(offset) = u32::try_from(code.len()) else {
                 bail!(OutOfMemory, "instruction image exceeds 32-bit offsets")
             };
-            let frames = match instructions(
-                &function.code,
-                function.code_size,
-            ) {
+            let frames = match instructions(&function.code, function.code_size)
+            {
                 Ok(frames) => frames,
                 Err(error) => bail!(
                     InvalidData,
@@ -160,6 +158,10 @@ impl Program {
             let mut normalized = Vec::new();
             for (index, frame) in frames.enumerate() {
                 let mut operands = frame.operands().to_vec();
+                // Linking resolves a direct call to a global program counter,
+                // while this machine enters callees through record ordinals.
+                // Bodies is the typed resolution shared with the lowering
+                // walk, so only a proven direct-call operand is relocated.
                 if let Some(record) = bodies.callee(Site {
                     record: function.record,
                     index: u32::try_from(index).map_err(|_| {
@@ -227,10 +229,8 @@ impl Program {
         let mut next = 0;
         while let Some(&record) = reachable.get(next) {
             next += 1;
-            let Some(body) = bodies
-                .bodies()
-                .iter()
-                .find(|body| body.record == record)
+            let Some(body) =
+                bodies.bodies().iter().find(|body| body.record == record)
             else {
                 bail!(
                     Unsupported,

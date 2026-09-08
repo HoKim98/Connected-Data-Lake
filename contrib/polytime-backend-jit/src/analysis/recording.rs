@@ -109,6 +109,9 @@ pub enum Directive {
     /// The complete operands of `PacketDataEnd`, retained without
     /// reinterpreting them.
     PacketDataEnd(::polyasm_format::operands::PacketDataEnd),
+    /// The complete operands of `PacketDataRange`, retained without
+    /// reinterpreting them.
+    PacketDataRange(::polyasm_format::operands::PacketDataRange),
 
     /// One registry row is directed.
     ///
@@ -191,7 +194,8 @@ impl Directive {
             | Self::PacketNetworkLoad16BeInd(..)
             | Self::PacketNetworkLoad32BeInd(..)
             | Self::PacketDataStart(..)
-            | Self::PacketDataEnd(..) => false,
+            | Self::PacketDataEnd(..)
+            | Self::PacketDataRange(..) => false,
         }
     }
 
@@ -249,7 +253,8 @@ impl Directive {
             | Self::PacketNetworkLoad16BeInd(..)
             | Self::PacketNetworkLoad32BeInd(..)
             | Self::PacketDataStart(..)
-            | Self::PacketDataEnd(..) => None,
+            | Self::PacketDataEnd(..)
+            | Self::PacketDataRange(..) => None,
         }
     }
 }
@@ -485,9 +490,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Nop<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Nop,
@@ -502,9 +509,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Ret<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Ret,
@@ -518,9 +527,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Call<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Call,
@@ -534,9 +545,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Call1,
@@ -550,9 +563,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Call2,
@@ -566,9 +581,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Call3,
@@ -582,9 +599,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Call4,
@@ -599,9 +618,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::CallIndirect<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::CallIndirect,
@@ -615,9 +636,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::Jump<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Jump,
@@ -631,9 +654,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIf<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIf,
@@ -647,9 +672,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfNot<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfNot,
@@ -663,9 +690,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXeq32,
@@ -679,9 +708,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXneq32,
@@ -695,9 +726,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslt32,
@@ -711,9 +744,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslteq32,
@@ -727,9 +762,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXult32,
@@ -743,9 +780,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXulteq32,
@@ -759,9 +798,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgt32,
@@ -775,9 +816,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgteq32,
@@ -791,9 +834,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugt32,
@@ -807,9 +852,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugteq32,
@@ -823,9 +870,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgt64,
@@ -839,9 +888,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgteq64,
@@ -855,9 +906,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugt64,
@@ -871,9 +924,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugteq64,
@@ -887,9 +942,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXeq64,
@@ -903,9 +960,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXneq64,
@@ -919,9 +978,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslt64,
@@ -935,9 +996,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslteq64,
@@ -951,9 +1014,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXult64,
@@ -967,9 +1032,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXulteq64,
@@ -983,9 +1050,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXeq32I8,
@@ -999,9 +1068,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXeq32I32,
@@ -1015,9 +1086,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXneq32I8,
@@ -1031,9 +1104,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXneq32I32,
@@ -1047,9 +1122,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslt32I8,
@@ -1063,9 +1140,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslt32I32,
@@ -1079,9 +1158,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgt32I8,
@@ -1095,9 +1176,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgt32I32,
@@ -1111,9 +1194,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslteq32I8,
@@ -1127,9 +1212,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslteq32I32,
@@ -1143,9 +1230,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgteq32I8,
@@ -1159,9 +1248,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgteq32I32,
@@ -1175,9 +1266,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXult32U8,
@@ -1191,9 +1284,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXult32U32,
@@ -1207,9 +1302,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXulteq32U8,
@@ -1223,9 +1320,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXulteq32U32,
@@ -1239,9 +1338,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugt32U8,
@@ -1255,9 +1356,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugt32U32,
@@ -1271,9 +1374,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugteq32U8,
@@ -1287,9 +1392,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugteq32U32,
@@ -1303,9 +1410,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXeq64I8,
@@ -1319,9 +1428,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXeq64I32,
@@ -1335,9 +1446,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXneq64I8,
@@ -1351,9 +1464,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXneq64I32,
@@ -1367,9 +1482,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslt64I8,
@@ -1383,9 +1500,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslt64I32,
@@ -1399,9 +1518,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgt64I8,
@@ -1415,9 +1536,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgt64I32,
@@ -1431,9 +1554,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslteq64I8,
@@ -1447,9 +1572,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXslteq64I32,
@@ -1463,9 +1590,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgteq64I8,
@@ -1479,9 +1608,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXsgteq64I32,
@@ -1495,9 +1626,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXult64U8,
@@ -1511,9 +1644,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXult64U32,
@@ -1527,9 +1662,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXulteq64U8,
@@ -1543,9 +1680,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXulteq64U32,
@@ -1559,9 +1698,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugt64U8,
@@ -1575,9 +1716,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugt64U32,
@@ -1591,9 +1734,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugteq64U8,
@@ -1607,9 +1752,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrIfXugteq64U32,
@@ -1624,9 +1771,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::BrTable32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BrTable32,
@@ -1641,9 +1790,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmov<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmov,
@@ -1658,9 +1809,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xzero<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xzero,
@@ -1675,9 +1828,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xone<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xone,
@@ -1692,9 +1847,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xconst8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xconst8,
@@ -1709,9 +1866,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xconst16<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xconst16,
@@ -1726,9 +1885,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xconst32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xconst32,
@@ -1743,9 +1904,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xconst64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xconst64,
@@ -1760,9 +1923,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd32,
@@ -1777,9 +1942,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd32U8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd32U8,
@@ -1794,9 +1961,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd32U32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd32U32,
@@ -1811,9 +1980,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd64,
@@ -1828,9 +1999,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd64U8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd64U8,
@@ -1845,9 +2018,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd64U32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd64U32,
@@ -1862,9 +2037,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmadd32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmadd32,
@@ -1879,9 +2056,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmadd64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmadd64,
@@ -1896,9 +2075,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xsub32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsub32,
@@ -1913,9 +2094,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xsub32U8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsub32U8,
@@ -1930,9 +2113,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xsub32U32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsub32U32,
@@ -1947,9 +2132,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xsub64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsub64,
@@ -1964,9 +2151,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xsub64U8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsub64U8,
@@ -1981,9 +2170,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xsub64U32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsub64U32,
@@ -1998,9 +2189,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XMul32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XMul32,
@@ -2015,9 +2208,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmul32S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmul32S8,
@@ -2032,9 +2227,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmul32S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmul32S32,
@@ -2049,9 +2246,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XMul64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XMul64,
@@ -2066,9 +2265,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmul64S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmul64S8,
@@ -2083,9 +2284,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmul64S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmul64S32,
@@ -2100,9 +2303,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xctz32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xctz32,
@@ -2117,9 +2322,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xctz64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xctz64,
@@ -2134,9 +2341,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xclz32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xclz32,
@@ -2151,9 +2360,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xclz64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xclz64,
@@ -2168,9 +2379,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xpopcnt32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xpopcnt32,
@@ -2185,9 +2398,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xpopcnt64,
@@ -2202,9 +2417,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xlowbits32U6,
@@ -2219,9 +2436,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xlowbits64U6,
@@ -2236,9 +2455,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xacc32U32,
@@ -2253,9 +2474,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xacc64U32,
@@ -2270,9 +2493,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xand32U32,
@@ -2287,9 +2512,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xand64U32,
@@ -2304,9 +2531,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XaddBrIfXneq32I32,
@@ -2321,9 +2550,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XaddBrIfXneq64I32,
@@ -2338,9 +2569,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xrotl32,
@@ -2355,9 +2588,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xrotl64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xrotl64,
@@ -2372,9 +2607,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xrotr32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xrotr32,
@@ -2389,9 +2626,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xrotr64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xrotr64,
@@ -2406,9 +2645,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshl32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshl32,
@@ -2423,9 +2664,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr32S,
@@ -2440,9 +2683,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr32U,
@@ -2457,9 +2702,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshl64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshl64,
@@ -2474,9 +2721,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr64S,
@@ -2491,9 +2740,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr64U,
@@ -2508,9 +2759,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshl32U6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshl32U6,
@@ -2525,9 +2778,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr32SU6,
@@ -2542,9 +2797,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr32UU6,
@@ -2559,9 +2816,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshl64U6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshl64U6,
@@ -2576,9 +2835,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr64SU6,
@@ -2593,9 +2854,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xshr64UU6,
@@ -2610,9 +2873,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xneg32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xneg32,
@@ -2627,9 +2892,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xneg64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xneg64,
@@ -2644,9 +2911,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xeq64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xeq64,
@@ -2661,9 +2930,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xneq64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xneq64,
@@ -2678,9 +2949,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xslt64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xslt64,
@@ -2695,9 +2968,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xslteq64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xslteq64,
@@ -2712,9 +2987,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xult64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xult64,
@@ -2729,9 +3006,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xulteq64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xulteq64,
@@ -2746,9 +3025,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xeq32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xeq32,
@@ -2763,9 +3044,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xneq32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xneq32,
@@ -2780,9 +3063,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xslt32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xslt32,
@@ -2797,9 +3082,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xslteq32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xslteq32,
@@ -2814,9 +3101,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xult32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xult32,
@@ -2831,9 +3120,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xulteq32,
@@ -2847,9 +3138,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsgt32,
@@ -2863,9 +3156,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsgteq32,
@@ -2879,9 +3174,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xugt32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xugt32,
@@ -2895,9 +3192,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xugteq32,
@@ -2911,9 +3210,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsgt64,
@@ -2927,9 +3228,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsgteq64,
@@ -2943,9 +3246,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xugt64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xugt64,
@@ -2959,9 +3264,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         _operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
     ) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xugteq64,
@@ -2976,9 +3283,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32O32,
@@ -2993,9 +3302,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32O32,
@@ -3010,9 +3321,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32O32,
@@ -3027,9 +3340,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32O32,
@@ -3044,9 +3359,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeO32,
@@ -3061,9 +3378,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeO32,
@@ -3078,9 +3397,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8O32,
@@ -3095,9 +3416,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeO32,
@@ -3112,9 +3435,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeO32,
@@ -3129,9 +3454,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeO32,
@@ -3146,9 +3473,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32Z<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32Z,
@@ -3163,9 +3492,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32Z<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32Z,
@@ -3180,9 +3511,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32Z<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32Z,
@@ -3197,9 +3530,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32Z<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32Z,
@@ -3214,9 +3549,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeZ,
@@ -3231,9 +3568,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeZ,
@@ -3248,9 +3587,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8Z<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8Z,
@@ -3265,9 +3606,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeZ,
@@ -3282,9 +3625,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeZ,
@@ -3299,9 +3644,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeZ,
@@ -3316,9 +3663,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32G32,
@@ -3333,9 +3682,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32G32,
@@ -3350,9 +3701,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32G32,
@@ -3367,9 +3720,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32G32,
@@ -3384,9 +3739,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeG32,
@@ -3401,9 +3758,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeG32,
@@ -3418,9 +3777,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8G32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8G32,
@@ -3435,9 +3796,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeG32,
@@ -3452,9 +3815,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeG32,
@@ -3469,9 +3834,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeG32,
@@ -3486,9 +3853,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32G32Bne,
@@ -3503,9 +3872,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32G32Bne,
@@ -3520,9 +3891,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32G32Bne,
@@ -3537,9 +3910,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32G32Bne,
@@ -3554,9 +3929,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeG32Bne,
@@ -3571,9 +3948,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeG32Bne,
@@ -3588,9 +3967,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8G32Bne,
@@ -3605,9 +3986,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeG32Bne,
@@ -3622,9 +4005,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeG32Bne,
@@ -3639,9 +4024,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeG32Bne,
@@ -3656,9 +4043,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::PushFrame<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::PushFrame,
@@ -3673,9 +4062,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::PopFrame<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::PopFrame,
@@ -3690,9 +4081,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::PushFrameSave,
@@ -3707,9 +4100,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::PopFrameRestore,
@@ -3724,9 +4119,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::StackAlloc32,
@@ -3741,9 +4138,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::StackFree32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::StackFree32,
@@ -3758,9 +4157,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Zext8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Zext8,
@@ -3775,9 +4176,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Zext16<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Zext16,
@@ -3792,9 +4195,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Zext32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Zext32,
@@ -3809,9 +4214,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Sext8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Sext8,
@@ -3826,9 +4233,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Sext16<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Sext16,
@@ -3843,9 +4252,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Sext32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Sext32,
@@ -3860,9 +4271,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XAbs32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XAbs32,
@@ -3877,9 +4290,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XAbs64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XAbs64,
@@ -3894,9 +4309,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XDiv32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XDiv32S,
@@ -3911,9 +4328,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XDiv64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XDiv64S,
@@ -3928,9 +4347,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XDiv32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XDiv32U,
@@ -3945,9 +4366,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XDiv64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XDiv64U,
@@ -3962,9 +4385,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XRem32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XRem32S,
@@ -3979,9 +4404,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XRem64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XRem64S,
@@ -3996,9 +4423,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XRem32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XRem32U,
@@ -4013,9 +4442,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XRem64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XRem64U,
@@ -4030,9 +4461,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBand32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBand32,
@@ -4047,9 +4480,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xband32S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xband32S8,
@@ -4064,9 +4499,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xband32S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xband32S32,
@@ -4081,9 +4518,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBand64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBand64,
@@ -4098,9 +4537,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xband64S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xband64S8,
@@ -4115,9 +4556,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xband64S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xband64S32,
@@ -4132,9 +4575,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBor32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBor32,
@@ -4149,9 +4594,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbor32S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbor32S8,
@@ -4166,9 +4613,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbor32S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbor32S32,
@@ -4183,9 +4632,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBor64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBor64,
@@ -4200,9 +4651,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbor64S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbor64S8,
@@ -4217,9 +4670,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbor64S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbor64S32,
@@ -4234,9 +4689,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBxor32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBxor32,
@@ -4251,9 +4708,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbxor32S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbxor32S8,
@@ -4268,9 +4727,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbxor32S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbxor32S32,
@@ -4285,9 +4746,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBxor64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBxor64,
@@ -4302,9 +4765,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbxor64S8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbxor64S8,
@@ -4319,9 +4784,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbxor64S32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbxor64S32,
@@ -4336,9 +4803,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBnot32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBnot32,
@@ -4353,9 +4822,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XBnot64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XBnot64,
@@ -4370,9 +4841,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmin32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmin32U,
@@ -4387,9 +4860,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmin32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmin32S,
@@ -4404,9 +4879,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmax32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmax32U,
@@ -4421,9 +4898,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmax32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmax32S,
@@ -4438,9 +4917,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmin64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmin64U,
@@ -4455,9 +4936,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmin64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmin64S,
@@ -4472,9 +4955,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmax64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmax64U,
@@ -4489,9 +4974,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xmax64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xmax64S,
@@ -4506,9 +4993,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XSelect32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XSelect32,
@@ -4523,9 +5012,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XSelect64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XSelect64,
@@ -4540,9 +5031,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Trap<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Trap,
@@ -4557,9 +5050,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::CallIndirectHost<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::CallIndirectHost,
@@ -4574,9 +5069,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::EpipeRunHost,
@@ -4591,9 +5088,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::RuntimeWorkRead,
@@ -4608,9 +5107,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::RuntimeWorkAbort,
@@ -4625,9 +5126,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::RuntimeWorkWake,
@@ -4644,9 +5147,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::RuntimeWorkWakeCurrent,
@@ -4661,9 +5166,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xpcadd,
@@ -4678,9 +5185,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XmovFp<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XmovFp,
@@ -4695,9 +5204,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XmovLr<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XmovLr,
@@ -4712,9 +5223,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Bswap32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Bswap32,
@@ -4729,9 +5242,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Bswap64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Bswap64,
@@ -4746,9 +5261,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd32UoverflowTrap,
@@ -4763,9 +5280,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd64UoverflowTrap,
@@ -4780,9 +5299,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XMulHi64S,
@@ -4797,9 +5318,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XMulHi64U,
@@ -4814,9 +5337,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbmask32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbmask32,
@@ -4831,9 +5356,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xbmask64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xbmask64,
@@ -4848,9 +5375,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16BeU32O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16BeU32O32,
@@ -4865,9 +5394,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16BeS32O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16BeS32O32,
@@ -4882,9 +5413,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32BeO32,
@@ -4899,9 +5432,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64BeO32,
@@ -4916,9 +5451,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16BeO32,
@@ -4933,9 +5470,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32BeO32,
@@ -4950,9 +5489,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64BeO32,
@@ -4967,9 +5508,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload32BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload32BeO32,
@@ -4984,9 +5527,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload64BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload64BeO32,
@@ -5001,9 +5546,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore32BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore32BeO32,
@@ -5018,9 +5565,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore64BeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore64BeO32,
@@ -5035,9 +5584,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload32LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload32LeO32,
@@ -5052,9 +5603,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload64LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload64LeO32,
@@ -5069,9 +5622,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore32LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore32LeO32,
@@ -5086,9 +5641,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore64LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore64LeO32,
@@ -5103,9 +5660,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload32LeZ,
@@ -5120,9 +5679,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload64LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload64LeZ,
@@ -5137,9 +5698,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore32LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore32LeZ,
@@ -5154,9 +5717,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore64LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore64LeZ,
@@ -5171,9 +5736,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload32LeG32,
@@ -5188,9 +5755,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fload64LeG32,
@@ -5205,9 +5774,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore32LeG32,
@@ -5222,9 +5793,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fstore64LeG32,
@@ -5239,12 +5812,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad128O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad128O32,
@@ -5259,12 +5836,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Vstore128LeO32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Vstore128LeO32,
@@ -5279,12 +5860,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad128Z<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad128Z,
@@ -5299,12 +5884,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Vstore128LeZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Vstore128LeZ,
@@ -5319,12 +5908,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad128G32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad128G32,
@@ -5339,12 +5932,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Vstore128LeG32,
@@ -5359,9 +5956,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fmov<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fmov,
@@ -5376,12 +5975,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Vmov<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Vmov,
@@ -5398,9 +6001,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BitcastIntFromFloat32,
@@ -5417,9 +6022,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BitcastIntFromFloat64,
@@ -5436,9 +6043,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BitcastFloatFromInt32,
@@ -5455,9 +6064,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::BitcastFloatFromInt64,
@@ -5472,9 +6083,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FConst32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FConst32,
@@ -5489,9 +6102,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FConst64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FConst64,
@@ -5506,9 +6121,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Feq32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Feq32,
@@ -5523,9 +6140,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fneq32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fneq32,
@@ -5540,9 +6159,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Flt32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Flt32,
@@ -5557,9 +6178,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Flteq32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Flteq32,
@@ -5574,9 +6197,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Feq64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Feq64,
@@ -5591,9 +6216,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fneq64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fneq64,
@@ -5608,9 +6235,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Flt64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Flt64,
@@ -5625,9 +6254,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Flteq64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Flteq64,
@@ -5642,9 +6273,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FSelect32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FSelect32,
@@ -5659,9 +6292,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FSelect64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FSelect64,
@@ -5676,9 +6311,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F32FromF64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F32FromF64,
@@ -5693,9 +6330,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F64FromF32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F64FromF32,
@@ -5710,9 +6349,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F32FromX32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F32FromX32S,
@@ -5727,9 +6368,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F32FromX32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F32FromX32U,
@@ -5744,9 +6387,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F32FromX64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F32FromX64S,
@@ -5761,9 +6406,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F32FromX64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F32FromX64U,
@@ -5778,9 +6425,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F64FromX32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F64FromX32S,
@@ -5795,9 +6444,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F64FromX32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F64FromX32U,
@@ -5812,9 +6463,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F64FromX64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F64FromX64S,
@@ -5829,9 +6482,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::F64FromX64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::F64FromX64U,
@@ -5846,9 +6501,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF32S,
@@ -5863,9 +6520,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF32U,
@@ -5880,9 +6539,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF64S,
@@ -5897,9 +6558,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF64U,
@@ -5914,9 +6577,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF32S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF32S,
@@ -5931,9 +6596,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF32U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF32U,
@@ -5948,9 +6615,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF64S,
@@ -5965,9 +6634,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF64U,
@@ -5982,9 +6653,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF32SSat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF32SSat,
@@ -5999,9 +6672,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF32USat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF32USat,
@@ -6016,9 +6691,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF64SSat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF64SSat,
@@ -6033,9 +6710,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X32FromF64USat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X32FromF64USat,
@@ -6050,9 +6729,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF32SSat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF32SSat,
@@ -6067,9 +6748,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF32USat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF32USat,
@@ -6084,9 +6767,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF64SSat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF64SSat,
@@ -6101,9 +6786,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::X64FromF64USat<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::X64FromF64USat,
@@ -6118,9 +6805,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FCopySign32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FCopySign32,
@@ -6135,9 +6824,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FCopySign64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FCopySign64,
@@ -6152,9 +6843,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fadd32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fadd32,
@@ -6169,9 +6862,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fsub32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fsub32,
@@ -6186,9 +6881,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fmul32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fmul32,
@@ -6203,9 +6900,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fdiv32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fdiv32,
@@ -6220,9 +6919,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fmaximum32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fmaximum32,
@@ -6237,9 +6938,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fminimum32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fminimum32,
@@ -6254,9 +6957,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Ftrunc32,
@@ -6271,9 +6976,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Ffloor32,
@@ -6288,9 +6995,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fceil32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fceil32,
@@ -6305,9 +7014,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fnearest32,
@@ -6322,9 +7033,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fsqrt32,
@@ -6339,9 +7052,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fneg32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fneg32,
@@ -6356,9 +7071,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fabs32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fabs32,
@@ -6373,9 +7090,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fadd64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fadd64,
@@ -6390,9 +7109,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fsub64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fsub64,
@@ -6407,9 +7128,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fmul64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fmul64,
@@ -6424,9 +7147,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fdiv64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fdiv64,
@@ -6441,9 +7166,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fmaximum64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fmaximum64,
@@ -6458,9 +7185,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fminimum64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fminimum64,
@@ -6475,9 +7204,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Ftrunc64,
@@ -6492,9 +7223,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Ffloor64,
@@ -6509,9 +7242,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fceil64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fceil64,
@@ -6526,9 +7261,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fnearest64,
@@ -6543,9 +7280,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fsqrt64,
@@ -6560,9 +7299,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fneg64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fneg64,
@@ -6577,9 +7318,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Fabs64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Fabs64,
@@ -6594,12 +7337,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Vconst128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Vconst128,
@@ -6614,12 +7361,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad8x8SZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad8x8SZ,
@@ -6634,12 +7385,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad8x8UZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad8x8UZ,
@@ -6654,12 +7409,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad16x4LeSZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad16x4LeSZ,
@@ -6674,12 +7433,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad16x4LeUZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad16x4LeUZ,
@@ -6694,12 +7457,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad32x2LeSZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad32x2LeSZ,
@@ -6714,12 +7481,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VLoad32x2LeUZ<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VLoad32x2LeUZ,
@@ -6734,12 +7505,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XExtractV8x16<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XExtractV8x16,
@@ -6754,12 +7529,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XExtractV16x8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XExtractV16x8,
@@ -6774,12 +7553,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XExtractV32x4<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XExtractV32x4,
@@ -6794,12 +7577,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XExtractV64x2<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XExtractV64x2,
@@ -6814,12 +7601,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FExtractV32x4<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FExtractV32x4,
@@ -6834,12 +7625,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FExtractV64x2<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FExtractV64x2,
@@ -6854,12 +7649,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VInsertX8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VInsertX8,
@@ -6874,12 +7673,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VInsertX16<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VInsertX16,
@@ -6894,12 +7697,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VInsertX32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VInsertX32,
@@ -6914,12 +7721,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VInsertX64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VInsertX64,
@@ -6934,12 +7745,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VInsertF32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VInsertF32,
@@ -6954,12 +7769,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VInsertF64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VInsertF64,
@@ -6974,12 +7793,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VShuffle<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VShuffle,
@@ -6994,9 +7817,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xadd128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xadd128,
@@ -7011,9 +7836,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xsub128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xsub128,
@@ -7028,9 +7855,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xwidemul64S,
@@ -7045,9 +7874,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::Xwidemul64U,
@@ -7062,9 +7893,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicLoadI8,
@@ -7079,9 +7912,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicLoadI16Little,
@@ -7096,9 +7931,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicLoadI16Big,
@@ -7113,9 +7950,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicLoadI32Little,
@@ -7130,9 +7969,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicLoadI32Big,
@@ -7147,9 +7988,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicLoadI64Little,
@@ -7164,9 +8007,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicLoadI64Big,
@@ -7181,9 +8026,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicStoreI8,
@@ -7200,9 +8047,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicStoreI16Little,
@@ -7217,9 +8066,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicStoreI16Big,
@@ -7236,9 +8087,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicStoreI32Little,
@@ -7253,9 +8106,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicStoreI32Big,
@@ -7272,9 +8127,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicStoreI64Little,
@@ -7289,9 +8146,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicStoreI64Big,
@@ -7308,9 +8167,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicCompareAndSwapI8,
@@ -7327,9 +8188,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicCompareAndSwapI16Little,
@@ -7346,9 +8209,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicCompareAndSwapI16Big,
@@ -7365,9 +8230,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicCompareAndSwapI32Little,
@@ -7384,9 +8251,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicCompareAndSwapI32Big,
@@ -7403,9 +8272,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicCompareAndSwapI64Little,
@@ -7422,9 +8293,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicCompareAndSwapI64Big,
@@ -7439,9 +8312,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAddI8,
@@ -7456,9 +8331,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAddI16Little,
@@ -7473,9 +8350,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAddI16Big,
@@ -7490,9 +8369,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAddI32Little,
@@ -7507,9 +8388,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAddI32Big,
@@ -7524,9 +8407,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAddI64Little,
@@ -7541,9 +8426,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAddI64Big,
@@ -7558,9 +8445,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSubI8,
@@ -7575,9 +8464,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSubI16Little,
@@ -7592,9 +8483,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSubI16Big,
@@ -7609,9 +8502,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSubI32Little,
@@ -7626,9 +8521,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSubI32Big,
@@ -7643,9 +8540,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSubI64Little,
@@ -7660,9 +8559,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSubI64Big,
@@ -7677,9 +8578,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAndI8,
@@ -7694,9 +8597,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAndI16Little,
@@ -7711,9 +8616,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAndI16Big,
@@ -7728,9 +8635,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAndI32Little,
@@ -7745,9 +8654,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAndI32Big,
@@ -7762,9 +8673,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAndI64Little,
@@ -7779,9 +8692,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicAndI64Big,
@@ -7796,9 +8711,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicNandI8,
@@ -7813,9 +8730,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicNandI16Little,
@@ -7830,9 +8749,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicNandI16Big,
@@ -7847,9 +8768,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicNandI32Little,
@@ -7864,9 +8787,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicNandI32Big,
@@ -7881,9 +8806,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicNandI64Little,
@@ -7898,9 +8825,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicNandI64Big,
@@ -7915,9 +8844,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicOrI8,
@@ -7932,9 +8863,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicOrI16Little,
@@ -7949,9 +8882,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicOrI16Big,
@@ -7966,9 +8901,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicOrI32Little,
@@ -7983,9 +8920,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicOrI32Big,
@@ -8000,9 +8939,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicOrI64Little,
@@ -8017,9 +8958,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicOrI64Big,
@@ -8034,9 +8977,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicXorI8,
@@ -8051,9 +8996,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicXorI16Little,
@@ -8068,9 +9015,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicXorI16Big,
@@ -8085,9 +9034,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicXorI32Little,
@@ -8102,9 +9053,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicXorI32Big,
@@ -8119,9 +9072,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicXorI64Little,
@@ -8136,9 +9091,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicXorI64Big,
@@ -8153,9 +9110,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicExchangeI8,
@@ -8172,9 +9131,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicExchangeI16Little,
@@ -8191,9 +9152,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicExchangeI16Big,
@@ -8210,9 +9173,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicExchangeI32Little,
@@ -8229,9 +9194,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicExchangeI32Big,
@@ -8248,9 +9215,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicExchangeI64Little,
@@ -8267,9 +9236,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicExchangeI64Big,
@@ -8284,9 +9255,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMinI8,
@@ -8303,9 +9276,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMinI16Little,
@@ -8322,9 +9297,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMinI16Big,
@@ -8341,9 +9318,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMinI32Little,
@@ -8360,9 +9339,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMinI32Big,
@@ -8379,9 +9360,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMinI64Little,
@@ -8398,9 +9381,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMinI64Big,
@@ -8415,9 +9400,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMaxI8,
@@ -8434,9 +9421,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMaxI16Little,
@@ -8453,9 +9442,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMaxI16Big,
@@ -8472,9 +9463,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMaxI32Little,
@@ -8491,9 +9484,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMaxI32Big,
@@ -8510,9 +9505,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMaxI64Little,
@@ -8529,9 +9526,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicSignedMaxI64Big,
@@ -8546,9 +9545,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMinI8,
@@ -8565,9 +9566,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMinI16Little,
@@ -8584,9 +9587,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMinI16Big,
@@ -8603,9 +9608,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMinI32Little,
@@ -8622,9 +9629,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMinI32Big,
@@ -8641,9 +9650,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMinI64Little,
@@ -8660,9 +9671,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMinI64Big,
@@ -8677,9 +9690,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMaxI8,
@@ -8696,9 +9711,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMaxI16Little,
@@ -8715,9 +9732,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMaxI16Big,
@@ -8734,9 +9753,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMaxI32Little,
@@ -8753,9 +9774,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMaxI32Big,
@@ -8772,9 +9795,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMaxI64Little,
@@ -8791,9 +9816,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicUnsignedMaxI64Big,
@@ -8808,9 +9835,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::AtomicFence,
@@ -8825,12 +9854,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorSplat8X128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorSplat8X128,
@@ -8845,12 +9878,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorLoadX128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorLoadX128,
@@ -8865,12 +9902,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorStoreX128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorStoreX128,
@@ -8887,12 +9928,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorCompareEq8X128,
@@ -8907,12 +9952,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorAndX128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorAndX128,
@@ -8927,12 +9976,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorOrX128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorOrX128,
@@ -8947,12 +10000,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorBitmask8X128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorBitmask8X128,
@@ -8967,12 +10024,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorSwizzle8X128,
@@ -8989,12 +10050,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftLeft8X128,
@@ -9011,12 +10076,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftRightUnsigned8X128,
@@ -9033,12 +10102,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftRightSigned8X128,
@@ -9053,12 +10126,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShuffle8X128,
@@ -9075,12 +10152,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorCompareSlt8X128,
@@ -9097,12 +10178,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorCompareSlteq8X128,
@@ -9119,12 +10204,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorCompareUlt8X128,
@@ -9141,12 +10230,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorCompareUlteq8X128,
@@ -9161,12 +10254,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorSplat8X256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorSplat8X256,
@@ -9181,12 +10278,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorLoadX256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorLoadX256,
@@ -9201,12 +10302,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorStoreX256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorStoreX256,
@@ -9223,12 +10328,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorCompareEq8X256,
@@ -9243,12 +10352,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorAndX256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorAndX256,
@@ -9263,12 +10376,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorOrX256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorOrX256,
@@ -9283,12 +10400,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorBitmask8X256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorBitmask8X256,
@@ -9303,12 +10424,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorSwizzle8X256,
@@ -9325,12 +10450,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftLeft8X256,
@@ -9347,12 +10476,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftRightUnsigned8X256,
@@ -9369,12 +10502,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftRightSigned8X256,
@@ -9389,12 +10526,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X256<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShuffle8X256,
@@ -9409,12 +10550,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorSplat8X512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorSplat8X512,
@@ -9429,12 +10574,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorLoadX512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorLoadX512,
@@ -9449,12 +10598,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorStoreX512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorStoreX512,
@@ -9471,12 +10624,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorCompareEq8X512,
@@ -9491,12 +10648,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorAndX512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorAndX512,
@@ -9511,12 +10672,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorOrX512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorOrX512,
@@ -9531,12 +10696,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorBitmask8X512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorBitmask8X512,
@@ -9551,12 +10720,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorSwizzle8X512,
@@ -9573,12 +10746,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftLeft8X512,
@@ -9595,12 +10772,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftRightUnsigned8X512,
@@ -9617,12 +10798,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         >,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShiftRightSigned8X512,
@@ -9637,12 +10822,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorShuffle8X512,
@@ -9657,9 +10846,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32O64,
@@ -9674,9 +10865,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32O64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32O64,
@@ -9691,9 +10884,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32O64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32O64,
@@ -9708,9 +10903,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32O64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32O64,
@@ -9725,9 +10922,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeO64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeO64,
@@ -9742,9 +10941,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeO64,
@@ -9759,9 +10960,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8O64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8O64,
@@ -9776,9 +10979,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeO64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeO64,
@@ -9793,9 +10998,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeO64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeO64,
@@ -9810,9 +11017,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeO64,
@@ -9827,9 +11036,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32G64,
@@ -9844,9 +11055,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32G64,
@@ -9861,9 +11074,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32G64,
@@ -9878,9 +11093,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32G64,
@@ -9895,9 +11112,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeG64,
@@ -9912,9 +11131,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeG64,
@@ -9929,9 +11150,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8G64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8G64,
@@ -9946,9 +11169,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeG64,
@@ -9963,9 +11188,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeG64,
@@ -9980,9 +11207,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeG64,
@@ -9997,9 +11226,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64O32,
@@ -10014,9 +11245,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64Z<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64Z,
@@ -10031,9 +11264,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64G32,
@@ -10048,9 +11283,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64G32Bne,
@@ -10065,9 +11302,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64O64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64O64,
@@ -10082,9 +11321,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64G64,
@@ -10099,9 +11340,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32BeS64O32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32BeS64O32,
@@ -10116,12 +11359,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::VectorXorX128<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.capabilities.vector_bytes().is_none() {
-            bail!(Unsupported, "this machine spells no vector step")
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.capabilities.vector_bytes().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::Unsupported,
+            )
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::VectorXorX128,
@@ -10136,9 +11383,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32X32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32X32,
@@ -10153,9 +11402,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32X32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32X32,
@@ -10170,9 +11421,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32X32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32X32,
@@ -10187,9 +11440,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32X32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32X32,
@@ -10204,9 +11459,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeX32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeX32,
@@ -10221,9 +11478,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeX32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeX32,
@@ -10238,9 +11497,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64X32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64X32,
@@ -10255,9 +11516,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8X32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8X32,
@@ -10272,9 +11535,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeX32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeX32,
@@ -10289,9 +11554,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeX32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeX32,
@@ -10306,9 +11573,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeX32<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeX32,
@@ -10323,9 +11592,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8U32X64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8U32X64,
@@ -10340,9 +11611,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad8S32X64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad8S32X64,
@@ -10357,9 +11630,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeU32X64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeU32X64,
@@ -10374,9 +11649,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad16LeS32X64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad16LeS32X64,
@@ -10391,9 +11668,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeX64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeX64,
@@ -10408,9 +11687,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad64LeX64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad64LeX64,
@@ -10425,9 +11706,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XLoad32LeS64X64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XLoad32LeS64X64,
@@ -10442,9 +11725,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore8X64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore8X64,
@@ -10459,9 +11744,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore16LeX64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore16LeX64,
@@ -10476,9 +11763,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore32LeX64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore32LeX64,
@@ -10493,9 +11782,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::XStore64LeX64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::XStore64LeX64,
@@ -10510,9 +11801,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::MemoryCopy,
@@ -10527,9 +11820,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::MemoryMove,
@@ -10544,9 +11839,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::MemorySet<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::MemorySet,
@@ -10561,9 +11858,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::MemoryCompare,
@@ -10578,9 +11877,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::MemoryCopy8<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::MemoryCopy8,
@@ -10595,9 +11896,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::MemoryCopy64<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::MemoryCopy64,
@@ -10612,9 +11915,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::DataAddress<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::DataAddress,
@@ -10629,9 +11934,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()> {
         let _ = operands;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Directed {
             opcode: Opcode::FunctionAddress,
@@ -10978,6 +12285,21 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         Ok(())
     }
 
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::PacketDataRange(*operands));
+        Ok(())
+    }
+
     /// Refuses, because this machine selects no instruction.
     ///
     /// It writes down what it is directed and nothing else, so a body that
@@ -11050,15 +12372,16 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     #[inline]
     fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
         let Labeled { step } = labeled;
-        if step != self.steps {
-            bail!(
-                InvalidInput,
-                "a label names a step other than the one it stands before"
+        (step == self.steps).then_some(()).ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
             )
-        }
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        })?;
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.directives.push(Directive::Label { step });
         Ok(())
     }
@@ -11066,9 +12389,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     #[inline]
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
         let Called { record, machine } = called;
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Foreign { record, machine });
         Ok(())
@@ -11076,9 +12401,11 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        if self.open.is_none() {
-            bail!(InvalidInput, "a directive arrived with no record open")
-        }
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
         self.steps += 1;
         self.directives.push(Directive::Trap { trapped });
         Ok(())

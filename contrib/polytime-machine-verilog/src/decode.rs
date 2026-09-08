@@ -8,12 +8,12 @@
 
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value},
-    register::Register,
     executable::{
         ByteOrder, Instruction, Instructions, Opcode, OperandLayout,
         PACKED_REGISTER_BITS, PACKED_REGISTER_MASK, PACKED_SHIFT_AMOUNT_MASK,
         instructions,
     },
+    register::Register,
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
@@ -42,7 +42,13 @@ pub struct Fields {
 
 impl Default for Fields {
     fn default() -> Self {
-        Self { aux: 0, immediate: 0, regs: [Register::R0; 4], record: 0, target: 0 }
+        Self {
+            aux: 0,
+            immediate: 0,
+            regs: [Register::R0; 4],
+            record: 0,
+            target: 0,
+        }
     }
 }
 
@@ -165,7 +171,9 @@ impl<'a> Operands<'a> {
 
     #[inline]
     fn register(&mut self) -> Result<Register> {
-        Register::named(self.byte()?).ok_or_else(|| error!(InvalidData, "an operand names no integer register"))
+        Register::named(self.byte()?).ok_or_else(|| {
+            error!(InvalidData, "an operand names no integer register")
+        })
     }
 
     #[inline]
@@ -299,7 +307,8 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
         }
         OperandLayout::PackedU6 => {
             let bits = operands.u16()?;
-            fields.aux = u32::from(packed_amount(bits, PACKED_REGISTER_BITS * 2)?);
+            fields.aux =
+                u32::from(packed_amount(bits, PACKED_REGISTER_BITS * 2)?);
             fields.regs = [
                 packed_register(bits, 0)?,
                 packed_register(bits, PACKED_REGISTER_BITS)?,
@@ -587,9 +596,12 @@ pub fn seek(
 /// one this layout describes.
 fn packed_register(bits: u16, shift: u16) -> Result<Register> {
     let field = (bits >> shift) & PACKED_REGISTER_MASK;
-    u8::try_from(field).ok().and_then(Register::named).ok_or_else(|| {
-        error!(InvalidData, "a packed register operand names no register")
-    })
+    u8::try_from(field)
+        .ok()
+        .and_then(Register::named)
+        .ok_or_else(|| {
+            error!(InvalidData, "a packed register operand names no register")
+        })
 }
 
 /// Reads one packed shift amount out of a `PackedU6` operand word.

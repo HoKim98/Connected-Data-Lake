@@ -1,13 +1,13 @@
 //! The [`Machine`] a synthesized Verilog design is.
 //!
-//! The emitted design is one always-block per record over a `case (pc)`,
-//! with a combinational block driving the memory port and the host-call
+//! The emitted design is one always-block over record and instruction cases,
+//! with registered transactions driving the memory port and the host-call
 //! handshake. This is that design evaluated in software: one pass of the
 //! loop below is one clock edge of the emitted block, so what the counter
 //! answers is the cycle count the design would take.
 //!
-//! Nothing here allocates. Every buffer is a fixed array or a slice the
-//! caller lends, which is the same discipline the hardware works under.
+//! Execution uses fixed arrays and caller-owned slices. Emission temporarily
+//! collects record arms before assembling the complete circuit.
 
 use ::core::{num::NonZeroU32, ops::Range};
 use alloc::vec::Vec;
@@ -226,11 +226,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         self.records
     }
 
-    /// Writes the module every emitted record is reached through.
+    /// Assembles all emitted records into one circuit with shared registers.
     ///
-    /// A record is a module of its own, so what selects between them is
-    /// written once every record is closed rather than by any one of
-    /// them.
+    /// The resulting module exposes `record` and packed `arguments` inputs,
+    /// sampled during reset. Direct calls and returns use its bounded return
+    /// stack without resetting the callee's arguments.
     pub fn emit_top(&mut self) -> Result<usize> {
         if self.assembled {
             return Ok(self.emitted);
@@ -243,14 +243,20 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         }
         let fragments = self.object[..self.emitted].to_vec();
         let mut sink = Sink::new(self.object);
-        emit::module_open(&mut sink, emit::ModuleOpening {
-            options: &self.options,
-            record: None,
-            registers: register_width::<REGISTERS>(),
-            stack_top: linear_length(self.linear)?,
-        })?;
+        emit::module_open(
+            &mut sink,
+            emit::ModuleOpening {
+                options: &self.options,
+                record: None,
+                registers: register_width::<REGISTERS>(),
+                stack_top: linear_length(self.linear)?,
+            },
+        )?;
         for record in &self.emitted_records {
-            sink.sized_decimal(self.options.address_bits, u64::from(record.record))?;
+            sink.sized_decimal(
+                self.options.address_bits,
+                u64::from(record.record),
+            )?;
             sink.text(": begin\ncase (pc)\n")?;
             sink.bytes_of(&fragments[record.arms.clone()])?;
             sink.text("default: begin trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1; end\nendcase\nend\n")?;
@@ -1138,8 +1144,16 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
-        if self.assembled || self.emitted_records.iter().any(|emitted| emitted.record == record) {
-            bail!(InvalidInput, "the record is already part of the emitted circuit")
+        if self.assembled
+            || self
+                .emitted_records
+                .iter()
+                .any(|emitted| emitted.record == record)
+        {
+            bail!(
+                InvalidInput,
+                "the record is already part of the emitted circuit"
+            )
         }
         if self.opened.is_some() {
             bail!(InvalidInput, "a record stands open for emission")
@@ -1156,12 +1170,15 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             bail!(StorageFull, "the object buffer is too small")
         };
         let mut sink = Sink::new(room);
-        emit::module_open(&mut sink, emit::ModuleOpening {
-            options,
-            record: Some(record),
-            registers: register_width::<REGISTERS>(),
-            stack_top,
-        })?;
+        emit::module_open(
+            &mut sink,
+            emit::ModuleOpening {
+                options,
+                record: Some(record),
+                registers: register_width::<REGISTERS>(),
+                stack_top,
+            },
+        )?;
         let written = sink.written();
         *emitted += written;
         self.opened = Some(record);
@@ -1173,7 +1190,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn close(&mut self) -> Result<usize> {
-        let record = self.opened.take().ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        let record = self.opened.take().ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
         self.emitted_records.push(EmittedRecord {
             record,
             arms: self.opened_arms..self.emitted,
@@ -1237,11 +1256,18 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Ret(&mut self, operands: &carried::Ret<'_>) -> Result<()> {
         let _ = operands;
-        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
-        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
         sink.text(": begin\n")?;
         sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
         self.emitted += sink.written();
@@ -1252,16 +1278,29 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call(&mut self, operands: &carried::Call<'_>) -> Result<()> {
         let _ = operands;
-        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
-        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(operands.record),
+        )?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
         self.emitted += sink.written();
@@ -1272,18 +1311,43 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call1(&mut self, operands: &carried::Call1<'_>) -> Result<()> {
         let _ = operands;
-        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(0).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
-        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
-        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        self.registers
+            .get(usize::from(operands.argument0.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers.first().ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "the register file has no room for the call arguments"
+            )
+        })?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(operands.record),
+        )?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -1297,19 +1361,51 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call2(&mut self, operands: &carried::Call2<'_>) -> Result<()> {
         let _ = operands;
-        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(usize::from(operands.argument1.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(1).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
-        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
-        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        self.registers
+            .get(usize::from(operands.argument0.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.argument1.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers.get(1).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "the register file has no room for the call arguments"
+            )
+        })?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(operands.record),
+        )?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -1326,20 +1422,59 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call3(&mut self, operands: &carried::Call3<'_>) -> Result<()> {
         let _ = operands;
-        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(usize::from(operands.argument1.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(usize::from(operands.argument2.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(2).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
-        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
-        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        self.registers
+            .get(usize::from(operands.argument0.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.argument1.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.argument2.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers.get(2).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "the register file has no room for the call arguments"
+            )
+        })?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(operands.record),
+        )?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -1359,21 +1494,67 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call4(&mut self, operands: &carried::Call4<'_>) -> Result<()> {
         let _ = operands;
-        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(usize::from(operands.argument1.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(usize::from(operands.argument2.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(usize::from(operands.argument3.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
-        self.registers.get(3).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
-        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
-        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        self.registers
+            .get(usize::from(operands.argument0.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.argument1.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.argument2.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers
+            .get(usize::from(operands.argument3.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "the call argument is outside the register file"
+                )
+            })?;
+        self.registers.get(3).ok_or_else(|| {
+            error!(
+                InvalidInput,
+                "the register file has no room for the call arguments"
+            )
+        })?;
+        self.opened.ok_or_else(|| {
+            error!(InvalidInput, "no record is open for emission")
+        })?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the object buffer is too small")
+        })?;
         let mut sink = Sink::new(room);
         sink.text("            ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position),
+        )?;
         sink.text(": begin\n")?;
         sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(self.position) + 1,
+        )?;
         sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.sized_decimal(
+            self.options.address_bits,
+            u64::from(operands.record),
+        )?;
         sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
         sink.text("                        x[0] <= x[")?;
         sink.decimal(u64::from(operands.argument0.register.number()))?;
@@ -1427,8 +1608,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIf.tag()),
-                operands.condition.register.number(),
-                operands.condition.register.number(),
+                operands.condition.register,
+                operands.condition.register,
                 0,
                 operands.target,
             )
@@ -1447,8 +1628,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfNot.tag()),
-                operands.condition.register.number(),
-                operands.condition.register.number(),
+                operands.condition.register,
+                operands.condition.register,
                 0,
                 operands.target,
             )
@@ -1467,8 +1648,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXeq32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1487,8 +1668,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXneq32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1507,8 +1688,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslt32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1527,8 +1708,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslteq32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1547,8 +1728,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXult32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1567,8 +1748,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXulteq32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1587,8 +1768,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXeq64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1607,8 +1788,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXneq64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1627,8 +1808,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslt64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1647,8 +1828,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslteq64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1667,8 +1848,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXult64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1687,8 +1868,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXulteq64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -1707,8 +1888,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXeq32I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs.cast_signed()),
                 operands.target,
             )
@@ -1727,8 +1908,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXeq32I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1747,8 +1928,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXneq32I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1767,8 +1948,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXneq32I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1787,8 +1968,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslt32I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1807,8 +1988,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslt32I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1827,8 +2008,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgt32I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1847,8 +2028,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgt32I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1867,8 +2048,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslteq32I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1887,8 +2068,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslteq32I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1907,8 +2088,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgteq32I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1927,8 +2108,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgteq32I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1947,8 +2128,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXult32U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1967,8 +2148,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXult32U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -1987,8 +2168,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXulteq32U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2007,8 +2188,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXulteq32U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2027,8 +2208,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugt32U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2047,8 +2228,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugt32U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2067,8 +2248,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugteq32U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2087,8 +2268,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugteq32U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2107,8 +2288,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXeq64I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2127,8 +2308,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXeq64I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs.cast_signed()),
                 operands.target,
             )
@@ -2147,8 +2328,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXneq64I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2167,8 +2348,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXneq64I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2187,8 +2368,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslt64I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2207,8 +2388,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslt64I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2227,8 +2408,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgt64I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2247,8 +2428,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgt64I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2267,8 +2448,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslteq64I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2287,8 +2468,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXslteq64I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2307,8 +2488,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgteq64I8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2327,8 +2508,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgteq64I32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2347,8 +2528,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXult64U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2367,8 +2548,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXult64U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2387,8 +2568,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXulteq64U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2407,8 +2588,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXulteq64U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2427,8 +2608,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugt64U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2447,8 +2628,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugt64U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2467,8 +2648,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugteq64U8.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2487,8 +2668,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugteq64U32.tag()),
-                operands.lhs.register.number(),
-                operands.lhs.register.number(),
+                operands.lhs.register,
+                operands.lhs.register,
                 i64::from(operands.rhs),
                 operands.target,
             )
@@ -2518,8 +2699,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -2535,7 +2716,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
+                operands.into.register,
                 0,
             )
         })
@@ -2552,7 +2733,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
+                operands.into.register,
                 1,
             )
         })
@@ -2569,7 +2750,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
+                operands.into.register,
                 i64::from(operands.immediate).cast_unsigned(),
             )
         })
@@ -2586,7 +2767,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
+                operands.into.register,
                 i64::from(operands.immediate).cast_unsigned(),
             )
         })
@@ -2603,7 +2784,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
+                operands.into.register,
                 i64::from(operands.immediate).cast_unsigned(),
             )
         })
@@ -2620,7 +2801,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
+                operands.into.register,
                 operands.immediate.cast_unsigned(),
             )
         })
@@ -2638,9 +2819,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -2657,8 +2838,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd32U8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2676,8 +2857,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd32U32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2695,9 +2876,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -2714,8 +2895,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd64U8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2733,8 +2914,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd64U32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2752,10 +2933,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmadd32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                operands.addend.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                operands.addend.register,
             )
         })
     }
@@ -2772,10 +2953,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmadd64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                operands.addend.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
+                operands.addend.register,
             )
         })
     }
@@ -2792,9 +2973,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsub32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -2811,8 +2992,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsub32U8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2830,8 +3011,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsub32U32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2849,9 +3030,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsub64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -2868,8 +3049,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsub64U8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2887,8 +3068,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsub64U32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2906,9 +3087,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XMul32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -2925,8 +3106,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmul32S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2944,8 +3125,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmul32S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -2963,9 +3144,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XMul64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -2982,8 +3163,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmul64S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -3001,8 +3182,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmul64S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -3020,8 +3201,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xctz32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3038,8 +3219,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xctz64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3056,8 +3237,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xclz32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3074,8 +3255,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xclz64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3092,8 +3273,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xpopcnt32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3110,8 +3291,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xpopcnt64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3128,9 +3309,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xrotl32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3147,9 +3328,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xrotl64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3166,9 +3347,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xrotr32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3185,9 +3366,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xrotr64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3204,9 +3385,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshl32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3223,9 +3404,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr32S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3242,9 +3423,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr32U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3261,9 +3442,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshl64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3280,9 +3461,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr64S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3299,9 +3480,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr64U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3318,8 +3499,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshl32U6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -3337,8 +3518,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr32SU6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -3356,8 +3537,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr32UU6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -3375,8 +3556,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshl64U6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -3394,8 +3575,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr64SU6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -3413,8 +3594,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xshr64UU6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -3432,8 +3613,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xneg32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3450,8 +3631,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xneg64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -3468,9 +3649,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xeq64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3487,9 +3668,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xneq64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3506,9 +3687,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xslt64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3525,9 +3706,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xslteq64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3544,9 +3725,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xult64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3563,9 +3744,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xulteq64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3582,9 +3763,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xeq32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3601,9 +3782,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xneq32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3620,9 +3801,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xslt32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3639,9 +3820,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xslteq32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3658,9 +3839,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xult32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3677,9 +3858,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xulteq32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -3696,8 +3877,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad8U32O32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3715,8 +3896,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad8S32O32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3734,8 +3915,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad16LeU32O32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3753,8 +3934,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad16LeS32O32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3772,8 +3953,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad32LeO32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3791,8 +3972,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad64LeO32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3810,8 +3991,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore8O32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3829,8 +4010,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore16LeO32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3848,8 +4029,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore32LeO32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3867,8 +4048,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore64LeO32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3886,8 +4067,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad8U32Z.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3905,8 +4086,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad8S32Z.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3924,8 +4105,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad16LeU32Z.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3943,8 +4124,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad16LeS32Z.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3962,8 +4143,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad32LeZ.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -3981,8 +4162,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad64LeZ.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -4000,8 +4181,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore8Z.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -4019,8 +4200,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore16LeZ.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -4038,8 +4219,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore32LeZ.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -4057,8 +4238,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XStore64LeZ.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -4363,8 +4544,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Zext8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4381,8 +4562,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Zext16.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4399,8 +4580,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Zext32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4417,8 +4598,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Sext8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4435,8 +4616,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Sext16.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4453,8 +4634,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Sext32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4471,8 +4652,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XAbs32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4489,8 +4670,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XAbs64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -4507,9 +4688,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XDiv32S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4526,9 +4707,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XDiv64S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4545,9 +4726,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XDiv32U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4564,9 +4745,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XDiv64U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4583,9 +4764,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XRem32S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4602,9 +4783,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XRem64S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4621,9 +4802,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XRem32U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4640,9 +4821,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XRem64U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4659,9 +4840,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBand32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4678,8 +4859,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xband32S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4697,8 +4878,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xband32S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4716,9 +4897,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBand64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4735,8 +4916,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xband64S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4754,8 +4935,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xband64S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4773,9 +4954,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBor32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4792,8 +4973,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbor32S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4811,8 +4992,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbor32S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4830,9 +5011,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBor64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4849,8 +5030,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbor64S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4868,8 +5049,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbor64S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4887,9 +5068,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBxor32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4906,8 +5087,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbxor32S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4925,8 +5106,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbxor32S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4944,9 +5125,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBxor64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -4963,8 +5144,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbxor64S8.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -4982,8 +5163,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbxor64S32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.immediate),
             )
         })
@@ -5001,8 +5182,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBnot32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -5019,8 +5200,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XBnot64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -5037,9 +5218,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmin32U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5056,9 +5237,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmin32S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5075,9 +5256,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmax32U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5094,9 +5275,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmax32S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5113,9 +5294,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmin64U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5132,9 +5313,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmin64S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5151,9 +5332,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmax64U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5170,9 +5351,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xmax64S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5189,10 +5370,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XSelect32.tag()),
-                operands.into.register.number(),
-                operands.condition.register.number(),
-                operands.if_true.register.number(),
-                operands.if_false.register.number(),
+                operands.into.register,
+                operands.condition.register,
+                operands.if_true.register,
+                operands.if_false.register,
             )
         })
     }
@@ -5209,10 +5390,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XSelect64.tag()),
-                operands.into.register.number(),
-                operands.condition.register.number(),
-                operands.if_true.register.number(),
-                operands.if_false.register.number(),
+                operands.into.register,
+                operands.condition.register,
+                operands.if_true.register,
+                operands.if_false.register,
             )
         })
     }
@@ -5267,7 +5448,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 options,
                 position,
                 register_width::<REGISTERS>(),
-                operands.into.register.number(),
+                operands.into.register,
             )
         })
     }
@@ -5293,8 +5474,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Bswap32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -5311,8 +5492,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Bswap64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -5329,9 +5510,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd32UoverflowTrap.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5348,9 +5529,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xadd64UoverflowTrap.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5367,9 +5548,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XMulHi64S.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5386,9 +5567,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XMulHi64U.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -5405,8 +5586,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbmask32.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -5423,8 +5604,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xbmask64.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
             )
         })
     }
@@ -6622,8 +6803,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicLoadI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -6641,8 +6822,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicLoadI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -6660,8 +6841,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicLoadI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -6679,8 +6860,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicLoadI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -6698,8 +6879,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicLoadI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -6717,8 +6898,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicLoadI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -6736,8 +6917,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicLoadI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -6755,9 +6936,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicStoreI8.tag()),
-                operands.base.register.number(),
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6776,9 +6957,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicStoreI16Little.tag()),
-                operands.base.register.number(),
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6795,9 +6976,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicStoreI16Big.tag()),
-                operands.base.register.number(),
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6816,9 +6997,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicStoreI32Little.tag()),
-                operands.base.register.number(),
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6835,9 +7016,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicStoreI32Big.tag()),
-                operands.base.register.number(),
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6856,9 +7037,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicStoreI64Little.tag()),
-                operands.base.register.number(),
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6875,9 +7056,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicStoreI64Big.tag()),
-                operands.base.register.number(),
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6896,10 +7077,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicCompareAndSwapI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6916,10 +7097,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicCompareAndSwapI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6936,10 +7117,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicCompareAndSwapI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6956,10 +7137,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicCompareAndSwapI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6976,10 +7157,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicCompareAndSwapI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -6996,10 +7177,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicCompareAndSwapI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7016,10 +7197,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicCompareAndSwapI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7036,10 +7217,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAddI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7056,10 +7237,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAddI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7076,10 +7257,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAddI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7096,10 +7277,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAddI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7116,10 +7297,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAddI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7136,10 +7317,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAddI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7156,10 +7337,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAddI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7176,10 +7357,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSubI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7196,10 +7377,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSubI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7216,10 +7397,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSubI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7236,10 +7417,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSubI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7256,10 +7437,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSubI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7276,10 +7457,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSubI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7296,10 +7477,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSubI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7316,10 +7497,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAndI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7336,10 +7517,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAndI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7356,10 +7537,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAndI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7376,10 +7557,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAndI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7396,10 +7577,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAndI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7416,10 +7597,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAndI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7436,10 +7617,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicAndI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7456,10 +7637,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicNandI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7476,10 +7657,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicNandI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7496,10 +7677,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicNandI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7516,10 +7697,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicNandI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7536,10 +7717,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicNandI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7556,10 +7737,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicNandI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7576,10 +7757,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicNandI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7596,10 +7777,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicOrI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7616,10 +7797,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicOrI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7636,10 +7817,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicOrI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7656,10 +7837,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicOrI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7676,10 +7857,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicOrI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7696,10 +7877,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicOrI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7716,10 +7897,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicOrI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7736,10 +7917,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicXorI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7756,10 +7937,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicXorI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7776,10 +7957,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicXorI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7796,10 +7977,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicXorI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7816,10 +7997,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicXorI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7836,10 +8017,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicXorI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7856,10 +8037,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicXorI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7876,10 +8057,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicExchangeI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7898,10 +8079,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicExchangeI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7920,10 +8101,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicExchangeI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7942,10 +8123,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicExchangeI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7964,10 +8145,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicExchangeI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -7986,10 +8167,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicExchangeI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8008,10 +8189,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicExchangeI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8028,10 +8209,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMinI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8048,10 +8229,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMinI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8070,10 +8251,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMinI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8090,10 +8271,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMinI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8112,10 +8293,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMinI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8132,10 +8313,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMinI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8154,10 +8335,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMinI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8174,10 +8355,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMaxI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8194,10 +8375,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMaxI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8216,10 +8397,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMaxI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8236,10 +8417,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMaxI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8258,10 +8439,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMaxI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8278,10 +8459,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMaxI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8300,10 +8481,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicSignedMaxI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8320,10 +8501,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMinI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8340,10 +8521,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMinI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8362,10 +8543,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMinI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8382,10 +8563,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMinI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8404,10 +8585,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMinI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8424,10 +8605,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMinI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8446,10 +8627,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMinI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8466,10 +8647,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMaxI8.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8486,10 +8667,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMaxI16Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8508,10 +8689,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMaxI16Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8528,10 +8709,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMaxI32Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8550,10 +8731,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMaxI32Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8570,10 +8751,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMaxI64Little.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -8592,10 +8773,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::AtomicUnsignedMaxI64Big.tag()),
-                operands.into.register.number(),
-                operands.base.register.number(),
+                operands.into.register,
+                operands.base.register,
                 i64::from(operands.displacement),
-                operands.operand.register.number(),
+                operands.operand.register,
             )
         })
     }
@@ -9297,8 +9478,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad32LeS64O32.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -9316,8 +9497,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XLoad32LeS64Z.tag()),
-                operands.value.register.number(),
-                operands.base.register.number(),
+                operands.value.register,
+                operands.base.register,
                 i64::from(operands.displacement),
             )
         })
@@ -9620,9 +9801,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsgt32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9639,9 +9820,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsgteq32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9658,9 +9839,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xugt32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9677,9 +9858,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xugteq32.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9696,9 +9877,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsgt64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9715,9 +9896,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xsgteq64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9734,9 +9915,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xugt64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9753,9 +9934,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xugteq64.tag()),
-                operands.into.register.number(),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.into.register,
+                operands.lhs.register,
+                operands.rhs.register,
             )
         })
     }
@@ -9772,8 +9953,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgt32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -9792,8 +9973,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgteq32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -9812,8 +9993,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugt32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -9832,8 +10013,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugteq32.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -9852,8 +10033,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgt64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -9872,8 +10053,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXsgteq64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -9892,8 +10073,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugt64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -9912,8 +10093,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::BrIfXugteq64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
+                operands.lhs.register,
+                operands.rhs.register,
                 0,
                 operands.target,
             )
@@ -10007,8 +10188,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xlowbits32U6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -10026,8 +10207,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xlowbits64U6.tag()),
-                operands.into.register.number(),
-                operands.from.register.number(),
+                operands.into.register,
+                operands.from.register,
                 i64::from(operands.by),
             )
         })
@@ -10045,7 +10226,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XaddBrIfXneq32I32.tag()),
-                operands.lhs.register.number(),
+                operands.lhs.register,
                 i64::from(operands.by),
                 operands.rhs,
                 operands.landing,
@@ -10065,7 +10246,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::XaddBrIfXneq64I32.tag()),
-                operands.lhs.register.number(),
+                operands.lhs.register,
                 i64::from(operands.by),
                 operands.rhs,
                 operands.landing,
@@ -10085,7 +10266,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xacc32U32.tag()),
-                operands.lhs.register.number(),
+                operands.lhs.register,
                 operands.rhs,
             )
         })
@@ -10103,7 +10284,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xacc64U32.tag()),
-                operands.lhs.register.number(),
+                operands.lhs.register,
                 operands.rhs,
             )
         })
@@ -10121,7 +10302,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xand32U32.tag()),
-                operands.lhs.register.number(),
+                operands.lhs.register,
                 operands.rhs,
             )
         })
@@ -10139,7 +10320,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
                 position,
                 register_width::<REGISTERS>(),
                 u32::from(Opcode::Xand64U32.tag()),
-                operands.lhs.register.number(),
+                operands.lhs.register,
                 operands.rhs,
             )
         })
@@ -10440,6 +10621,17 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     fn emit_PacketDataEnd(
         &mut self,
         _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
         bail!(
             Unsupported,

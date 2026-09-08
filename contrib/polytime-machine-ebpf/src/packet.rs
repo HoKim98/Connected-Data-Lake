@@ -23,6 +23,15 @@
 //! emitted as the context-field loads the XDP verifier turns into full-width
 //! packet pointers. The skb-only ABS/IND family does not belong in an XDP
 //! program; the kernel-mode tests exercise both program-type boundaries.
+//!
+//! PacketDataRange compares the original full-width boundaries and a checked
+//! unsigned prefix in eight fixed instructions. Its private register holds
+//! the candidate end; only the named answer is overwritten. Native unsigned
+//! branches reject reversed windows, wrapping sums and short prefixes before
+//! writing canonical zero or one. Linux limits packet range proofs to 65535
+//! bytes, so wider constants are refused before any instruction is written.
+//! The caller retains the original pointer through native moves, typed stack
+//! spills and BPF calls. A scalar or reloaded pointer gains no verifier proof.
 
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
@@ -36,6 +45,8 @@ pub(crate) const EMPTY_SLOT: Insn = Insn {
     offset: 0,
     immediate: 0,
 };
+
+pub(crate) const RANGE_SLOTS: usize = 8;
 
 pub(crate) struct Holding {
     pub register: Register,
@@ -51,7 +62,7 @@ pub(crate) fn held(holding: Holding) -> Result<Register> {
             "the packet operand names no writable eBPF register"
         )
     }
-    Ok(holding.register)
+    Ok(crate::abi::REGISTERS[usize::from(holding.register.number())])
 }
 
 pub(crate) struct Absolute {

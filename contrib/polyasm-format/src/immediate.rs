@@ -188,7 +188,8 @@ mod tests {
             | OperandLayout::AtomicStore
             | OperandLayout::SteppedTarget
             | OperandLayout::Atomic => Some(Immediate::Signed),
-            OperandLayout::TwoRegistersU8
+            OperandLayout::PacketRange
+            | OperandLayout::TwoRegistersU8
             | OperandLayout::PackedU6
             | OperandLayout::AddressGuardedLoad
             | OperandLayout::AddressGuardedStore
@@ -230,7 +231,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 551);
+        assert_eq!(covered, 552);
         assert_eq!(
             every_opcode().len() - covered,
             52,
@@ -385,9 +386,9 @@ mod tests {
         }
 
         assert_eq!(signed, 244);
-        assert_eq!(unsigned, 100);
+        assert_eq!(unsigned, 101);
         assert_eq!(absent, 259);
-        assert_eq!(signed + unsigned + absent, 603);
+        assert_eq!(signed + unsigned + absent, 604);
     }
 
     /// The registry holds no four-byte integer constant read as unsigned.

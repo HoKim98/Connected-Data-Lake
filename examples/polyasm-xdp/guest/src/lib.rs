@@ -26,15 +26,10 @@ pub fn filter(packet: &[u8]) -> Action {
 /// Adapt the runtime-lent packet context to the portable packet filter.
 #[cfg(target_abi = "polyasm")]
 pub fn polyasm_entry(context: &polyasm::PacketContext) -> u32 {
-    use polyasm::packet::{PacketDataLoad16BeAbs, packet_data_load16be_abs};
-
-    if context.bytes().len() < 14 {
+    let Some(header) = context.window().prefix::<14>() else {
         return Action::Drop as u32;
-    }
-    match packet_data_load16be_abs(PacketDataLoad16BeAbs::<12> { context }) {
-        0x0800 => Action::Drop as u32,
-        _ => Action::Pass as u32,
-    }
+    };
+    filter(header) as u32
 }
 
 #[cfg(target_abi = "polyasm")]

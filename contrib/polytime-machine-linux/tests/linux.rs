@@ -26,7 +26,10 @@ fn enter_privileged(request: Privilege<'_>) -> bool {
     let output = Command::new("sudo")
         .args(["-n", "env"])
         .arg(format!("{}=1", request.environment))
-        .arg(::std::env::current_exe().expect("the Linux runner test has a path"))
+        .arg(
+            ::std::env::current_exe()
+                .expect("the Linux runner test has a path"),
+        )
         .arg(request.test)
         .args(["--exact", "--nocapture"])
         .output()
@@ -127,10 +130,10 @@ impl TestLink {
     }
 
     fn details(&self) -> String {
-        String::from_utf8(command(
-            "ip",
-            &["-details", "link", "show", "dev", &self.endpoint],
-        ).stdout)
+        String::from_utf8(
+            command("ip", &["-details", "link", "show", "dev", &self.endpoint])
+                .stdout,
+        )
         .expect("ip link details are UTF-8")
     }
 

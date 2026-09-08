@@ -540,7 +540,8 @@ mod tests {
             | OperandLayout::AddressOffsetLoad
             | OperandLayout::AddressOffsetStore
             | OperandLayout::PackedU6 => 2,
-            OperandLayout::PacketIndirect
+            OperandLayout::PacketRange
+            | OperandLayout::PacketIndirect
             | OperandLayout::PackedRegisters
             | OperandLayout::ThreeRegisters
             | OperandLayout::CountedCopy
@@ -608,7 +609,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 512);
+        assert_eq!(covered, 513);
         assert_eq!(guarded, 39);
     }
 
@@ -932,12 +933,12 @@ mod tests {
             .count();
         assert_eq!(
             (rows, addressing, atomics),
-            (603, 228, 98),
+            (604, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
             atomics - 7,
-            rows - 512,
+            rows - 513,
             "the rows outside what the schema walk covers are not the \
              atomic stores and the read-modify-writes",
         );

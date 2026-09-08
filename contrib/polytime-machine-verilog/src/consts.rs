@@ -120,8 +120,8 @@ pub(crate) const MODULE_PREFIX: &str = "polytime";
 ///
 /// Three of these are inputs the design is driven by (`clk`, `rst`, `start`)
 /// and three more are answers driven back into it (`mem_rdata`, `host_ready`,
-/// `host_answer`); the rest are outputs, and those are exactly what
-/// [`SELECTED`] multiplexes.
+/// `host_answer`); the rest are outputs, and the remaining ports describe the
+/// same shared execution circuit.
 pub(crate) const PORTS: &[&str] = &[
     "input wire clk,",
     "input wire rst,",
@@ -162,7 +162,8 @@ pub(crate) const RESET_ACTIVE_HIGH: bool = true;
 /// Register zero, which is where PolyASM's calling convention leaves a
 /// return value. Named so that the one place this design reads an answer says
 /// which register it means rather than carrying a bare zero.
-pub(crate) const RESULT_REGISTER: ::polyasm_format::register::Register = ::polyasm_format::register::Register::R0;
+pub(crate) const RESULT_REGISTER: ::polyasm_format::register::Register =
+    ::polyasm_format::register::Register::R0;
 
 /// How many bytes at the top of linear memory the guest stack may take.
 ///

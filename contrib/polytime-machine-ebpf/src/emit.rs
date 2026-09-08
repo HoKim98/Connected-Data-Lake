@@ -223,11 +223,12 @@ impl Opened {
 
 /// The machine eBPF is.
 ///
-/// `REGISTERS` is the guest file the trait carries; a guest register lands on
-/// the eBPF register of the same number, so the file can be no wider than
-/// [`FRAME_POINTER`]. Where it is narrower, the register just below the frame
-/// pointer is free and this machine uses it as the scratch eBPF's
-/// two-operand arithmetic needs.
+/// `REGISTERS` is the guest file the trait carries. X0 occupies native R5,
+/// which Linux carries into local callees; X5 occupies native R0. Other
+/// registers retain their numbers. The return instruction transfers X0 to
+/// native R0, and local calls transfer native R0 back to X0. A kernel entry
+/// receives its context in native R1; callers entering a Rust body place that
+/// context in native R5. The guest file can be no wider than [`FRAME_POINTER`].
 #[derive(Clone, Debug)]
 pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     options: crate::options::BpfMachineOptions,
@@ -439,6 +440,8 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             Slots::new(&mut self.code),
             written,
         );
+        assembler.register_assignment = crate::abi::REGISTERS;
+        assembler.frame_bytes = self.frame_bytes;
         let answer = body(&mut assembler);
         self.written = assembler.written().to_usize();
         answer
@@ -463,17 +466,6 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         Ok(())
     }
 
-    fn relocate(&mut self, at: u32, record: u32) -> Result<()> {
-        let Some(within) = self.open else {
-            bail!(InvalidInput, "a call arrived with no record open")
-        };
-        let Some(slot) = self.relocations.get_mut(self.relocation_count) else {
-            bail!(OutOfMemory, "this machine holds no further call")
-        };
-        *slot = Relocation { at, record, within };
-        self.relocation_count += 1;
-        Ok(())
-    }
 }
 
 impl<const REGISTERS: usize, const STEPS: usize> Environment
@@ -532,9 +524,9 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
         Capabilities {
             arch: Arch::Bpf,
             requires: crate::consts::REQUIRES,
-            held_registers: ::core::num::NonZeroU32::new(u32::from(
-                FRAME_POINTER,
-            )),
+            held_registers: ::core::num::NonZeroU32::new(
+                REGISTERS.min(usize::from(FRAME_POINTER)) as u32,
+            ),
             instructions,
             ordering: Ordering::Sequential,
             windows: Windows {
@@ -929,6 +921,22 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 ],
                 immediate: 0,
                 auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataRange(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataRange.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.start.register.number(),
+                    operands.end.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: operands.length,
                 target: None,
                 callee: None,
                 pc: 0,
@@ -9733,14 +9741,17 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         let Finishing { emits, into } = finishing;
         let packet_loads = emits.iter().try_fold(false, |packet_loads, selected| {
             Ok::<_, ::wasm_direct_core::error::Error>(packet_loads || matches!(selected.opcode()?.operand_layout(),
-                ::polyasm_format::executable::OperandLayout::PacketAbsolute | ::polyasm_format::executable::OperandLayout::PacketIndirect))
+                ::polyasm_format::executable::OperandLayout::PacketAbsolute
+                    | ::polyasm_format::executable::OperandLayout::PacketIndirect
+                    | ::polyasm_format::executable::OperandLayout::PacketRange))
         })?;
         if !packet_loads {
             let mut assembler =
                 Assembler::new(&self.options, REGISTERS, Bytes::new(into), 0);
+            assembler.register_assignment = crate::abi::REGISTERS;
             for (index, emit) in emits.iter().enumerate() {
                 let distance = match emit.target {
-                    Some(target) => Some(select::distance(
+                    Some(target) => Some(select::polyasm_distance(
                         &self.options,
                         REGISTERS,
                         emits,
@@ -9778,7 +9789,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         machine.open(0)?;
         for (index, emit) in emits.iter().enumerate() {
             let distance = match emit.target {
-                Some(target) => Some(select::distance(
+                Some(target) => Some(select::polyasm_distance(
                     &self.options,
                     REGISTERS,
                     emits,
@@ -10065,6 +10076,16 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                         },
                     ))?
                 }
+                Opcode::PacketDataRange => {
+                    machine.emit(&OpCode::PacketDataRange(
+                        ::polyasm_format::operands::PacketDataRange {
+                            answer: integer(emit.registers[0])?,
+                            start: integer(emit.registers[1])?,
+                            end: integer(emit.registers[2])?,
+                            length: emit.auxiliary,
+                        },
+                    ))?
+                }
                 _ => {
                     machine.assemble(|assembler| {
                         assembler.lower(emit, distance)
@@ -10100,11 +10121,32 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     #[inline]
     fn emit_Ret(
         &mut self,
-        operands: &::polyasm_format::operands::carried::Ret<'_>,
+        _operands: &::polyasm_format::operands::carried::Ret<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.assemble(|assembler| assembler.returned())?;
-        self.stepped()
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "a return needs an open record")
+        })?;
+        let next = self.written.checked_add(2).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "return instruction count overflow")
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "return step count overflow")
+        })?;
+        self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF return exceeds its instruction arena")
+        })?.copy_from_slice(&[
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R0.number() | (Register::R5.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn { opcode: 0x95, registers: 0, offset: 0, immediate: 0 },
+        ]);
+        self.written = next;
+        self.steps = step;
+        Ok(())
     }
 
     #[inline]
@@ -10112,9 +10154,44 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call<'_>,
     ) -> Result<()> {
-        let at = self.assemble(|assembler| assembler.call())?;
-        self.relocate(at, operands.record)?;
-        self.stepped()
+        use ::polyasm_format::register::Register;
+        let within = self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "a call needs an open record")
+        })?;
+        let next = self.written.checked_add(2).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call instruction count overflow")
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call step count overflow")
+        })?;
+        let at = u32::try_from(self.written + 0).map_err(|_| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call location exceeds u32")
+        })?;
+        let relocation = self.relocations.get_mut(self.relocation_count).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call relocation arena is full")
+        })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call exceeds its instruction arena")
+        })?;
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0x85,
+                registers: 0x10,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R5.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+        ]);
+        *relocation = Relocation { at, record: operands.record, within };
+        self.relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        Ok(())
     }
 
     #[inline]
@@ -10122,8 +10199,69 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call1`")
+        use ::polyasm_format::register::Register;
+        let within = self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "a call needs an open record")
+        })?;
+        let argument0 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument0.register,
+            registers: REGISTERS,
+        })?;
+        let stack_bytes = self.frame_bytes.checked_add(7)
+            .map(|bytes| bytes & !7)
+            .and_then(|bytes| bytes.checked_add(8))
+            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(Unsupported, "call arguments exceed the native stack frame")
+            })?;
+        let argument0_offset = -((stack_bytes - 0) as i16);
+        let next = self.written.checked_add(4).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call instruction count overflow")
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call step count overflow")
+        })?;
+        let at = u32::try_from(self.written + 2).map_err(|_| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call location exceeds u32")
+        })?;
+        let relocation = self.relocations.get_mut(self.relocation_count).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call relocation arena is full")
+        })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call exceeds its instruction arena")
+        })?;
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument0.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R5.number() | (Register::R10.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x85,
+                registers: 0x10,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R5.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+        ]);
+        *relocation = Relocation { at, record: operands.record, within };
+        self.relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        self.frame_peak = self.frame_peak.max(stack_bytes);
+        Ok(())
     }
 
     #[inline]
@@ -10131,8 +10269,86 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call2`")
+        use ::polyasm_format::register::Register;
+        let within = self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "a call needs an open record")
+        })?;
+        let argument0 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument0.register,
+            registers: REGISTERS,
+        })?;
+        let argument1 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument1.register,
+            registers: REGISTERS,
+        })?;
+        let stack_bytes = self.frame_bytes.checked_add(7)
+            .map(|bytes| bytes & !7)
+            .and_then(|bytes| bytes.checked_add(16))
+            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(Unsupported, "call arguments exceed the native stack frame")
+            })?;
+        let argument0_offset = -((stack_bytes - 8) as i16);
+        let argument1_offset = -((stack_bytes - 0) as i16);
+        let next = self.written.checked_add(6).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call instruction count overflow")
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call step count overflow")
+        })?;
+        let at = u32::try_from(self.written + 4).map_err(|_| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call location exceeds u32")
+        })?;
+        let relocation = self.relocations.get_mut(self.relocation_count).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call relocation arena is full")
+        })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call exceeds its instruction arena")
+        })?;
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument0.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument1.number() << 4),
+                offset: argument1_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R5.number() | (Register::R10.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R1.number() | (Register::R10.number() << 4),
+                offset: argument1_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x85,
+                registers: 0x10,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R5.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+        ]);
+        *relocation = Relocation { at, record: operands.record, within };
+        self.relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        self.frame_peak = self.frame_peak.max(stack_bytes);
+        Ok(())
     }
 
     #[inline]
@@ -10140,8 +10356,103 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call3`")
+        use ::polyasm_format::register::Register;
+        let within = self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "a call needs an open record")
+        })?;
+        let argument0 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument0.register,
+            registers: REGISTERS,
+        })?;
+        let argument1 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument1.register,
+            registers: REGISTERS,
+        })?;
+        let argument2 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument2.register,
+            registers: REGISTERS,
+        })?;
+        let stack_bytes = self.frame_bytes.checked_add(7)
+            .map(|bytes| bytes & !7)
+            .and_then(|bytes| bytes.checked_add(24))
+            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(Unsupported, "call arguments exceed the native stack frame")
+            })?;
+        let argument0_offset = -((stack_bytes - 16) as i16);
+        let argument1_offset = -((stack_bytes - 8) as i16);
+        let argument2_offset = -((stack_bytes - 0) as i16);
+        let next = self.written.checked_add(8).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call instruction count overflow")
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call step count overflow")
+        })?;
+        let at = u32::try_from(self.written + 6).map_err(|_| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call location exceeds u32")
+        })?;
+        let relocation = self.relocations.get_mut(self.relocation_count).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call relocation arena is full")
+        })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call exceeds its instruction arena")
+        })?;
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument0.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument1.number() << 4),
+                offset: argument1_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument2.number() << 4),
+                offset: argument2_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R5.number() | (Register::R10.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R1.number() | (Register::R10.number() << 4),
+                offset: argument1_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R2.number() | (Register::R10.number() << 4),
+                offset: argument2_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x85,
+                registers: 0x10,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R5.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+        ]);
+        *relocation = Relocation { at, record: operands.record, within };
+        self.relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        self.frame_peak = self.frame_peak.max(stack_bytes);
+        Ok(())
     }
 
     #[inline]
@@ -10149,8 +10460,120 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call4`")
+        use ::polyasm_format::register::Register;
+        let within = self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(InvalidInput, "a call needs an open record")
+        })?;
+        let argument0 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument0.register,
+            registers: REGISTERS,
+        })?;
+        let argument1 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument1.register,
+            registers: REGISTERS,
+        })?;
+        let argument2 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument2.register,
+            registers: REGISTERS,
+        })?;
+        let argument3 = crate::packet::held(crate::packet::Holding {
+            register: operands.argument3.register,
+            registers: REGISTERS,
+        })?;
+        let stack_bytes = self.frame_bytes.checked_add(7)
+            .map(|bytes| bytes & !7)
+            .and_then(|bytes| bytes.checked_add(32))
+            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(Unsupported, "call arguments exceed the native stack frame")
+            })?;
+        let argument0_offset = -((stack_bytes - 24) as i16);
+        let argument1_offset = -((stack_bytes - 16) as i16);
+        let argument2_offset = -((stack_bytes - 8) as i16);
+        let argument3_offset = -((stack_bytes - 0) as i16);
+        let next = self.written.checked_add(10).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call instruction count overflow")
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call step count overflow")
+        })?;
+        let at = u32::try_from(self.written + 8).map_err(|_| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "call location exceeds u32")
+        })?;
+        let relocation = self.relocations.get_mut(self.relocation_count).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call relocation arena is full")
+        })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(OutOfMemory, "the eBPF call exceeds its instruction arena")
+        })?;
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument0.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument1.number() << 4),
+                offset: argument1_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument2.number() << 4),
+                offset: argument2_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (argument3.number() << 4),
+                offset: argument3_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R5.number() | (Register::R10.number() << 4),
+                offset: argument0_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R1.number() | (Register::R10.number() << 4),
+                offset: argument1_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R2.number() | (Register::R10.number() << 4),
+                offset: argument2_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R3.number() | (Register::R10.number() << 4),
+                offset: argument3_offset,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x85,
+                registers: 0x10,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R5.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+        ]);
+        *relocation = Relocation { at, record: operands.record, within };
+        self.relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        self.frame_peak = self.frame_peak.max(stack_bytes);
+        Ok(())
     }
 
     #[inline]
@@ -23702,6 +24125,124 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             immediate: 0,
         };
         self.written += 1;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let start = crate::packet::held(crate::packet::Holding {
+            register: operands.start.register,
+            registers: REGISTERS,
+        })?;
+        let end = crate::packet::held(crate::packet::Holding {
+            register: operands.end.register,
+            registers: REGISTERS,
+        })?;
+        let scratch = Register::EVERY
+            .get(REGISTERS)
+            .copied()
+            .filter(|register| *register < Register::R10)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    Unsupported,
+                    "the packet range predicate needs one private eBPF register"
+                )
+            })?;
+        // Linux's packet range proof records at most MAX_PACKET_OFF bytes.
+        // Reject the original unsigned value before encoding an immediate.
+        let length = u16::try_from(operands.length).map_err(|_| {
+            ::wasm_direct_core::error::error!(
+                Unsupported,
+                "Linux eBPF packet range proofs cannot exceed 65535 bytes"
+            )
+        })?;
+        let first = self.written;
+        let next =
+            first
+                .checked_add(crate::packet::RANGE_SLOTS)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "packet range instruction count overflow"
+                    )
+                })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet range exceeds its instruction arena"
+            )
+        })?;
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0xbf,
+                registers: scratch.number() | (start.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x2d,
+                registers: start.number() | (end.number() << 4),
+                offset: 5,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x07,
+                registers: scratch.number(),
+                offset: 0,
+                immediate: i32::from(length),
+            },
+            Insn {
+                opcode: 0xad,
+                registers: scratch.number() | (start.number() << 4),
+                offset: 3,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x2d,
+                registers: scratch.number() | (end.number() << 4),
+                offset: 2,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xb7,
+                registers: answer.number(),
+                offset: 0,
+                immediate: 1,
+            },
+            Insn {
+                opcode: 0x05,
+                registers: 0,
+                offset: 1,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xb7,
+                registers: answer.number(),
+                offset: 0,
+                immediate: 0,
+            },
+        ]);
+        self.written = next;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             ::wasm_direct_core::error::error!(
                 OutOfMemory,

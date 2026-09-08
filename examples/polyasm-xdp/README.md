@@ -37,12 +37,15 @@ match u16::from_be_bytes([header[12], header[13]]) {
 
 ## 4. Linux 진입점 연결하기
 
-실행기가 빌려준 `PacketContext`에서 패킷 바이트를 얻습니다. 같은 `filter`를
-호출하므로 길이 검사와 EtherType 판정을 다시 작성할 필요가 없습니다.
+실행기가 빌려준 `PacketContext`에서 연속된 14바이트를 확인합니다.
+성공한 경우 같은 `filter`에 그 헤더를 넘깁니다.
 
 ```rust
 pub fn polyasm_entry(context: &polyasm::PacketContext) -> u32 {
-    filter(context.bytes()) as u32
+    let Some(header) = context.window().prefix::<14>() else {
+        return Action::Drop as u32;
+    };
+    filter(header) as u32
 }
 ```
 
@@ -77,6 +80,10 @@ cargo run -p polyasm-examples --features std -- xdp \
 ```
 
 산출물은 `target/polyasm-examples/polyasm_xdp_example.poly`입니다. `.poly`는 ELF 객체가 아니므로 `ip link ... obj`에 직접 넘기지 않습니다. Polytime의 eBPF machine이 명령을 내리고 Linux machine이 적재와 link 수명을 담당합니다.
+
+`build --machine xdp`가 만든 `.bpf` 파일은 같은 machine의 `run`과 `bench`로
+직접 실행할 수 있습니다. 원시 `.bpf`에는 함수 목록이 없으므로
+`--machine-record`를 지정하지 않습니다. 측정 파일 이름은 `PERF.csv`입니다.
 
 ## 8. 실제 Linux XDP에서 예제 실행하기
 

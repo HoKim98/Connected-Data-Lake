@@ -106,6 +106,8 @@ pub enum OperandLayout {
     PacketIndirect,
     /// Packet context and one provenance-preserving boundary answer.
     PacketBoundary,
+    /// A predicate preserving two packet boundaries and a constant length.
+    PacketRange,
     /// One integer register read and written, and an unsigned constant.
     ///
     /// The one schema whose register slot is both an operand and the
@@ -2495,6 +2497,8 @@ macro_rules! opcode_registry {
                     => [Integer Integer] => None;
                 PacketDataEnd = 5395 => PacketBoundary
                     => [Integer Integer] => None;
+                PacketDataRange = 5396 => PacketRange
+                    => [Integer Integer Integer] => Some(Unsigned);
         }
     };
 }

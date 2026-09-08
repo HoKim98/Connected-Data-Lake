@@ -5878,4 +5878,15 @@ impl Emitter for ShaderMachine {
             "PacketDataEnd requires a packet context; WGSL exposes only private linear memory"
         )
     }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        ::wasm_direct_core::error::bail!(
+            Unsupported,
+            "PacketDataRange requires a packet context; WGSL exposes only private linear memory"
+        )
+    }
 }

@@ -37,7 +37,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use ::polyasm_format::{
-    access::{Direction, Span, Value},
+    access::{AddressFamily, Direction, Span, Value},
     bank::Bank,
     executable::{
         AtomicOperation, ByteOrder, Opcode, OperandLayout, STACK_POINTER,
@@ -51,7 +51,7 @@ use ::polyasm_format::{
     width::{Width, condition as condition_width, precision, width},
 };
 use ::polytime_backend_jit::analysis::{
-    Bodies, passes,
+    Bodies,
     steps::{Body, Rebasing, Step, Window, program_target},
 };
 use ::polytime_core::{
@@ -128,6 +128,7 @@ where
         windows.stack_base.saturating_add(windows.stack_bytes),
     )?;
     let mut frames: Vec<Frame> = Vec::new();
+    let mut packets = packet::provenance::State::default();
     let mut answer = Ran::default();
     let mut here = entered(bodies, record)?;
     let mut index = 0_u32;
@@ -171,6 +172,7 @@ where
             step,
             environment,
             options,
+            packets: &mut packets,
         })? {
             Next::PacketRejected => {
                 write(environment, Some(Register::R0), 0)?;
@@ -276,6 +278,7 @@ struct Taking<'a, E: ?Sized> {
     step: &'a Step,
     environment: &'a mut E,
     options: &'a InterpretOptions,
+    packets: &'a mut packet::provenance::State,
 }
 
 /// Performs one step and answers where the run goes next.
@@ -289,18 +292,39 @@ where
         step,
         environment,
         options,
+        packets,
     } = taking;
     held(step, environment.registers().len())?;
+    let pointers =
+        packets.prepare(packet::provenance::Preparing { step, environment })?;
     if let Some(shape) = vector::named(step.opcode) {
         vector::performed::<E>(shape, bodies, step, environment)?;
         return Ok(Next::Onward);
     }
-    if let Some(access) = passes::access(step.opcode) {
+    if let Some(access) = step.opcode.access().filter(|access| {
+        access.atomic.is_none()
+            && matches!(
+                access.family,
+                AddressFamily::Offset | AddressFamily::Zero
+            )
+            && matches!(access.value, Value::Integer { .. } | Value::Float)
+            && !matches!(access.order, Some(ByteOrder::Big))
+    }) {
         let span = access.width;
         let base = read_slot::<E>(environment, step, ADDRESS_SLOT)?;
         let at = base.wrapping_add(unsigned(step.immediate));
         if matches!(access.direction, Direction::Read) {
-            let value = load::<E>(environment, at, span)?;
+            let pointer = step.regs[ADDRESS_SLOT]
+                .and_then(|register| pointers[usize::from(register.number())]);
+            let value = match packets.read(packet::provenance::Reading {
+                pointer,
+                address: at,
+                span,
+                environment,
+            })? {
+                Some(value) => value,
+                None => load::<E>(environment, at, span)?,
+            };
             let value =
                 if matches!(access.value, Value::Integer { signed: true }) {
                     sign_extended(value, span)
@@ -1480,6 +1504,7 @@ where
                 )
             }
             packet::validate(packet)?;
+            let window = packet::provenance::Window::from_context(packet)?;
             let offset = packet.data_start.bytes;
             let Some(boundary) =
                 packet.storage.address.value.checked_add(offset)
@@ -1490,6 +1515,16 @@ where
                 )
             };
             write(environment, step.regs[0], boundary)?;
+            packets.boundary(packet::provenance::Boundary {
+                register: step.regs[0].ok_or_else(|| {
+                    error!(
+                        InvalidData,
+                        "packet boundary has no answer register"
+                    )
+                })?,
+                window,
+                address: boundary,
+            });
             Next::Onward
         }
         Opcode::PacketDataEnd => {
@@ -1511,6 +1546,7 @@ where
                 )
             }
             packet::validate(packet)?;
+            let window = packet::provenance::Window::from_context(packet)?;
             let offset =
                 u64::try_from(packet.storage.bytes.len()).map_err(|_| {
                     error!(
@@ -1527,6 +1563,34 @@ where
                 )
             };
             write(environment, step.regs[0], boundary)?;
+            packets.boundary(packet::provenance::Boundary {
+                register: step.regs[0].ok_or_else(|| {
+                    error!(
+                        InvalidData,
+                        "packet boundary has no answer register"
+                    )
+                })?,
+                window,
+                address: boundary,
+            });
+            Next::Onward
+        }
+        Opcode::PacketDataRange => {
+            let start_address = read(environment, step.regs[1])?;
+            let end_address = read(environment, step.regs[2])?;
+            let answer = packets.check(packet::provenance::Checking {
+                start: step.regs[1].and_then(|register| {
+                    pointers[usize::from(register.number())]
+                }),
+                end: step.regs[2].and_then(|register| {
+                    pointers[usize::from(register.number())]
+                }),
+                start_address,
+                end_address,
+                length: step.aux,
+                environment,
+            })?;
+            write(environment, step.regs[0], answer)?;
             Next::Onward
         }
         Opcode::AtomicFence => {
@@ -1720,6 +1784,7 @@ where
         OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
+        | OperandLayout::PacketRange
         | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -1847,8 +1912,9 @@ fn counted(bodies: &Bodies, address: u64) -> Result<u32> {
 /// wrote: a schema the format grows answers "not atomic" without anyone
 /// having decided that it should. The atomic path is the one place in this
 /// lane that reads a row's access off the registry rather than off
-/// [`passes::access`], so a schema that reached it and was waved past would
-/// be performed as plain arithmetic. Every schema names itself here.
+/// [`::polytime_backend_jit::analysis::passes::access`], so a schema that
+/// reached it and was waved past would be performed as plain arithmetic. Every
+/// schema names itself here.
 const fn atomic(layout: OperandLayout) -> bool {
     match layout {
         OperandLayout::AtomicLoad
@@ -1862,6 +1928,7 @@ const fn atomic(layout: OperandLayout) -> bool {
         OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
+        | OperandLayout::PacketRange
         | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -1948,6 +2015,7 @@ where
         OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
+        | OperandLayout::PacketRange
         | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -2203,6 +2271,7 @@ fn immediate(step: &Step) -> i64 {
         OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
+        | OperandLayout::PacketRange
         | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -2356,6 +2425,7 @@ where
         OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
+        | OperandLayout::PacketRange
         | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
@@ -4539,12 +4609,12 @@ const fn ordered(ordering: Ordering) -> u64 {
 
 /// Performs one step of the atomic family.
 ///
-/// [`passes::access`] answers nothing for any of them, and on purpose: the
-/// pass reading it forwards a value from one access to the next, and an
-/// access another thread may be racing is exactly the one it must not fold.
-/// So the shape is asked of the registry here instead, which is the same
-/// reading [`::polytime_backend_jit::walk`] makes before it hands one of
-/// these to a machine.
+/// [`::polytime_backend_jit::analysis::passes::access`] answers nothing for any
+/// of them, and on purpose: the pass reading it forwards a value from one
+/// access to the next, and an access another thread may be racing is exactly
+/// the one it must not fold. So the shape is asked of the registry here
+/// instead, which is the same reading [`::polytime_backend_jit::walk`] makes
+/// before it hands one of these to a machine.
 ///
 /// The slots are the registry's and not this walk's: slot zero is the
 /// destination where the operation names one, [`ADDRESS_SLOT`] the base of

@@ -7,6 +7,8 @@
 use ::polytime_core::{Result, packet::Context};
 use ::wasm_direct_core::error::{bail, error};
 
+pub(crate) mod provenance;
+
 /// Refuses inconsistent storage before an instruction uses its addresses.
 pub(crate) fn validate(context: Context<'_>) -> Result<()> {
     let initial_end =

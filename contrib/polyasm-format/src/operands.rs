@@ -875,7 +875,7 @@ mod tests {
     fn the_registry_is_five_hundred_and_eighty_three_rows() {
         assert_eq!(
             (0..=u16::MAX).filter_map(Opcode::from_tag).count(),
-            603,
+            604,
             "the registry changed size, so the struct count changed with it",
         );
     }

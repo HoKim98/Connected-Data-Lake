@@ -32,13 +32,15 @@ impl Program {
                 bytes.len() % INSTRUCTION_BYTES,
             )
         }
-        let mut instructions = Vec::with_capacity(bytes.len() / INSTRUCTION_BYTES);
+        let mut instructions =
+            Vec::with_capacity(bytes.len() / INSTRUCTION_BYTES);
         for encoded in bytes.chunks_exact(INSTRUCTION_BYTES) {
-            let encoded: [u8; INSTRUCTION_BYTES] = encoded
-                .try_into()
-                .map_err(|_| ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::InvalidData,
-                ))?;
+            let encoded: [u8; INSTRUCTION_BYTES] =
+                encoded.try_into().map_err(|_| {
+                    ::wasm_direct_core::error::Error::from_kind(
+                        ::wasm_direct_core::error::ErrorKind::InvalidData,
+                    )
+                })?;
             instructions.push(Insn::from_bytes(encoded));
         }
         Ok(Self { instructions })

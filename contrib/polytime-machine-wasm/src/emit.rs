@@ -2311,6 +2311,10 @@ impl<
                 let _ = operands;
                 bail!(Unsupported, "WebAssembly has no packet-context ABI")
             }
+            OpCode::PacketDataRange(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
         };
         Ok(1)
     }
@@ -16288,6 +16292,14 @@ impl<
     fn emit_PacketDataEnd(
         &mut self,
         _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
         bail!(Unsupported, "WebAssembly has no packet-context ABI")
     }

@@ -12787,6 +12787,30 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.length.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataRange,
+            operands: [
+                row.answer.register.number(),
+                row.start.register.number(),
+                row.end.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn select(
         &self,
         selecting: Selecting<'_, '_, Self::Emit>,

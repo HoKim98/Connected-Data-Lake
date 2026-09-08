@@ -16,6 +16,7 @@ use ::polyasm_format::{
     board::{AtomicImplementation, InstructionClass},
     executable::{AtomicOperation, ByteOrder, Opcode, OperandLayout},
     fault::{Fault, fault},
+    register::Register,
     width::{Extension, Width, extension, width},
 };
 use ::polytime_core::Result;
@@ -29,11 +30,11 @@ use crate::{
 };
 
 /// Refuses a register the emitted file has not.
-fn admits(registers: u32, register: u8) -> Result<()> {
-    if u32::from(register) >= registers {
+fn admits(registers: u32, register: Register) -> Result<()> {
+    if u32::from(register.number()) >= registers {
         bail!(
             InvalidInput,
-            "x{register} is past the {registers} registers this design has"
+            "{register:?} is past the {registers} registers this design has"
         )
     }
     Ok(())
@@ -820,7 +821,7 @@ fn divisor(at: Width, named: u64) -> Result<u64> {
 fn compared(
     sink: &mut Sink<'_>,
     options: &VerilogMachineOptions,
-    register: u8,
+    register: Register,
     bits: u32,
     signed: bool,
 ) -> Result<()> {
@@ -913,8 +914,16 @@ pub(crate) struct ModuleOpening<'a> {
     pub stack_top: u64,
 }
 
-pub(crate) fn module_open(sink: &mut Sink<'_>, opening: ModuleOpening<'_>) -> Result<()> {
-    let ModuleOpening { options, record, registers, stack_top } = opening;
+pub(crate) fn module_open(
+    sink: &mut Sink<'_>,
+    opening: ModuleOpening<'_>,
+) -> Result<()> {
+    let ModuleOpening {
+        options,
+        record,
+        registers,
+        stack_top,
+    } = opening;
     sink.text("module ")?;
     match record {
         Some(record) => name(sink, options, record)?,
@@ -923,7 +932,7 @@ pub(crate) fn module_open(sink: &mut Sink<'_>, opening: ModuleOpening<'_>) -> Re
             sink.text("_top")?;
         }
     }
-    parameters(sink, options, registers, stack_top, 1)?;
+    parameters(sink, options, registers, stack_top)?;
     if record.is_none() {
         sink.text("    input wire [ALEN-1:0] record,\n")?;
         sink.text("    input wire [REGISTERS*XLEN-1:0] arguments,\n")?;
@@ -1018,7 +1027,9 @@ pub(crate) fn module_open(sink: &mut Sink<'_>, opening: ModuleOpening<'_>) -> Re
     sink.indent(3)?;
     sink.text("current_record <= ")?;
     match record {
-        Some(record) => sink.sized_decimal(options.address_bits, u64::from(record))?,
+        Some(record) => {
+            sink.sized_decimal(options.address_bits, u64::from(record))?
+        }
         None => sink.text("record")?,
     }
     sink.text(";\n")?;
@@ -1062,7 +1073,7 @@ pub fn constant(
     options: &VerilogMachineOptions,
     position: u32,
     registers: u32,
-    register: u8,
+    register: Register,
     value: u64,
 ) -> Result<()> {
     admits(registers, register)?;
@@ -1084,8 +1095,8 @@ pub fn moved(
     options: &VerilogMachineOptions,
     position: u32,
     registers: u32,
-    into: u8,
-    from: u8,
+    into: Register,
+    from: Register,
 ) -> Result<()> {
     admits(registers, into)?;
     admits(registers, from)?;
@@ -1107,9 +1118,9 @@ pub fn binary(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    left: u8,
-    right: u8,
+    into: Register,
+    left: Register,
+    right: Register,
 ) -> Result<()> {
     admits(registers, into)?;
     admits(registers, left)?;
@@ -1208,8 +1219,8 @@ pub fn binary(
 /// what is written back is the word.
 fn chosen(
     sink: &mut Sink<'_>,
-    left: u8,
-    right: u8,
+    left: Register,
+    right: Register,
     at: Width,
     extreme: Extreme,
     signed: bool,
@@ -1232,8 +1243,8 @@ fn chosen(
 /// not a number written here, which is what keeps the two families apart.
 fn rotated(
     sink: &mut Sink<'_>,
-    left: u8,
-    right: u8,
+    left: Register,
+    right: Register,
     at: Width,
     way: Direction,
 ) -> Result<()> {
@@ -1258,8 +1269,8 @@ pub fn unary(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    from: u8,
+    into: Register,
+    from: Register,
 ) -> Result<()> {
     admits(registers, into)?;
     admits(registers, from)?;
@@ -1330,10 +1341,10 @@ pub fn conditional_move(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    condition: u8,
-    when_true: u8,
-    when_false: u8,
+    into: Register,
+    condition: Register,
+    when_true: Register,
+    when_false: Register,
 ) -> Result<()> {
     admits(registers, into)?;
     admits(registers, condition)?;
@@ -1372,10 +1383,10 @@ pub fn multiply_add(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    left: u8,
-    right: u8,
-    addend: u8,
+    into: Register,
+    left: Register,
+    right: Register,
+    addend: Register,
 ) -> Result<()> {
     admits(registers, into)?;
     admits(registers, left)?;
@@ -1415,7 +1426,7 @@ pub fn multiply_add(
 /// no fill is opened around it.
 fn scanned(
     sink: &mut Sink<'_>,
-    from: u8,
+    from: Register,
     at: Width,
     leading: bool,
 ) -> Result<()> {
@@ -1443,7 +1454,7 @@ fn scanned(
 /// Every term is a one-bit select and the sum is context-determined by the
 /// assignment it sits in, so the addition happens at the file's width and a
 /// count of sixty-four cannot wrap the way it would in a six-bit sum.
-fn population(sink: &mut Sink<'_>, from: u8, at: Width) -> Result<()> {
+fn population(sink: &mut Sink<'_>, from: Register, at: Width) -> Result<()> {
     sink.text("(")?;
     for bit in 0..at.bits() {
         if bit != 0 {
@@ -1458,7 +1469,7 @@ fn population(sink: &mut Sink<'_>, from: u8, at: Width) -> Result<()> {
 }
 
 /// Writes one operand with its bytes in reverse order.
-fn swapped(sink: &mut Sink<'_>, from: u8, at: Width) -> Result<()> {
+fn swapped(sink: &mut Sink<'_>, from: Register, at: Width) -> Result<()> {
     fill(sink, at)?;
     sink.text("{")?;
     for byte in 0..(at.bits() / u8::BITS) {
@@ -1506,7 +1517,7 @@ fn operand_width(opcode: Opcode) -> Result<Width> {
 /// operator twice would be stating the difference in the wrong place.
 fn operand(
     sink: &mut Sink<'_>,
-    register: u8,
+    register: Register,
     at: Width,
     signed: bool,
 ) -> Result<()> {
@@ -1533,7 +1544,7 @@ fn operand(
 /// which is what [`Width::bits`] being a power of two says. Without it
 /// Verilog would take the count at face value and shift the operand to zero
 /// wherever PolyASM says the row moves by nothing at all.
-fn count(sink: &mut Sink<'_>, register: u8, at: Width) -> Result<()> {
+fn count(sink: &mut Sink<'_>, register: Register, at: Width) -> Result<()> {
     sink.register(register)?;
     sink.text("[")?;
     sink.decimal(u64::from(at.bits().trailing_zeros()) - 1)?;
@@ -1590,7 +1601,11 @@ fn fill_end(sink: &mut Sink<'_>, at: Width) -> Result<()> {
 /// carried a private `kept` that read the count off the opcode's spelling,
 /// the way five other machines in this tree did, and a spelling is not a
 /// statement: the registry says it now and every one of the six asks it.
-fn extended(sink: &mut Sink<'_>, from: u8, reads: Extension) -> Result<()> {
+fn extended(
+    sink: &mut Sink<'_>,
+    from: Register,
+    reads: Extension,
+) -> Result<()> {
     let bits = u64::from(reads.bits());
     sink.text("{{(XLEN-")?;
     sink.decimal(bits)?;
@@ -1614,7 +1629,7 @@ fn extended(sink: &mut Sink<'_>, from: u8, reads: Extension) -> Result<()> {
 fn address(
     sink: &mut Sink<'_>,
     options: &VerilogMachineOptions,
-    base: u8,
+    base: Register,
     offset: i64,
 ) -> Result<()> {
     sink.indent(ARM + 2)?;
@@ -1696,8 +1711,8 @@ pub fn load(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    base: u8,
+    into: Register,
+    base: Register,
     offset: i64,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -1769,8 +1784,8 @@ pub fn store(
     position: u32,
     registers: u32,
     operation: u32,
-    from: u8,
-    base: u8,
+    from: Register,
+    base: Register,
     offset: i64,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -1841,8 +1856,8 @@ pub fn atomic_load(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    base: u8,
+    into: Register,
+    base: Register,
     offset: i64,
 ) -> Result<()> {
     let opcode = named(operation)?;
@@ -1933,9 +1948,9 @@ pub fn atomic_store(
     position: u32,
     registers: u32,
     operation: u32,
-    base: u8,
+    base: Register,
     offset: i64,
-    operand: u8,
+    operand: Register,
 ) -> Result<()> {
     let opcode = named(operation)?;
     if !matches!(opcode.operand_layout(), OperandLayout::AtomicStore) {
@@ -2026,10 +2041,10 @@ pub fn atomic(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    base: u8,
+    into: Register,
+    base: Register,
     offset: i64,
-    operand: u8,
+    operand: Register,
 ) -> Result<()> {
     let opcode = named(operation)?;
     if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
@@ -2315,8 +2330,8 @@ pub fn branch(
     position: u32,
     registers: u32,
     operation: u32,
-    left: u8,
-    right: u8,
+    left: Register,
+    right: Register,
     immediate: i64,
     target: u32,
 ) -> Result<()> {
@@ -2369,9 +2384,9 @@ pub fn overflowing_add(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    left: u8,
-    right: u8,
+    into: Register,
+    left: Register,
+    right: Register,
 ) -> Result<()> {
     admits(registers, into)?;
     admits(registers, left)?;
@@ -2432,7 +2447,7 @@ pub fn stepped_add(
     position: u32,
     registers: u32,
     operation: u32,
-    register: u8,
+    register: Register,
     by: i64,
     bound: u32,
     target: u32,
@@ -2480,7 +2495,7 @@ pub fn accumulate_add(
     position: u32,
     registers: u32,
     operation: u32,
-    register: u8,
+    register: Register,
     constant: u32,
 ) -> Result<()> {
     admits(registers, register)?;
@@ -2512,7 +2527,7 @@ pub fn accumulate_and(
     position: u32,
     registers: u32,
     operation: u32,
-    register: u8,
+    register: Register,
     constant: u32,
 ) -> Result<()> {
     admits(registers, register)?;
@@ -2548,8 +2563,8 @@ pub fn binary_constant(
     position: u32,
     registers: u32,
     operation: u32,
-    into: u8,
-    left: u8,
+    into: Register,
+    left: Register,
     immediate: i64,
 ) -> Result<()> {
     admits(registers, into)?;
@@ -2639,7 +2654,7 @@ pub fn frame_pointer(
     options: &VerilogMachineOptions,
     position: u32,
     registers: u32,
-    into: u8,
+    into: Register,
 ) -> Result<()> {
     admits(registers, into)?;
     arm(sink, options, position)?;
@@ -2686,7 +2701,7 @@ pub fn host_call(
     )?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
-    sink.register(0)?;
+    sink.register(Register::R0)?;
     sink.text(" <= host_ready ? host_answer : atomic_result;")?;
     sink.newline()?;
     sink.indent(ARM + 2)?;
@@ -2721,7 +2736,11 @@ pub fn frame(
 ) -> Result<()> {
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
-    sink.text(if opening { "if ((sp < " } else { "if ((frame_ceiling < sp) || (frame_ceiling - sp < " })?;
+    sink.text(if opening {
+        "if ((sp < "
+    } else {
+        "if ((frame_ceiling < sp) || (frame_ceiling - sp < "
+    })?;
     sink.sized_decimal(options.address_bits, u64::from(bytes))?;
     if opening {
         sink.text(") || (sp - ")?;
@@ -2730,7 +2749,9 @@ pub fn frame(
     } else {
         sink.text(")) begin\n")?;
     }
-    sink.text("trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n")?;
+    sink.text(
+        "trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n",
+    )?;
     sink.indent(ARM + 1)?;
     sink.text("sp <= sp")?;
     sink.text(if opening { " - " } else { " + " })?;
@@ -2794,7 +2815,7 @@ pub fn ret(
     position: u32,
 ) -> Result<()> {
     arm(sink, options, position)?;
-        sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
+    sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
     Ok(())
 }
 
@@ -2815,7 +2836,6 @@ fn parameters(
     options: &VerilogMachineOptions,
     registers: u32,
     stack_top: u64,
-    records: u32,
 ) -> Result<()> {
     let board = options.board()?;
     sink.text(" #(\n")?;
@@ -2823,8 +2843,12 @@ fn parameters(
         ("REGISTERS", u64::from(registers)),
         ("XLEN", u64::from(options.register_bits)),
         ("ALEN", u64::from(options.address_bits)),
-        ("RECORDS", u64::from(records)),
-        ("CALL_DEPTH", crate::consts::CALL_DEPTH as u64),
+        (
+            "CALL_DEPTH",
+            u64::try_from(crate::consts::CALL_DEPTH).map_err(|_| {
+                error!(InvalidInput, "the call depth does not fit Verilog")
+            })?,
+        ),
         ("STACK_FLOOR", stack_top.saturating_sub(options.stack_bytes)),
         ("CLOCK_HZ", board.clock_hz()),
         (

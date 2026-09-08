@@ -78,6 +78,7 @@
 
 extern crate std;
 
+mod abi;
 pub mod consts;
 mod global;
 mod packet;

@@ -843,6 +843,10 @@ const EXTENSION_ROWS: [Opcode; 6] = [
 /// every row that writes no integer register at all.
 #[must_use]
 pub fn seated(opcode: Opcode) -> Option<Extension> {
+    if opcode == Opcode::PacketDataRange {
+        return self::narrower(8, false);
+    }
+
     if let Some(crate::packet::Effects {
         action: crate::packet::Action::Read(read),
         ..
@@ -1419,10 +1423,14 @@ mod tests {
         assert_eq!(widening, 3, "the unsigned widenings are not three rows");
         assert_eq!(
             promised.len(),
-            140,
+            141,
             "the arithmetic, packet reads and unsigned memory loads promise zero fill",
         );
         for opcode in promised {
+            if opcode == Opcode::PacketDataRange {
+                assert_eq!(seated(opcode).unwrap().extended(probe), 0xff);
+                continue;
+            }
             if let Some(carried) = extension(opcode) {
                 assert_eq!(
                     carried.extended(probe) >> Width::Low.bits(),
@@ -1632,7 +1640,7 @@ mod tests {
         assert_ne!(unsigned, 0, "no row of the registry seats with zeroes");
         assert_eq!(
             (seating.len(), signed, unsigned),
-            (172, 32, 140),
+            (173, 32, 141),
             "the seating census moved",
         );
         assert_eq!(

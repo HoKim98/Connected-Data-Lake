@@ -211,6 +211,7 @@ fn refused_though_integer() -> Vec<Opcode> {
                 || runs_beside_something(*opcode)
                 || reads_a_site_no_module_holds(*opcode)
                 || requires_the_host_epipe_abi(*opcode)
+                || requires_a_packet_context_abi(*opcode)
                 || has_no_instruction_at_all(*opcode)
         })
         .collect()
@@ -352,6 +353,38 @@ fn reads_a_site_no_module_holds(opcode: Opcode) -> bool {
 /// The standalone module imports no host-side ePipe command ABI.
 fn requires_the_host_epipe_abi(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::EpipeRunHost)
+}
+
+/// Packet rows read the context supplied by a packet-processing runtime.
+///
+/// A standalone WebAssembly module has linear memory but no XDP/`sk_buff`
+/// context ABI.  Keeping these rows absent is therefore distinct from an
+/// ordinary memory access that WebAssembly can spell against its own memory.
+fn requires_a_packet_context_abi(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::PacketDataLoad8Abs
+            | Opcode::PacketDataLoad16BeAbs
+            | Opcode::PacketDataLoad32BeAbs
+            | Opcode::PacketDataLoad8Ind
+            | Opcode::PacketDataLoad16BeInd
+            | Opcode::PacketDataLoad32BeInd
+            | Opcode::PacketMacLoad8Abs
+            | Opcode::PacketMacLoad16BeAbs
+            | Opcode::PacketMacLoad32BeAbs
+            | Opcode::PacketMacLoad8Ind
+            | Opcode::PacketMacLoad16BeInd
+            | Opcode::PacketMacLoad32BeInd
+            | Opcode::PacketNetworkLoad8Abs
+            | Opcode::PacketNetworkLoad16BeAbs
+            | Opcode::PacketNetworkLoad32BeAbs
+            | Opcode::PacketNetworkLoad8Ind
+            | Opcode::PacketNetworkLoad16BeInd
+            | Opcode::PacketNetworkLoad32BeInd
+            | Opcode::PacketDataStart
+            | Opcode::PacketDataEnd
+            | Opcode::PacketDataRange
+    )
 }
 
 fn has_no_instruction_at_all(opcode: Opcode) -> bool {
@@ -834,13 +867,14 @@ fn the_census_of_this_machine_is_this() {
             counted(&integers, runs_beside_something),
             counted(&integers, reads_a_site_no_module_holds),
             counted(&integers, requires_the_host_epipe_abi),
+            counted(&integers, requires_a_packet_context_abi),
             counted(&integers, has_no_instruction_at_all),
         ],
-        [428, 255, 5, 1, 63, 96, 1, 1, 4],
+        [449, 255, 5, 1, 63, 96, 1, 1, 21, 4],
         "the integer census",
     );
     assert_eq!(
-        5 + 1 + 63 + 96 + 1 + 1 + 4,
+        5 + 1 + 63 + 96 + 1 + 1 + 21 + 4,
         integers
             .iter()
             .filter(|opcode| absent(&machine, **opcode))

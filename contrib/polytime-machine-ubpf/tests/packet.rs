@@ -420,6 +420,14 @@ fn boundaries_keep_full_addresses_through_moves_memory_and_argument_calls() {
         }))
         .unwrap();
     machine
+        .emit(&OpCode::PacketDataRange(operands::PacketDataRange {
+            answer: integer(Register::R0),
+            start: integer(Register::R3),
+            end: integer(Register::R4),
+            length: 1,
+        }))
+        .unwrap();
+    machine
         .emit(&OpCode::Call2(operands::Call2 {
             argument0: integer(Register::R7),
             argument1: integer(Register::R4),
@@ -682,5 +690,298 @@ fn call_arguments_are_parallel_copies_for_every_arity() {
         machine.registers()[..4].copy_from_slice(&[10, 20, 30, 40]);
         machine.enter(0).unwrap();
         assert_eq!(&machine.registers()[..4], &expected);
+    }
+}
+
+#[test]
+fn indirect_offsets_above_u32_reach_their_actual_fragment() {
+    let contexts = [Context {
+        storage: Storage {
+            address: ADDRESS,
+            bytes: &[0x11],
+        },
+        data_start: StorageOffset { bytes: 0 },
+        mac_start: Some(StorageOffset { bytes: 0 }),
+        network_start: StorageOffset { bytes: 0 },
+        fragments: &[Fragment {
+            offset: StorageOffset {
+                bytes: 0x1_0000_0000,
+            },
+            storage: Storage {
+                address: StorageAddress {
+                    value: 0x8_0000_0000,
+                },
+                bytes: &[0x80, 0xab, 0xcd, 0xef],
+            },
+        }],
+        ..PACKET
+    }];
+    for index in [3, 4, 5, 9, 10, 11, 15, 16, 17] {
+        let mut memory = [0; 1024];
+        let mut machine = UbpfMachine::<10, 32, 8>::new(
+            &mut memory,
+            UbpfMachineOptions::default(),
+        );
+        machine
+            .bind_packets(Packets {
+                contexts: &contexts,
+            })
+            .unwrap();
+        machine.open(0).unwrap();
+        machine.emit(&readings(0)[index].opcode).unwrap();
+        machine.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+        machine.close().unwrap();
+        machine.registers()[5] = 0x1_0000_0000;
+        machine.registers()[6] = CONTEXT.value;
+        machine.enter(0).unwrap();
+        assert_eq!(
+            machine.registers()[0],
+            [0x80, 0x80ab, 0x80abcdef][index % 3]
+        );
+    }
+}
+
+#[test]
+fn logical_offset_overflow_terminates_and_allocation_overflow_is_rejected() {
+    let contexts = [Context {
+        network_start: StorageOffset { bytes: u64::MAX },
+        fragments: &[Fragment {
+            offset: StorageOffset { bytes: u64::MAX },
+            storage: Storage {
+                address: StorageAddress { value: 1 },
+                bytes: &[],
+            },
+        }],
+        ..PACKET
+    }];
+    let mut memory = [0; 1024];
+    let mut machine = UbpfMachine::<10, 32, 8>::new(
+        &mut memory,
+        UbpfMachineOptions::default(),
+    );
+    machine
+        .bind_packets(Packets {
+            contexts: &contexts,
+        })
+        .unwrap();
+    machine.open(0).unwrap();
+    machine.emit(&readings(1)[12].opcode).unwrap();
+    machine.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+    machine.close().unwrap();
+    machine.registers()[6] = CONTEXT.value;
+    assert_eq!(machine.enter(0).unwrap(), 0);
+    let overflowing = [Context {
+        storage: Storage {
+            address: StorageAddress {
+                value: u64::MAX - 1,
+            },
+            bytes: &[1, 2],
+        },
+        data_start: StorageOffset { bytes: 0 },
+        network_start: StorageOffset { bytes: 0 },
+        mac_start: None,
+        fragments: &[],
+        ..PACKET
+    }];
+    assert!(
+        machine
+            .bind_packets(Packets {
+                contexts: &overflowing
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn a_boundary_cannot_read_a_fragment_or_alias_low_guest_memory() {
+    for storage_address in [ADDRESS, StorageAddress { value: 0 }] {
+        let contexts = [Context {
+            storage: Storage {
+                address: storage_address,
+                ..PACKET.storage
+            },
+            ..PACKET
+        }];
+        let mut memory = [0xee; 1024];
+        let mut machine = UbpfMachine::<10, 32, 8>::new(
+            &mut memory,
+            UbpfMachineOptions::default(),
+        );
+        machine
+            .bind_packets(Packets {
+                contexts: &contexts,
+            })
+            .unwrap();
+        machine.open(0).unwrap();
+        machine
+            .emit(&OpCode::PacketDataEnd(operands::PacketDataEnd {
+                answer: integer(Register::R0),
+                context: integer(Register::R6),
+            }))
+            .unwrap();
+        machine
+            .emit(&OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                value: integer(Register::R0),
+                base: integer(Register::R0),
+                displacement: 0,
+            }))
+            .unwrap();
+        machine.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+        machine.close().unwrap();
+        machine.registers()[6] = CONTEXT.value;
+        assert!(machine.enter(0).is_err());
+    }
+}
+
+#[test]
+fn raw_packet_failure_exits_nested_functions_without_resuming_callers() {
+    for opcode in [0x30, 0x28, 0x20, 0x50, 0x48, 0x40] {
+        let contexts = [PACKET];
+        let mut memory = [0; 2048];
+        let mut machine = UbpfMachine::<10, 64, 8>::new(
+            &mut memory,
+            UbpfMachineOptions {
+                frame_bytes: 128,
+                ..UbpfMachineOptions::default()
+            },
+        );
+        machine
+            .bind_packets(Packets {
+                contexts: &contexts,
+            })
+            .unwrap();
+        machine
+            .adopt(
+                0,
+                &[
+                    Insn {
+                        opcode: 0x85,
+                        registers: 0x10,
+                        offset: 0,
+                        immediate: 2,
+                    },
+                    Insn {
+                        opcode: 0x72,
+                        registers: 9,
+                        offset: 0,
+                        immediate: 99,
+                    },
+                    Insn {
+                        opcode: 0x95,
+                        registers: 0,
+                        offset: 0,
+                        immediate: 0,
+                    },
+                    Insn {
+                        opcode: 0x85,
+                        registers: 0x10,
+                        offset: 0,
+                        immediate: 2,
+                    },
+                    Insn {
+                        opcode: 0x72,
+                        registers: 9,
+                        offset: 1,
+                        immediate: 99,
+                    },
+                    Insn {
+                        opcode: 0x95,
+                        registers: 0,
+                        offset: 0,
+                        immediate: 0,
+                    },
+                    Insn {
+                        opcode: 0x72,
+                        registers: 9,
+                        offset: 2,
+                        immediate: 42,
+                    },
+                    Insn {
+                        opcode,
+                        registers: if opcode >= 0x40 { 0x50 } else { 0 },
+                        offset: 0,
+                        immediate: i32::MIN,
+                    },
+                    Insn {
+                        opcode: 0x72,
+                        registers: 9,
+                        offset: 3,
+                        immediate: 99,
+                    },
+                    Insn {
+                        opcode: 0x95,
+                        registers: 0,
+                        offset: 0,
+                        immediate: 0,
+                    },
+                ],
+            )
+            .unwrap();
+        machine.registers()[6] = CONTEXT.value;
+        assert_eq!(machine.enter(0).unwrap(), 0);
+        assert_eq!(&machine.linear()[..4], &[0, 0, 42, 0]);
+    }
+}
+
+#[test]
+fn matching_boundary_difference_is_scalar_and_headroom_has_no_prefix_proof() {
+    for displacement in [false, true] {
+        let contexts = [PACKET];
+        let mut memory = [0; 1024];
+        let mut machine = UbpfMachine::<6, 64, 8>::new(
+            &mut memory,
+            UbpfMachineOptions::default(),
+        );
+        machine
+            .bind_packets(Packets {
+                contexts: &contexts,
+            })
+            .unwrap();
+        machine.open(0).unwrap();
+        machine
+            .emit(&OpCode::PacketDataStart(operands::PacketDataStart {
+                answer: integer(Register::R1),
+                context: integer(Register::R4),
+            }))
+            .unwrap();
+        machine
+            .emit(&OpCode::PacketDataEnd(operands::PacketDataEnd {
+                answer: integer(Register::R2),
+                context: integer(Register::R4),
+            }))
+            .unwrap();
+        if displacement {
+            machine
+                .emit(&OpCode::Xadd64(operands::Xadd64 {
+                    into: integer(Register::R0),
+                    lhs: integer(Register::R1),
+                    rhs: integer(Register::R3),
+                }))
+                .unwrap();
+            machine
+                .emit(&OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                    value: integer(Register::R0),
+                    base: integer(Register::R0),
+                    displacement: 0,
+                }))
+                .unwrap();
+        } else {
+            machine
+                .emit(&OpCode::Xsub64(operands::Xsub64 {
+                    into: integer(Register::R0),
+                    lhs: integer(Register::R2),
+                    rhs: integer(Register::R1),
+                }))
+                .unwrap();
+        }
+        machine.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+        machine.close().unwrap();
+        machine.registers()[3] = u64::MAX;
+        machine.registers()[4] = CONTEXT.value;
+        if displacement {
+            assert!(machine.enter(0).is_err());
+        } else {
+            assert_eq!(machine.enter(0).unwrap(), 2);
+        }
     }
 }

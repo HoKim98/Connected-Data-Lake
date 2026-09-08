@@ -277,3 +277,38 @@ fn packet_context_forwarding_keeps_storage_separate_and_addresses_whole() {
     assert_eq!(context.fragments[0].storage.address.value, 0x2_3456_0000);
     assert_eq!(context.mac_start, None);
 }
+
+#[test]
+fn portable_packet_range_keeps_the_full_unsigned_length() {
+    for length in [0u32, 14, 0x8000_0000, u32::MAX] {
+        let mut operands = vec![31, 17, 29];
+        operands.extend_from_slice(&length.to_le_bytes());
+        let stream = InstructionStream::try_encoded(&[InstructionRecord {
+            advance: 9,
+            opcode: Opcode::PacketDataRange,
+            operand_offset: 2,
+            operands,
+        }])
+        .unwrap();
+        let program = decode(&[RawFunction {
+            code: stream.bytes().to_vec(),
+            code_size: stream.code_size(),
+            name: "packet_range".into(),
+            params: vec![],
+            record: 7,
+            returns: vec![],
+            start: 16,
+        }])
+        .unwrap();
+        let instruction = &program.body_of(7).unwrap().1[0];
+        let fields = program.fields(instruction).unwrap();
+        let OpCode::PacketDataRange(operands) = decoded(&fields).unwrap()
+        else {
+            panic!("portable decoding changed the range opcode");
+        };
+        assert_eq!(operands.answer.register, Register::R31);
+        assert_eq!(operands.start.register, Register::R17);
+        assert_eq!(operands.end.register, Register::R29);
+        assert_eq!(operands.length, length);
+    }
+}

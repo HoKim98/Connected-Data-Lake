@@ -1,5 +1,6 @@
 [package]
 name = "polyasm-bench-runner"
+default-run = "polyasm-bench-runner"
 
 authors = { workspace = true }
 description = "The three-lane PolyASM measurement, as one process rather than a shell script"

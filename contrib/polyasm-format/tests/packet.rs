@@ -209,7 +209,7 @@ fn packet_rows_have_fixed_storage_and_register_effects() {
             .filter_map(Opcode::from_tag)
             .filter(|row| effects(*row).is_some())
             .count(),
-        20
+        21
     );
 }
 
@@ -279,6 +279,102 @@ fn packet_frames_use_little_endian_tags_and_signed_displacements() {
             assert!(
                 invalid.is_err(),
                 "{opcode:?} accepts a truncated frame of {length} bytes"
+            );
+        }
+    }
+}
+
+#[test]
+fn packet_range_has_an_unsigned_prefix_and_preserves_pointer_operands() {
+    use polyasm_format::{
+        bank::IntegerFile,
+        decode::{Fields, decoded},
+        operands::{OpCode, PacketDataRange},
+        register::{Banked, Register},
+    };
+
+    let opcode = Opcode::PacketDataRange;
+    assert_eq!(opcode.tag(), 5396);
+    assert_eq!(opcode.operand_layout(), OperandLayout::PacketRange);
+    assert_eq!(wire::register_slots(OperandLayout::PacketRange), 3);
+    assert_eq!(
+        wire::offset(OperandLayout::PacketRange, WireOperand::Unsigned),
+        Some(3)
+    );
+    assert_eq!(
+        effects(opcode).unwrap().control,
+        Control::ContinueWithRangeProof
+    );
+    assert_eq!(effects(opcode).unwrap().action, Action::DataRange);
+    assert_eq!(effects(opcode).unwrap().reads, Reads::StartAndEnd);
+    assert_eq!(written(opcode), Written::One(Field::Answer));
+    assert_eq!(fault(opcode), None);
+    assert_eq!(opcode.access(), None);
+    assert_eq!(opcode.run(), None);
+    assert_eq!(seated(opcode).unwrap().bits(), 8);
+    assert!(seated(opcode).unwrap().extended(u64::MAX) <= u8::MAX.into());
+
+    for length in [0, 1, 14, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+        let operands = PacketDataRange {
+            answer: Banked::<IntegerFile>::holding(Register::R31),
+            start: Banked::<IntegerFile>::holding(Register::R17),
+            end: Banked::<IntegerFile>::holding(Register::R29),
+            length,
+        };
+        let mut bytes = vec![31, 17, 29];
+        bytes.extend_from_slice(&length.to_le_bytes());
+        let stream = InstructionStream::try_encoded(&[InstructionRecord {
+            advance: 9,
+            opcode,
+            operand_offset: 2,
+            operands: bytes.clone(),
+        }])
+        .unwrap();
+        assert_eq!(stream.code_size(), 9);
+        assert_eq!(&stream.bytes()[..2], &5396u16.to_le_bytes());
+        let mut records =
+            instructions(stream.bytes(), stream.code_size()).unwrap();
+        assert_eq!(records.next().unwrap().operands(), bytes);
+        assert!(records.next().is_none());
+
+        let registers = [
+            Some(Register::R31),
+            Some(Register::R17),
+            Some(Register::R29),
+            None,
+            None,
+            None,
+        ];
+        let fields = Fields {
+            opcode,
+            registers,
+            auxiliary: length,
+            immediate: i64::MIN,
+            step: i32::MIN,
+            mask: u128::MAX,
+            landing: None,
+            address: 0,
+            target_index: 0,
+            target_offset: 0,
+            arms: &[],
+            site: 19,
+        };
+        let OpCode::PacketDataRange(carried) = decoded(&fields).unwrap() else {
+            panic!("the range decoder changed the row");
+        };
+        assert_eq!(carried.answer, operands.answer);
+        assert_eq!(carried.start, operands.start);
+        assert_eq!(carried.end, operands.end);
+        assert_eq!(carried.length, length);
+        for slot in 0..3 {
+            let mut missing = fields;
+            missing.registers[slot] = None;
+            assert!(decoded(&missing).is_err());
+        }
+        for extent in 1..stream.bytes().len() {
+            assert!(
+                instructions(&stream.bytes()[..extent], stream.code_size())
+                    .is_err()
             );
         }
     }

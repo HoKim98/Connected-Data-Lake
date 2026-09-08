@@ -58,6 +58,7 @@ wasm-direct-core = { workspace = true, features = ["alloc", "foreign-lang-items"
 cranelift-interpreter = { workspace = true }
 cranelift-reader = { workspace = true }
 criterion = { workspace = true }
+polyasm = { workspace = true }
 polytime-backend-interpret = { workspace = true }
 polytime-backend-jit = { workspace = true }
 

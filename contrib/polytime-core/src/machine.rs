@@ -5594,6 +5594,12 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()>;
 
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()>;
+
     /// Directs whichever row this instruction is.
     ///
     /// The one call a backend outside an implementation makes. It holds a row
@@ -6767,6 +6773,9 @@ pub trait Emitter: Environment {
             }
             OpCode::PacketDataEnd(operands) => {
                 self.emit_PacketDataEnd(operands)
+            }
+            OpCode::PacketDataRange(operands) => {
+                self.emit_PacketDataRange(operands)
             }
         }
     }
@@ -11768,6 +11777,14 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()> {
         (**self).emit_PacketDataEnd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataRange(operands)
     }
 
     /// Forwards to the value borrowed.
@@ -16872,6 +16889,14 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()> {
         (**self).emit_PacketDataEnd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataRange(operands)
     }
 
     /// Forwards to the value held.
@@ -24566,6 +24591,18 @@ mod tests {
         }
 
         #[inline]
+        fn emit_PacketDataRange(
+            &mut self,
+            operands: &carried::PacketDataRange<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataRange,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -31780,6 +31817,18 @@ mod tests {
         }
 
         #[inline]
+        fn emit_PacketDataRange(
+            &mut self,
+            _operands: &carried::PacketDataRange<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -36577,6 +36626,14 @@ mod tests {
         fn emit_PacketDataEnd(
             &mut self,
             _operands: &carried::PacketDataEnd<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataRange(
+            &mut self,
+            _operands: &carried::PacketDataRange<'_>,
         ) -> Result<()> {
             bail!(Unsupported, "this machine has answered no row")
         }

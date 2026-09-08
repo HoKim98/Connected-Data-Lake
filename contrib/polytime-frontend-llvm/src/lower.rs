@@ -14609,6 +14609,38 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     [answer_low, answer_high],
                 )?;
             }
+            InstructionOpcode::LShr
+                if matches!(second, BasicValueEnum::IntValue(integer)
+                    if integer == integer.get_type().const_int(64, false)) =>
+            {
+                // LLVM projects a pointer-bearing aggregate's upper field
+                // with `lshr i128 64; trunc i128 to i64`. That field is an
+                // unchanged full-width pointer, so retain it with a move.
+                // Running it through scalar shifts would discard provenance.
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xmov(operands::Xmov {
+                        into: Banked {
+                            register: answer_low,
+                            file: IntegerFile,
+                        },
+                        from: Banked {
+                            register: high,
+                            file: IntegerFile,
+                        },
+                    }),
+                )?;
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xconst32(operands::Xconst32 {
+                        into: Banked {
+                            register: answer_high,
+                            file: IntegerFile,
+                        },
+                        immediate: 0,
+                    }),
+                )?;
+            }
             InstructionOpcode::LShr | InstructionOpcode::AShr => {
                 self.wide_shift_right(
                     opcode == InstructionOpcode::AShr,

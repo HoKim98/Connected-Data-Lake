@@ -31,9 +31,9 @@ pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
 use crate::{
     build::record_of,
     consts::{
-        EPIPE_RUN_HOST_SYMBOL, RUNTIME_WORK_ABORT_SYMBOL,
-        RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
-        RUNTIME_WORK_WAKE_SYMBOL,
+        EPIPE_RUN_HOST_SYMBOL, PACKET_DATA_RANGE_SYMBOL,
+        RUNTIME_WORK_ABORT_SYMBOL, RUNTIME_WORK_READ_SYMBOL,
+        RUNTIME_WORK_WAKE_CURRENT_SYMBOL, RUNTIME_WORK_WAKE_SYMBOL,
     },
     options::Options,
 };
@@ -68,10 +68,22 @@ pub struct Lowered {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DedicatedCallee {
     EpipeRunHost,
+    PacketDataRange,
     RuntimeWorkRead,
     RuntimeWorkAbort,
     RuntimeWorkWake,
     RuntimeWorkWakeCurrent,
+}
+
+struct CalleeName<'a> {
+    function: &'a Function,
+    name: &'a ExternalName,
+    options: &'a Options,
+}
+
+struct CallWidth<'a> {
+    function: &'a Function,
+    options: &'a Options,
 }
 
 /// Resolves only fixed symbols that own a dedicated PolyASM opcode.
@@ -80,12 +92,25 @@ enum DedicatedCallee {
 /// external name disappears at selection and its typed operands remain in the
 /// instruction stream, leaving no relocation or untyped syscall byte behind.
 #[inline]
-fn dedicated_callee(name: &ExternalName) -> Option<DedicatedCallee> {
-    let ExternalName::TestCase(name) = name else {
-        return None;
+fn dedicated_callee(callee: CalleeName<'_>) -> Option<DedicatedCallee> {
+    let name = match callee.name {
+        ExternalName::TestCase(name) => name.raw(),
+        ExternalName::User(reference) => {
+            let reference =
+                callee.function.params.user_named_funcs().get(*reference)?;
+            callee
+                .options
+                .symbols
+                .iter()
+                .find(|symbol| &symbol.reference == reference)?
+                .name
+                .as_bytes()
+        }
+        _ => return None,
     };
-    match name.raw() {
+    match name {
         EPIPE_RUN_HOST_SYMBOL => Some(DedicatedCallee::EpipeRunHost),
+        PACKET_DATA_RANGE_SYMBOL => Some(DedicatedCallee::PacketDataRange),
         RUNTIME_WORK_READ_SYMBOL => Some(DedicatedCallee::RuntimeWorkRead),
         RUNTIME_WORK_ABORT_SYMBOL => Some(DedicatedCallee::RuntimeWorkAbort),
         RUNTIME_WORK_WAKE_SYMBOL => Some(DedicatedCallee::RuntimeWorkWake),
@@ -193,7 +218,8 @@ fn ranges(function: &Function) -> Result<(LiveRanges, LoopSpans)> {
 /// would otherwise put there. Reserving the widest call's worth, and only
 /// that, leaves a body with no call and a body with a one-argument call the
 /// whole file beneath the scratch pair.
-fn call_width(function: &Function) -> usize {
+fn call_width(input: CallWidth<'_>) -> usize {
+    let CallWidth { function, options } = input;
     let mut widest = 0;
     for block in function.layout.blocks() {
         for instruction in function.layout.block_insts(block) {
@@ -201,16 +227,21 @@ fn call_width(function: &Function) -> usize {
                 function.dfg.insts[instruction]
             {
                 if function.dfg.ext_funcs.get(func_ref).is_some_and(
-                    |function| {
+                    |external| {
                         matches!(
-                            function.name,
+                            external.name,
                             ExternalName::LibCall(
                                 LibCall::Memcpy
                                     | LibCall::Memmove
                                     | LibCall::Memset
                                     | LibCall::Memcmp
                             )
-                        ) || dedicated_callee(&function.name).is_some()
+                        ) || dedicated_callee(CalleeName {
+                            function,
+                            name: &external.name,
+                            options,
+                        })
+                        .is_some()
                     },
                 ) {
                     continue;
@@ -273,7 +304,7 @@ fn allocate<const REGISTERS: usize>(
         None => 0,
     };
     let result_register = options.result_register;
-    let reserved = call_width(function).max(entered);
+    let reserved = call_width(CallWidth { function, options }).max(entered);
     let mut taken = [None; REGISTERS];
     let mut floating = [None; REGISTERS];
     let mut assignment = BTreeMap::new();
@@ -2365,7 +2396,99 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     bail!(Unsupported, "a call names no external function")
                 };
                 let arguments = args.as_slice(&self.function.dfg.value_lists);
-                match dedicated_callee(external) {
+                match dedicated_callee(CalleeName {
+                    function: self.function,
+                    name: external,
+                    options: self.options,
+                }) {
+                    Some(DedicatedCallee::PacketDataRange) => {
+                        let [start_value, end_value, length_value] = arguments
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a packet range requires start, end, and length"
+                            )
+                        };
+                        let [answer_value] = results else {
+                            bail!(
+                                InvalidData,
+                                "a packet range requires one I8 boolean answer"
+                            )
+                        };
+                        let signature = &self.function.dfg.signatures
+                            [self.function.dfg.ext_funcs[func_ref].signature];
+                        if signature
+                            .params
+                            .iter()
+                            .map(|parameter| parameter.value_type)
+                            .ne([types::I64, types::I64, types::I32])
+                            || signature
+                                .returns
+                                .iter()
+                                .map(|answer| answer.value_type)
+                                .ne([types::I8])
+                            || self.function.dfg.value_type(*start_value)
+                                != types::I64
+                            || self.function.dfg.value_type(*end_value)
+                                != types::I64
+                            || self.function.dfg.value_type(*length_value)
+                                != types::I32
+                            || self.function.dfg.value_type(*answer_value)
+                                != types::I8
+                        {
+                            bail!(
+                                InvalidData,
+                                "a packet range signature must be (I64, I64, I32) -> I8"
+                            )
+                        }
+                        let length_value =
+                            self.function.dfg.resolve_aliases(*length_value);
+                        let ValueDef::Result(constant, 0) =
+                            self.function.dfg.value_def(length_value)
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a packet range length must be an I32 constant"
+                            )
+                        };
+                        let InstructionData::UnaryImm {
+                            opcode: ClifOpcode::Iconst,
+                            imm,
+                        } = self.function.dfg.insts[constant]
+                        else {
+                            bail!(
+                                InvalidData,
+                                "a packet range length must be an I32 constant"
+                            )
+                        };
+                        let length = u32::try_from(imm.bits()).or_else(|_| {
+                            i32::try_from(imm.bits()).map(i32::cast_unsigned)
+                        }).map_err(|_| error!(InvalidData, "a packet range length exceeds its unsigned I32 immediate"))?;
+                        let answer = self.register(*answer_value)?;
+                        let start = self.register(*start_value)?;
+                        let end = self.register(*end_value)?;
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::PacketDataRange(
+                                operands::PacketDataRange {
+                                    answer: Banked {
+                                        register: answer,
+                                        file: IntegerFile,
+                                    },
+                                    start: Banked {
+                                        register: start,
+                                        file: IntegerFile,
+                                    },
+                                    end: Banked {
+                                        register: end,
+                                        file: IntegerFile,
+                                    },
+                                    length,
+                                },
+                            ),
+                        )?;
+                        return Ok(());
+                    }
                     Some(DedicatedCallee::EpipeRunHost) => {
                         let [
                             return_slot_value,
@@ -2982,6 +3105,17 @@ pub fn lower<const REGISTERS: usize>(
     function: &Function,
     options: &Options,
 ) -> Result<Lowered> {
+    for (index, symbol) in options.symbols.iter().enumerate() {
+        if options.symbols[..index]
+            .iter()
+            .any(|earlier| earlier.reference == symbol.reference)
+        {
+            bail!(
+                InvalidData,
+                "a Cranelift external reference has more than one symbol identity"
+            )
+        }
+    }
     if !function.sized_stack_slots.is_empty()
         || !function.dynamic_stack_slots.is_empty()
     {

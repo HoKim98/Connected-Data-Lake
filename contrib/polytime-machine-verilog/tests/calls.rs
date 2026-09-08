@@ -2,25 +2,34 @@
 
 #![feature(const_trait_impl)]
 
-use std::{fs, process::Command, sync::atomic::{AtomicU64, Ordering}};
+use std::{
+    fs,
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use polyasm_format::{
     bank::IntegerFile,
     board::{FPGA_BOARDS, InstructionClass},
-    executable::{InstructionRecord, InstructionStream},
+    executable::{InstructionRecord, InstructionStream, instructions},
     operands::{OpCode, carried::*},
     register::{Banked, Register},
 };
 use polytime_core::machine::{Finishing, Labeled, Selecting};
 use polytime_machine_polyasm::Body;
-use polytime_machine_verilog::{Emitter, Environment, Selected, VerilogMachine, VerilogMachineOptions};
+use polytime_machine_verilog::{
+    Emitter, Environment, Selected, VerilogMachine, VerilogMachineOptions,
+};
 
 const MEMORY: usize = 256;
 const REGISTERS: usize = 32;
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 fn integer(register: Register) -> Banked<IntegerFile> {
-    Banked { register, file: IntegerFile }
+    Banked {
+        register,
+        file: IntegerFile,
+    }
 }
 
 struct Case {
@@ -31,6 +40,7 @@ struct Case {
     initial: [u64; REGISTERS],
     memory: [u8; MEMORY],
     records: Vec<Vec<OpCode<'static>>>,
+    synthesize: bool,
     target: &'static str,
 }
 
@@ -44,6 +54,7 @@ impl Default for Case {
             initial: [0; REGISTERS],
             memory: [0; MEMORY],
             records: Vec::new(),
+            synthesize: false,
             target: FPGA_BOARDS[0].target(),
         }
     }
@@ -55,33 +66,49 @@ fn streams(records: &[Vec<OpCode<'_>>]) -> (Vec<u8>, Vec<[u32; 3]>) {
     for record in records {
         let mut encoder = Body::new(2);
         for (index, opcode) in record.iter().enumerate() {
-            encoder.emit_label(Labeled { step: u32::try_from(index).unwrap() }).expect("each step is a bound label");
-            encoder.emit(opcode).expect("the canonical body encoder accepts the opcode");
+            encoder
+                .emit_label(Labeled {
+                    step: u32::try_from(index).unwrap(),
+                })
+                .expect("each step is a bound label");
+            encoder
+                .emit(opcode)
+                .expect("the canonical body encoder accepts the opcode");
         }
         let emitted = encoder.finish().expect("the body encodes");
-        let instructions: Vec<InstructionRecord> = emitted.stream.instructions().zip(record).map(|(instruction, opcode)| {
-            let mut operands = instruction.operands().to_vec();
-            let record = match opcode {
-                OpCode::Call(call) => Some(call.record),
-                OpCode::Call1(call) => Some(call.record),
-                OpCode::Call2(call) => Some(call.record),
-                OpCode::Call3(call) => Some(call.record),
-                OpCode::Call4(call) => Some(call.record),
-                _ => None,
-            };
-            if let Some(record) = record {
-                let at = operands.len() - size_of::<u32>();
-                operands[at..].copy_from_slice(&record.to_le_bytes());
-            }
-            InstructionRecord {
-                advance: instruction.advance(),
-                opcode: instruction.opcode(),
-                operand_offset: instruction.operand_offset(),
-                operands,
-            }
-        }).collect();
-        let stream = InstructionStream::try_encoded(&instructions).expect("the relocated instruction stream is valid");
-        bodies.push([u32::try_from(bytes.len()).unwrap(), u32::try_from(stream.bytes().len()).unwrap(), stream.code_size()]);
+        let instructions: Vec<InstructionRecord> =
+            instructions(emitted.stream.bytes(), emitted.stream.code_size())
+                .expect("the canonical body is one instruction stream")
+                .zip(record)
+                .map(|(instruction, opcode)| {
+                    let mut operands = instruction.operands().to_vec();
+                    let record = match opcode {
+                        OpCode::Call(call) => Some(call.record),
+                        OpCode::Call1(call) => Some(call.record),
+                        OpCode::Call2(call) => Some(call.record),
+                        OpCode::Call3(call) => Some(call.record),
+                        OpCode::Call4(call) => Some(call.record),
+                        _ => None,
+                    };
+                    if let Some(record) = record {
+                        let at = operands.len() - size_of::<u32>();
+                        operands[at..].copy_from_slice(&record.to_le_bytes());
+                    }
+                    InstructionRecord {
+                        advance: instruction.advance(),
+                        opcode: instruction.opcode(),
+                        operand_offset: instruction.operand_offset(),
+                        operands,
+                    }
+                })
+                .collect();
+        let stream = InstructionStream::try_encoded(&instructions)
+            .expect("the relocated instruction stream is valid");
+        bodies.push([
+            u32::try_from(bytes.len()).unwrap(),
+            u32::try_from(stream.bytes().len()).unwrap(),
+            stream.code_size(),
+        ]);
         bytes.extend_from_slice(stream.bytes());
     }
     (bytes, bodies)
@@ -97,7 +124,14 @@ fn evaluate(case: Case) {
     };
     let mut memory = case.memory;
     let mut object = vec![0; 4 << 20];
-    let mut machine = VerilogMachine::<REGISTERS>::new(&code, &bodies, &mut memory, &mut object, options).expect("the design is valid");
+    let mut machine = VerilogMachine::<REGISTERS>::new(
+        &code,
+        &bodies,
+        &mut memory,
+        &mut object,
+        options,
+    )
+    .expect("the design is valid");
     machine.registers().copy_from_slice(&case.initial);
     let result = machine.enter(0);
     match case.expected {
@@ -105,30 +139,55 @@ fn evaluate(case: Case) {
             result.expect("the program returns");
             assert_eq!(machine.registers()[0], expected);
             if let Some(cycles) = case.cycles {
-                assert_eq!(machine.cycles(), cycles, "the stated board schedule holds");
+                assert_eq!(
+                    machine.cycles(),
+                    cycles,
+                    "the stated board schedule holds"
+                );
             }
         }
         None => assert!(result.is_err(), "the invalid call or frame must fail"),
     }
     let expected_memory = machine.linear().to_vec();
     if let Some(memory) = case.expected_memory {
-        assert_eq!(expected_memory, memory, "the specified memory effect preserves every neighbor");
+        assert_eq!(
+            expected_memory, memory,
+            "the specified memory effect preserves every neighbor"
+        );
     }
     let expected_cycles = machine.cycles();
     for (index, record) in case.records.iter().enumerate() {
-        machine.open(u32::try_from(index).unwrap()).expect("the record opens");
+        machine
+            .open(u32::try_from(index).unwrap())
+            .expect("the record opens");
         for opcode in record {
             let mut selected = [Selected::default()];
-            machine.select(Selecting { into: &mut selected, opcode }).expect("the opcode selects");
+            machine
+                .select(Selecting {
+                    into: &mut selected,
+                    opcode,
+                })
+                .expect("the opcode selects");
             let mut selected_bytes = [0; 8192];
-            machine.finish(Finishing { emits: &selected, into: &mut selected_bytes }).expect("the selected opcode writes RTL");
+            machine
+                .finish(Finishing {
+                    emits: &selected,
+                    into: &mut selected_bytes,
+                })
+                .expect("the selected opcode writes RTL");
             machine.emit(opcode).expect("the typed opcode writes RTL");
         }
         machine.close().expect("the record closes");
     }
-    machine.emit_top().expect("one circuit contains every record");
+    machine
+        .emit_top()
+        .expect("one circuit contains every record");
     let source = std::str::from_utf8(machine.emitted()).expect("RTL is text");
-    let root = std::env::temp_dir().join(format!("verilog-calls-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+    let root = std::env::temp_dir().join(format!(
+        "verilog-calls-{}-{}",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::create_dir_all(&root).unwrap();
     let design = root.join("design.v");
     let bench = root.join("bench.v");
@@ -137,12 +196,30 @@ fn evaluate(case: Case) {
     let argument_bits = case.bits * u32::try_from(REGISTERS).unwrap();
     let mask = u64::MAX >> (64 - case.bits);
     let argument_digits = usize::try_from(case.bits / 4).unwrap();
-    let arguments: String = case.initial.iter().rev().map(|value| format!("{:0width$x}", value & mask, width=argument_digits)).collect();
-    let initial_memory: String = case.memory.iter().enumerate().map(|(index, value)| format!("memory[{index}] = 8'h{value:02x};\n")).collect();
+    let arguments: String = case
+        .initial
+        .iter()
+        .rev()
+        .map(|value| {
+            format!("{:0width$x}", value & mask, width = argument_digits)
+        })
+        .collect();
+    let initial_memory: String = case
+        .memory
+        .iter()
+        .enumerate()
+        .map(|(index, value)| format!("memory[{index}] = 8'h{value:02x};\n"))
+        .collect();
     let memory_assertions: String = expected_memory.iter().enumerate().map(|(index, value)| format!("if (memory[{index}] !== 8'h{value:02x}) $fatal(1, \"memory byte {index}\");\n")).collect();
     let outcome = match case.expected {
-        Some(expected) => format!("if (trapped !== 0 || status !== {bits}'h{expected:x}) $fatal(1, \"return value\");\nif (active_cycles !== {expected_cycles}) $fatal(1, \"cycle count %0d expected {expected_cycles}\", active_cycles);\n{memory_assertions}", bits=case.bits),
-        None => "if (trapped !== 1) $fatal(1, \"invalid invocation did not trap\");".into(),
+        Some(expected) => format!(
+            "if (trapped !== 0 || status !== {bits}'h{expected:x}) $fatal(1, \"return value\");\nif (active_cycles !== {expected_cycles}) $fatal(1, \"cycle count %0d expected {expected_cycles}\", active_cycles);\n{memory_assertions}",
+            bits = case.bits
+        ),
+        None => {
+            "if (trapped !== 1) $fatal(1, \"invalid invocation did not trap\");"
+                .into()
+        }
     };
     fs::write(&bench, format!(r#"`timescale 1ns/1ps
 module bench;
@@ -190,10 +267,44 @@ initial begin
 end
 endmodule
 "#, bits=case.bits, high=case.bits-1, bytes=case.bits/8)).unwrap();
-    let compiled = Command::new("iverilog").args(["-g2012", "-s", "bench", "-o"]).arg(&image).arg(&design).arg(&bench).output().expect("Icarus is installed");
-    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
-    let executed = Command::new("vvp").arg(&image).output().expect("vvp is installed");
-    assert!(executed.status.success(), "{} {} ({})", String::from_utf8_lossy(&executed.stdout), String::from_utf8_lossy(&executed.stderr), root.display());
+    let compiled = Command::new("iverilog")
+        .args(["-g2012", "-s", "bench", "-o"])
+        .arg(&image)
+        .arg(&design)
+        .arg(&bench)
+        .output()
+        .expect("Icarus is installed");
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let executed = Command::new("vvp")
+        .arg(&image)
+        .output()
+        .expect("vvp is installed");
+    assert!(
+        executed.status.success(),
+        "{} {} ({})",
+        String::from_utf8_lossy(&executed.stdout),
+        String::from_utf8_lossy(&executed.stderr),
+        root.display()
+    );
+    if case.synthesize {
+        let script = format!(
+            "read_verilog -sv -noautowire {}; synth -top polytime_top; check",
+            design.display()
+        );
+        let synthesized = Command::new("yosys")
+            .args(["-p", &script])
+            .output()
+            .expect("Yosys is installed");
+        assert!(
+            synthesized.status.success(),
+            "{}",
+            String::from_utf8_lossy(&synthesized.stderr)
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -203,10 +314,28 @@ fn each_call_arity_moves_overlapping_sources_before_the_callee_runs() {
         for bits in [32, 64] {
             for call in [
                 OpCode::Call(Call { record: 1 }),
-                OpCode::Call1(Call1 { argument0: integer(Register::R3), record: 1 }),
-                OpCode::Call2(Call2 { argument0: integer(Register::R1), argument1: integer(Register::R0), record: 1 }),
-                OpCode::Call3(Call3 { argument0: integer(Register::R2), argument1: integer(Register::R0), argument2: integer(Register::R1), record: 1 }),
-                OpCode::Call4(Call4 { argument0: integer(Register::R3), argument1: integer(Register::R2), argument2: integer(Register::R1), argument3: integer(Register::R0), record: 1 }),
+                OpCode::Call1(Call1 {
+                    argument0: integer(Register::R3),
+                    record: 1,
+                }),
+                OpCode::Call2(Call2 {
+                    argument0: integer(Register::R1),
+                    argument1: integer(Register::R0),
+                    record: 1,
+                }),
+                OpCode::Call3(Call3 {
+                    argument0: integer(Register::R2),
+                    argument1: integer(Register::R0),
+                    argument2: integer(Register::R1),
+                    record: 1,
+                }),
+                OpCode::Call4(Call4 {
+                    argument0: integer(Register::R3),
+                    argument1: integer(Register::R2),
+                    argument2: integer(Register::R1),
+                    argument3: integer(Register::R0),
+                    record: 1,
+                }),
             ] {
                 let expected = match &call {
                     OpCode::Call(_) => 4321,
@@ -220,21 +349,59 @@ fn each_call_arity_moves_overlapping_sources_before_the_callee_runs() {
                 initial[..4].copy_from_slice(&[1, 2, 3, 4]);
                 evaluate(Case {
                     bits,
-                    cycles: Some(u64::from(board.cycles(InstructionClass::Call)) + 11),
+                    cycles: Some(
+                        u64::from(board.cycles(InstructionClass::Call)) + 11,
+                    ),
                     expected: Some(expected),
                     initial,
-                    records: vec![vec![call, OpCode::Ret(Ret {})], vec![
-                        OpCode::Xconst64(Xconst64 { into: integer(Register::R4), immediate: 10 }),
-                        OpCode::XMul64(XMul64 { into: integer(Register::R1), lhs: integer(Register::R1), rhs: integer(Register::R4) }),
-                        OpCode::Xconst64(Xconst64 { into: integer(Register::R4), immediate: 100 }),
-                        OpCode::XMul64(XMul64 { into: integer(Register::R2), lhs: integer(Register::R2), rhs: integer(Register::R4) }),
-                        OpCode::Xconst64(Xconst64 { into: integer(Register::R4), immediate: 1000 }),
-                        OpCode::XMul64(XMul64 { into: integer(Register::R3), lhs: integer(Register::R3), rhs: integer(Register::R4) }),
-                        OpCode::Xadd64(Xadd64 { into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R1) }),
-                        OpCode::Xadd64(Xadd64 { into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R2) }),
-                        OpCode::Xadd64(Xadd64 { into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R3) }),
-                        OpCode::Ret(Ret {}),
-                    ]],
+                    records: vec![
+                        vec![call, OpCode::Ret(Ret {})],
+                        vec![
+                            OpCode::Xconst64(Xconst64 {
+                                into: integer(Register::R4),
+                                immediate: 10,
+                            }),
+                            OpCode::XMul64(XMul64 {
+                                into: integer(Register::R1),
+                                lhs: integer(Register::R1),
+                                rhs: integer(Register::R4),
+                            }),
+                            OpCode::Xconst64(Xconst64 {
+                                into: integer(Register::R4),
+                                immediate: 100,
+                            }),
+                            OpCode::XMul64(XMul64 {
+                                into: integer(Register::R2),
+                                lhs: integer(Register::R2),
+                                rhs: integer(Register::R4),
+                            }),
+                            OpCode::Xconst64(Xconst64 {
+                                into: integer(Register::R4),
+                                immediate: 1000,
+                            }),
+                            OpCode::XMul64(XMul64 {
+                                into: integer(Register::R3),
+                                lhs: integer(Register::R3),
+                                rhs: integer(Register::R4),
+                            }),
+                            OpCode::Xadd64(Xadd64 {
+                                into: integer(Register::R0),
+                                lhs: integer(Register::R0),
+                                rhs: integer(Register::R1),
+                            }),
+                            OpCode::Xadd64(Xadd64 {
+                                into: integer(Register::R0),
+                                lhs: integer(Register::R0),
+                                rhs: integer(Register::R2),
+                            }),
+                            OpCode::Xadd64(Xadd64 {
+                                into: integer(Register::R0),
+                                lhs: integer(Register::R0),
+                                rhs: integer(Register::R3),
+                            }),
+                            OpCode::Ret(Ret {}),
+                        ],
+                    ],
                     target: board.target(),
                     ..Default::default()
                 });
@@ -251,11 +418,26 @@ fn recursive_calls_return_at_every_level_and_bound_their_depth() {
         evaluate(Case {
             initial,
             expected: (depth <= 64).then_some(depth),
+            synthesize: depth == 8,
             records: vec![vec![
-                OpCode::BrIfNot(BrIfNot { condition: integer(Register::R0), target: 4 }),
-                OpCode::Xsub64U32(Xsub64U32 { into: integer(Register::R0), from: integer(Register::R0), immediate: 1 }),
-                OpCode::Call1(Call1 { argument0: integer(Register::R0), record: 0 }),
-                OpCode::Xadd64U32(Xadd64U32 { into: integer(Register::R0), from: integer(Register::R0), immediate: 1 }),
+                OpCode::BrIfNot(BrIfNot {
+                    condition: integer(Register::R0),
+                    target: 4,
+                }),
+                OpCode::Xsub64U32(Xsub64U32 {
+                    into: integer(Register::R0),
+                    from: integer(Register::R0),
+                    immediate: 1,
+                }),
+                OpCode::Call1(Call1 {
+                    argument0: integer(Register::R0),
+                    record: 0,
+                }),
+                OpCode::Xadd64U32(Xadd64U32 {
+                    into: integer(Register::R0),
+                    from: integer(Register::R0),
+                    immediate: 1,
+                }),
                 OpCode::Ret(Ret {}),
             ]],
             ..Default::default()
@@ -273,16 +455,37 @@ fn an_atomic_callee_keeps_the_borrowed_address_and_returns_the_old_value() {
             let mut memory = [0x5a; MEMORY];
             memory[8..16].copy_from_slice(&old.to_le_bytes());
             let mut expected_memory = memory;
-            expected_memory[8..16].copy_from_slice(&old.wrapping_add(1).to_le_bytes());
+            expected_memory[8..16]
+                .copy_from_slice(&old.wrapping_add(1).to_le_bytes());
             evaluate(Case {
                 expected: Some(old),
                 expected_memory: Some(expected_memory),
                 initial,
                 memory,
                 records: vec![
-                    vec![OpCode::Call2(Call2 { argument0: integer(Register::R1), argument1: integer(Register::R0), record: 1 }), OpCode::Ret(Ret {})],
-                    vec![OpCode::StackAlloc32(StackAlloc32 { word: 16 }), OpCode::Call(Call { record: 2 }), OpCode::StackFree32(StackFree32 { word: 16 }), OpCode::Ret(Ret {})],
-                    vec![OpCode::AtomicAddI64Little(AtomicAddI64Little { into: integer(Register::R0), base: integer(Register::R0), displacement: 0, operand: integer(Register::R1) }), OpCode::Ret(Ret {})],
+                    vec![
+                        OpCode::Call2(Call2 {
+                            argument0: integer(Register::R1),
+                            argument1: integer(Register::R0),
+                            record: 1,
+                        }),
+                        OpCode::Ret(Ret {}),
+                    ],
+                    vec![
+                        OpCode::StackAlloc32(StackAlloc32 { word: 16 }),
+                        OpCode::Call(Call { record: 2 }),
+                        OpCode::StackFree32(StackFree32 { word: 16 }),
+                        OpCode::Ret(Ret {}),
+                    ],
+                    vec![
+                        OpCode::AtomicAddI64Little(AtomicAddI64Little {
+                            into: integer(Register::R0),
+                            base: integer(Register::R0),
+                            displacement: 0,
+                            operand: integer(Register::R1),
+                        }),
+                        OpCode::Ret(Ret {}),
+                    ],
                 ],
                 target: board.target(),
                 ..Default::default()
@@ -296,9 +499,56 @@ fn a_callee_cannot_free_its_callers_stack_reservation() {
     evaluate(Case {
         expected: None,
         records: vec![
-            vec![OpCode::StackAlloc32(StackAlloc32 { word: 16 }), OpCode::Call(Call { record: 1 }), OpCode::Ret(Ret {})],
-            vec![OpCode::StackFree32(StackFree32 { word: 16 }), OpCode::Ret(Ret {})],
+            vec![
+                OpCode::StackAlloc32(StackAlloc32 { word: 16 }),
+                OpCode::Call(Call { record: 1 }),
+                OpCode::Ret(Ret {}),
+            ],
+            vec![
+                OpCode::StackFree32(StackFree32 { word: 16 }),
+                OpCode::Ret(Ret {}),
+            ],
         ],
+        ..Default::default()
+    });
+}
+
+#[test]
+fn nested_frames_preserve_their_own_ceiling_and_stop_at_the_memory_floor() {
+    for depth in [0, 7, 8] {
+        let mut initial = [0; REGISTERS];
+        initial[0] = depth;
+        evaluate(Case {
+            initial,
+            expected: (depth < 8).then_some(0),
+            records: vec![vec![
+                OpCode::StackAlloc32(StackAlloc32 { word: 16 }),
+                OpCode::BrIfNot(BrIfNot {
+                    condition: integer(Register::R0),
+                    target: 4,
+                }),
+                OpCode::Xsub64U32(Xsub64U32 {
+                    into: integer(Register::R0),
+                    from: integer(Register::R0),
+                    immediate: 1,
+                }),
+                OpCode::Call(Call { record: 0 }),
+                OpCode::StackFree32(StackFree32 { word: 16 }),
+                OpCode::Ret(Ret {}),
+            ]],
+            ..Default::default()
+        });
+    }
+}
+
+#[test]
+fn an_unavailable_record_traps_in_both_execution_paths() {
+    evaluate(Case {
+        expected: None,
+        records: vec![vec![
+            OpCode::Call(Call { record: 99 }),
+            OpCode::Ret(Ret {}),
+        ]],
         ..Default::default()
     });
 }

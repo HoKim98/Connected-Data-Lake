@@ -2088,7 +2088,9 @@ impl Emitter for Emission<'_> {
     ///
     /// The memory base keeps its register here. The store reads no source, so
     /// only the file's register is taken, and the base is still reachable
-    /// where the destination is formed from it.
+    /// where the destination is formed from it. The same caller scratch
+    /// registers as the counted copy hold the file and the destination;
+    /// neither temporary needs a stack slot.
     #[inline]
     fn emit_MemorySet(
         &mut self,
@@ -2100,48 +2102,22 @@ impl Emitter for Emission<'_> {
             count,
         } = *operands;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
+            size: OperandSize::Quadword,
+            register: Register::R8.extended(),
             index: Extended::Low,
             base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: register_file(),
-            }),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: count.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: string_count().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::Load.byte(),
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: string_count().field(),
-            memory: scratch().field(),
+            register: Register::R8.field(),
+            memory: register_file().field(),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: scratch().extended(),
+            register: string_count().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
@@ -2149,14 +2125,29 @@ impl Emitter for Emission<'_> {
             value: Primary::Load.byte(),
         })?;
         self.assembler.address(Address {
-            register: scratch().field(),
+            register: string_count().field(),
+            memory: slot(Slot {
+                guest: count.register,
+            })?,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Register::R9.extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.address(Address {
+            register: Register::R9.field(),
             memory: slot(Slot {
                 guest: destination.register,
             })?,
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: scratch().extended(),
+            register: Register::R9.extended(),
             index: Extended::Low,
             base: linear_memory().extended(),
         })?;
@@ -2165,19 +2156,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: scratch().field(),
+            register: Register::R9.field(),
             memory: linear_memory().field(),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::PushRegister.folded(Folded {
-                register: scratch(),
-            }),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -2195,15 +2175,18 @@ impl Emitter for Emission<'_> {
             })?,
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
+            size: OperandSize::Quadword,
+            register: string_destination().extended(),
             index: Extended::Low,
-            base: string_destination().extended(),
+            base: Register::R9.extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: string_destination(),
-            }),
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: string_destination().field(),
+            memory: Register::R9.field(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::ClearDirection.byte(),
@@ -2213,15 +2196,18 @@ impl Emitter for Emission<'_> {
             value: Primary::StoreStringByte.byte(),
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: Extended::Low,
+            size: OperandSize::Quadword,
+            register: register_file().extended(),
             index: Extended::Low,
-            base: register_file().extended(),
+            base: Register::R8.extended(),
         })?;
         self.assembler.byte(Byte {
-            value: Primary::PopRegister.folded(Folded {
-                register: register_file(),
-            }),
+            value: Primary::Load.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: register_file().field(),
+            memory: Register::R8.field(),
         })?;
         Ok(())
     }
@@ -61297,6 +61283,14 @@ impl Emitter for Emission<'_> {
     fn emit_PacketDataEnd(
         &mut self,
         _operands: &carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "x86_64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        _operands: &carried::PacketDataRange<'_>,
     ) -> Result<()> {
         bail!(Unsupported, "x86_64 host code has no packet-context ABI")
     }

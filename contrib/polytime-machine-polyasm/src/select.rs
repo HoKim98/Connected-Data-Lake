@@ -197,6 +197,7 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::RuntimeWorkWakeCurrent => 0,
         OperandLayout::PacketAbsolute => 6,
         OperandLayout::PacketIndirect => 3,
+        OperandLayout::PacketRange => 7,
         OperandLayout::PacketBoundary => 2,
         OperandLayout::Register => 1,
         OperandLayout::PackedU6 => 2,

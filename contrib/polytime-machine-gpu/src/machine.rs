@@ -7906,6 +7906,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     ) -> Result<()> {
         bail!(Unsupported, "this GPU has no packet-context ABI")
     }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
 }
 
 /// This machine walks the program it is handed, and nothing else here reads

@@ -31,6 +31,7 @@ use ::polyasm_format::{
     immediate::Immediate,
     operands::OpCode,
     place::{Placement, placement},
+    register::Register,
     transfer::branches,
 };
 use ::polytime_core::Result;
@@ -51,7 +52,7 @@ use crate::{
 /// selected into it. The default value is that empty buffer slot and never an
 /// instruction: every element up to the length `select` answers is written
 /// before it is read.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selected {
     /// The operation this arm performs, as the opcode tag it came from.
     ///
@@ -65,7 +66,7 @@ pub struct Selected {
     /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried
     /// whole. A schema naming fewer leaves the rest zero, and the opcode's
     /// own banks say which of them are live.
-    pub registers: [u8; SCHEMA_SLOTS],
+    pub registers: [Register; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
     pub immediate: i64,
@@ -86,6 +87,19 @@ pub struct Selected {
     /// Carried so a refusal can name where in the guest's own body it
     /// happened rather than in this design's numbering.
     pub pc: u32,
+}
+
+impl Default for Selected {
+    fn default() -> Self {
+        Self {
+            operation: 0,
+            registers: [Register::R0; SCHEMA_SLOTS],
+            immediate: 0,
+            auxiliary: 0,
+            target: None,
+            pc: 0,
+        }
+    }
 }
 
 impl Selected {
@@ -117,7 +131,7 @@ impl Selected {
 /// present.  The selector therefore never receives a positional operand list.
 macro_rules! carried {
     ($selected:ident, $value:expr, (register $slot:literal)) => {
-        $selected.registers[$slot] = $value.register.number();
+        $selected.registers[$slot] = $value.register;
     };
     ($selected:ident, $value:expr, (signed)) => {
         $selected.immediate = i64::from($value);
@@ -288,7 +302,9 @@ pub fn reached(opcode: Opcode) -> Result<()> {
         | Opcode::PacketNetworkLoad16BeInd
         | Opcode::PacketNetworkLoad32BeInd
         | Opcode::PacketDataStart
-        | Opcode::PacketDataEnd => bail!(Unsupported, "this FPGA design has no packet context"),
+        | Opcode::PacketDataEnd => {
+            bail!(Unsupported, "this FPGA design has no packet context")
+        }
         Opcode::EpipeRunHost => {
             bail!(
                 Unsupported,
@@ -594,93 +610,118 @@ pub(crate) fn lower(
     }
     match opcode {
         Opcode::Call => {
-        sink.text("            ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position))?;
-        sink.text(": begin\n")?;
-        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(selected.target.ok_or_else(|| error!(InvalidData, "a call names no record"))?))?;
-        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
-        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(selected.target.ok_or_else(|| {
+                    error!(InvalidData, "a call names no record")
+                })?),
+            )?;
+            sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+            sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
             Ok(())
         }
         Opcode::Call1 => {
-        sink.text("            ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position))?;
-        sink.text(": begin\n")?;
-        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(selected.target.ok_or_else(|| error!(InvalidData, "a call names no record"))?))?;
-        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
-        sink.text("                        x[0] <= x[")?;
-        sink.decimal(u64::from(selected.registers[0]))?;
-        sink.text("];\n")?;
-        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(selected.target.ok_or_else(|| {
+                    error!(InvalidData, "a call names no record")
+                })?),
+            )?;
+            sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+            sink.text("                        x[0] <= x[")?;
+            sink.decimal(u64::from(selected.registers[0].number()))?;
+            sink.text("];\n")?;
+            sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
             Ok(())
         }
         Opcode::Call2 => {
-        sink.text("            ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position))?;
-        sink.text(": begin\n")?;
-        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(selected.target.ok_or_else(|| error!(InvalidData, "a call names no record"))?))?;
-        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
-        sink.text("                        x[0] <= x[")?;
-        sink.decimal(u64::from(selected.registers[0]))?;
-        sink.text("];\n")?;
-        sink.text("                        x[1] <= x[")?;
-        sink.decimal(u64::from(selected.registers[1]))?;
-        sink.text("];\n")?;
-        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(selected.target.ok_or_else(|| {
+                    error!(InvalidData, "a call names no record")
+                })?),
+            )?;
+            sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+            sink.text("                        x[0] <= x[")?;
+            sink.decimal(u64::from(selected.registers[0].number()))?;
+            sink.text("];\n")?;
+            sink.text("                        x[1] <= x[")?;
+            sink.decimal(u64::from(selected.registers[1].number()))?;
+            sink.text("];\n")?;
+            sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
             Ok(())
         }
         Opcode::Call3 => {
-        sink.text("            ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position))?;
-        sink.text(": begin\n")?;
-        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(selected.target.ok_or_else(|| error!(InvalidData, "a call names no record"))?))?;
-        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
-        sink.text("                        x[0] <= x[")?;
-        sink.decimal(u64::from(selected.registers[0]))?;
-        sink.text("];\n")?;
-        sink.text("                        x[1] <= x[")?;
-        sink.decimal(u64::from(selected.registers[1]))?;
-        sink.text("];\n")?;
-        sink.text("                        x[2] <= x[")?;
-        sink.decimal(u64::from(selected.registers[2]))?;
-        sink.text("];\n")?;
-        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(selected.target.ok_or_else(|| {
+                    error!(InvalidData, "a call names no record")
+                })?),
+            )?;
+            sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+            sink.text("                        x[0] <= x[")?;
+            sink.decimal(u64::from(selected.registers[0].number()))?;
+            sink.text("];\n")?;
+            sink.text("                        x[1] <= x[")?;
+            sink.decimal(u64::from(selected.registers[1].number()))?;
+            sink.text("];\n")?;
+            sink.text("                        x[2] <= x[")?;
+            sink.decimal(u64::from(selected.registers[2].number()))?;
+            sink.text("];\n")?;
+            sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
             Ok(())
         }
         Opcode::Call4 => {
-        sink.text("            ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position))?;
-        sink.text(": begin\n")?;
-        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
-        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
-        sink.sized_decimal(options.address_bits, u64::from(selected.target.ok_or_else(|| error!(InvalidData, "a call names no record"))?))?;
-        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
-        sink.text("                        x[0] <= x[")?;
-        sink.decimal(u64::from(selected.registers[0]))?;
-        sink.text("];\n")?;
-        sink.text("                        x[1] <= x[")?;
-        sink.decimal(u64::from(selected.registers[1]))?;
-        sink.text("];\n")?;
-        sink.text("                        x[2] <= x[")?;
-        sink.decimal(u64::from(selected.registers[2]))?;
-        sink.text("];\n")?;
-        sink.text("                        x[3] <= x[")?;
-        sink.decimal(u64::from(selected.registers[3]))?;
-        sink.text("];\n")?;
-        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+            sink.text("            ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position))?;
+            sink.text(": begin\n")?;
+            sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+            sink.sized_decimal(options.address_bits, u64::from(position) + 1)?;
+            sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+            sink.sized_decimal(
+                options.address_bits,
+                u64::from(selected.target.ok_or_else(|| {
+                    error!(InvalidData, "a call names no record")
+                })?),
+            )?;
+            sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+            sink.text("                        x[0] <= x[")?;
+            sink.decimal(u64::from(selected.registers[0].number()))?;
+            sink.text("];\n")?;
+            sink.text("                        x[1] <= x[")?;
+            sink.decimal(u64::from(selected.registers[1].number()))?;
+            sink.text("];\n")?;
+            sink.text("                        x[2] <= x[")?;
+            sink.decimal(u64::from(selected.registers[2].number()))?;
+            sink.text("];\n")?;
+            sink.text("                        x[3] <= x[")?;
+            sink.decimal(u64::from(selected.registers[3].number()))?;
+            sink.text("];\n")?;
+            sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
             Ok(())
         }
         Opcode::Nop => emit::nop(sink, options, position),
@@ -835,7 +876,7 @@ pub(crate) fn lower(
                 operation,
                 *first,
                 *second,
-                i64::from(*third),
+                i64::from(selected.auxiliary),
             ),
             layout => bail!(
                 Unsupported,

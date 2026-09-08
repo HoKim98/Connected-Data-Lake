@@ -1348,7 +1348,8 @@ mod tests {
                     | Directive::PacketNetworkLoad16BeInd(..)
                     | Directive::PacketNetworkLoad32BeInd(..)
                     | Directive::PacketDataStart(..)
-                    | Directive::PacketDataEnd(..) => None,
+                    | Directive::PacketDataEnd(..)
+                    | Directive::PacketDataRange(..) => None,
                 })
                 .collect::<Vec<_>>(),
             [

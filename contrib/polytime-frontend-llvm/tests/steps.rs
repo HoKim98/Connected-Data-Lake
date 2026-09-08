@@ -157,13 +157,13 @@ const SHAPES: &[Shaped] = &[
         source: PAIR_BITWISE,
         entry: "conjoined_high",
         body: "conjoined_high",
-        steps: steps(74),
+        steps: steps(59),
     },
     Shaped {
         source: PAIR_BITWISE,
         entry: "conjoined_then_both_high",
         body: "conjoined_then_both_high",
-        steps: steps(78),
+        steps: steps(63),
     },
     Shaped {
         source: PAIR_BITWISE,
@@ -175,7 +175,7 @@ const SHAPES: &[Shaped] = &[
         source: PAIR_BITWISE,
         entry: "conjoined_then_apart_high",
         body: "conjoined_then_apart_high",
-        steps: steps(79),
+        steps: steps(64),
     },
     Shaped {
         source: PAIR_THROUGH_A_RECORD,
@@ -477,7 +477,9 @@ const BODIES: usize = 662;
 ///
 /// The two constant-return records in `rust-entry.ll` add three steps apiece
 /// and need neither a frame word nor a promised register.
-const STEPS: usize = 21_426;
+/// Whole-half projections use a move, preserving pointer provenance and
+/// avoiding scalar shift temporaries throughout this fixture set.
+const STEPS: usize = 20_372;
 
 /// How many frame words they write between them.
 ///
@@ -494,7 +496,7 @@ const STEPS: usize = 21_426;
 /// folded one holds two vector registers and a pointer and wants a frame for
 /// nothing else, and it writes the row all the same because it holds a
 /// register the file speaks for.
-const FRAME_WORDS: usize = 372;
+const FRAME_WORDS: usize = 370;
 
 /// How many bank registers those words promise between them.
 ///
@@ -518,7 +520,7 @@ const FRAME_WORDS: usize = 372;
 ///
 /// The newly covered boundaries leave three more promised registers in the
 /// complete set, while the frame-word count beside this remains unchanged.
-const PROMISED: usize = 2_834;
+const PROMISED: usize = 2_745;
 
 /// How many of those bodies promise every register the file can hand out.
 ///
@@ -542,7 +544,7 @@ const PROMISED: usize = 2_834;
 /// the twenty-four still named here, because those hold pairs across their
 /// own loops and a pair carried around a turn is exactly what the sparing
 /// passes over.
-const WHOLE_FILE_PROMISES: usize = 87;
+const WHOLE_FILE_PROMISES: usize = 84;
 
 /// Walks every fixture and answers what the whole set costs.
 ///

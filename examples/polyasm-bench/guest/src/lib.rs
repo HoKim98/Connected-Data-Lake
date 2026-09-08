@@ -5,6 +5,8 @@
 
 extern crate alloc;
 
+mod kernels;
+
 use alloc::boxed::Box;
 use core::{hint::black_box, time::Duration};
 
@@ -318,4 +320,60 @@ pub async fn epipe_stage_2() -> Result<()> {
             "EPIPE_FS_SRC and EPIPE_FS_SINK name the files this stage copies; the benchmark invocation exports them before it builds the guest"
         )
     }
+}
+
+/// The measured work includes the lookup algorithm and its output check.
+#[export(namespace = "yield", name = "crc32-256")]
+pub async fn crc32_256() -> Result<()> {
+    let answer =
+        black_box(kernels::crc32(black_box(&kernels::CRC_INPUT[..256])));
+    if answer != kernels::CRC_EXPECTED_256 {
+        ::wasm_direct_core::error::bail!(
+            InvalidData,
+            "CRC32-256 oracle mismatch"
+        )
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "crc32-65536")]
+pub async fn crc32_65536() -> Result<()> {
+    let answer = black_box(kernels::crc32(black_box(&kernels::CRC_INPUT)));
+    if answer != kernels::CRC_EXPECTED_65536 {
+        ::wasm_direct_core::error::bail!(
+            InvalidData,
+            "CRC32-65536 oracle mismatch"
+        )
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "dot-f64-4096")]
+pub async fn dot_f64_4096() -> Result<()> {
+    let answer = black_box(kernels::dot(
+        black_box(&kernels::DOT_LEFT),
+        black_box(&kernels::DOT_RIGHT),
+    ));
+    if answer != kernels::DOT_EXPECTED as f64 {
+        ::wasm_direct_core::error::bail!(
+            InvalidData,
+            "binary64 dot product oracle mismatch"
+        )
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "gather-u32-4096")]
+pub async fn gather_u32_4096() -> Result<()> {
+    let answer = black_box(kernels::gather(
+        black_box(&kernels::GATHER_INPUT),
+        black_box(&kernels::GATHER_INDICES),
+    ));
+    if answer != kernels::GATHER_EXPECTED {
+        ::wasm_direct_core::error::bail!(
+            InvalidData,
+            "permutation gather oracle mismatch"
+        )
+    }
+    Ok(())
 }

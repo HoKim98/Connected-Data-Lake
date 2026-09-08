@@ -794,6 +794,8 @@ pub struct Assembler<'a, S> {
     /// trait's associated constant, and both are the same number.
     registers: usize,
 
+    pub(crate) register_assignment: [::polyasm_format::register::Register; 10],
+
     /// Where the instructions go.
     sink: S,
 
@@ -801,7 +803,7 @@ pub struct Assembler<'a, S> {
     written: u32,
 
     /// How many bytes of frame stand open.
-    frame_bytes: u32,
+    pub(crate) frame_bytes: u32,
 
     /// The most bytes of frame that stood open at once.
     frame_peak: u32,
@@ -819,6 +821,18 @@ impl<'a, S: Sink> Assembler<'a, S> {
         Self {
             options,
             registers,
+            register_assignment: [
+                ::polyasm_format::register::Register::R0,
+                ::polyasm_format::register::Register::R1,
+                ::polyasm_format::register::Register::R2,
+                ::polyasm_format::register::Register::R3,
+                ::polyasm_format::register::Register::R4,
+                ::polyasm_format::register::Register::R5,
+                ::polyasm_format::register::Register::R6,
+                ::polyasm_format::register::Register::R7,
+                ::polyasm_format::register::Register::R8,
+                ::polyasm_format::register::Register::R9,
+            ],
             sink,
             written,
             frame_bytes: NO_FRAME_BYTES,
@@ -877,7 +891,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
             return None;
         };
         if self.registers <= register.to_usize() {
-            Some(register)
+            Some(self.register_assignment[register as usize].number())
         } else {
             None
         }
@@ -900,7 +914,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
                  writable"
             )
         }
-        Ok(register)
+        Ok(self.register_assignment[register.to_usize()].number())
     }
 
     /// Narrows an access displacement to the signed halfword eBPF spells.
@@ -1855,6 +1869,14 @@ impl<'a, S: Sink> Assembler<'a, S> {
             0,
             0,
         ))?;
+        if self.register_assignment == crate::abi::REGISTERS && self.frame_bytes != 0 {
+            self.put(Insn {
+                opcode: ALU64 | OP_ADD | SOURCE_IMMEDIATE,
+                registers: into,
+                offset: 0,
+                immediate: -(self.frame_bytes as i32),
+            })?;
+        }
         Ok(())
     }
 
@@ -2107,6 +2129,15 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// Writes a return, which eBPF spells as an exit.
     #[inline]
     pub fn returned(&mut self) -> Result<()> {
+        let answer = self.register_assignment[0];
+        if answer != ::polyasm_format::register::Register::R0 {
+            self.put(Insn {
+                opcode: ALU64 | OP_MOV | SOURCE_REGISTER,
+                registers: answer.number() << 4,
+                offset: 0,
+                immediate: 0,
+            })?;
+        }
         self.put(Insn::new(JMP | OP_EXIT, 0, 0, 0, 0))?;
         Ok(())
     }
@@ -2357,6 +2388,12 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 })?;
                 Ok(())
             }
+            Opcode::PacketDataRange => {
+                bail!(
+                    Unsupported,
+                    "packet range checks require the complete record for verifier proof preservation"
+                )
+            }
             Opcode::Nop => Ok(()),
             Opcode::Jump => {
                 let Some(distance) = distance else {
@@ -2498,6 +2535,23 @@ pub fn slot_of(
                         )
                     })?;
             }
+            OperandLayout::PacketRange => {
+                let slots = u32::try_from(crate::packet::RANGE_SLOTS).map_err(
+                    |_| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "packet range instruction count exceeds u32"
+                        )
+                    },
+                )?;
+                counting.written =
+                    counting.written.checked_add(slots).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "packet range instruction count overflow"
+                        )
+                    })?;
+            }
             _ => counting.lower(emit, Some(0))?,
         }
     }
@@ -2517,6 +2571,77 @@ pub fn distance(
 ) -> Result<i16> {
     let here = slot_of(options, registers, emits, from)?;
     let there = slot_of(options, registers, emits, target.to_usize())?;
+    let reach = i64::from(there)
+        .saturating_sub(i64::from(here))
+        .saturating_sub(1);
+    let Ok(distance) = i16::try_from(reach) else {
+        bail!(
+            InvalidData,
+            "a transfer reaches further than eBPF's signed halfword \
+             displacement spells"
+        )
+    };
+    Ok(distance)
+}
+
+pub(crate) fn polyasm_slot_of(
+    options: &BpfMachineOptions,
+    registers: usize,
+    emits: &[Selected],
+    upto: usize,
+) -> Result<u32> {
+    let Some(before) = emits.get(..upto) else {
+        bail!(
+            InvalidData,
+            "a transfer reaches step {upto}, and the selection holds {}",
+            emits.len()
+        )
+    };
+    let mut counting = Assembler::new(options, registers, Counted, 0);
+    counting.register_assignment = crate::abi::REGISTERS;
+    for emit in before {
+        match emit.opcode()?.operand_layout() {
+            OperandLayout::PacketAbsolute | OperandLayout::PacketIndirect => {
+                counting.written =
+                    counting.written.checked_add(19).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "packet instruction count overflow"
+                        )
+                    })?;
+            }
+            OperandLayout::PacketRange => {
+                let slots = u32::try_from(crate::packet::RANGE_SLOTS).map_err(
+                    |_| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "packet range instruction count exceeds u32"
+                        )
+                    },
+                )?;
+                counting.written =
+                    counting.written.checked_add(slots).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "packet range instruction count overflow"
+                        )
+                    })?;
+            }
+            _ => counting.lower(emit, Some(0))?,
+        }
+    }
+    Ok(counting.written())
+}
+
+pub(crate) fn polyasm_distance(
+    options: &BpfMachineOptions,
+    registers: usize,
+    emits: &[Selected],
+    from: usize,
+    target: u32,
+) -> Result<i16> {
+    let here = polyasm_slot_of(options, registers, emits, from)?;
+    let there = polyasm_slot_of(options, registers, emits, target.to_usize())?;
     let reach = i64::from(there)
         .saturating_sub(i64::from(here))
         .saturating_sub(1);

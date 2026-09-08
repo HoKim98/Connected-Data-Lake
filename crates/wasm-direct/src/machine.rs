@@ -17,6 +17,7 @@ mod cpu;
 mod device;
 mod program;
 mod shader;
+mod ubpf;
 mod vm;
 
 use program::Program;
@@ -434,6 +435,36 @@ impl Selection {
                 self.device.execute_p4(source, 1)?;
                 continue;
             }
+            if target == Target::Ubpf
+                && source
+                    .extension()
+                    .is_some_and(|extension| extension == "bpf")
+            {
+                self.execute_ubpf_artifact(ubpf::Execution {
+                    source,
+                    samples: 1,
+                })?;
+                continue;
+            }
+            if matches!(target, Target::Ebpf | Target::Xdp)
+                && source
+                    .extension()
+                    .is_some_and(|extension| extension == "bpf")
+            {
+                if self.machine_record.is_some() {
+                    bail!(
+                        InvalidInput,
+                        "a raw BPF artifact starts at its first instruction and has no record table"
+                    )
+                }
+                self.linux.execute(bpf::Execution {
+                    bytes: &std::fs::read(source)?,
+                    target,
+                    samples: 1,
+                    expected: &self.machine_expect,
+                })?;
+                continue;
+            }
             #[cfg(feature = "polyverse")]
             if self.gui.selected() {
                 if source
@@ -500,7 +531,8 @@ impl Selection {
                 program.emit(&mut machine)?;
                 self.measure(Measuring {
                     machine: &mut machine,
-                    program,
+                    entry: program.entry,
+                    memory: &program.memory,
                     samples,
                 })
             }
@@ -516,7 +548,8 @@ impl Selection {
                     )?;
                 let measured = self.measure(Measuring {
                     machine: &mut machine,
-                    program,
+                    entry: program.entry,
+                    memory: &program.memory,
                     samples,
                 })?;
                 #[cfg(feature = "tracing")]
@@ -535,7 +568,7 @@ impl Selection {
                 expected: &self.machine_expect,
             }),
             Target::Ebpf | Target::Xdp => self.linux.execute(bpf::Execution {
-                program,
+                bytes: &bpf::artifact(program)?,
                 target,
                 samples,
                 expected: &self.machine_expect,
@@ -560,12 +593,13 @@ impl Selection {
     ) -> Result<Vec<f64>> {
         let Measuring {
             machine,
-            program,
+            entry,
+            memory,
             samples,
         } = measuring;
         let mut timings = Vec::with_capacity(samples);
         for _ in 0..samples {
-            machine.linear().copy_from_slice(&program.memory);
+            machine.linear().copy_from_slice(memory);
             machine.registers().fill(0);
             for &RegisterValue { register, value } in &self.machine_register {
                 let Some(slot) =
@@ -579,7 +613,7 @@ impl Selection {
                 *slot = value;
             }
             let started = std::time::Instant::now();
-            std::hint::black_box(machine.enter(program.entry)?);
+            std::hint::black_box(machine.enter(entry)?);
             timings.push(started.elapsed().as_secs_f64() * 1_000_000_000.0);
             for &RegisterValue { register, value } in &self.machine_expect {
                 let Some(&actual) =
@@ -603,7 +637,7 @@ impl Selection {
         }
         #[cfg(feature = "tracing")]
         tracing::info!(
-            record = program.entry,
+            record = entry,
             r0 = machine.registers()[0],
             samples,
             "machine record completed"
@@ -623,7 +657,8 @@ struct Execution<'a> {
 }
 struct Measuring<'a, M> {
     machine: &'a mut M,
-    program: &'a Program,
+    entry: u32,
+    memory: &'a [u8],
     samples: usize,
 }
 
@@ -706,6 +741,38 @@ impl Selection {
                         },
                     )?,
                     "wgsl-compute-dispatch-submit-wait".to_string(),
+                )
+            } else if target == Target::Ubpf
+                && source
+                    .extension()
+                    .is_some_and(|extension| extension == "bpf")
+            {
+                (
+                    self.execute_ubpf_artifact(ubpf::Execution {
+                        source,
+                        samples,
+                    })?,
+                    String::from("bpf-independent-runtime"),
+                )
+            } else if matches!(target, Target::Ebpf | Target::Xdp)
+                && source
+                    .extension()
+                    .is_some_and(|extension| extension == "bpf")
+            {
+                if self.machine_record.is_some() {
+                    bail!(
+                        InvalidInput,
+                        "a raw BPF artifact starts at its first instruction and has no record table"
+                    )
+                }
+                (
+                    self.linux.execute(bpf::Execution {
+                        bytes: &std::fs::read(source)?,
+                        target,
+                        samples,
+                        expected: &self.machine_expect,
+                    })?,
+                    String::from("bpf-kernel-test-run"),
                 )
             } else if target == Target::P4 {
                 (

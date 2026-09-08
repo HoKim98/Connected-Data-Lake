@@ -57,4 +57,21 @@ cargo test --locked --offline \
 
 이 시험은 모든 atomic opcode의 값과 메모리 결과를 자체 에뮬레이터에서 확인하고, 등록된 FPGA 보드별 Verilog simulation과 합성 경로도 검사합니다.
 
-실제 함수는 LLVM과 Cranelift 양쪽에서 PolyASM으로 컴파일되며, 공개 `wasm-direct` Verilog 실행 시험은 초기 레지스터와 빌린 메모리를 함께 전달해 결과를 확인합니다.
+실제 함수는 다음 시험에서 LLVM과 Cranelift 양쪽으로 PolyASM에 컴파일됩니다. 공개 `wasm-direct run`에 초기 레지스터와 빌린 메모리를 전달한 뒤 반환값, 증가한 값, 이웃 메모리가 보존됐는지까지 확인합니다.
+
+```sh
+cargo test --locked --offline \
+  -p polyasm-examples --features std,compiler-tests --test atomic
+```
+
+같은 `.poly` 파일의 공개 명령 경로는 다음과 같습니다. `before.bin`은 주소 8에 little-endian `u64` 카운터를 둔 선형 메모리 이미지입니다.
+
+```sh
+wasm-direct build --machine verilog --machine-output counter.v counter.poly
+wasm-direct run --machine verilog --machine-register r0=8 \
+  --machine-memory before.bin --machine-memory-output after.bin counter.poly
+wasm-direct bench --oneshot --machine verilog --machine-register r0=8 \
+  --machine-memory before.bin --machine-perf PERF.csv counter.poly
+```
+
+여기까지의 자동 시험 경계는 자체 에뮬레이터, Icarus/Verilator 시뮬레이션·lint, Yosys 합성입니다. 물리 FPGA의 bitstream 생성과 보드 프로그래밍은 벤더 도구와 연결된 별도 machine 실행기가 필요하며, 보드가 없는 환경에서는 검증되지 않습니다.

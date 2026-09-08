@@ -622,12 +622,8 @@ fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
     for frame in instructions(bytes, body[2]).expect("the body is framed") {
         let fields = fields(frame, pc).expect("the operands read");
         let [first, second, _, _] = fields.regs;
-        let first = integer(
-            first,
-        );
-        let second = integer(
-            second,
-        );
+        let first = integer(first);
+        let second = integer(second);
         match frame.opcode() {
             Opcode::Xzero => Emitter::emit_Xzero(
                 &mut *machine,

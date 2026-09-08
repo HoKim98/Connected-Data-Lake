@@ -11,12 +11,12 @@
 //! Verilog is naming hardware, and hardware lives behind
 //! [`::polytime_core::machine::Machine`] and nowhere else.
 //!
-//! Nothing here allocates, and nothing here reaches a heap even to build a
-//! program: the register file is a fixed array whose width is the trait's own
-//! parameter, memory is a slice the caller lends, and a host call writes its
-//! answer into the caller's slice. That is what makes this crate a believable
-//! stand-in for the hardware. It is written under exactly the constraints the
-//! hardware has.
+//! Execution allocates nothing: the register file and return stack are fixed
+//! arrays, and linear memory is a slice the caller lends. Circuit assembly
+//! keeps emitted arm ranges in an allocation and combines them into one
+//! register file and one bounded return stack. The final module samples its
+//! `record` and packed `arguments` inputs while reset is asserted; argument
+//! register zero occupies the lowest `XLEN` bits.
 
 #![no_std]
 

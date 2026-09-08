@@ -50,7 +50,9 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, PRESERVED_REGISTERS},
     options::UbpfMachineOptions,
-    packet::{self, NATIVE_PACKET, Packets},
+    packet::{
+        self, NATIVE_PACKET, NATIVE_PACKET_RANGE, PACKET_RANGE_MARKER, Packets,
+    },
     run::{
         Atomic, HostCallSource, Shape, TransferDistance, atomic, extended,
         narrowed, operate, shape, swapped, taken, widened,
@@ -132,11 +134,20 @@ struct ImmediateHalves {
     high: i32,
 }
 
+/// One original packet boundary and its full-width derived address.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct PacketPointer {
+    identity: Identity,
+    origin: u64,
+    address: u64,
+    limit: Option<u64>,
+}
+
 /// A packet pointer stored in one aligned or unaligned eight-byte guest cell.
 #[derive(Copy, Clone)]
 struct StoredPointer {
     address: usize,
-    identity: Identity,
+    pointer: PacketPointer,
 }
 
 /// A position in the selected instruction sequence.
@@ -293,7 +304,7 @@ pub struct Return {
     pub preserved: [u64; PRESERVED_REGISTERS],
 
     /// Packet allocation identities retained with the preserved values.
-    pub provenance: [Option<Identity>; PRESERVED_REGISTERS],
+    provenance: [Option<PacketPointer>; PRESERVED_REGISTERS],
 }
 
 /// The machine userspace BPF is.
@@ -320,7 +331,8 @@ pub struct UbpfMachine<
     unwind_helper: Option<u32>,
     linear: &'a mut [u8],
     packets: &'a [Context<'a>],
-    provenance: [Option<Identity>; MACHINE_REGISTERS],
+    provenance: [Option<PacketPointer>; MACHINE_REGISTERS],
+    boundary_origin: u64,
     stored_pointers: [Option<StoredPointer>; STEPS],
     options: UbpfMachineOptions,
     pointer: u64,
@@ -357,6 +369,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             linear,
             packets: &[],
             provenance: [None; MACHINE_REGISTERS],
+            boundary_origin: 0,
             stored_pointers: [None; STEPS],
             options,
             pointer,
@@ -722,8 +735,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             match selected.opcode()?.operand_layout() {
                 ::polyasm_format::executable::OperandLayout::PacketAbsolute
                 | ::polyasm_format::executable::OperandLayout::PacketIndirect
-                | ::polyasm_format::executable::OperandLayout::PacketBoundary =>
-                {
+                | ::polyasm_format::executable::OperandLayout::PacketBoundary
+                | ::polyasm_format::executable::OperandLayout::PacketRange => {
                     counting.put(Insn::EMPTY)?;
                 }
                 _ => counting.lower(&selected.encoding()?, Some(0))?,
@@ -897,11 +910,14 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 
     /// Reads one little-endian cell of `bytes` bytes.
     fn peek(&self, base: BpfRegister, offset: i16, bytes: u32) -> Result<u64> {
-        if let Some(identity) = self.provenance[base.index()] {
+        if let Some(pointer) = self.provenance[base.index()] {
+            if pointer.address != self.read(base)? {
+                bail!(InvalidInput, "packet pointer value lost its provenance")
+            }
             let context = self
                 .packets
                 .iter()
-                .find(|context| context.identity == identity)
+                .find(|context| context.identity == pointer.identity)
                 .ok_or_else(|| {
                     error!(InvalidInput, "packet pointer lost its context")
                 })?;
@@ -911,6 +927,15 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 .ok_or_else(|| {
                     error!(InvalidInput, "packet pointer arithmetic overflows")
                 })?;
+            let start =
+                context.storage.address.value + context.data_start.bytes;
+            if address < start
+                || address.checked_add(u64::from(bytes)).is_none_or(|end| {
+                    pointer.limit.is_none_or(|limit| end > limit)
+                })
+            {
+                bail!(InvalidInput, "a packet load exceeds its proven prefix")
+            }
             let position = address
                 .checked_sub(context.storage.address.value)
                 .and_then(|position| usize::try_from(position).ok())
@@ -1180,7 +1205,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             arch: Arch::Bpf,
             ground: Ground::Hosted,
             heap: true,
-            held_registers: NonZeroU32::new(u32::from(FRAME_POINTER)),
+            held_registers: NonZeroU32::new(
+                REGISTERS.min(FRAME_POINTER.to_usize()) as u32,
+            ),
             instructions,
             requires: &[],
             ordering: Ordering::Sequential,
@@ -1246,6 +1273,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
         let mut depth = 0_usize;
         self.pointer = u64::from_usize(self.linear.len());
         self.retired = 0;
+        self.provenance = [None; MACHINE_REGISTERS];
+        self.stored_pointers = [None; STEPS];
+        self.boundary_origin = 0;
         loop {
             self.retired += 1;
             let insn = *self.instructions().get(slot).ok_or_else(|| {
@@ -2519,7 +2549,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         })?;
                     let identity = context.identity;
                     self.write(destination, value)?;
-                    self.provenance[destination.index()] = Some(identity);
+                    self.boundary_origin = self
+                        .boundary_origin
+                        .checked_add(1)
+                        .ok_or_else(|| {
+                            error!(
+                                OutOfMemory,
+                                "packet boundary origins exhausted"
+                            )
+                        })?;
+                    self.provenance[destination.index()] =
+                        Some(PacketPointer {
+                            identity,
+                            origin: self.boundary_origin,
+                            address: value,
+                            limit: None,
+                        });
                 }
                 Shape::PacketDataEnd => {
                     let context = Environment::packet(
@@ -2546,7 +2591,105 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         })?;
                     let identity = context.identity;
                     self.write(destination, value)?;
-                    self.provenance[destination.index()] = Some(identity);
+                    self.boundary_origin = self
+                        .boundary_origin
+                        .checked_add(1)
+                        .ok_or_else(|| {
+                            error!(
+                                OutOfMemory,
+                                "packet boundary origins exhausted"
+                            )
+                        })?;
+                    self.provenance[destination.index()] =
+                        Some(PacketPointer {
+                            identity,
+                            origin: self.boundary_origin,
+                            address: value,
+                            limit: None,
+                        });
+                }
+                Shape::PacketDataRange => {
+                    let end_register =
+                        BpfRegister::decode((insn.offset as u16 & 0xf) as u8)?;
+                    let start_address = self.read(source)?;
+                    let end_address = self.read(end_register)?;
+                    let (Some(start), Some(end)) = (
+                        self.provenance[source.index()],
+                        self.provenance[end_register.index()],
+                    ) else {
+                        bail!(
+                            InvalidInput,
+                            "PacketDataRange requires original packet boundaries"
+                        )
+                    };
+                    if start.identity != end.identity
+                        || start.address != start_address
+                        || end.address != end_address
+                    {
+                        bail!(
+                            InvalidInput,
+                            "PacketDataRange received mismatched packet boundaries"
+                        )
+                    }
+                    let context = self
+                        .packets
+                        .iter()
+                        .find(|context| context.identity == start.identity)
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "PacketDataRange lost its packet context"
+                            )
+                        })?;
+                    let limit = start_address
+                        .checked_add(u64::from(insn.immediate as u32));
+                    let valid = start_address <= end_address
+                        && start_address
+                            == context.storage.address.value
+                                + context.data_start.bytes
+                        && end_address
+                            == context.storage.address.value
+                                + context.storage.bytes.len() as u64
+                        && limit.is_some_and(|limit| limit <= end_address);
+                    if valid {
+                        let limit = limit.unwrap();
+                        for pointer in self.provenance.iter_mut().flatten() {
+                            if pointer.origin == start.origin {
+                                pointer.limit = Some(
+                                    pointer
+                                        .limit
+                                        .unwrap_or(start_address)
+                                        .max(limit),
+                                );
+                            }
+                        }
+                        for stored in self.stored_pointers.iter_mut().flatten()
+                        {
+                            if stored.pointer.origin == start.origin {
+                                stored.pointer.limit = Some(
+                                    stored
+                                        .pointer
+                                        .limit
+                                        .unwrap_or(start_address)
+                                        .max(limit),
+                                );
+                            }
+                        }
+                        for frame in &mut self.returns[..depth] {
+                            for pointer in frame.provenance.iter_mut().flatten()
+                            {
+                                if pointer.origin == start.origin {
+                                    pointer.limit = Some(
+                                        pointer
+                                            .limit
+                                            .unwrap_or(start_address)
+                                            .max(limit),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    self.write(destination, u64::from(valid))?;
                 }
                 Shape::LinuxLoad8Abs => {
                     let offset = insn.immediate;
@@ -3067,7 +3210,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                             .iter()
                             .flatten()
                             .find(|pointer| pointer.address == address)
-                            .map(|pointer| pointer.identity)
+                            .map(|stored| stored.pointer)
                     } else {
                         None
                     };
@@ -3103,7 +3246,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                             if self.provenance[source.index()].is_some() =>
                         {
                             if self.provenance[source.index()]
+                                .map(|pointer| pointer.identity)
                                 != self.provenance[destination.index()]
+                                    .map(|pointer| pointer.identity)
                             {
                                 bail!(
                                     InvalidInput,
@@ -3113,8 +3258,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                             None
                         }
                         (OP_ADD | OP_SUB, true, _) => {
-                            let identity = self.provenance[destination.index()];
-                            if let Some(identity) = identity {
+                            let mut identity =
+                                self.provenance[destination.index()];
+                            if let Some(pointer) = &mut identity {
                                 let displacement = right.to_signed();
                                 let unwrapped = if operation == OP_ADD {
                                     left.checked_add_signed(displacement)
@@ -3129,7 +3275,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                                 };
                                 if unwrapped != Some(value)
                                     || !self.packets.iter().any(|context| {
-                                        context.identity == identity
+                                        context.identity == pointer.identity
                                             && value
                                                 >= context.storage.address.value
                                             && value
@@ -3143,6 +3289,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                                         "packet pointer arithmetic leaves its allocation"
                                     )
                                 }
+                                pointer.address = value;
                             }
                             identity
                         }
@@ -3161,7 +3308,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                                 self.cell(destination, insn.offset, width)?;
                             let vacant = self.stored_pointers.iter_mut().find(|pointer| pointer.is_none())
                                 .ok_or_else(|| error!(StorageFull, "packet pointer storage identities exceed the arena"))?;
-                            *vacant = Some(StoredPointer { address, identity });
+                            *vacant = Some(StoredPointer {
+                                address,
+                                pointer: identity,
+                            });
                         }
                     }
                 }
@@ -13410,6 +13560,23 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 shift: None,
                 pc: 0,
             },
+            OpCode::PacketDataRange(operands) => Selected {
+                opcode: Some(Opcode::PacketDataRange),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.start.register),
+                    Some(operands.end.register),
+                    None,
+                    None,
+                    None,
+                ],
+                immediate: i64::from(operands.length),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                shift: None,
+                pc: 0,
+            },
         };
         Ok(1)
     }
@@ -14114,6 +14281,50 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                         .byte(),
                         offset: Opcode::PacketDataEnd.tag() as i16,
                         immediate: 0,
+                    })?;
+                }
+                Opcode::PacketDataRange => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET_RANGE,
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet start register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
+                        offset: PACKET_RANGE_MARKER
+                            | i16::from(
+                                self.guest(emit.registers[2].ok_or_else(
+                                    || {
+                                        error!(
+                                            InvalidData,
+                                            "a packet end register is missing"
+                                        )
+                                    },
+                                )?)?
+                                .number(),
+                            ),
+                        immediate: u32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "a packet prefix exceeds u32"
+                                )
+                            },
+                        )? as i32,
                     })?;
                 }
                 _ => assembler.lower(&emit.encoding()?, distance)?,
@@ -29219,6 +29430,34 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     }
 
     #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::PacketDataRange {
+            answer,
+            start,
+            end,
+            length,
+        } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET_RANGE,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(start.register)?,
+            }
+            .byte(),
+            offset: PACKET_RANGE_MARKER
+                | i16::from(self.guest(end.register)?.number()),
+            immediate: length as i32,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
+    }
+
+    #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opens while another stands open")
@@ -29870,9 +30109,9 @@ mod tests {
             walked += 1;
         }
 
-        assert_eq!(walked, 603, "the registry walk omitted a typed row");
+        assert_eq!(walked, 604, "the registry walk omitted a typed row");
         assert!(
-            executions > 603 * option_sets.len() * register_sets.len(),
+            executions > 604 * option_sets.len() * register_sets.len(),
             "the policy/register/immediate matrix omitted its wide operands"
         );
     }

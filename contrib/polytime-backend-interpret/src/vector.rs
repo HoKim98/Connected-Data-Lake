@@ -385,6 +385,7 @@ fn lane_of(step: &Step) -> Result<usize> {
         OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
+        | OperandLayout::PacketRange
         | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target

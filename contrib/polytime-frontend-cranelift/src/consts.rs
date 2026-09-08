@@ -73,6 +73,10 @@ pub const HOST_KEYWORD: &str = "host";
 pub(crate) const EPIPE_RUN_HOST_SYMBOL: &[u8] =
     b"wasm-direct::interface::e-pipe::run-host-raw";
 
+/// The effectful predicate that proves one contiguous packet prefix.
+pub(crate) const PACKET_DATA_RANGE_SYMBOL: &[u8] =
+    b"__polyasm_packet_data_range";
+
 /// The fixed symbol that reads the current runtime work identifier.
 pub(crate) const RUNTIME_WORK_READ_SYMBOL: &[u8] =
     b"wasm-direct::runtime::current::id";

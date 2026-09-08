@@ -238,6 +238,7 @@ impl Program {
                 | OperandLayout::RuntimeWorkWake
                 | OperandLayout::PacketAbsolute
                 | OperandLayout::PacketIndirect
+                | OperandLayout::PacketRange
                 | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
@@ -792,6 +793,12 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
                 *register = Some(cursor.reg()?);
             }
         }
+        OperandLayout::PacketRange => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.regs[1] = Some(cursor.reg()?);
+            instruction.regs[2] = Some(cursor.reg()?);
+            instruction.aux = cursor.u32()?;
+        }
         OperandLayout::PacketAbsolute | OperandLayout::AddressOffsetLoad => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.regs[1] = Some(cursor.reg()?);
@@ -1070,6 +1077,7 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 | OperandLayout::RuntimeWorkWake
                 | OperandLayout::PacketAbsolute
                 | OperandLayout::PacketIndirect
+                | OperandLayout::PacketRange
                 | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
@@ -1925,6 +1933,7 @@ mod tests {
             | OperandLayout::RuntimeWorkWake
             | OperandLayout::PacketAbsolute
             | OperandLayout::PacketIndirect
+            | OperandLayout::PacketRange
             | OperandLayout::PacketBoundary
             | OperandLayout::RuntimeWorkWakeCurrent
             | OperandLayout::AccumulateU32
@@ -2227,6 +2236,7 @@ mod tests {
                 | OperandLayout::RuntimeWorkWake
                 | OperandLayout::PacketAbsolute
                 | OperandLayout::PacketIndirect
+                | OperandLayout::PacketRange
                 | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32

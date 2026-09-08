@@ -43261,6 +43261,14 @@ impl Emitter for Emission<'_> {
     }
 
     #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        _operands: &carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "RV64 host code has no packet-context ABI")
+    }
+
+    #[inline]
     fn select(
         &self,
         selecting: Selecting<'_, '_, Self::Emit>,

@@ -239,6 +239,7 @@ fn runs(insn: Insn) -> bool {
         | Shape::PacketNetworkLoad32BeInd
         | Shape::PacketDataStart
         | Shape::PacketDataEnd
+        | Shape::PacketDataRange
         | Shape::LinuxLoad8Abs
         | Shape::LinuxLoad16BeAbs
         | Shape::LinuxLoad32BeAbs

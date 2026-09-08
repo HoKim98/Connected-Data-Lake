@@ -63707,6 +63707,87 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         Ok(())
     }
 
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataRange<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.length.to_le_bytes();
+        let operand_bytes = [
+            row.answer.register.number(),
+            row.start.register.number(),
+            row.end.register.number(),
+            least,
+            low,
+            high,
+            most,
+        ];
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::Error::InvalidInput(format_args!(
+                "a directive arrived with no record open"
+            ))
+        })?;
+        let start = self.written;
+        let end = start.checked_add(operand_bytes.len()).ok_or_else(|| {
+            ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                "this machine holds no further operand byte"
+            ))
+        })?;
+        let operands = u32::try_from(start).map_err(|_| {
+            ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                "this machine outgrew what an index can name"
+            ))
+        })?;
+        let operand_len = u16::try_from(operand_bytes.len()).map_err(|_| {
+            ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                "an instruction outgrew what an operand length names"
+            ))
+        })?;
+        let advance =
+            OPCODE_TAG_BYTES.checked_add(operand_len).ok_or_else(|| {
+                ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                    "an instruction outgrew what an advance names"
+                ))
+            })?;
+        let next_pc =
+            self.pc.checked_add(u32::from(advance)).ok_or_else(|| {
+                ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                    "a record outgrew what its program counter names"
+                ))
+            })?;
+        let steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                "a record carries more steps than an ordinal"
+            ))
+        })?;
+        let slot = self.frames.get_mut(self.frame_count).ok_or_else(|| {
+            ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                "this machine holds no further instruction"
+            ))
+        })?;
+        self.code
+            .get_mut(start..end)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::Error::OutOfMemory(format_args!(
+                    "this machine holds no further operand byte"
+                ))
+            })?
+            .copy_from_slice(&operand_bytes);
+        *slot = Frame {
+            opcode: Opcode::PacketDataRange,
+            advance,
+            operand_offset: OPCODE_TAG_BYTES,
+            operands,
+            operand_len,
+            pc: self.pc,
+        };
+        self.frame_count += 1;
+        self.written = end;
+        self.pc = next_pc;
+        self.steps = steps;
+        Ok(())
+    }
+
     /// Selects the instruction one step becomes.
     ///
     /// The identity, except where this machine has a cheaper spelling for the

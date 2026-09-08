@@ -6,9 +6,19 @@
 //! parser's own answer for an empty command line so the default is stated
 //! exactly once.
 
-use ::alloc::string::String;
+use ::alloc::{string::String, vec::Vec};
 use ::clap::Parser;
+use ::cranelift_codegen::ir::UserExternalName;
 use ::polyasm_format::register::Register;
+
+/// One module symbol associated with a Cranelift external reference.
+#[derive(Clone, Debug)]
+pub struct ExternalSymbol {
+    /// The namespace and index recorded by the owning Cranelift module.
+    pub reference: UserExternalName,
+    /// The exact symbol spelling associated with that reference.
+    pub name: String,
+}
 
 fn parse_register(value: &str) -> Result<Register, String> {
     value
@@ -22,6 +32,11 @@ fn parse_register(value: &str) -> Result<Register, String> {
 #[derive(Clone, Debug, Parser)]
 #[command(name = "polytime-frontend-cranelift")]
 pub struct Options {
+    /// Module symbol identities supplied by the caller that owns relocations.
+    /// Numeric external references alone cannot identify an intrinsic.
+    #[arg(skip)]
+    pub symbols: Vec<ExternalSymbol>,
+
     /// The Cranelift ISA whose mid-end pipeline the raised IR is optimized
     /// under.
     #[arg(

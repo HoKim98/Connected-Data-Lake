@@ -189,8 +189,10 @@ impl Step {
     /// generic host call, but [`Self::reads_target`] records independently
     /// that none of them carries a guest landing. Packet observations also
     /// split straight runs: an invalid load can end the entire program, and
-    /// boundaries must retain their context identity across mutations. None
-    /// has a local landing; valid observations continue at the next step.
+    /// boundaries must retain their context identity across mutations. A
+    /// range predicate carries a proof tied to its original pointers, so it
+    /// also separates the runs even though both outcomes continue. None has
+    /// a local landing; valid observations continue at the next step.
     pub const fn transfers(&self) -> bool {
         ::polyasm_format::packet::effects(self.opcode).is_some()
             || matches!(

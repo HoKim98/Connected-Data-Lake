@@ -38,13 +38,16 @@ The Linux v7.0 source archive came from
 | uBPF ELF loader | 21 | One linked and executed result matches; all 20 malformed/unresolved objects are refused by the Rust ELF linker |
 | uBPF custom C/C++ API tests | 22 descriptions | Interpreter behavior from 14 scenarios is checked through Rust APIs; eight API scenarios and the JIT modes remain unimplemented |
 | Linux v7.0 resource-free socket-filter verifier cases | 212 of 527 verifier definitions | All 127 acceptances and 85 rejections match the live kernel, including negative diagnostic sequences; all 127 accepted programs are test-run |
-| The same Linux accepted cases on independent uBPF | 127 | 126 results match; case 443 requires the Linux `LD_ABS` packet context and is explicitly refused |
-| Linux native `test_verifier` executable | 527 definitions | 527 privileged outcomes pass; 264 unprivileged cases are skipped by the upstream runner because unprivileged BPF is disabled |
-| Linux native `test_tag` executable | 40,945 checks | All pass against the running Linux kernel |
-| Linux native `test_lru_map` executable | 26 scenarios | All pass against the running Linux kernel |
-| Linux native `test_maps` executable | Complete executable | `test_maps: OK, 0 SKIPPED` against the running Linux kernel |
-| Linux native `test_progs` executable | 698 top-level tests | 550 OK, 59 OK with subtest skips, 35 entirely skipped, 54 failed; 5,318 passing subtests and 608 skips in the upstream summary |
-| Linux full `tools/testing/selftests/bpf` | Separate kernel suite | Not complete: the other executables and unavailable test environments remain outside these results |
+| The same Linux accepted cases on independent uBPF | 127 | All 127 results match, including the MAC-relative packet load in case 443 |
+| Linux matched-VM `test_verifier` | 527 definitions, including privileged and unprivileged modes | 791 passed, zero skipped, zero failed |
+| Linux matched-VM `test_tag` | 40,945 checks | All pass |
+| Linux matched-VM `test_lru_map` | 26 scenarios | All pass |
+| Linux matched-VM `test_maps` | Complete executable | `test_maps: OK, 0 SKIPPED` |
+| Linux corrected-fixture VM `test_progs` | 698 top-level tests | 662 OK, 36 entirely skipped, zero failures; 6,104 passing subtests |
+| Linux corrected-fixture VM `test_progs-no_alu32` | 698 top-level tests | 659 OK, 39 entirely skipped, zero failures; 6,035 passing subtests |
+| Linux corrected-fixture VM `test_progs-cpuv4` | 698 top-level tests | 663 OK, 35 entirely skipped, zero failures; 6,117 passing subtests |
+| Linux matched-VM `test_sockmap`, `test_tcpnotify_user` | Complete executables | Both exit successfully |
+| Linux full `tools/testing/selftests/bpf` | Separate kernel suite | Incomplete: skipped generated, hardware and environment tests are not passes |
 
 The uBPF `.data` inventory is 106 files: 48 root, 26 errors, 21 ELF, three
 helpers, two extensions and six packet cases. The 37 nested non-ELF cases are
@@ -75,10 +78,11 @@ or certify ABI compatibility with the C functions. Constant blinding,
 debugger callbacks, JIT output-buffer limits,
 read-only bytecode toggling, and the four safe-profile scenarios remain absent.
 
-Linux case 443, `ld_abs: check calling conv, r7`, uses a packet load relative
-to the skb MAC header. The independent VM currently owns a linear address
-space, without Linux skb header metadata. The test asserts this specific
-remaining adoption refusal; it is not counted as a passing uBPF execution.
+Linux case 443, `ld_abs: check calling conv, r7`, executes with explicitly
+lent packet storage and skb header origins. The independent runtime now
+matches all 127 accepted corpus cases. Its full tracing test run passes
+52 tests with zero failures or skips; the log is
+`/mnt/build/connected-data-lake/target/root-ubpf-packet-range-tests.log`.
 
 `errors/err-unknown-opcode.data` expects rejection of byte `0x06`. That encoding
 is the Linux ISA v4 `JA32` instruction. This runtime implements it, including
@@ -91,45 +95,122 @@ detached the emitted XDP program on a temporary veth with `BPF_LINK_CREATE`.
 They ran using passwordless `sudo`; a failed prerequisite fails these tests
 instead of being counted as a skip.
 
-The native Linux executables above are kernel-authority runs, not executions
-through the independent Rust VM. `test_verifier` initially exposed 13 missing
-test-module BTF failures. Building `bpf_testmod.ko` against the running kernel
-headers, generating split BTF against `/sys/kernel/btf/vmlinux`, and resolving
-its BTF IDs removed all 13 failures. The upstream runner unloaded its test
-module at completion. The host's unprivileged-BPF policy was not changed.
-The `arena_atomics.c` include failure came from an inherited `C_INCLUDE_PATH`
-containing the current directory. Clang classified the explicitly included
-selftest directory as a system directory and searched it after the UAPI
-directory, selecting the kernel-internal `filter.h`. Unsetting
-`C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH` and `CPATH` fixes that failure.
+The matched-VM runs use the unmodified Linux v7.0 kernel source, its BTF
+and modules. The latest run adds the explicitly identified official selftest
+fixture corrections below. The kernel was built with Clang 21 and pahole 1.31,
+with BPF LSM active and unprivileged BPF enabled inside the guest. The VM
+runs through `wasm-direct run --machine x86_64 --machine-executor qemu-system`
+and `polytime-machine-qemu`. These are Linux kernel-authority results;
+they do not certify the independent Rust uBPF runtime or Rust-to-XDP lowering.
 
-`test_maps` builds and passes after restricting that runner's BPF source
-dependencies to the six objects its tests actually use:
-`map_percpu_stats`, `sockmap_parse_prog`, `sockmap_verdict_prog`,
-`sockmap_tcp_msg_prog`, `test_map_in_map`, and `test_map_in_map_invalid`.
-All eight `map_tests/*.c` translation units and the complete `test_maps.c`
-remain included. The upstream common runner rule otherwise makes `test_maps`
-depend on every unrelated `test_progs` BPF program and skeleton.
+The kernel, root filesystem, runners and logs are under
+`/mnt/build/connected-data-lake/target/polyasm-linux-vm`. The matched kernel
+is `build-clang21-pahole131/arch/x86/boot/bzImage`. Completed default results
+are in `results-clang21-matched`; earlier variant results are in
+`results-clang21-variants`. The latest complete default and variant runs are
+in `results-root-full-corrected`, with exact counts and log paths in
+`root-full-corrected-summary.json` and input hashes in
+`root-full-corrected-inputs.json`.
 
-The broader `test_progs` executable completed on 2026-09-07 at 23:36 UTC.
-Its summary is `644/5318 PASSED, 608 SKIPPED, 54 FAILED`. The first number
-includes 35 entirely skipped top-level tests: 550 top-level tests passed
-without skips, 59 passed with subtest skips, and 54 failed. It is therefore
-not a result of 644 fully executed passing tests. The logs and structured
-summary are `/tmp/polytime-linux7-test_progs-serial.log` and
-`/tmp/polytime-linux7-test_progs-serial-summary.json`.
+The latest upstream summaries are `698/6104 PASSED, 70 SKIPPED, 0 FAILED`
+for the default runner, `698/6035 PASSED, 75 SKIPPED, 0 FAILED` for
+`no_alu32`, and `698/6117 PASSED, 57 SKIPPED, 0 FAILED` for `cpuv4`. Their
+first numbers include entirely skipped top-level tests. Seven OK tests in
+each variant also contain skipped subtests. None is a full-suite pass.
 
-Remaining failures include CO-RE access to the absent `sched_domain.span`
-member, missing or incompatible kfunc declarations, inactive BPF LSM hooks,
-missing module and livepatch fixtures, JIT/verifier differences, and PMU/stack
-sampling failures. This host's unprivileged-BPF policy accounts for 523
-`@unpriv` skip lines; other skips include long register-bounds tests and
-architecture or compiler conditions. The host policy was not changed.
-Building the kernel, exported BTF, modules and selftests from the same source
-and configuration in a dedicated guest remains necessary. The current
-QEMU smoke-test kernel is a distribution kernel and does not establish that
-matched environment. These are Linux kernel-authority results, not independent
-Rust uBPF execution results.
+The two earlier full-run failures were `build_id/nofault-paged-out`. In an isolated guest,
+the original 4 KiB-aligned `uprobe_multi` failed its first run and passed
+its next nine runs. Rebuilding the same unmodified C source with 64 KiB
+alignment produced the same first-failure, nine-success sequence. The
+original test assertions and 4 KiB alignment are retained. Results are in
+`results-build-id-diagnostic`; later successes do not erase the cold-run
+failure. A subsequent isolated check reproduces ten failures after explicit
+cache eviction, then validates the exact [official fixture fix
+d820fa311482](https://github.com/torvalds/linux/commit/d820fa3114825c43a6a2f3d66d3d1029db811fe3)
+with 270 passing build_id subtests across three boots and all three variants,
+zero failures and zero skips. That fix checks residency and repeats page
+retirement rather than assuming one successful `MADV_PAGEOUT` has finished.
+The results are in
+`/mnt/build/connected-data-lake/linux-build-id-cold/validation-summary.json`.
+All three complete runners now pass their build_id subtests with that
+fixture, as recorded in `results-root-full-corrected`.
+
+Common module and userspace fixtures must also be available from the
+`no_alu32` and `cpuv4` working directories. Relative links to those common
+files preserve each variant's own BPF objects. All BPF objects use Clang 21
+except `pyperf600`, whose unchanged source is built with Clang 18 for each
+ISA variant to avoid Clang 21's out-of-range branch. `bpf_gotox` now uses
+the official Clang 22.1.0 release: all 13 cpuv4 GOTOX subtests execute and
+pass. The v2 and v3 compiler-feature exclusions remain explicit skips.
+No loop bounds were changed.
+
+The official `test_doc_build.sh` passes on a source-equipped host. The
+official `test_bpftool_build.sh` also passes from a clean source tree after
+installing the required development headers. That runner explicitly skips
+its kernel-build cases without a configured kernel tree and two unsupported
+OUTPUT cases; its zero exit status does not mean those cases executed.
+Logs are `test_doc_build-host.log` and `test_bpftool_build-host-clean.log` in
+the same `/mnt/build` directory. A separate configured-tree run built the
+first kbuild case, but its out-of-tree case rejects the configured source
+tree as dirty. Exported `TMPDIR` also exposes a script temporary-path bug.
+That failing run was stopped and is recorded in
+`root-bpftool-configured-build.json`. The missing out-of-tree command then
+passes against a clean source tree and a separately configured output tree,
+producing an executable bpftool. Its evidence is
+`root-bpftool-kbuild-out.json`; this does not turn the failing shell-script
+invocation into a pass.
+
+The environment checks now execute successfully after adding `nft`,
+`fsverity` and ext4 verity to a separate guest: `xdp_flowtable`, `fs_kfuncs`
+and `verify_pkcs7_sig` report `3/8 PASSED, 0 SKIPPED, 0 FAILED`.
+The extended `test_cpp` executable exits zero with only `DONE!` and no
+failure diagnostics. These results are in `results-reg-bounds-corrected`.
+Those checks now also pass in all three complete corrected-fixture runs.
+The standalone `test_bpftool.sh`, `test_xdp_features.sh` and `test_cpp`
+complete successfully. `test_lirc_mode2.sh`, `test_xdping.sh` and
+`test_xsk.sh` fail in that run and are not counted as passes. The first
+two now pass in `root-script-fixtures/results`: the exact [official IR
+fixture fix d5e5745f8a1d](https://github.com/torvalds/linux/commit/d5e5745f8a1dfd0d026fe36eb1265268bce4988c)
+keeps pulses below the loopback driver's 50 ms limit; iputils ping supplies
+the one-based ICMP sequence expected by the unchanged XDP ping test. All
+six XDP ping client/server configurations pass. With 256 huge pages reserved
+at boot, AF_XDP reports 64 passes, one failure and seven capability skips in
+each of its SOFTIRQ and BUSY-POLL modes. The remaining failure is
+`DRV XDP_ADJUST_TAIL_GROW`; exact packet diagnostics remain in the same
+results directory.
+
+Generated register-bounds tests require the upstream `SLOW_TESTS=1`
+environment setting. Enabling them reproduces the official test-model bug
+fixed by [Linux commit 2fefa9c81a](https://git.zx2c4.com/wireguard-linux/commit/?id=2fefa9c81a25534464911447d51ddb44b04a8e5b):
+the kernel correctly narrows a value whose 32-bit and 64-bit ranges overlap
+at one point, but the old test model expects a wider interval. The baseline
+failure logs and interruption record are in `results-slow-reg-bounds`.
+The exact upstream correction, including its additional regression cases,
+is applied only to `root-reg-bounds-source`; the original source remains
+available. All three corrected runners build. Applying that correction alone still
+fails; those logs remain in `results-reg-bounds-corrected`. The prerequisite
+[official log-parser correction 400ff899c336](https://github.com/torvalds/linux/commit/400ff899c336c24bf4d34479f98cef2fd2d3482a)
+selects actual verifier state lines. The build containing both changes is
+recorded in `root-reg-bounds-official-pair-build.log`, with separate results
+in `results-reg-bounds-official-pair`. Precision mismatches still occur with
+both official changes against this v7.0 kernel. A focused isolated VM
+comparison also tested a separate diagnostic model using the u32 interval's
+known-bit envelope: original, official-pair and diagnostic runs still fail.
+The diagnostic is not used by the full-suite runners. Logs are in
+`root-reg-bounds-envelope/results`; they retain the exact comparisons and
+verifier states. These are unresolved failures; neither build success nor
+partial generated-case progress is a full-suite pass.
+
+The original guest has `CONFIG_BPF_JIT_ALWAYS_ON=y`. Its `test_kmod.sh`
+prints a JIT=0 label even though the preceding sysctl write is rejected.
+That run cannot establish interpreter-mode coverage. A matching kernel with
+`CONFIG_BPF_JIT_ALWAYS_ON=n` is now running the unchanged module script
+with actual sysctl readback. Its interpreter, JIT harden=0 and JIT harden=1
+modes each pass all 1,053 `test_bpf`, ten tail-call and two skb scenarios;
+the interpreter reports zero jited programs. JIT harden=2 remains in
+progress. Evidence is under
+`/mnt/build/connected-data-lake/linux-interpreter-kernel`; a successful
+shell exit alone does not establish the four-mode matrix.
 
 ## Custom API and JIT boundary
 
@@ -215,8 +296,9 @@ instructions, and no attach type. All 212 matching definitions are retained in
 `polytime-machine-ebpf/tests/fixtures/linux7-verifier.data`. The fixture stores
 original index, name, result, flags, expected log, packet input, and instruction
 bytes. Its Linux GPL-2.0-only notice is retained beside the corpus. The uBPF
-judge supplies `__sk_buff.len` after Ethernet-header removal and a deterministic
-`get_prandom_u32` dispatcher; it does not reinterpret that memory as a packet.
+judge supplies `__sk_buff.len` after Ethernet-header removal, a deterministic
+`get_prandom_u32` dispatcher, and a separately bound packet context with its
+original MAC and data origins.
 
 ## Reproduction
 

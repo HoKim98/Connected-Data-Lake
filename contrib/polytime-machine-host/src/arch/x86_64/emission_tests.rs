@@ -772,14 +772,57 @@ fn a_memory_set_is_the_repeated_byte_store() {
             count: guest(Guest::R3),
         })),
         Some(vec![
-            0x57, 0x48, 0x8b, 0x47, 0x18, 0x48, 0x8b, 0xc8, 0x48, 0x8b, 0x47,
-            0x08, 0x48, 0x03, 0xc6, 0x50, 0x48, 0x8b, 0x47, 0x10, 0x5f, 0xfc,
-            0xf3, 0xaa, 0x5f,
+            0x4c, 0x8b, 0xc7, 0x48, 0x8b, 0x4f, 0x18, 0x4c, 0x8b, 0x4f, 0x08,
+            0x4c, 0x03, 0xce, 0x48, 0x8b, 0x47, 0x10, 0x49, 0x8b, 0xf9, 0xfc,
+            0xf3, 0xaa, 0x49, 0x8b, 0xf8,
         ]),
-        "pushq %rdi; movq 24(%rdi), %rax; movq %rax, %rcx; movq 8(%rdi), \
-         %rax; addq %rsi, %rax; pushq %rax; movq 16(%rdi), %rax; popq %rdi; \
-         cld; rep stosb; popq %rdi",
+        "movq %rdi, %r8; movq 24(%rdi), %rcx; movq 8(%rdi), %r9; \
+         addq %rsi, %r9; movq 16(%rdi), %rax; movq %r9, %rdi; \
+         cld; rep stosb; movq %r8, %rdi",
     );
+}
+
+#[test]
+fn a_memory_set_preserves_its_surroundings_and_following_row_inputs() {
+    let bytes = spelled(|emission| {
+        emission.emit_MemorySet(&carried::MemorySet {
+            destination: guest(Guest::R17),
+            fill: guest(Guest::R23),
+            count: guest(Guest::R29),
+        })?;
+        // A later row must still find the register file and linear base.
+        emission.emit_MemoryCopy8(&carried::MemoryCopy8 {
+            destination: guest(Guest::R1),
+            source: guest(Guest::R2),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a counted fill, a following copy and return");
+    for count in [0_usize, 1, 7, 8, 63, 64, 255, 4_096] {
+        for destination in [32_usize, 37] {
+            for fill in [0_u64, 1, 0xa5, 0xff, 0x1234_5678_abcd_ef81] {
+                let mut file = [0xfeed_u64; REGISTER_SET_WIDTH];
+                file[usize::from(Guest::R17.number())] = destination as u64;
+                file[usize::from(Guest::R23.number())] = fill;
+                file[usize::from(Guest::R29.number())] = count as u64;
+                file[usize::from(Guest::R1.number())] = 4_160;
+                file[usize::from(Guest::R2.number())] = 8;
+                let before_file = file;
+                let mut linear = [0x5a_u8; 4_192];
+                linear[8..16].copy_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7]);
+                let mut expected = linear;
+                expected[destination..destination + count].fill(fill as u8);
+                expected[4_160..4_168]
+                    .copy_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7]);
+                assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+                assert_eq!(
+                    linear, expected,
+                    "count={count}, destination={destination}, fill={fill}"
+                );
+                assert_eq!(file, before_file);
+            }
+        }
+    }
 }
 
 /// A comparison of two counted runs answers a sign and never a difference.

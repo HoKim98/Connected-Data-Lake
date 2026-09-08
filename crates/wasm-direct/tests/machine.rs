@@ -121,6 +121,93 @@ fn ubpf_and_verilog_execute_and_check_actual_register_results() {
 }
 
 #[test]
+fn independent_bpf_artifacts_preserve_inputs_memory_and_sample_resets() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "ubpf-counter",
+        rows: &[
+            OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 0,
+            }),
+            OpCode::Xadd64U8(operands::Xadd64U8 {
+                into: integer(Register::R0),
+                from: integer(Register::R0),
+                immediate: 1,
+            }),
+            OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 0,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "ubpf"],
+    }));
+    let artifact = source.with_extension("bpf");
+    let memory = directory.path().join("input.bin");
+    let output = directory.path().join("output.bin");
+    let mut bytes = [0; 16];
+    bytes[8..].copy_from_slice(&41_u64.to_le_bytes());
+    std::fs::write(&memory, bytes).unwrap();
+    let arguments = vec![
+        "run",
+        "--machine",
+        "ubpf",
+        "--machine-register",
+        "r1=8",
+        "--machine-expect",
+        "r0=42",
+        "--machine-memory",
+        memory.to_str().unwrap(),
+        "--machine-memory-output",
+        output.to_str().unwrap(),
+    ];
+    success(run(Run {
+        source: &artifact,
+        arguments: &arguments,
+    }));
+    bytes[8..].copy_from_slice(&42_u64.to_le_bytes());
+    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    #[cfg(feature = "bench")]
+    {
+        let csv = directory.path().join("PERF.csv");
+        let mut arguments = arguments;
+        arguments[0] = "bench";
+        arguments.extend_from_slice(&[
+            "--sample-size",
+            "3",
+            "--machine-perf",
+            csv.to_str().unwrap(),
+        ]);
+        success(run(Run {
+            source: &artifact,
+            arguments: &arguments,
+        }));
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        let report = std::fs::read_to_string(csv).unwrap();
+        assert!(report.contains("bpf-independent-runtime"));
+    }
+    let malformed = directory.path().join("incomplete.bpf");
+    let mut raw = std::fs::read(&artifact).unwrap();
+    raw.pop();
+    std::fs::write(&malformed, raw).unwrap();
+    assert!(
+        !run(Run {
+            source: &malformed,
+            arguments: &["run", "--machine", "ubpf"],
+        })
+        .status
+        .success()
+    );
+}
+
+#[test]
 fn ubpf_and_verilog_apply_typed_initial_integer_registers() {
     let directory = tempfile::tempdir().unwrap();
     let source = fixture(Fixture {
@@ -771,49 +858,69 @@ fn linux_xdp_loads_the_emitted_program_and_checks_the_kernel_result() {
             OpCode::Ret(operands::Ret {}),
         ],
     });
-    success(
-        Command::new("sudo")
-            .args([
-                "-n",
-                env!("CARGO_BIN_EXE_wasm-direct"),
-                "run",
-                "--machine",
-                "xdp",
-                "--machine-expect",
-                "r0=2",
-            ])
-            .arg(&source)
-            .output()
-            .unwrap(),
-    );
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        std::fs::write(&csv, []).unwrap();
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "xdp"],
+    }));
+    let artifact = source.with_extension("bpf");
+    for input in [&source, &artifact] {
         for machine in ["xdp", "linux-ebpf"] {
             success(
                 Command::new("sudo")
                     .args([
                         "-n",
                         env!("CARGO_BIN_EXE_wasm-direct"),
-                        "bench",
+                        "run",
                         "--machine",
                         machine,
                         "--machine-expect",
                         "r0=2",
-                        "--sample-size",
-                        "2",
-                        "--machine-perf",
-                        csv.to_str().unwrap(),
                     ])
-                    .arg(&source)
+                    .arg(input)
                     .output()
                     .unwrap(),
             );
         }
+    }
+    assert!(
+        !run(Run {
+            source: &artifact,
+            arguments: &["run", "--machine", "xdp", "--machine-record", "0"],
+        })
+        .status
+        .success()
+    );
+    #[cfg(feature = "bench")]
+    {
+        let csv = directory.path().join("PERF.csv");
+        std::fs::write(&csv, []).unwrap();
+        for input in [&source, &artifact] {
+            for machine in ["xdp", "linux-ebpf"] {
+                success(
+                    Command::new("sudo")
+                        .args([
+                            "-n",
+                            env!("CARGO_BIN_EXE_wasm-direct"),
+                            "bench",
+                            "--machine",
+                            machine,
+                            "--machine-expect",
+                            "r0=2",
+                            "--sample-size",
+                            "2",
+                            "--machine-perf",
+                            csv.to_str().unwrap(),
+                        ])
+                        .arg(input)
+                        .output()
+                        .unwrap(),
+                );
+            }
+        }
         let report = std::fs::read_to_string(csv).unwrap();
         assert!(report.contains("polytime-machine-xdp"));
         assert!(report.contains("polytime-machine-ebpf"));
+        assert_eq!(report.matches("bpf-kernel-test-run").count(), 2);
     }
 }
 
@@ -971,7 +1078,7 @@ fn entry_selection_lowers_reachable_callees_and_skips_unrelated_records() {
     machine.close().unwrap();
     let source = directory.path().join("called.poly");
     std::fs::write(&source, image::encode(&machine).unwrap()).unwrap();
-    for target in ["ubpf"] {
+    for target in ["ubpf", "verilog"] {
         success(run(Run {
             source: &source,
             arguments: &[
@@ -983,14 +1090,6 @@ fn entry_selection_lowers_reachable_callees_and_skips_unrelated_records() {
             ],
         }));
     }
-    assert!(
-        !run(Run {
-            source: &source,
-            arguments: &["run", "--machine", "verilog"],
-        })
-        .status
-        .success()
-    );
     success(run(Run {
         source: &source,
         arguments: &[

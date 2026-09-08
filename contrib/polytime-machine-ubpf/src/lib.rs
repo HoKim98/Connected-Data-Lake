@@ -11,9 +11,15 @@
 //! the existing PolyASM opcode tag in a userspace-only instruction envelope.
 //! It is not a Linux kernel BPF artifact or an eBPF helper call.
 //!
-//! Packet failures end the complete invocation with `r0 = 0`. Effects before
-//! the failed read remain; no caller resumes afterwards. Missing or malformed
-//! execution metadata is reported as an environment error instead.
+//! Failed ABS/IND reads end the complete invocation with `r0 = 0`. Effects
+//! before the failed read remain; no caller resumes afterwards. Missing or
+//! malformed execution metadata is reported as an environment error instead.
+//!
+//! `PacketDataRange` uses its own userspace word: opcode `0xe8`, answer/start
+//! register nibbles, offset `0x1500 | end`, and an unsigned u32 immediate. Its
+//! false result continues the caller. A true result grants exactly that prefix
+//! to the original start pointer, its full-width spills and its call copies.
+//! Reloading a boundary creates a new origin and cannot inherit that proof.
 //!
 //! All execution storage is borrowed or const-generic. Tracing is feature
 //! gated. The optional eBPF [`Helper`] namespace remains separate from the

@@ -581,6 +581,7 @@ fn the_rows_this_design_does_not_write_are_counted_by_what_stops_them() {
             Opcode::Xwidemul64U,
             Opcode::DataAddress,
             Opcode::FunctionAddress,
+            Opcode::PacketDataRange,
         ],
         "these rows name the integer file alone, address no memory, reach \
          nothing this design has not got, and are still not written",

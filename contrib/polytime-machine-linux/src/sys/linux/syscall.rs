@@ -99,4 +99,6 @@ pub(super) unsafe fn bpf(
     target_arch = "aarch64",
     target_arch = "riscv64",
 )))]
-compile_error!("polytime-machine-linux has no bpf syscall spelling for this architecture");
+compile_error!(
+    "polytime-machine-linux has no bpf syscall spelling for this architecture"
+);

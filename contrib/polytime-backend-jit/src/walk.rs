@@ -579,6 +579,7 @@ fn constant_of(step: &Step) -> Option<u64> {
             | OperandLayout::EpipeRunHost
             | OperandLayout::PacketAbsolute
             | OperandLayout::PacketIndirect
+            | OperandLayout::PacketRange
             | OperandLayout::PacketBoundary
             | OperandLayout::RuntimeWorkRead
             | OperandLayout::RuntimeWorkAbort
@@ -2746,6 +2747,7 @@ fn traffic(named: &Moving<'_>) -> Traffic {
                 ::polyasm_format::packet::Reads::ContextAndOffset => {
                     bit(1) | bit(2)
                 }
+                ::polyasm_format::packet::Reads::StartAndEnd => bit(1) | bit(2),
             },
             writes: bit(0),
         },
@@ -11018,6 +11020,16 @@ impl Emitter for Counting {
     fn emit_PacketDataEnd(
         &mut self,
         _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataRange(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
         self.directives = self.directives.saturating_add(1);
         self.opened = self.opened.saturating_add(1);

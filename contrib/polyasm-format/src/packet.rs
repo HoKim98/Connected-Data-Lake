@@ -30,6 +30,30 @@
 //! `(src + imm)` arithmetic and Linux negative-offset base selection are
 //! lowered before the fixed-role row, never selected inside its emitter.
 
+//!
+//! `PacketDataRange` is one predicate, not a packet load or a branch selector.
+//! It reads the original `start` and matching exclusive `end`, plus an
+//! unsigned u32 constant `length`, and writes exactly 0 or 1 to the complete
+//! integer `answer` register. Both boundaries retain all 64 address bits and
+//! the identity of one context's current contiguous data window. Missing or
+//! mismatched provenance is an invalid packet environment, not a successful
+//! proof. Reversed boundaries, addition overflow, or a prefix extending past
+//! the end answer 0. A zero prefix in a valid empty window answers 1. No
+//! signed displacement, network/MAC origin, or separately allocated fragment
+//! participates in this predicate. The eighteen packet loads retain their
+//! own signed offsets and whole-invocation zero-termination semantics.
+//!
+//! A true answer proves `[start, start + length)` readable using those exact
+//! pointer values; a false answer grants no range. Neither answer terminates
+//! the guest. Ordinary conditional rows select the user's success or failure
+//! action afterwards. A machine must retain both the exact 0/1 answer and its
+//! path-sensitive proof through moves, spills and calls. Reloading DataStart
+//! after the check does not retain a Linux verifier proof. Neither does
+//! replacing the predicate with an end-minus-start scalar length comparison.
+//! This proof effect forbids treating the row as an ordinary pure integer
+//! comparison, even when its answer is unused. Loading bytes on the false
+//! path or speculating them across the predicate is invalid.
+
 use crate::{
     executable::{Opcode, OperandLayout},
     written::Field,
@@ -64,6 +88,8 @@ pub enum Reads {
     Context,
     /// The fields named `context` and `offset`.
     ContextAndOffset,
+    /// The unchanged fields named `start` and `end`.
+    StartAndEnd,
 }
 
 /// A packet row's effect on guest control flow.
@@ -71,6 +97,8 @@ pub enum Reads {
 pub enum Control {
     /// A valid packet context yields a boundary and execution continues.
     Continue,
+    /// Continue with an exact boolean tied to the unchanged boundary pair.
+    ContinueWithRangeProof,
     /// An invalid read range ends the current guest program with result zero.
     ExitProgramZeroOnInvalidRange,
 }
@@ -93,6 +121,8 @@ pub enum Action {
     DataStart,
     /// Return the exclusive end of the current contiguous readable window.
     DataEnd,
+    /// Test an unsigned constant prefix of the same contiguous data window.
+    DataRange,
 }
 
 /// Complete packet-specific register, storage and control-flow effects.
@@ -168,15 +198,18 @@ pub const fn effects(opcode: Opcode) -> Option<Effects> {
             }),
             Opcode::PacketDataStart => Action::DataStart,
             Opcode::PacketDataEnd => Action::DataEnd,
+            Opcode::PacketDataRange => Action::DataRange,
             _ => return None,
         };
     let reads = match opcode.operand_layout() {
         OperandLayout::PacketIndirect => Reads::ContextAndOffset,
+        OperandLayout::PacketRange => Reads::StartAndEnd,
         _ => Reads::Context,
     };
     let control = match action {
         Action::Read(_) => Control::ExitProgramZeroOnInvalidRange,
         Action::DataStart | Action::DataEnd => Control::Continue,
+        Action::DataRange => Control::ContinueWithRangeProof,
     };
     Some(Effects {
         action,

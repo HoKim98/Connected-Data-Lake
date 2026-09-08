@@ -3,7 +3,7 @@
 use super::*;
 use polyasm_format::{
     bank::Bank,
-    executable::STACK_POINTER,
+    executable::{Opcode, STACK_POINTER, STACK_SLOT_BYTES},
     register::Register,
 };
 use polytime_backend_jit::analysis::Bodies;
@@ -15,10 +15,10 @@ pub(super) struct Relocating<'a> {
     pub entry: u32,
 }
 pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
-    let mut machine = polytime_machine_ebpf::BpfMachine::<10, 4096>::new(
+    let mut machine = polytime_machine_ebpf::BpfMachine::<9, 4096>::new(
         polytime_machine_ebpf::BpfMachineOptions::default(),
     );
-    let bodies = narrow_registers(program.bodies())?;
+    let bodies = narrow_entry_registers(program.bodies(), program.entry)?;
     program.emit_bodies(&bodies, &mut machine)?;
     let image = relocate(Relocating {
         instructions: machine.instructions(),
@@ -33,81 +33,115 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
         immediate: 0,
     };
     let mut adapted = Vec::with_capacity(
-        image.len().saturating_add(polytime_machine_ebpf::INSTRUCTION_BYTES),
+        image
+            .len()
+            .saturating_add(polytime_machine_ebpf::INSTRUCTION_BYTES),
     );
     adapted.extend_from_slice(&entry_context.bytes());
     adapted.extend_from_slice(&image);
     Ok(adapted)
 }
 
-fn narrow_registers(bodies: &Bodies) -> Result<Bodies> {
-    const MACHINE_REGISTERS: usize = 10;
+fn narrow_entry_registers(bodies: &Bodies, entry: u32) -> Result<Bodies> {
+    const MACHINE_REGISTERS: usize = 9;
 
     let mut narrowed = bodies.clone();
-    let ranges: Vec<_> = narrowed.bodies().iter().map(Bodies::range).collect();
-    for range in ranges {
-        let Some(steps) = narrowed.steps_mut().get_mut(range) else {
-            bail!(InvalidData, "a PolyASM body exceeds its step arena")
-        };
-        let mut occupied = [false; MACHINE_REGISTERS];
-        let mut wanted = [false; Register::WIDTH];
-        for step in &*steps {
-            for (bank, register) in
-                step.opcode.banks().slots().iter().zip(step.regs)
-            {
-                if *bank != Some(Bank::Integer) {
-                    continue;
-                }
-                let Some(register) = register else {
-                    continue;
-                };
-                let index = usize::from(register.number());
-                wanted[index] = true;
-                if index < MACHINE_REGISTERS {
-                    occupied[index] = true;
-                }
-            }
-        }
-        let mut renamed = [None; Register::WIDTH];
-        for source in Register::EVERY {
-            let source_index = usize::from(source.number());
-            if !wanted[source_index]
-                || source_index < MACHINE_REGISTERS
-                || source == STACK_POINTER
-            {
+    let Some(body) = narrowed
+        .bodies()
+        .iter()
+        .find(|body| body.record == entry)
+        .cloned()
+    else {
+        bail!(InvalidData, "the eBPF entry has no decoded body")
+    };
+    let range = Bodies::range(&body);
+    let Some(steps) = narrowed.steps_mut().get_mut(range) else {
+        bail!(InvalidData, "the eBPF entry exceeds its step arena")
+    };
+    let mut occupied = [false; MACHINE_REGISTERS];
+    let mut wanted = [false; Register::WIDTH];
+    for step in &*steps {
+        for (bank, register) in
+            step.opcode.banks().slots().iter().zip(step.regs)
+        {
+            if *bank != Some(Bank::Integer) {
                 continue;
             }
-            let Some((destination_index, destination)) = Register::EVERY
-                [..MACHINE_REGISTERS]
-                .iter()
-                .copied()
-                .enumerate()
-                .find(|(index, _)| !occupied[*index])
-            else {
-                bail!(
-                    Unsupported,
-                    "an eBPF record needs more than ten simultaneous PolyASM register names"
-                )
+            let Some(register) = register else {
+                continue;
             };
-            occupied[destination_index] = true;
-            renamed[source_index] = Some(destination);
-        }
-        for step in steps {
-            for (bank, register) in
-                step.opcode.banks().slots().iter().zip(&mut step.regs)
-            {
-                if *bank != Some(Bank::Integer) {
-                    continue;
-                }
-                let Some(source) = *register else {
-                    continue;
-                };
-                if let Some(destination) =
-                    renamed[usize::from(source.number())]
-                {
-                    *register = Some(destination);
-                }
+            let index = usize::from(register.number());
+            wanted[index] = true;
+            if index < MACHINE_REGISTERS {
+                occupied[index] = true;
             }
+        }
+    }
+    if !wanted[MACHINE_REGISTERS..].iter().any(|wanted| *wanted) {
+        return Ok(narrowed);
+    }
+    if steps
+        .iter()
+        .any(|step| polyasm_format::transfer::calls(step.opcode))
+    {
+        bail!(
+            Unsupported,
+            "an eBPF entry using the wide PolyASM register bank cannot contain calls"
+        )
+    }
+    let mut renamed = [None; Register::WIDTH];
+    for source in Register::EVERY {
+        let source_index = usize::from(source.number());
+        if !wanted[source_index]
+            || source_index < MACHINE_REGISTERS
+            || source == STACK_POINTER
+        {
+            continue;
+        }
+        let Some((destination_index, destination)) = Register::EVERY
+            [..MACHINE_REGISTERS]
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(index, _)| !occupied[*index])
+        else {
+            bail!(
+                Unsupported,
+                "the eBPF entry needs more than ten simultaneous PolyASM register names"
+            )
+        };
+        occupied[destination_index] = true;
+        renamed[source_index] = Some(destination);
+    }
+    for step in steps {
+        for (bank, register) in
+            step.opcode.banks().slots().iter().zip(&mut step.regs)
+        {
+            if *bank != Some(Bank::Integer) {
+                continue;
+            }
+            let Some(source) = *register else {
+                continue;
+            };
+            if let Some(destination) = renamed[usize::from(source.number())] {
+                *register = Some(destination);
+            }
+        }
+        if matches!(
+            step.opcode,
+            Opcode::PushFrameSave | Opcode::PopFrameRestore
+        ) {
+            let slot_bytes = u32::try_from(STACK_SLOT_BYTES)
+                .map_err(|_| Error::from_kind(ErrorKind::InvalidData))?;
+            let saved_bytes = polyasm_format::saved::counted(step.aux)
+                .checked_mul(slot_bytes)
+                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+            let extent = u32::try_from(step.immediate)
+                .ok()
+                .and_then(|extent| extent.checked_sub(saved_bytes))
+                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
+            step.immediate = i64::from(extent);
+            step.aux = 0;
         }
     }
     Ok(narrowed)
@@ -169,7 +203,7 @@ pub(super) struct Linux {
     machine_hold_ms: u64,
 }
 pub(super) struct Execution<'a> {
-    pub program: &'a Program,
+    pub bytes: &'a [u8],
     pub target: Target,
     pub samples: usize,
     pub expected: &'a [RegisterValue],
@@ -206,7 +240,7 @@ impl Linux {
             XdpMode,
         };
         let Execution {
-            program,
+            bytes,
             target,
             samples,
             expected,
@@ -214,8 +248,7 @@ impl Linux {
         if expected.iter().any(|value| value.register != Register::R0) {
             bail!(InvalidInput, "Linux exposes only the R0 return value")
         }
-        let bytes = artifact(program)?;
-        let image = polytime_machine_linux::Program::decode(&bytes)?;
+        let image = polytime_machine_linux::Program::decode(bytes)?;
         let loaded = LinuxProgram::load(Load {
             program: &image,
             program_type: if target == Target::Xdp {

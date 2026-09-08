@@ -15,6 +15,16 @@
 //! permitted. Context identity survives moves, arithmetic proven to stay in
 //! the same allocation, and comparisons against the matching end pointer.
 //! A boundary from another context does not prove a packet access safe.
+//!
+//! `PacketDataRange` reads two original boundaries and an unsigned u32
+//! constant prefix length. Its exact 0/1 answer carries the true-path proof
+//! for those pointer values; it never changes the pointer or terminates an
+//! invocation on an insufficient range. Keep the full `Pointer` identity
+//! through moves, native pointer spills, and calls. Reloading a numerically
+//! equal boundary after the check is not a substitute for that proof.
+//! Separate fragments never extend the range granted by this instruction.
+//! Missing or mismatched context provenance remains an environment error.
+//! See [`polyasm_format::packet`] for its overflow and control-flow contract.
 
 /// Stable identity of one packet context during a guest invocation.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

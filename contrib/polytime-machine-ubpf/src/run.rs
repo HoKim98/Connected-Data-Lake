@@ -280,6 +280,9 @@ pub enum Shape {
     /// The native `PacketDataEnd` instruction.
     PacketDataEnd,
 
+    /// The native unsigned prefix predicate, with its own userspace word.
+    PacketDataRange,
+
     /// The adopted Linux `LinuxLoad8Abs` packet instruction.
     LinuxLoad8Abs,
 
@@ -308,6 +311,10 @@ pub enum Shape {
 /// for a program this tree emitted means the emitter and the runtime have
 /// drifted, so it is refused loudly rather than skipped.
 pub fn shape(insn: Insn) -> Result<Shape> {
+    if insn.opcode == crate::packet::NATIVE_PACKET_RANGE {
+        defined(insn, Shape::PacketDataRange)?;
+        return Ok(Shape::PacketDataRange);
+    }
     if insn.opcode == crate::packet::NATIVE_PACKET {
         let opcode = match insn.offset as u16 {
             tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad8Abs.tag() => Shape::PacketDataLoad8Abs,
@@ -491,6 +498,12 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
     let destination = insn.destination();
     let source = insn.source();
     let valid = match named {
+        Shape::PacketDataRange => {
+            destination < 10
+                && source < 10
+                && insn.offset & !0xf == crate::packet::PACKET_RANGE_MARKER
+                && insn.offset & 0xf < 10
+        }
         Shape::PacketDataLoad8Abs => destination < 10 && source <= 10,
         Shape::PacketDataLoad16BeAbs => destination < 10 && source <= 10,
         Shape::PacketDataLoad32BeAbs => destination < 10 && source <= 10,

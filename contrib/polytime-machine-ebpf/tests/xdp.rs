@@ -78,8 +78,8 @@ fn xdp_pass_canary() -> Vec<Insn> {
     let written = Emitter::close(&mut machine).expect("the XDP canary closes");
     assert_eq!(
         written,
-        4 * INSTRUCTION_BYTES,
-        "the canary has exactly four instructions"
+        5 * INSTRUCTION_BYTES,
+        "the canary has four operations and a native return-register move"
     );
     machine.instructions().to_vec()
 }

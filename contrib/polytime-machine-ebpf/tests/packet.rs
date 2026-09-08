@@ -15,7 +15,7 @@ use std::{
     process::Command,
 };
 
-type Machine = BpfMachine<10, 512>;
+type Machine = BpfMachine<9, 512>;
 
 const fn integer(register: Register) -> Banked<IntegerFile> {
     Banked {
@@ -704,6 +704,72 @@ fn xdp_boundaries_retain_kernel_packet_pointer_provenance() {
 }
 
 #[test]
+fn xdp_range_predicate_carries_its_verifier_proof_to_the_guarded_load() {
+    if !privileged(
+        "xdp_range_predicate_carries_its_verifier_proof_to_the_guarded_load",
+    ) {
+        return;
+    }
+    let rows = [
+        OpCode::PacketDataStart(operands::PacketDataStart {
+            answer: integer(Register::R2),
+            context: integer(Register::R1),
+        }),
+        OpCode::PacketDataEnd(operands::PacketDataEnd {
+            answer: integer(Register::R3),
+            context: integer(Register::R1),
+        }),
+        OpCode::PacketDataRange(operands::PacketDataRange {
+            answer: integer(Register::R4),
+            start: integer(Register::R2),
+            end: integer(Register::R3),
+            length: 65,
+        }),
+        OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 {
+            lhs: integer(Register::R4),
+            rhs: 0,
+            target: 6,
+        }),
+        OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+            value: integer(Register::R0),
+            base: integer(Register::R2),
+            displacement: 64,
+        }),
+        OpCode::Ret(operands::Ret {}),
+        OpCode::Xconst32(operands::Xconst32 {
+            into: integer(Register::R0),
+            immediate: 1,
+        }),
+        OpCode::Ret(operands::Ret {}),
+    ];
+    let words = emitted(&rows);
+    assert_eq!(selected(&rows), words);
+    let program = load(Loading {
+        words: &words,
+        program_type: ProgramType::Xdp,
+    })
+    .unwrap_or_else(|log| panic!("{log}"));
+    let mut complete = [0_u8; 80];
+    complete[64] = 2;
+    assert_eq!(
+        run(Running {
+            program: &program,
+            packet: &complete,
+            linear_bytes: None,
+        }),
+        2
+    );
+    assert_eq!(
+        run(Running {
+            program: &program,
+            packet: &[0_u8; 64],
+            linear_bytes: None,
+        }),
+        1
+    );
+}
+
+#[test]
 fn indirect_offset_staging_preserves_an_r0_context_and_r6_index() {
     if !privileged(
         "indirect_offset_staging_preserves_an_r0_context_and_r6_index",
@@ -845,7 +911,8 @@ fn packet_preservation_counts_its_frame_and_refuses_overlapping_reservations() {
         .unwrap();
     machine.emit(&OpCode::Ret(operands::Ret {})).unwrap();
     machine.close().unwrap();
-    assert_eq!(machine.opened()[0].frame_bytes, 512);
+    // X0 occupies native R5, whose typed preservation slot is at -472.
+    assert_eq!(machine.opened()[0].frame_bytes, 472);
 
     let mut machine = Machine::default();
     machine.open(0).unwrap();

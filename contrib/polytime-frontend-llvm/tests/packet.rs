@@ -60,6 +60,50 @@ const PACKET: Context<'static> = Context {
 const OBSERVED: usize = 4096;
 const MEMORY: usize = 65536;
 
+#[cfg(feature = "tracing")]
+struct Refusals(std::sync::Mutex<fs::File>);
+
+#[cfg(feature = "tracing")]
+impl tracing::Subscriber for Refusals {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(
+        &self,
+        _: &tracing::span::Id,
+        _: &tracing::span::Id,
+    ) {
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        use std::{fmt::Write as _, io::Write as _};
+        struct Fields(String);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(
+                &mut self,
+                _: &tracing::field::Field,
+                value: &dyn std::fmt::Debug,
+            ) {
+                let _recorded = writeln!(self.0, "{value:?}");
+            }
+        }
+        let mut fields = Fields(String::new());
+        event.record(&mut fields);
+        let _written = self.0.lock().unwrap().write_all(fields.0.as_bytes());
+    }
+}
+
 struct Lent {
     packet: Option<Context<'static>>,
     registers: [u64; REGISTER_SET_WIDTH],
@@ -141,6 +185,10 @@ struct Run<'input> {
 }
 
 fn run(input: Run<'_>) -> Lent {
+    try_run(input).expect("packet program executes")
+}
+
+fn try_run(input: Run<'_>) -> Result<Lent> {
     let bodies = Bodies::open(input.bytes).unwrap();
     let record = bodies
         .bodies()
@@ -169,9 +217,8 @@ fn run(input: Run<'_>) -> Lent {
         shape: input.shape,
         ..Default::default()
     })
-    .perform(&bodies, Reach::Entered(record), &mut lent)
-    .unwrap_or_else(|error| panic!("{} executes: {error:?}", input.entry));
-    lent
+    .perform(&bodies, Reach::Entered(record), &mut lent)?;
+    Ok(lent)
 }
 
 fn instructions(bytes: &[u8], entry: &str) -> Vec<Opcode> {
@@ -264,6 +311,90 @@ fn absolute_displacement_and_unused_access_are_not_calls() {
 }
 
 #[test]
+fn packet_range_is_one_effectful_canonical_predicate() {
+    let source = r#"
+        target triple = "wasm64-unknown-unknown"
+        declare ptr @__polyasm_packet_data_start(ptr)
+        declare ptr @__polyasm_packet_data_end(ptr)
+        declare i1 @__polyasm_packet_data_range(ptr, ptr, i32) nounwind
+        define i64 @prefix_two(ptr %packet) {
+            %start = call ptr @__polyasm_packet_data_start(ptr %packet)
+            %end = call ptr @__polyasm_packet_data_end(ptr %packet)
+            %fits = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 2) nounwind
+            %answer = zext i1 %fits to i64
+            ret i64 %answer
+        }
+        define i64 @prefix_three(ptr %packet) {
+            %start = call ptr @__polyasm_packet_data_start(ptr %packet)
+            %end = call ptr @__polyasm_packet_data_end(ptr %packet)
+            %fits = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 3) nounwind
+            %answer = zext i1 %fits to i64
+            ret i64 %answer
+        }
+        define void @unused_range(ptr %start, ptr %end) nounwind {
+            %unused = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 -1) nounwind
+            ret void
+        }
+    "#;
+    for level in [0, 3] {
+        let bytes = lower(Lower { source, level });
+        for (entry, expected) in [("prefix_two", 1), ("prefix_three", 0)] {
+            let selected = instructions(&bytes, entry);
+            assert_eq!(
+                selected
+                    .iter()
+                    .filter(|opcode| **opcode == Opcode::PacketDataRange)
+                    .count(),
+                1,
+                "{entry}, O{level}: {selected:?}"
+            );
+            let lent = run(Run {
+                bytes: &bytes,
+                entry,
+                arguments: &[(Register::R0, CONTEXT.value)],
+                packet: Some(PACKET),
+                shape: ShapeOptions::default(),
+            });
+            assert_eq!(lent.registers[0], expected, "{entry}, O{level}");
+        }
+        let selected = instructions(&bytes, "unused_range");
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|opcode| **opcode == Opcode::PacketDataRange)
+                .count(),
+            1,
+            "unused range was erased at O{level}: {selected:?}"
+        );
+        assert!(!selected.iter().any(|opcode| matches!(
+            opcode.operand_layout(),
+            OperandLayout::Record
+                | OperandLayout::OneRegisterRecord
+                | OperandLayout::TwoRegistersRecord
+                | OperandLayout::ThreeRegistersRecord
+                | OperandLayout::FourRegistersRecord
+                | OperandLayout::RegisterIndirect
+                | OperandLayout::SyscallId
+        )));
+        let bodies = Bodies::open(&bytes).unwrap();
+        let body = bodies
+            .bodies()
+            .iter()
+            .find(|body| bodies.name(body) == b"unused_range")
+            .unwrap();
+        assert_eq!(
+            bodies
+                .window(body)
+                .iter()
+                .find(|step| step.opcode == Opcode::PacketDataRange)
+                .unwrap()
+                .aux,
+            u32::MAX
+        );
+    }
+}
+
+#[test]
 fn malformed_packet_contracts_are_refused_before_optimization() {
     let declarations = [
         "declare i32 @__polyasm_packet_data_load8_abs(ptr, i32)",
@@ -281,6 +412,19 @@ fn malformed_packet_contracts_are_refused_before_optimization() {
         "declare i64 @__polyasm_packet_data_load8_abs(ptr, i32) memory(read)",
         "declare i64 @__polyasm_packet_data_load8_abs(ptr, i32) willreturn",
         "declare i64 @__polyasm_packet_data_load8_abs(ptr, i32) speculatable",
+        "declare i64 @__polyasm_packet_data_range(ptr, ptr, i32)",
+        "declare i1 @__polyasm_packet_data_range(ptr, i64, i32)",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i64)",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i32, i32)",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i32) memory(none)",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i32) memory(read)",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i32) noreturn",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i32) willreturn",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i32) speculatable",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr, i32, ...)",
+        "declare i1 @__polyasm_packet_data_range(ptr addrspace(1), ptr, i32)",
+        "declare i1 @__polyasm_packet_data_range(ptr, ptr addrspace(1), i32)",
+        "define i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 %length) { ret i1 true }",
     ];
     for declaration in declarations {
         let source = format!(
@@ -320,7 +464,61 @@ fn malformed_packet_contracts_are_refused_before_optimization() {
             );
         }
     }
+    let source = "target triple = \"wasm64-unknown-unknown\"\ndeclare i1 @__polyasm_packet_data_range(ptr, ptr, i32) nounwind\ndefine i1 @entry(ptr %start, ptr %end, i32 %length) nounwind { %answer = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 %length) nounwind ret i1 %answer }";
+    assert!(LlvmFrontend::default().image(source.as_bytes()).is_err());
+    for call in [
+        "call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 undef)",
+        "call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 poison)",
+        "call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i64 4294967296)",
+        "call i64 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14)",
+        "call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) memory(none)",
+        "call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) memory(read)",
+        "call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) speculatable",
+    ] {
+        let source = format!(
+            "target triple = \"wasm64-unknown-unknown\"\ndeclare i1 @__polyasm_packet_data_range(ptr, ptr, i32)\ndefine i64 @entry(ptr %start, ptr %end) {{ %answer = {call} ret i64 0 }}"
+        );
+        for level in [0, 3] {
+            assert!(
+                LlvmFrontend::new(LlvmFrontendOptions {
+                    opt_level: level,
+                    ..Default::default()
+                })
+                .image(source.as_bytes())
+                .is_err(),
+                "{call}, O{level}"
+            );
+        }
+    }
+    for body in [
+        "define ptr @entry() { ret ptr @__polyasm_packet_data_range }",
+        "@escaped = global ptr @__polyasm_packet_data_range\ndefine i64 @entry() { ret i64 0 }",
+        "@aliased = alias i1 (ptr, ptr, i32), ptr @__polyasm_packet_data_range\ndefine i1 @entry(ptr %start, ptr %end) { %answer = call i1 @aliased(ptr %start, ptr %end, i32 14) ret i1 %answer }",
+        "define i1 @entry(ptr %end) { %answer = call i1 @__polyasm_packet_data_range(ptr @__polyasm_packet_data_range, ptr %end, i32 14) ret i1 %answer }",
+        "define void @entry(ptr %start, ptr %end) memory(none) { %answer = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) ret void }",
+        "define void @entry(ptr %start, ptr %end) speculatable { %answer = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) ret void }",
+        "define void @entry(ptr %start, ptr %end) memory(read) { call void @child(ptr %start, ptr %end) ret void } define void @child(ptr %start, ptr %end) { %answer = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) ret void }",
+        "define void @entry(ptr %start, ptr %end) { call void @child(ptr %start, ptr %end) memory(none) ret void } define void @child(ptr %start, ptr %end) { %answer = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) ret void }",
+        "@alias = alias void (ptr, ptr), ptr @child\ndefine void @entry(ptr %start, ptr %end) { call void @alias(ptr %start, ptr %end) memory(none) ret void } define void @child(ptr %start, ptr %end) { %answer = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) ret void }",
+    ] {
+        let source = format!(
+            "target triple = \"wasm64-unknown-unknown\"\ndeclare i1 @__polyasm_packet_data_range(ptr, ptr, i32)\n{body}"
+        );
+        for level in [0, 3] {
+            assert!(
+                LlvmFrontend::new(LlvmFrontendOptions {
+                    opt_level: level,
+                    ..Default::default()
+                })
+                .image(source.as_bytes())
+                .is_err(),
+                "{body}, O{level}"
+            );
+        }
+    }
     let source = "target triple = \"wasm32-unknown-unknown\"\ndeclare ptr @__polyasm_packet_data_start(ptr)\ndefine ptr @entry(ptr %packet) { %answer = call ptr @__polyasm_packet_data_start(ptr %packet) ret ptr %answer }";
+    assert!(LlvmFrontend::default().image(source.as_bytes()).is_err());
+    let source = "target datalayout = \"e-p:32:32\"\ntarget triple = \"wasm64-unknown-unknown\"\ndeclare i1 @__polyasm_packet_data_range(ptr, ptr, i32)\ndefine i1 @entry(ptr %start, ptr %end) { %answer = call i1 @__polyasm_packet_data_range(ptr %start, ptr %end, i32 14) ret i1 %answer }";
     assert!(LlvmFrontend::default().image(source.as_bytes()).is_err());
 }
 
@@ -641,7 +839,6 @@ fn actual_rust_packet_instructions_execute_after_both_llvm_levels() {
             for (entry, expected) in [
                 ("packet_data_start_probe", STORAGE.value + 6),
                 ("packet_data_end_probe", STORAGE.value + 8),
-                ("packet_bytes_length", 2),
                 ("minimum_displacement", 0),
                 ("maximum_displacement", 0),
             ] {
@@ -704,4 +901,250 @@ fn actual_rust_packet_instructions_execute_after_both_llvm_levels() {
         }
     }
     fs::write(output.join("execution-results.json"), format!("{{\"rust_levels\":[0,3],\"frontend_levels\":[0,3],\"packet_opcodes\":20,\"executions\":{executions},\"passed\":{executions},\"host_packet_bindings\":0}}\n")).unwrap();
+}
+
+/// Links the actual Rust entry graphs and their freestanding panic boundary.
+/// Only unreachable definitions are discarded: no instruction optimization
+/// precedes the frontend's selected level. The original compiler IR is kept.
+#[test]
+#[ignore = "requires POLYTIME_PACKET_LLVM_RUSTC, POLYTIME_PACKET_RANGE_LLVM_IR_DIR and POLYTIME_PACKET_RANGE_OUTPUT"]
+fn actual_rust_packet_prefix_preserves_proofs_across_calls_and_spills() {
+    let compiler = PathBuf::from(
+        std::env::var_os("POLYTIME_PACKET_LLVM_RUSTC")
+            .expect("matching actual Rust compiler"),
+    );
+    let input = PathBuf::from(
+        std::env::var_os("POLYTIME_PACKET_RANGE_LLVM_IR_DIR")
+            .expect("actual compiler IR directory"),
+    );
+    let output = PathBuf::from(
+        std::env::var_os("POLYTIME_PACKET_RANGE_OUTPUT")
+            .expect("packet range output directory"),
+    );
+    fs::create_dir_all(&output).unwrap();
+    let mut executions = 0;
+    #[cfg(feature = "tracing")]
+    let _listener =
+        tracing::subscriber::set_default(Refusals(std::sync::Mutex::new(
+            fs::File::create(output.join("refusals.log")).unwrap(),
+        )));
+    let mut failures = Vec::new();
+    for layout in ["default", "layout-1", "layout-17"] {
+        let metadata = input.join(layout);
+        let runtime = output.join(format!("{layout}-runtime.ll"));
+        let compiled = Command::new(&compiler)
+            .arg(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/packet_range_runtime.rs"),
+            )
+            .args([
+                "--edition=2024",
+                "--crate-type=rlib",
+                "--target=polyasm64-unknown-unknown",
+                "-Zcodegen-backend=llvm",
+                "-Cpanic=abort",
+                "-Copt-level=0",
+                "--emit=llvm-ir",
+            ])
+            .arg(format!(
+                "--extern=core={}",
+                metadata.join("libcore.rmeta").display()
+            ))
+            .arg(format!(
+                "--extern=compiler_builtins={}",
+                metadata.join("libcompiler_builtins.rmeta").display()
+            ))
+            .arg(format!("-Ldependency={}", metadata.display()))
+            .arg("-o")
+            .arg(&runtime)
+            .env("TMPDIR", &output)
+            .output()
+            .unwrap();
+        fs::write(
+            output.join(format!("{layout}-runtime.log")),
+            &compiled.stderr,
+        )
+        .unwrap();
+        assert!(
+            compiled.status.success(),
+            "runtime compiles: {}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        for rust_level in [0, 3] {
+            let original =
+                input.join(layout).join(format!("range-o{rust_level}.ll"));
+            let linked =
+                output.join(format!("{layout}-rust{rust_level}-linked.ll"));
+            let program =
+                output.join(format!("{layout}-rust{rust_level}-program.ll"));
+            let linking = Command::new("llvm-link-21")
+                .arg("-S")
+                .arg(&original)
+                .arg(&runtime)
+                .arg("-o")
+                .arg(&linked)
+                .output()
+                .unwrap();
+            assert!(
+                linking.status.success(),
+                "Rust runtime links: {}",
+                String::from_utf8_lossy(&linking.stderr)
+            );
+            let pruning = Command::new("opt-21")
+                .args([
+                    "-S", "-passes=internalize,globaldce",
+                    "-internalize-public-api-list=range_zero,range_header,range_high_bit,range_maximum,range_filter,range_nested,range_window_spill,range_pointer_spill,range_unused,range_twice,range_conditional,range_boolean_spill,range_stores",
+                ])
+                .arg(&linked).arg("-o").arg(&program).output().unwrap();
+            assert!(
+                pruning.status.success(),
+                "entry graphs link: {}",
+                String::from_utf8_lossy(&pruning.stderr)
+            );
+            let ir = fs::read_to_string(&program).unwrap();
+            assert!(ir.contains("@__polyasm_packet_data_range"));
+            for frontend_level in [0, 3] {
+                let bytes = lower(Lower {
+                    source: &ir,
+                    level: frontend_level,
+                });
+                fs::write(
+                    output.join(format!(
+                        "{layout}-rust{rust_level}-frontend{frontend_level}.poly"
+                    )),
+                    &bytes,
+                )
+                .unwrap();
+                let bodies = Bodies::open(&bytes).unwrap();
+                for (entry, length, count) in [
+                    ("range_zero", 0, 1),
+                    ("range_header", 14, 1),
+                    ("range_high_bit", 0x8000_0000, 1),
+                    ("range_maximum", u32::MAX, 1),
+                    ("range_unused", 14, 1),
+                    ("range_twice", 14, 2),
+                ] {
+                    let body = bodies
+                        .bodies()
+                        .iter()
+                        .find(|body| bodies.name(body) == entry.as_bytes())
+                        .unwrap();
+                    let ranges: Vec<_> = bodies
+                        .window(body)
+                        .iter()
+                        .filter(|step| step.opcode == Opcode::PacketDataRange)
+                        .collect();
+                    assert_eq!(ranges.len(), count, "{entry}");
+                    assert!(ranges.iter().all(|step| step.aux == length));
+                }
+                for ether_type in [[8, 0], [0x86, 0xdd], [8, 6]] {
+                    let mut storage = [0_u8; 64];
+                    storage[12..14].copy_from_slice(&ether_type);
+                    let storage: &'static [u8] = Box::leak(Box::new(storage));
+                    for length in [0, 13, 14, 15, 64] {
+                        let packet = Context {
+                            data_start: StorageOffset { bytes: 0 },
+                            network_start: StorageOffset { bytes: 0 },
+                            mac_start: None,
+                            fragments: &[],
+                            storage: Storage {
+                                address: STORAGE,
+                                bytes: &storage[..length],
+                            },
+                            ..PACKET
+                        };
+                        let fits = u64::from(length >= 14);
+                        let read = if fits == 0 {
+                            1
+                        } else {
+                            u64::from(ether_type[0])
+                                + u64::from(ether_type[1])
+                                + 3
+                        };
+                        let filtered = if fits == 0 || ether_type == [8, 0] {
+                            1
+                        } else {
+                            2
+                        };
+                        for (entry, argument, expected) in [
+                            ("range_zero", 0, 1),
+                            ("range_header", 0, fits),
+                            ("range_high_bit", 0, 0),
+                            ("range_maximum", 0, 0),
+                            ("range_filter", 0, filtered),
+                            ("range_nested", 0, read),
+                            ("range_window_spill", 0, read),
+                            ("range_pointer_spill", 0, read),
+                            ("range_unused", 0, 29),
+                            ("range_twice", 0, 29),
+                            ("range_conditional", 0, 7),
+                            ("range_conditional", 1, fits),
+                            (
+                                "range_boolean_spill",
+                                0,
+                                if fits == 0 { 17 } else { 29 },
+                            ),
+                            (
+                                "range_stores",
+                                OBSERVED as u64,
+                                if fits == 0 { 17 } else { 29 },
+                            ),
+                        ] {
+                            for (shaping, shape) in [
+                                ("inert", ShapeOptions::inert()),
+                                ("default", ShapeOptions::default()),
+                            ] {
+                                let result = try_run(Run {
+                                    bytes: &bytes,
+                                    entry,
+                                    arguments: &[
+                                        (Register::R0, CONTEXT.value),
+                                        (Register::R1, argument),
+                                    ],
+                                    packet: Some(packet),
+                                    shape,
+                                });
+                                let lent = match result {
+                                    Ok(lent) => lent,
+                                    Err(error) => {
+                                        failures.push(format!("{entry}, {ether_type:?}, length {length}, {layout}, rust O{rust_level}, frontend O{frontend_level}, shape {shaping}: {error:?}"));
+                                        continue;
+                                    }
+                                };
+                                assert_eq!(
+                                    lent.registers[0], expected,
+                                    "{entry}, {ether_type:?}, length {length}, {layout}, rust O{rust_level}, frontend O{frontend_level}"
+                                );
+                                if entry == "range_stores" {
+                                    assert_eq!(
+                                        u64::from_le_bytes(
+                                            lent.linear[OBSERVED..OBSERVED + 8]
+                                                .try_into()
+                                                .unwrap()
+                                        ),
+                                        29
+                                    );
+                                }
+                                if entry == "range_conditional" && argument == 0
+                                {
+                                    assert_eq!(lent.lookups, 0);
+                                }
+                                executions += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fs::write(
+        output.join("execution-results.json"),
+        format!("{{\"layouts\":[\"default\",\"layout-1\",\"layout-17\"],\"rust_levels\":[0,3],\"frontend_levels\":[0,3],\"shape_levels\":[\"inert\",\"default\"],\"executions\":{},\"passed\":{executions},\"failed\":{},\"failures\":{failures:?},\"host_packet_bindings\":0}}\n", executions + failures.len(), failures.len()),
+    )
+    .unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} packet range executions failed; see execution-results.json",
+        failures.len()
+    );
 }

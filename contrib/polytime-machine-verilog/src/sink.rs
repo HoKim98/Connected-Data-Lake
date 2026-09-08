@@ -4,6 +4,7 @@
 //! generator writes goes through one fail-closed writer over the caller's
 //! slice. Nothing here allocates, not even to spell a number.
 
+use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
@@ -105,9 +106,9 @@ impl<'a> Sink<'a> {
 
     /// Appends one register file reference.
     #[inline]
-    pub fn register(&mut self, index: u8) -> Result<()> {
+    pub fn register(&mut self, index: Register) -> Result<()> {
         self.text("x[")?;
-        self.decimal(u64::from(index))?;
+        self.decimal(u64::from(index.number()))?;
         self.text("]")
     }
 
