@@ -72,11 +72,12 @@ use ::polyasm_format::{
     bank::Bank,
     executable::{Opcode, OperandLayout},
     packed::packed,
+    register::Register,
 };
 use ::polytime_backend_jit::analysis::{Bodies, steps::Step};
 use ::polytime_core::{Result, environment::Environment};
 use ::wasm_direct_core::{
-    error::bail,
+    error::{bail, error},
     primitive::{Primitive, SignedPrimitive, UnsignedPrimitive},
 };
 
@@ -547,15 +548,27 @@ fn second_source() -> usize {
 /// a splat reads the integer file for its byte and writes the vector one, and
 /// a bitmask does the reverse. Nothing here reads a slot's file off the
 /// opcode's spelling.
-pub fn performed<E>(
-    shape: Shape,
-    bodies: &Bodies,
-    step: &Step,
-    environment: &mut E,
-) -> Result<()>
+pub(crate) struct Performing<'a, E: ?Sized> {
+    pub(crate) shape: Shape,
+    pub(crate) bodies: &'a Bodies,
+    pub(crate) step: &'a Step,
+    pub(crate) environment: &'a mut E,
+    pub(crate) packets: &'a crate::packet::provenance::State,
+    pub(crate) captured: [crate::packet::provenance::Snapshot; Register::WIDTH],
+}
+
+pub(crate) fn performed<E>(performing: Performing<'_, E>) -> Result<()>
 where
     E: Environment + ?Sized,
 {
+    let Performing {
+        shape,
+        bodies,
+        step,
+        environment,
+        packets,
+        captured,
+    } = performing;
     match shape.operation {
         Operation::Splat => {
             let bytes = filed(environment, shape, step.opcode)?;
@@ -566,18 +579,61 @@ where
         }
         Operation::Load => {
             let bytes = filed(environment, shape, step.opcode)?;
-            let at = reached(environment, step)?;
-            let read = carried(environment, at, bytes)?;
+            let resolved = reached(environment, step)?;
+            let pointer = step.regs[ADDRESS_SLOT].and_then(|register| {
+                captured[usize::from(register.number())].pointer
+            });
+            let span = access(step.opcode)
+                .ok_or_else(|| {
+                    error!(
+                        InvalidData,
+                        "a vector load declares no memory access"
+                    )
+                })?
+                .width;
+            let read =
+                match packets.read(crate::packet::provenance::Reading {
+                    pointer,
+                    base: resolved.base,
+                    address: resolved.address,
+                    span,
+                    environment,
+                })? {
+                    Some(bytes) => bytes.to_vec(),
+                    None => carried(environment, resolved.address, bytes)?,
+                };
             place(environment, shape, step, VALUE_SLOT, &read)
         }
         Operation::Store => {
             let bytes = filed(environment, shape, step.opcode)?;
-            let at = reached(environment, step)?;
+            let at = reached(environment, step)?.address;
+            if step.regs[ADDRESS_SLOT].is_some_and(|register| {
+                captured[usize::from(register.number())].pointer.is_some()
+            }) {
+                bail!(
+                    PermissionDenied,
+                    "a packet context lends no writable storage"
+                )
+            }
             let held = taken(environment, shape, step, VALUE_SLOT)?;
-            let linear = environment.linear();
             let Some(cells) =
-                span(at, bytes).and_then(|reach| linear.get_mut(reach))
+                environment.write_at(::polytime_core::environment::Ranged {
+                    at,
+                    len: bytes,
+                })
             else {
+                if environment
+                    .read_at(::polytime_core::environment::Ranged {
+                        at,
+                        len: bytes,
+                    })
+                    .is_some()
+                {
+                    bail!(
+                        PermissionDenied,
+                        "a vector store reaches read-only memory"
+                    )
+                }
                 bail!(
                     InvalidInput,
                     "a vector store reaches {at}, which is outside the memory \
@@ -806,12 +862,22 @@ where
 }
 
 /// Answers where one vector access reaches.
-fn reached<E>(environment: &mut E, step: &Step) -> Result<u64>
+fn reached<E>(
+    environment: &mut E,
+    step: &Step,
+) -> Result<crate::address::Resolved>
 where
     E: Environment + ?Sized,
 {
     let base = integer(environment, step, ADDRESS_SLOT)?;
-    Ok(base.wrapping_add(step.immediate.to_unsigned()))
+    crate::address::Offset {
+        access: access(step.opcode).ok_or_else(|| {
+            error!(InvalidData, "a vector memory step declares no access")
+        })?,
+        base,
+        displacement: step.immediate,
+    }
+    .resolve()
 }
 
 /// Answers the bytes one vector access reads out of linear memory.
@@ -819,8 +885,8 @@ fn carried<E>(environment: &mut E, at: u64, bytes: usize) -> Result<Vec<u8>>
 where
     E: Environment + ?Sized,
 {
-    let linear = environment.linear();
-    let Some(cells) = span(at, bytes).and_then(|reach| linear.get(reach))
+    let Some(cells) = environment
+        .read_at(::polytime_core::environment::Ranged { at, len: bytes })
     else {
         bail!(
             InvalidInput,
@@ -829,17 +895,6 @@ where
         )
     };
     Ok(cells.to_vec())
-}
-
-/// Answers the span of linear memory one whole-register access covers.
-///
-/// A guest address is sixty-four bits wide whatever the host is, so the
-/// narrowing is answered as absence rather than taken on trust, and the end
-/// is formed before the narrowing so an access whose last byte wraps is
-/// refused rather than folded back to a low address.
-fn span(at: u64, bytes: usize) -> Option<::core::ops::Range<usize>> {
-    let start = at.try_to_usize()?;
-    Some(start..start.checked_add(bytes)?)
 }
 
 /// Answers one vector operand's bytes.

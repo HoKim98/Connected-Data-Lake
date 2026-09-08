@@ -1353,61 +1353,6 @@ pub fn pop_frame_restore(
     Ok(())
 }
 
-/// Writes one call of another record.
-pub fn call(
-    sink: &mut Sink<'_>,
-    options: &DpuMachineOptions,
-    record: u32,
-) -> Result<()> {
-    sink.indent(BODY)?;
-    sink.text("bl ")?;
-    name(sink, options, record)?;
-    sink.newline()
-}
-
-/// Writes one call of whatever record a register names.
-///
-/// A register holds an ordinal and a branch needs an address, so the ordinal
-/// indexes the table this crate writes after the last record. It is the one
-/// thing this machine can do that neither the kernel program nor the design
-/// can, and it is here because this address space is a real one, with no
-/// verifier over it.
-pub fn call_indirect(
-    sink: &mut Sink<'_>,
-    options: &DpuMachineOptions,
-    register: u8,
-) -> Result<()> {
-    sink.indent(BODY)?;
-    sink.text("adrp ")?;
-    sink.wide(SCRATCH)?;
-    sink.text(", ")?;
-    sink.text(&options.module_prefix)?;
-    sink.text("_records")?;
-    sink.newline()?;
-    sink.indent(BODY)?;
-    sink.text("add ")?;
-    sink.wide(SCRATCH)?;
-    sink.text(", ")?;
-    sink.wide(SCRATCH)?;
-    sink.text(", :lo12:")?;
-    sink.text(&options.module_prefix)?;
-    sink.text("_records")?;
-    sink.newline()?;
-    sink.indent(BODY)?;
-    sink.text("ldr ")?;
-    sink.wide(SECOND)?;
-    sink.text(", [")?;
-    sink.wide(SCRATCH)?;
-    sink.text(", ")?;
-    sink.wide(register)?;
-    sink.text(", lsl #3]")?;
-    sink.newline()?;
-    sink.indent(BODY)?;
-    sink.text("blr ")?;
-    sink.wide(SECOND)?;
-    sink.newline()
-}
-
 /// Writes one atomic read-modify-write.
 /// Answers the architecture extension the atomic instructions this machine
 /// writes stand behind.
@@ -1595,14 +1540,6 @@ fn extended(
     sink.newline()
 }
 
-/// Writes one answer out of a record's procedure.
-pub fn ret(sink: &mut Sink<'_>) -> Result<()> {
-    instruction(sink, "mov sp, x29")?;
-    instruction(sink, "ldr x28, [sp, #16]")?;
-    instruction(sink, "ldp x29, x30, [sp], #32")?;
-    instruction(sink, "ret")
-}
-
 /// Writes the name one record's procedure carries.
 fn name(
     sink: &mut Sink<'_>,
@@ -1628,11 +1565,19 @@ pub fn table(
     sink.text("_records\n")?;
     sink.text(&options.module_prefix)?;
     sink.text("_records:\n")?;
-    for record in records {
+    let greatest = records.iter().copied().max().ok_or_else(|| {
+        ::wasm_direct_core::error::error!(InvalidInput, "no record is emitted")
+    })?;
+    for record in 0..=greatest {
         sink.indent(BODY)?;
         sink.text(".quad ")?;
-        name(sink, options, *record)?;
+        if records.contains(&record) {
+            name(sink, options, record)?;
+        } else {
+            sink.text("0")?;
+        }
         sink.newline()?;
     }
-    sink.text(".text\n")
+    sink.text(&options.module_prefix)?;
+    sink.text("_records_end:\n.text\n")
 }

@@ -37,7 +37,7 @@ use polyasm_format::{
     register::Register,
     saved,
     spill::Slot,
-    transfer::{branches, calls_direct},
+    transfer::branches,
 };
 use polytime_core::Result;
 use wasm_direct_core::{
@@ -660,6 +660,22 @@ pub(crate) fn lower(
     let opcode = selected.opcode()?;
     let operation = selected.operation;
     match opcode {
+        Opcode::Bswap16
+        | Opcode::Bswap32
+        | Opcode::Bswap64
+        | Opcode::XSpill64
+        | Opcode::XRestore64
+        | Opcode::Xpcadd
+        | Opcode::Ret
+        | Opcode::Call
+        | Opcode::Call1
+        | Opcode::Call2
+        | Opcode::Call3
+        | Opcode::Call4
+        | Opcode::CallIndirect => bail!(
+            InvalidData,
+            "a dedicated native row must reach the typed emitter dispatcher"
+        ),
         Opcode::EpipeRunHost => bail!(
             Unsupported,
             "this data-path unit has no host-owned ePipe execution ABI"
@@ -750,19 +766,6 @@ pub(crate) fn lower(
             target,
         );
     }
-    if calls_direct(opcode) {
-        let Some(record) = selected.callee else {
-            bail!(
-                InvalidData,
-                "a direct call at pc {} names no record",
-                selected.pc
-            )
-        };
-        return emit::call(sink, options, record);
-    }
-    if opcode == Opcode::CallIndirect {
-        return emit::call_indirect(sink, options, first);
-    }
     if let Some(shape) = vector::shape(opcode) {
         return vector::lower(sink, shape, [first, second, third], options);
     }
@@ -792,7 +795,6 @@ pub(crate) fn lower(
             };
             emit::jump(sink, options, target)
         }
-        Opcode::Ret => emit::ret(sink),
         Opcode::Trap => emit::trap(sink, REFUSED_STATUS),
         Opcode::XmovFp => emit::frame_pointer(sink, first),
         Opcode::Xmov => emit::moved(sink, first, second),

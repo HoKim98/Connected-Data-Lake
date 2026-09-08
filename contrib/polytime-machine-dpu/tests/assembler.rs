@@ -530,7 +530,7 @@ fn every_selected_instruction_is_accepted_by_the_aarch64_assembler() {
         "    mov sp, x29\n    ldp x29, x30, [sp], #16\n    ret\n\
          .size selected_r0, . - selected_r0\n\
          .section .rodata\n.balign 8\n.globl selected_records\n\
-         selected_records:\n    .quad selected_r0\n",
+         selected_records:\n    .quad selected_r0\nselected_records_end:\n",
     );
 
     let directory = ::std::env::temp_dir();

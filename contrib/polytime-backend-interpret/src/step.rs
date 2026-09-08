@@ -70,6 +70,7 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
+    address::Offset,
     consts::{
         ADDRESS_SLOT, ARGUMENT_WINDOW, ATOMIC_SOURCE_SLOT, VALUE_SLOT,
         WIDEST_HOST_CALL,
@@ -314,7 +315,14 @@ where
     let captured =
         packets.prepare(packet::provenance::Preparing { step, environment })?;
     if let Some(shape) = vector::named(step.opcode) {
-        vector::performed::<E>(shape, bodies, step, environment)?;
+        vector::performed::<E>(vector::Performing {
+            shape,
+            bodies,
+            step,
+            environment,
+            packets,
+            captured,
+        })?;
         return Ok(Next::Onward);
     }
     if let Some(access) = step.opcode.access().filter(|access| {
@@ -328,18 +336,29 @@ where
     }) {
         let span = access.width;
         let base = read_slot::<E>(environment, step, ADDRESS_SLOT)?;
-        let at = base.wrapping_add(unsigned(step.immediate));
+        let resolved = Offset {
+            access,
+            base,
+            displacement: step.immediate,
+        }
+        .resolve()?;
+        let at = resolved.address;
+        let pointer = step.regs[ADDRESS_SLOT].and_then(|register| {
+            captured[usize::from(register.number())].pointer
+        });
         if matches!(access.direction, Direction::Read) {
-            let pointer = step.regs[ADDRESS_SLOT].and_then(|register| {
-                captured[usize::from(register.number())].pointer
-            });
             let value = match packets.read(packet::provenance::Reading {
                 pointer,
+                base: resolved.base,
                 address: at,
                 span,
                 environment,
             })? {
-                Some(value) => value,
+                Some(cells) => {
+                    let mut bytes = [0; 8];
+                    bytes[..cells.len()].copy_from_slice(cells);
+                    u64::from_le_bytes(bytes)
+                }
                 None => load::<E>(environment, at, span)?,
             };
             let value =
@@ -350,13 +369,26 @@ where
                 };
             write_slot::<E>(environment, step, VALUE_SLOT, value)?;
         } else {
+            if pointer.is_some() {
+                bail!(
+                    PermissionDenied,
+                    "a packet context lends no writable storage"
+                )
+            }
             let value = read_slot::<E>(environment, step, VALUE_SLOT)?;
             store::<E>(environment, at, span, value)?;
         }
         return Ok(Next::Onward);
     }
     if atomic(step.opcode.operand_layout()) {
-        performed_atomic::<E>(step, environment)?;
+        performed_atomic::<E>(AtomicPerforming {
+            step,
+            environment,
+            packets,
+            pointer: step.regs[ADDRESS_SLOT].and_then(|register| {
+                captured[usize::from(register.number())].pointer
+            }),
+        })?;
         return Ok(Next::Onward);
     }
     if let Some(answer) = branched::<E>(step, environment)? {
@@ -4706,10 +4738,23 @@ const fn ordered(ordering: Ordering) -> u64 {
 /// it walks is as indivisible as every other step it takes; a run whose
 /// memory another thread is writing needs a machine, and the machine lane is
 /// where that guarantee is spelled in the instruction itself.
-fn performed_atomic<E>(step: &Step, environment: &mut E) -> Result<()>
+struct AtomicPerforming<'a, E: ?Sized> {
+    step: &'a Step,
+    environment: &'a mut E,
+    packets: &'a packet::provenance::State,
+    pointer: Option<packet::provenance::Pointer>,
+}
+
+fn performed_atomic<E>(performing: AtomicPerforming<'_, E>) -> Result<()>
 where
     E: Environment + ?Sized,
 {
+    let AtomicPerforming {
+        step,
+        environment,
+        packets,
+        pointer,
+    } = performing;
     let Some(operation) = ::polyasm_format::access::access(step.opcode)
         .and_then(|shape| shape.atomic.map(|atomic| (shape, atomic)))
     else {
@@ -4723,10 +4768,35 @@ where
     let (shape, operation) = operation;
     let span = shape.width;
     let base = read_slot::<E>(environment, step, ADDRESS_SLOT)?;
-    let at = base.wrapping_add(unsigned(step.immediate));
+    let resolved = Offset {
+        access: shape,
+        base,
+        displacement: step.immediate,
+    }
+    .resolve()?;
+    let at = resolved.address;
+    if pointer.is_some() && operation != AtomicOperation::Load {
+        bail!(
+            PermissionDenied,
+            "a packet context lends no writable storage"
+        )
+    }
     match operation {
         AtomicOperation::Load => {
-            let held = load::<E>(environment, at, span)?;
+            let held = match packets.read(packet::provenance::Reading {
+                pointer,
+                base: resolved.base,
+                address: at,
+                span,
+                environment,
+            })? {
+                Some(cells) => {
+                    let mut bytes = [0; 8];
+                    bytes[..cells.len()].copy_from_slice(cells);
+                    u64::from_le_bytes(bytes)
+                }
+                None => load::<E>(environment, at, span)?,
+            };
             let observed = narrowed(reordered(held, span, shape.order)?, span);
             write_slot::<E>(environment, step, VALUE_SLOT, observed)?;
         }

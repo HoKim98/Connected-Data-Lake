@@ -55,6 +55,7 @@
 extern crate alloc;
 extern crate std;
 
+mod address;
 pub mod consts;
 pub mod global;
 pub mod options;

@@ -992,3 +992,115 @@ fn selected_private_slot_identity_ignores_unrelated_metadata() {
         );
     }
 }
+
+#[test]
+fn indirect_calls_use_record_identity_and_trap_for_holes_or_outside_targets() {
+    let expected = 0x9876_5432_fedc_ba10_u64;
+    let caller = [
+        OpCode::CallIndirect(carried::CallIndirect {
+            target: integer(Register::R0),
+        }),
+        RETURN,
+    ];
+    let callee = [
+        Constant {
+            register: Register::R0,
+            value: expected,
+        }
+        .opcode(),
+        RETURN,
+    ];
+    let bodies = [
+        Body {
+            record: 0,
+            rows: &caller,
+            landings: &[],
+        },
+        Body {
+            record: 42,
+            rows: &callee,
+            landings: &[],
+        },
+    ];
+    for target in [42_u64, 1, 41, 43, u64::MAX] {
+        for road in [Road::Direct, Road::Selected] {
+            let startup = format!("    ldr x0, ={target}\n{ANSWER}");
+            let assembly = image(Image {
+                bodies: &bodies,
+                road,
+                startup: &startup,
+            });
+            let result = execute(Execution {
+                name: &format!("indirect-target-{target}-{road:?}"),
+                assembly: &assembly,
+            });
+            if target == 42 {
+                assert!(result.status.success());
+                assert_eq!(result.stdout, expected.to_le_bytes());
+            } else {
+                assert_eq!(result.status.signal(), Some(5));
+                assert!(result.stdout.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn word_addresses_wrap_before_the_registered_window_and_preserve_wide_values() {
+    let expected = 0xfedc_ba98_7654_3210_u64;
+    for (index, (base, displacement)) in [
+        (0x1234_5678_0000_0078_u64, 8),
+        (0xfedc_ba98_0000_0088, -8),
+        (0xffff_ffff_ffff_ff80, 256),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rows = [
+            Constant {
+                register: Register::R1,
+                value: base,
+            }
+            .opcode(),
+            Constant {
+                register: Register::R2,
+                value: expected,
+            }
+            .opcode(),
+            OpCode::XStore64LeO32(carried::XStore64LeO32 {
+                value: integer(Register::R2),
+                base: integer(Register::R1),
+                displacement,
+            }),
+            OpCode::XLoad64LeO32(carried::XLoad64LeO32 {
+                value: integer(Register::R1),
+                base: integer(Register::R1),
+                displacement,
+            }),
+            RETURN,
+        ];
+        let bodies = [Body {
+            record: 0,
+            rows: &rows,
+            landings: &[],
+        }];
+        let startup = "    bl native_r0\n    str x1, [sp, #-16]!\n    mov x0, #1\n    mov x1, sp\n    mov x2, #8\n    mov x8, #64\n    svc #0\n    mov x0, #1\n    add x1, x19, #120\n    mov x2, #24\n    mov x8, #64\n    svc #0\n    mov x0, #0\n    mov x8, #93\n    svc #0\n";
+        let mut output = expected.to_le_bytes().to_vec();
+        output.extend_from_slice(&[0xa5; 8]);
+        output.extend_from_slice(&expected.to_le_bytes());
+        output.extend_from_slice(&[0xa5; 8]);
+        for road in [Road::Direct, Road::Selected] {
+            let assembly = image(Image {
+                bodies: &bodies,
+                road,
+                startup,
+            });
+            let result = execute(Execution {
+                name: &format!("word-address-{index}-{road:?}"),
+                assembly: &assembly,
+            });
+            assert!(result.status.success());
+            assert_eq!(result.stdout, output);
+        }
+    }
+}

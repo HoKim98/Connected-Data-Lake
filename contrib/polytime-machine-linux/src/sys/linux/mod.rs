@@ -1,5 +1,6 @@
 //! Linux `bpf` ownership without a C runtime.
 
+mod data;
 mod syscall;
 
 use ::alloc::{string::String, vec, vec::Vec};
@@ -13,6 +14,8 @@ use ::std::{
 use ::wasm_direct_core::{error::bail, result::Result};
 
 use crate::Program;
+
+pub use self::data::DataUpdate;
 
 const ATTRIBUTE_BYTES: usize = 160;
 const BPF_ATTACH_TYPE_XDP: u32 = 37;
@@ -139,6 +142,7 @@ pub struct AttachXdp<'a> {
 #[derive(Debug)]
 pub struct LinuxProgram {
     descriptor: OwnedFd,
+    data: Option<data::DataMap>,
     program_type: ProgramType,
 }
 
@@ -156,7 +160,24 @@ impl LinuxProgram {
             program,
             program_type,
         } = request;
-        let code = program.encode();
+        let data = program
+            .linked_data()
+            .map(data::DataMap::create)
+            .transpose()?;
+        let mut instructions = program.instructions().to_vec();
+        if let (Some(linked), Some(map)) =
+            (program.linked_data(), data.as_ref())
+        {
+            for relocation in &linked.relocations {
+                let word = &mut instructions[relocation.instruction];
+                word.registers |= 0x20; // BPF_PSEUDO_MAP_VALUE, not a register.
+                word.immediate = map.descriptor();
+                instructions[relocation.instruction + 1].immediate =
+                    relocation.data_offset as i32;
+            }
+        }
+        let code: Vec<_> =
+            instructions.iter().flat_map(|word| word.bytes()).collect();
         let count =
             u32::try_from(program.instructions().len()).map_err(|_| {
                 ::wasm_direct_core::error::Error::from_kind(
@@ -165,15 +186,43 @@ impl LinuxProgram {
             })?;
         let mut attribute = [0_u8; ATTRIBUTE_BYTES];
         let mut log = vec![0_u8; LOG_BYTES];
-        write_u32(&mut attribute, 0, program_type as u32)?;
-        write_u32(&mut attribute, 4, count)?;
-        write_pointer(&mut attribute, 8, code.as_ptr().addr())?;
-        write_pointer(&mut attribute, 16, LICENSE.as_ptr().addr())?;
-        write_u32(&mut attribute, 24, 1)?;
-        write_u32(&mut attribute, 28, LOG_BYTES as u32)?;
-        write_pointer(&mut attribute, 32, log.as_mut_ptr().addr())?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 0,
+            value: program_type as u32,
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 4,
+            value: count,
+        })?;
+        write_pointer(WritePointer {
+            buffer: &mut attribute,
+            offset: 8,
+            address: code.as_ptr().addr(),
+        })?;
+        write_pointer(WritePointer {
+            buffer: &mut attribute,
+            offset: 16,
+            address: LICENSE.as_ptr().addr(),
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 24,
+            value: 1,
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 28,
+            value: LOG_BYTES as u32,
+        })?;
+        write_pointer(WritePointer {
+            buffer: &mut attribute,
+            offset: 32,
+            address: log.as_mut_ptr().addr(),
+        })?;
 
-        let descriptor = call_bpf(BPF_PROG_LOAD, &mut attribute).map_err(|error| {
+        let descriptor = call_bpf(BpfCall { command: BPF_PROG_LOAD, attribute: &mut attribute }).map_err(|error| {
             #[cfg(feature = "tracing")]
             ::tracing::error!(%error, verifier = %verifier_log(&log), "Linux refused an eBPF program");
             #[cfg(not(feature = "tracing"))]
@@ -192,8 +241,37 @@ impl LinuxProgram {
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
         Ok(Self {
             descriptor,
+            data,
             program_type,
         })
+    }
+
+    /// Reads the current complete linked allocation from its Linux map.
+    pub fn read_data(&self) -> Result<Vec<u8>> {
+        let Some(data) = self.data.as_ref() else {
+            bail!(InvalidInput, "this program has no linked data")
+        };
+        data.read()
+    }
+
+    /// Replaces the complete allocation, preserving its address and size.
+    ///
+    /// Callers must serialize this operation with execution when they require
+    /// a coherent snapshot; a Linux array-map update is not a guest
+    /// transaction.
+    pub fn update_data(&mut self, request: DataUpdate<'_>) -> Result<()> {
+        let Some(data) = self.data.as_ref() else {
+            bail!(InvalidInput, "this program has no linked data")
+        };
+        data.update(request)
+    }
+
+    /// Restores this load's original data before a fresh execution sample.
+    pub fn reset_data(&mut self) -> Result<()> {
+        let Some(data) = self.data.as_ref() else {
+            bail!(InvalidInput, "this program has no linked data")
+        };
+        data.reset()
     }
 
     /// Answers the verifier context this descriptor was loaded for.
@@ -224,20 +302,50 @@ impl LinuxProgram {
                     ::wasm_direct_core::error::ErrorKind::InvalidData,
                 )
             })?;
-        write_u32(&mut attribute, 0, descriptor)?;
-        write_u32(&mut attribute, 8, input_len)?;
-        write_u32(&mut attribute, 12, output_len)?;
-        write_pointer(&mut attribute, 16, input.as_ptr().addr())?;
-        write_pointer(&mut attribute, 24, output.as_mut_ptr().addr())?;
-        write_u32(&mut attribute, 32, repeat.max(1))?;
-        call_bpf(BPF_PROG_TEST_RUN, &mut attribute)
-            .map_err(map_system_error)?;
-        let written =
-            usize::try_from(read_u32(&attribute, 12)?).map_err(|_| {
-                ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::InvalidData,
-                )
-            })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 0,
+            value: descriptor,
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 8,
+            value: input_len,
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 12,
+            value: output_len,
+        })?;
+        write_pointer(WritePointer {
+            buffer: &mut attribute,
+            offset: 16,
+            address: input.as_ptr().addr(),
+        })?;
+        write_pointer(WritePointer {
+            buffer: &mut attribute,
+            offset: 24,
+            address: output.as_mut_ptr().addr(),
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 32,
+            value: repeat.max(1),
+        })?;
+        call_bpf(BpfCall {
+            command: BPF_PROG_TEST_RUN,
+            attribute: &mut attribute,
+        })
+        .map_err(map_system_error)?;
+        let written = usize::try_from(read_u32(Read32 {
+            buffer: &attribute,
+            offset: 12,
+        })?)
+        .map_err(|_| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidData,
+            )
+        })?;
         if written > output.len() {
             bail!(
                 InvalidData,
@@ -248,8 +356,14 @@ impl LinuxProgram {
         output.truncate(written);
         Ok(TestRunOutput {
             bytes: output,
-            duration_ns: read_u32(&attribute, 36)?,
-            return_value: read_u32(&attribute, 4)?,
+            duration_ns: read_u32(Read32 {
+                buffer: &attribute,
+                offset: 36,
+            })?,
+            return_value: read_u32(Read32 {
+                buffer: &attribute,
+                offset: 4,
+            })?,
         })
     }
 
@@ -266,12 +380,31 @@ impl LinuxProgram {
                     ::wasm_direct_core::error::ErrorKind::InvalidData,
                 )
             })?;
-        write_u32(&mut attribute, 0, descriptor)?;
-        write_u32(&mut attribute, 4, interface.index())?;
-        write_u32(&mut attribute, 8, BPF_ATTACH_TYPE_XDP)?;
-        write_u32(&mut attribute, 12, mode as u32)?;
-        let descriptor = call_bpf(BPF_LINK_CREATE, &mut attribute)
-            .map_err(map_system_error)?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 0,
+            value: descriptor,
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 4,
+            value: interface.index(),
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 8,
+            value: BPF_ATTACH_TYPE_XDP,
+        })?;
+        write_u32(Write32 {
+            buffer: &mut attribute,
+            offset: 12,
+            value: mode as u32,
+        })?;
+        let descriptor = call_bpf(BpfCall {
+            command: BPF_LINK_CREATE,
+            attribute: &mut attribute,
+        })
+        .map_err(map_system_error)?;
         let descriptor = i32::try_from(descriptor).map_err(|_| {
             ::wasm_direct_core::error::Error::from_kind(
                 ::wasm_direct_core::error::ErrorKind::InvalidData,
@@ -316,11 +449,21 @@ impl XdpLink {
     }
 }
 
-fn call_bpf(command: usize, attribute: &mut [u8]) -> io::Result<usize> {
+struct BpfCall<'a> {
+    command: usize,
+    attribute: &'a mut [u8],
+}
+
+fn call_bpf(request: BpfCall<'_>) -> io::Result<usize> {
+    let BpfCall { command, attribute } = request;
     // SAFETY: every caller builds the command-specific prefix of `bpf_attr`
     // in `attribute`, and referenced buffers remain live across this call.
     let result = unsafe {
-        syscall::bpf(command, attribute.as_mut_ptr(), attribute.len())
+        syscall::bpf(syscall::Bpf {
+            command,
+            attribute: attribute.as_mut_ptr(),
+            size: attribute.len(),
+        })
     };
     if result < 0 {
         let errno = i32::try_from(result.saturating_neg()).unwrap_or(i32::MAX);
@@ -344,20 +487,42 @@ fn verifier_log(log: &[u8]) -> String {
     String::from_utf8_lossy(&log[..end]).into_owned()
 }
 
-fn write_pointer(
-    buffer: &mut [u8],
+struct WritePointer<'a> {
+    buffer: &'a mut [u8],
     offset: usize,
     address: usize,
-) -> Result<()> {
+}
+
+fn write_pointer(request: WritePointer<'_>) -> Result<()> {
+    let WritePointer {
+        buffer,
+        offset,
+        address,
+    } = request;
     let address = u64::try_from(address).map_err(|_| {
         ::wasm_direct_core::error::Error::from_kind(
             ::wasm_direct_core::error::ErrorKind::InvalidInput,
         )
     })?;
-    write_u64(buffer, offset, address)
+    write_u64(Write64 {
+        buffer,
+        offset,
+        value: address,
+    })
 }
 
-fn write_u32(buffer: &mut [u8], offset: usize, value: u32) -> Result<()> {
+struct Write32<'a> {
+    buffer: &'a mut [u8],
+    offset: usize,
+    value: u32,
+}
+
+fn write_u32(request: Write32<'_>) -> Result<()> {
+    let Write32 {
+        buffer,
+        offset,
+        value,
+    } = request;
     let Some(field) =
         buffer.get_mut(offset..offset.saturating_add(size_of::<u32>()))
     else {
@@ -367,7 +532,18 @@ fn write_u32(buffer: &mut [u8], offset: usize, value: u32) -> Result<()> {
     Ok(())
 }
 
-fn write_u64(buffer: &mut [u8], offset: usize, value: u64) -> Result<()> {
+struct Write64<'a> {
+    buffer: &'a mut [u8],
+    offset: usize,
+    value: u64,
+}
+
+fn write_u64(request: Write64<'_>) -> Result<()> {
+    let Write64 {
+        buffer,
+        offset,
+        value,
+    } = request;
     let Some(field) =
         buffer.get_mut(offset..offset.saturating_add(size_of::<u64>()))
     else {
@@ -377,7 +553,13 @@ fn write_u64(buffer: &mut [u8], offset: usize, value: u64) -> Result<()> {
     Ok(())
 }
 
-fn read_u32(buffer: &[u8], offset: usize) -> Result<u32> {
+struct Read32<'a> {
+    buffer: &'a [u8],
+    offset: usize,
+}
+
+fn read_u32(request: Read32<'_>) -> Result<u32> {
+    let Read32 { buffer, offset } = request;
     let Some(field) =
         buffer.get(offset..offset.saturating_add(size_of::<u32>()))
     else {

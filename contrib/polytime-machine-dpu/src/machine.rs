@@ -672,7 +672,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         );
         let options = &self.options;
         sink.text("    mov x0, ")?;
-        sink.wide(operands.argument0.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
         sink.text("\n")?;
         sink.text("    bl ")?;
         sink.text(&options.module_prefix)?;
@@ -721,10 +722,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let options = &self.options;
         sink.text("    sub sp, sp, #32\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument0.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
         sink.text(", [sp, #0]\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument1.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument1.register.number()))?;
         sink.text(", [sp, #8]\n")?;
         sink.text(
             "    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    add sp, sp, #32\n",
@@ -784,13 +787,16 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let options = &self.options;
         sink.text("    sub sp, sp, #32\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument0.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
         sink.text(", [sp, #0]\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument1.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument1.register.number()))?;
         sink.text(", [sp, #8]\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument2.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument2.register.number()))?;
         sink.text(", [sp, #16]\n")?;
         sink.text("    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    ldr x2, [sp, #16]\n    add sp, sp, #32\n")?;
         sink.text("    bl ")?;
@@ -856,16 +862,20 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let options = &self.options;
         sink.text("    sub sp, sp, #32\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument0.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
         sink.text(", [sp, #0]\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument1.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument1.register.number()))?;
         sink.text(", [sp, #8]\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument2.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument2.register.number()))?;
         sink.text(", [sp, #16]\n")?;
         sink.text("    str ")?;
-        sink.wide(operands.argument3.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.argument3.register.number()))?;
         sink.text(", [sp, #24]\n")?;
         sink.text("    ldr x0, [sp, #0]\n    ldr x1, [sp, #8]\n    ldr x2, [sp, #16]\n    ldr x3, [sp, #24]\n    add sp, sp, #32\n")?;
         sink.text("    bl ")?;
@@ -909,9 +919,19 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text(&options.module_prefix)?;
         sink.text("_records\n    add x20, x20, :lo12:")?;
         sink.text(&options.module_prefix)?;
-        sink.text("_records\n    ldr x21, [x20, ")?;
-        sink.wide(operands.target.register.number())?;
-        sink.text(", lsl #3]\n    blr x21\n")?;
+        sink.text("_records\n    adrp x21, ")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_records_end\n    add x21, x21, :lo12:")?;
+        sink.text(&options.module_prefix)?;
+        sink.text("_records_end\n    sub x21, x21, x20\n    lsr x21, x21, #3\n    cmp ")?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.target.register.number()))?;
+        sink.text(", x21\n    b.lo 1f\n    brk #1\n1:\n    ldr x21, [x20, ")?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.target.register.number()))?;
+        sink.text(
+            ", lsl #3]\n    cbnz x21, 2f\n    brk #1\n2:\n    blr x21\n",
+        )?;
         self.emitted += sink.written();
         Ok(())
     }
@@ -7401,11 +7421,13 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             })?,
         );
         sink.text("    movz ")?;
-        sink.narrow(operands.into.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.into.register.number()))?;
         sink.text(", #")?;
         sink.decimal(u64::from(operands.address & 0xffff))?;
         sink.text("\n    movk ")?;
-        sink.narrow(operands.into.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.into.register.number()))?;
         sink.text(", #")?;
         sink.decimal(u64::from(operands.address >> 16))?;
         sink.text(", lsl #16\n")?;
@@ -7499,7 +7521,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             })?,
         );
         sink.text("    str ")?;
-        sink.wide(operands.value.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.value.register.number()))?;
         sink.text(", [x28, #")?;
         sink.decimal(u64::from(offset))?;
         sink.text("]\n    mov x20, #1\n    str x20, [x28, #")?;
@@ -7543,7 +7566,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("    ldr x20, [x28, #")?;
         sink.decimal(u64::from(offset + 8))?;
         sink.text("]\n    cbnz x20, 1f\n    brk #1\n1:\n    ldr ")?;
-        sink.wide(operands.answer.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.answer.register.number()))?;
         sink.text(", [x28, #")?;
         sink.decimal(u64::from(offset))?;
         sink.text("]\n")?;
@@ -7587,14 +7611,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             })?,
         );
         sink.text("    rev16 ")?;
-        sink.narrow(operands.into.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.into.register.number()))?;
         sink.text(", ")?;
-        sink.narrow(operands.from.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.from.register.number()))?;
         sink.text("\n")?;
         sink.text("    uxth ")?;
-        sink.narrow(operands.into.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.into.register.number()))?;
         sink.text(", ")?;
-        sink.narrow(operands.into.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.into.register.number()))?;
         sink.text("\n")?;
         self.emitted += sink.written();
         Ok(())
@@ -7636,9 +7664,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             })?,
         );
         sink.text("    rev ")?;
-        sink.narrow(operands.into.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.into.register.number()))?;
         sink.text(", ")?;
-        sink.narrow(operands.from.register.number())?;
+        sink.text("w")?;
+        sink.decimal(u64::from(operands.from.register.number()))?;
         sink.text("\n")?;
         self.emitted += sink.written();
         Ok(())
@@ -7680,9 +7710,11 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             })?,
         );
         sink.text("    rev ")?;
-        sink.wide(operands.into.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.into.register.number()))?;
         sink.text(", ")?;
-        sink.wide(operands.from.register.number())?;
+        sink.text("x")?;
+        sink.decimal(u64::from(operands.from.register.number()))?;
         sink.text("\n")?;
         self.emitted += sink.written();
         Ok(())

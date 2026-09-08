@@ -10942,8 +10942,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// every access that reads it.
     ///
     /// A GEP whose indices are all constants is one addition of a constant to
-    /// a pointer, and the rows every access is spelled as — the `…O32` layer
-    /// of the format — carry a signed byte displacement beside their base
+    /// a pointer, and the `…O32` and `…O64` address rows carry a signed byte
+    /// displacement beside their base
     /// already. So the addition is a step nothing needs: the accesses read
     /// the base and spell the constant themselves, and the row that built the
     /// sum is never emitted. Cranelift emits none of them and this frontend
@@ -44473,7 +44473,7 @@ fn narrow_seating(bits: u32, signed: bool) -> Option<Opcode> {
     ::polyasm_format::width::seating_row(read)
 }
 
-/// Answers the integer load one width is carried by.
+/// Selects the integer value width; the pointer selects its address row.
 fn load_opcode(width: u32) -> Result<Opcode> {
     match width {
         8 => Ok(Opcode::XLoad8U32O32),
@@ -44484,7 +44484,7 @@ fn load_opcode(width: u32) -> Result<Opcode> {
     }
 }
 
-/// Answers the integer store one width is carried by.
+/// Selects the integer value width; the pointer selects its address row.
 fn store_opcode(width: u32) -> Result<Opcode> {
     match width {
         8 => Ok(Opcode::XStore8O32),

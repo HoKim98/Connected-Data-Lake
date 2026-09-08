@@ -19,6 +19,8 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::{bail, error};
 
+use crate::address::Offset;
+
 /// One live contiguous allocation; fragments do not participate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
@@ -101,6 +103,7 @@ pub(crate) struct Checking<'a, E: ?Sized> {
 
 pub(crate) struct Reading<'a, E: ?Sized> {
     pub(crate) pointer: Option<Pointer>,
+    pub(crate) base: u64,
     pub(crate) address: u64,
     pub(crate) span: Span,
     pub(crate) environment: &'a mut E,
@@ -174,8 +177,13 @@ impl State {
                 && matches!(access.value, Value::Integer { .. } | Value::Float)
                 && !matches!(access.order, Some(ByteOrder::Big))
         }) {
-            let address =
-                value(step.regs[1])?.wrapping_add(step.immediate as u64);
+            let address = Offset {
+                access,
+                base: value(step.regs[1])?,
+                displacement: step.immediate,
+            }
+            .resolve()?
+            .address;
             match access.direction {
                 Direction::Read => {
                     if access.width == Span::Eight
@@ -248,8 +256,13 @@ impl State {
                 .is_some_and(|operation| operation != AtomicOperation::Load)
             {
                 self.invalidate(Range {
-                    address: value(step.regs[1])?
-                        .wrapping_add(step.immediate as u64),
+                    address: Offset {
+                        access,
+                        base: value(step.regs[1])?,
+                        displacement: step.immediate,
+                    }
+                    .resolve()?
+                    .address,
                     length: u64::from(access.width.bytes()),
                 });
             } else if access.direction == Direction::Write {
@@ -456,12 +469,13 @@ impl State {
         Ok(u64::from(valid))
     }
 
-    pub(crate) fn read<E: Environment + ?Sized>(
+    pub(crate) fn read<'a, E: Environment + ?Sized>(
         &self,
-        reading: Reading<'_, E>,
-    ) -> Result<Option<u64>> {
+        reading: Reading<'a, E>,
+    ) -> Result<Option<&'a [u8]>> {
         let Reading {
             pointer,
+            base,
             address,
             span,
             environment,
@@ -469,6 +483,12 @@ impl State {
         let Some(pointer) = pointer else {
             return Ok(None);
         };
+        if base != pointer.address {
+            bail!(
+                InvalidInput,
+                "a memory address cannot truncate packet provenance"
+            )
+        }
         let Some(limit) = self.proofs.get(pointer.origin).copied().flatten()
         else {
             bail!(
@@ -498,11 +518,8 @@ impl State {
             .map_err(|_| {
                 error!(InvalidInput, "a packet load offset exceeds usize")
             })?;
-        let mut bytes = [0; 8];
         let length = usize::from(span.bytes());
-        bytes[..length]
-            .copy_from_slice(&context.storage.bytes[offset..offset + length]);
-        Ok(Some(u64::from_le_bytes(bytes)))
+        Ok(Some(&context.storage.bytes[offset..offset + length]))
     }
 
     fn invalidate(&mut self, range: Range) {

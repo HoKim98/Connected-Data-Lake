@@ -4,6 +4,10 @@
 
 use polyasm_format::{
     bank::IntegerFile,
+    executable::{
+        AbiParam, DefinedFunction, Function, Image, InstructionRecord,
+        InstructionStream, ScalarType,
+    },
     operands::{self, OpCode},
     register::{Banked, Register},
 };
@@ -24,6 +28,7 @@ fn integer(register: Register) -> Banked<IntegerFile> {
 struct Fixture<'a> {
     directory: &'a Path,
     name: &'a str,
+    returns: &'a [ScalarType],
     rows: &'a [OpCode<'a>],
 }
 
@@ -31,6 +36,7 @@ fn fixture(fixture: Fixture<'_>) -> PathBuf {
     let Fixture {
         directory,
         name,
+        returns,
         rows,
     } = fixture;
     let mut machine =
@@ -45,7 +51,34 @@ fn fixture(fixture: Fixture<'_>) -> PathBuf {
     }
     machine.close().unwrap();
     let source = directory.join(name).with_extension("poly");
-    std::fs::write(&source, image::encode(&machine).unwrap()).unwrap();
+    let emitted = image::image(&machine).unwrap();
+    assert_eq!(emitted.functions().len(), 1);
+    let function = &emitted.functions()[0];
+    let records: Vec<_> = function
+        .instructions()
+        .map(|instruction| InstructionRecord {
+            advance: instruction.advance(),
+            opcode: instruction.opcode(),
+            operand_offset: instruction.operand_offset(),
+            operands: instruction.operands().to_vec(),
+        })
+        .collect();
+    let mut declared = Image::empty(Some(0));
+    declared.push_function(Function::defined(DefinedFunction {
+        alignment: function.alignment(),
+        call_conv: function.call_conv(),
+        linkage: function.linkage(),
+        name: function.name().to_owned(),
+        params: function.params().to_vec(),
+        relocations: function.relocations().to_vec(),
+        returns: returns.iter().copied().map(AbiParam::normal).collect(),
+        stream: InstructionStream::try_encoded(&records).unwrap(),
+    }));
+    std::fs::write(
+        &source,
+        image::envelope(&declared, machine.options().memory_bytes).unwrap(),
+    )
+    .unwrap();
     source
 }
 
@@ -86,6 +119,7 @@ fn ubpf_frames_use_a_disjoint_stack_in_polyasm_and_raw_artifacts() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "ubpf-disjoint-stack",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::PushFrameSave(operands::PushFrameSave {
                 extent,
@@ -160,7 +194,7 @@ fn ubpf_frames_use_a_disjoint_stack_in_polyasm_and_raw_artifacts() {
             assert!(
                 std::fs::read_to_string(csv)
                     .unwrap()
-                    .contains("bpf-independent-runtime")
+                    .contains("polytime-machine-ubpf")
             );
         }
     }
@@ -172,6 +206,7 @@ fn ubpf_and_verilog_execute_and_check_actual_register_results() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "answer",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst32(operands::Xconst32 {
                 into: integer(Register::R0),
@@ -214,6 +249,7 @@ fn independent_bpf_packet_context_survives_artifact_and_sample_boundaries() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "ubpf-packet",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::PacketDataStart(operands::PacketDataStart {
                 answer: integer(Register::R1),
@@ -317,6 +353,7 @@ fn independent_bpf_artifacts_preserve_inputs_memory_and_sample_resets() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "ubpf-counter",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
                 value: integer(Register::R0),
@@ -346,13 +383,14 @@ fn independent_bpf_artifacts_preserve_inputs_memory_and_sample_resets() {
     let mut bytes = [0; 16];
     bytes[8..].copy_from_slice(&41_u64.to_le_bytes());
     std::fs::write(&memory, bytes).unwrap();
-    // The sole virtual input R1 is passed through the first native channel.
+    // Virtual input R1 already belongs to the native argument bank and stays
+    // R1.
     let arguments = vec![
         "run",
         "--machine",
         "ubpf",
         "--machine-register",
-        "r0=8",
+        "r1=8",
         "--machine-expect",
         "r0=42",
         "--machine-memory",
@@ -405,6 +443,7 @@ fn ubpf_and_verilog_apply_typed_initial_integer_registers() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "initial-registers",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xadd64(operands::Xadd64 {
                 into: integer(Register::R0),
@@ -438,6 +477,7 @@ fn ubpf_binds_virtual_inputs_before_native_register_placement() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "virtual-inputs",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xadd64(operands::Xadd64 {
                 into: integer(Register::R0),
@@ -524,6 +564,7 @@ fn machine_builds_write_real_artifacts() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "answer",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst32(operands::Xconst32 {
                 into: integer(Register::R0),
@@ -576,6 +617,7 @@ fn dpu_runs_real_aarch64_code_in_qemu_and_benchmarks_the_runner() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "dpu-answer",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst32(operands::Xconst32 {
                 into: integer(Register::R0),
@@ -627,6 +669,7 @@ fn dpu_qemu_owns_deadlines_and_refuses_conflicting_runner_options() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "dpu-infinite-loop",
+        returns: &[],
         rows: &[
             OpCode::Jump(operands::Jump { target: 0 }),
             OpCode::Ret(operands::Ret {}),
@@ -640,7 +683,11 @@ fn dpu_qemu_owns_deadlines_and_refuses_conflicting_runner_options() {
     assert!(!output.status.success());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     #[cfg(feature = "tracing")]
-    assert!(String::from_utf8_lossy(&output.stderr).contains("TimedOut"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("TimedOut")
+            || String::from_utf8_lossy(&output.stderr).contains("TimedOut"),
+        "timeout diagnostic: {output:?}"
+    );
 
     for arguments in [
         &[
@@ -755,6 +802,7 @@ fn ptx_is_assembled_and_crosses_an_inventory_checked_cuda_launcher() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "cuda-answer",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst32(operands::Xconst32 {
                 into: integer(Register::R0),
@@ -827,6 +875,7 @@ fn fpga_build_and_run_reach_synthesis_bitstream_and_programmer_boundaries() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "fpga-answer",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst32(operands::Xconst32 {
                 into: integer(Register::R0),
@@ -901,6 +950,7 @@ fn shader_dispatch_checks_the_values_returned_from_wgpu() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "addition",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xadd32(operands::Xadd32 {
                 into: integer(Register::R0),
@@ -1009,6 +1059,7 @@ fn shader_artifacts_preserve_full_width_inputs_and_private_slots() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "shader-bswap-private",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::XSpill64(operands::XSpill64 {
                 slot,
@@ -1117,6 +1168,7 @@ fn polyverse_jit_and_aot_present_real_frames() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "gradient",
+        returns: &[ScalarType::F32],
         rows: &[
             OpCode::Fmul32(operands::Fmul32 {
                 into: Banked {
@@ -1175,6 +1227,7 @@ fn atomic_execution_changes_the_memory_that_the_cli_saves() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "atomic",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst64(operands::Xconst64 {
                 into: integer(Register::R2),
@@ -1219,6 +1272,7 @@ fn benchmarks_write_only_csv_after_verification_succeeds() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "answer",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst32(operands::Xconst32 {
                 into: integer(Register::R0),
@@ -1335,6 +1389,7 @@ fn linux_bpf_allocates_full_width_values_before_native_emission() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "native-pressure",
+        returns: &[ScalarType::I64],
         rows: &rows,
     });
     let artifact = source.with_extension("bpf");
@@ -1370,6 +1425,7 @@ fn linux_xdp_loads_the_emitted_program_and_checks_the_kernel_result() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "xdp-pass",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst32(operands::Xconst32 {
                 into: integer(Register::R0),
@@ -1453,6 +1509,7 @@ fn cpu_polyasm_and_elf_preserve_full_width_byte_reversal_and_private_slots() {
     let source = fixture(Fixture {
         directory: directory.path(),
         name: "cpu-bswap-private",
+        returns: &[ScalarType::I64],
         rows: &[
             OpCode::Xconst64(operands::Xconst64 {
                 into: integer(Register::R1),

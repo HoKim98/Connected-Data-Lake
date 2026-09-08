@@ -43,7 +43,10 @@ impl Program {
     #[inline]
     pub fn from_instructions(instructions: Vec<Insn>) -> Result<Self> {
         validate_instructions(&instructions)?;
-        Ok(Self { instructions, data: None })
+        Ok(Self {
+            instructions,
+            data: None,
+        })
     }
 
     /// Takes all data and address sites before any Linux resources exist.
@@ -51,13 +54,21 @@ impl Program {
         let LinkedProgram { instructions, data } = request;
         validate_instructions(&instructions)?;
         if data.bytes.is_empty() || data.bytes.len() > i32::MAX as usize {
-            bail!(InvalidInput, "linked data must fit a nonempty Linux map value")
+            bail!(
+                InvalidInput,
+                "linked data must fit a nonempty Linux map value"
+            )
         }
         let mut previous_end = 0;
         for relocation in &data.relocations {
-            let Some(pair) = instructions.get(relocation.instruction..)
-                .and_then(|tail| tail.get(..2)) else {
-                bail!(InvalidInput, "data relocation has no complete native pair")
+            let Some(pair) = instructions
+                .get(relocation.instruction..)
+                .and_then(|tail| tail.get(..2))
+            else {
+                bail!(
+                    InvalidInput,
+                    "data relocation has no complete native pair"
+                )
             };
             if relocation.instruction < previous_end
                 || pair[0].opcode != 0x18
@@ -65,11 +76,17 @@ impl Program {
                 || pair[1] != Insn::EMPTY
                 || relocation.data_offset as usize >= data.bytes.len()
             {
-                bail!(InvalidInput, "data relocation is overlapping, polluted, or outside its allocation")
+                bail!(
+                    InvalidInput,
+                    "data relocation is overlapping, polluted, or outside its allocation"
+                )
             }
             previous_end = relocation.instruction + 2;
         }
-        Ok(Self { instructions, data: Some(data) })
+        Ok(Self {
+            instructions,
+            data: Some(data),
+        })
     }
 
     /// Decodes raw eight-byte instructions or this machine's ELF64 object.
@@ -110,15 +127,19 @@ impl Program {
 
 pub(super) fn decode_instructions(bytes: &[u8]) -> Result<Vec<Insn>> {
     if bytes.is_empty() || !bytes.len().is_multiple_of(INSTRUCTION_BYTES) {
-        bail!(InvalidData, "an eBPF image must contain complete native words")
+        bail!(
+            InvalidData,
+            "an eBPF image must contain complete native words"
+        )
     }
     let mut instructions = Vec::with_capacity(bytes.len() / INSTRUCTION_BYTES);
     for encoded in bytes.chunks_exact(INSTRUCTION_BYTES) {
-        let encoded: [u8; INSTRUCTION_BYTES] = encoded.try_into().map_err(|_| {
-            ::wasm_direct_core::error::Error::from_kind(
-                ::wasm_direct_core::error::ErrorKind::InvalidData,
-            )
-        })?;
+        let encoded: [u8; INSTRUCTION_BYTES] =
+            encoded.try_into().map_err(|_| {
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::InvalidData,
+                )
+            })?;
         instructions.push(Insn::from_bytes(encoded));
     }
     Ok(instructions)
@@ -136,11 +157,17 @@ fn validate_instructions(instructions: &[Insn]) -> Result<()> {
                 bail!(InvalidInput, "LD_IMM64 is missing its continuation")
             };
             // Register nibbles are inspected only at the raw encoding boundary.
-            if word.registers & 0xf0 != 0 || word.registers & 0x0f > 9
-                || word.offset != 0 || continuation.opcode != 0
-                || continuation.registers != 0 || continuation.offset != 0
+            if word.registers & 0xf0 != 0
+                || word.registers & 0x0f > 9
+                || word.offset != 0
+                || continuation.opcode != 0
+                || continuation.registers != 0
+                || continuation.offset != 0
             {
-                bail!(InvalidInput, "an artifact cannot carry a bound fd, pseudo address, or malformed LD_IMM64")
+                bail!(
+                    InvalidInput,
+                    "an artifact cannot carry a bound fd, pseudo address, or malformed LD_IMM64"
+                )
             }
             instruction += 2;
         } else {
