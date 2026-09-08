@@ -25,8 +25,10 @@ pub(super) struct Program {
     pub memory: Vec<u8>,
     pub records: Vec<polytime_machine_verilog::machine::Body>,
 }
-struct Required;
-impl Guard for Required {
+struct Required<'a> {
+    bodies: &'a Bodies,
+}
+impl Guard for Required<'_> {
     #[inline]
     fn name(&self) -> Role {
         Role::Noop
@@ -34,9 +36,20 @@ impl Guard for Required {
 
     #[inline]
     fn refuse(&self, refused: Refused) -> Result<()> {
+        let step = self
+            .bodies
+            .bodies()
+            .iter()
+            .find(|body| body.record == refused.site.function)
+            .and_then(|body| {
+                self.bodies
+                    .window(body)
+                    .iter()
+                    .find(|step| step.pc == refused.site.pc)
+            });
         bail!(
             Unsupported,
-            "machine refused record {} at pc {}: {:?}",
+            "machine refused record {} at pc {}: {:?}; step {step:?}",
             refused.site.function,
             refused.site.pc,
             refused.refusal
@@ -173,7 +186,9 @@ impl Program {
             if let Err(error) = walk::direct(Directing {
                 bodies: &self.bodies,
                 body,
-                plugin: &Required,
+                plugin: &Required {
+                    bodies: &self.bodies,
+                },
                 machine,
                 scratch: &mut scratch,
                 placed: &[],

@@ -833,11 +833,10 @@ fn nothing_unsynthesizable_is_written() {
     assert!(text.contains("always @(posedge clk) begin"));
     assert!(text.contains("case (pc)"));
     assert!(text.contains("endcase"));
-    assert!(text.starts_with("module polytime_r"));
-    assert_eq!(text.matches("\nendmodule").count(), 2);
-    assert!(text.contains("module polytime_top #("));
-    assert!(text.contains("u_record_0 ("));
-    assert!(text.contains("assign status = record_status[record];"));
+    assert!(text.starts_with("module polytime_top #("));
+    assert_eq!(text.matches("\nendmodule").count(), 1);
+    assert!(text.contains("case (current_record)"));
+    assert!(text.contains("return_pc [0:CALL_DEPTH-1]"));
 }
 
 #[test]
@@ -1737,15 +1736,12 @@ fn one_design() -> String {
     );
 
     Emitter::open(&mut design, 0).expect("the record opens");
-    let opened = design.emitted().len();
+    for step in &steps {
+        Emitter::emit(&mut design, step).expect("the actual instruction emits");
+    }
     Emitter::close(&mut design).expect("the record closes");
-    design.emit_top().expect("the top module is written");
-    let emitted =
-        String::from_utf8(design.emitted().to_vec()).expect("it is text");
-    let (head, tail) = emitted.split_at(opened);
-    let module = format!("{head}{arms}{tail}");
-
-    module
+    design.emit_top().expect("the whole circuit is assembled");
+    String::from_utf8(design.emitted().to_vec()).expect("it is text")
 }
 
 #[test]
@@ -1818,7 +1814,7 @@ fn refuses_a_floating_point_step_rather_than_assigning_an_integer_register() {
 }
 
 #[test]
-fn refuses_record_calls_and_host_owned_runtime_rows_by_their_own_contracts() {
+fn refuses_indirect_calls_and_host_owned_runtime_rows_by_their_own_contracts() {
     let mut linear = vec![0_u8; 1 << 16];
     let mut object = vec![0_u8; OBJECT_BYTES];
     let design = VerilogMachine::<REGISTERS>::new(
@@ -1832,7 +1828,6 @@ fn refuses_record_calls_and_host_owned_runtime_rows_by_their_own_contracts() {
     let mut emits = [Selected::default(); 1];
 
     let refused = [
-        OpCode::Call(operands::carried::Call { record: 0 }),
         OpCode::CallIndirect(operands::carried::CallIndirect {
             target: integer(Register::R1),
         }),
@@ -2046,8 +2041,8 @@ fn a_design_this_machine_emits_is_one_a_synthesiser_takes_down_to_gates() {
     );
     let said = String::from_utf8_lossy(&answer.stdout);
     assert!(
-        said.contains("polytime_r0"),
-        "the record module did not survive synthesis into the top:\n{said}"
+        said.contains("polytime_top"),
+        "the execution circuit did not survive synthesis:\n{said}"
     );
     let held = flops(&said);
     assert!(

@@ -60,6 +60,7 @@ pub mod elf;
 mod global;
 pub mod machine;
 pub mod options;
+mod packet;
 pub mod run;
 
 pub use ::polytime_core::{
@@ -72,4 +73,5 @@ pub use ::polytime_core::{
 pub use self::{
     machine::{Helper, HelperCalling, Return, UbpfMachine},
     options::UbpfMachineOptions,
+    packet::Packets,
 };

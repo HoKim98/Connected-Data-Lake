@@ -7,5 +7,6 @@ Landscape 엔 그 외에도 용어정의, 실험 방법론 등 다양한 학술�
 Landscape 는 일반화되어야 한다. 즉, Poly 생태계에 종속되어선 안 된다. 6G-SAT, 기후예측, 분산컴퓨팅, 분산스토리지 뿐만 아니라 완전히 새로운 곳에서 다른 연구자가 다른 연구분야에서도 사용할 수 있어야 한다.
 Landscape 연구 트렌드에선 시간별로 각 논문별 연구분야의 관심도가 어떻게 변화하고 있는지 plot 으로 시각화해야 한다. taxonomy 별 논문의 파급력(저널/컨퍼런스 순위, 피인용수 등)을 바탕으로 보여야 한다.
 Landscape 에선 작성중인 논문도 열람할 수 있어야 한다. 다운로드 뿐만 아니라 우아하게 같은 UI 에서도 보여야 한다. PDF 형광펜 기능으로 진행중인 논문 곳곳에도 고민중인 사항을 트리아지 형태로 보여야 한다.
-성능 벤치마킹의 경우, 전 시나리오에서 Polytime+LLVM 조합이 우위를 달성해야만 한다. 모든 벤치마킹은 `wasm-direct bench` 를 통해 진행한다. 별도 agent 로 최적화를 진행하라. `examples/polyasm-bench/guest/src/lib.rs` 에는 성능 벤치마킹을 위한 각종 시나리오들이 준비되어있는데, 여기에 `crc32` 등 논문의 가설을 강하게 지지해줄 다양한 학술적 벤치마킹을 자유롭게 추가할 수 있다. `cargo run -p polyasm-bench-runner --profile bench -- --name regex` 등의 형태로 벤치마킹을 호출할 수 있다.
+성능 벤치마킹의 경우, 전 시나리오에서 Polytime+LLVM 조합이 우위를 달성해야만 한다. 모든 벤치마킹은 `wasm-direct bench` 를 통해 진행한다. 별도 agent 로 최적화를 진행하라. `examples/polyasm-bench/guest/src/lib.rs` 에는 성능 벤치마킹을 위한 각종 시나리오들이 준비되어있는데, 여기에 `crc32` 등 논문의 가설을 강하게 지지해줄 다양한 학술적 벤치마킹을 자유롭게 추가할 수 있다. `cargo run -p polyasm-bench-runner --profile bench -- --name regex` 등의 형태로 벤치마킹을 호출할 수 있다. 다른 곳에 있는 성능 벤치마킹은 인정하지 않는다. 모든 벤치마킹은 `examples/<name>` 에 존재해야 한다.
 논문 작성 시, [PAPER-GUIDELINE.md](PAPER-GUIDELINE.md) 가이드라인을 반드시 지켜야만 한다. Landscape 에도 반영하라.
+좌측 하단의 프로필엔 내 ORCID 인 https://orcid.org/0009-0000-5741-6953 를 포함하라. 들어가서 열람해도 좋다. GitHub 프로필은 https://github.com/HoKim98 이다.

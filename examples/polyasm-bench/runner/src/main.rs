@@ -37,6 +37,102 @@ use std::{
 
 use clap::{Parser, ValueEnum};
 
+mod payload_digest;
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new() -> Self {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "polyasm-payload-{}-{unique}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn args(&self) -> Args {
+            let mut args = Args::parse_from(["polyasm-bench-runner"]);
+            args.build_root = self.0.clone();
+            args.data_size = 1;
+            args
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn replay_preserves_bytes_and_records_digest() {
+        let dir = TestDir::new();
+        let mut args = dir.args();
+        let payload = dir.0.join("input.bin");
+        fs::write(&payload, [42; 4096]).unwrap();
+        args.payload = Some(payload.clone());
+        let layout = Layout::new(&args);
+        let (bytes, digest) = write_payload(&args, &layout).unwrap();
+        assert_eq!(bytes, 4096);
+        assert_eq!(
+            digest,
+            "fa348f8e8bdec968196a69ee608e4844220726ebfc003ba533594f8d5f1be16e"
+        );
+        assert_eq!(
+            fs::read(&layout.source).unwrap(),
+            fs::read(payload).unwrap()
+        );
+    }
+
+    #[test]
+    fn replay_rejects_wrong_size_and_same_inode_without_truncating() {
+        let dir = TestDir::new();
+        let mut args = dir.args();
+        let payload = dir.0.join("input.bin");
+        fs::write(&payload, [42; 4095]).unwrap();
+        args.payload = Some(payload.clone());
+        let layout = Layout::new(&args);
+        assert_eq!(
+            write_payload(&args, &layout).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(!layout.source.exists());
+        fs::write(&payload, [42; 4096]).unwrap();
+        fs::create_dir_all(layout.source.parent().unwrap()).unwrap();
+        fs::hard_link(&payload, &layout.source).unwrap();
+        assert_eq!(
+            write_payload(&args, &layout).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::metadata(payload).unwrap().len(), 4096);
+    }
+
+    #[test]
+    fn default_payload_and_overflow() {
+        let dir = TestDir::new();
+        let mut args = dir.args();
+        let layout = Layout::new(&args);
+        let (bytes, digest) = write_payload(&args, &layout).unwrap();
+        assert_eq!(bytes, 4096);
+        assert_eq!(fs::metadata(&layout.source).unwrap().len(), 4096);
+        assert_eq!(digest.len(), 64);
+        args.data_size = usize::MAX;
+        assert_eq!(
+            write_payload(&args, &layout).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::metadata(&layout.source).unwrap().len(), 4096);
+    }
+}
+
 /// How often a running child is asked whether it has finished.
 ///
 /// Fifty milliseconds is far below any deadline here and far above the cost of
@@ -191,6 +287,10 @@ struct Args {
     #[arg(long, value_name = "BLOCKS", default_value_t = 64)]
     data_size: usize,
 
+    /// Replay a file of exactly data-size * 4096 bytes on every lane
+    #[arg(long, value_name = "PATH")]
+    payload: Option<PathBuf>,
+
     /// How many samples criterion collects for every work
     #[arg(long, value_name = "COUNT", default_value_t = 10)]
     sample_size: usize,
@@ -302,8 +402,9 @@ fn main() -> ExitCode {
 fn run(args: &Args) -> io::Result<ExitCode> {
     let layout = Layout::new(args);
 
-    let bytes = write_payload(args, &layout)?;
+    let (bytes, digest) = write_payload(args, &layout)?;
     say("src_bytes", bytes);
+    say("src_sha256", digest);
     remove_sink(&layout)?;
 
     let built = build_host(args, &layout)?;
@@ -357,26 +458,51 @@ fn status_byte(status: i32) -> u8 {
     u8::try_from(status).unwrap_or(1)
 }
 
-/// Writes the payload the guest reads, and answers how many bytes it holds.
-///
-/// The bytes come from the kernel's own generator, so the guest reads
-/// something no pass can fold away and no cache can have seen. They are
-/// written by this process: `dd` reported a byte count on a stream the shell
-/// then discarded, and a payload that was never written reached the report as
-/// a line the next one overwrote.
-fn write_payload(args: &Args, layout: &Layout) -> io::Result<usize> {
+/// Writes the shared payload and returns its byte count and SHA-256.
+/// The default reads the kernel generator; replay reads an explicitly sized
+/// regular file. Hashing happens before building or measuring any lane.
+fn write_payload(args: &Args, layout: &Layout) -> io::Result<(usize, String)> {
+    use std::os::unix::fs::MetadataExt;
+
     const BLOCK: usize = 4 << 10;
 
+    let wanted = args.data_size.checked_mul(BLOCK).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "payload byte count overflows usize",
+        )
+    })?;
+    let mut input = fs::File::open(
+        args.payload.as_deref().unwrap_or(Path::new("/dev/urandom")),
+    )?;
+    if args.payload.is_some() {
+        let metadata = input.metadata()?;
+        if !metadata.is_file() || metadata.len() != wanted as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "replay payload must be a regular file of exactly {wanted} bytes"
+                ),
+            ));
+        }
+        if fs::metadata(&layout.source).is_ok_and(|output| {
+            output.dev() == metadata.dev() && output.ino() == metadata.ino()
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "replay payload and generated source name the same file",
+            ));
+        }
+    }
     if let Some(parent) = layout.source.parent() {
         fs::create_dir_all(parent)?;
     }
-    let wanted = args.data_size * BLOCK;
     let deadline = Instant::now() + Duration::from_secs(args.io_timeout);
 
-    let mut random = fs::File::open("/dev/urandom")?;
     let mut written = 0;
     let mut file = fs::File::create(&layout.source)?;
     let mut block = vec![0_u8; BLOCK];
+    let mut digest = payload_digest::Sha256::new();
     while written < wanted {
         if Instant::now() > deadline {
             return Err(io::Error::other(format!(
@@ -385,12 +511,19 @@ fn write_payload(args: &Args, layout: &Layout) -> io::Result<usize> {
             )));
         }
         let want = BLOCK.min(wanted - written);
-        random.read_exact(&mut block[..want])?;
+        input.read_exact(&mut block[..want])?;
         file.write_all(&block[..want])?;
+        digest.update(&block[..want]);
         written += want;
     }
+    if args.payload.is_some() && input.read(&mut block[..1])? != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "replay payload grew while it was copied",
+        ));
+    }
     file.sync_all()?;
-    Ok(written)
+    Ok((written, digest.finish()))
 }
 
 /// Removes what a previous lane left, so the next one starts from nothing.

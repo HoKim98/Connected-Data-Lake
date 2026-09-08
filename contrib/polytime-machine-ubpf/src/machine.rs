@@ -27,6 +27,7 @@ use ::polytime_core::{
     Result,
     capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
     environment::{Calling, Environment},
+    packet::{Context, ContextAddress, Identity, Lookup},
     machine::{
         Bounding, Called, Emitter, Finishing, Labeled, Machine, Selecting,
         Trapped,
@@ -46,7 +47,7 @@ use ::polytime_machine_ebpf::{
         SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER,
         STX, UNRESOLVED_TRANSFER, WORD_BITS,
     },
-    select::{self, Assembler, Bytes},
+    select::{self, Assembler, Bytes, Counted},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -59,6 +60,7 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, PRESERVED_REGISTERS},
     options::UbpfMachineOptions,
+    packet::{self, Packets, NATIVE_PACKET},
     run::{
         Atomic, HostCallSource, Shape, TransferDistance, atomic, extended,
         narrowed, operate, shape, swapped, taken, widened,
@@ -137,6 +139,19 @@ enum ScratchRegister {
 struct ImmediateHalves {
     low: i32,
     high: i32,
+}
+
+/// A packet pointer stored in one aligned or unaligned eight-byte guest cell.
+#[derive(Copy, Clone)]
+struct StoredPointer {
+    address: usize,
+    identity: Identity,
+}
+
+/// A position in the selected instruction sequence.
+struct SelectionPosition<'a> {
+    emits: &'a [Selected],
+    upto: usize,
 }
 
 /// One unresolved branch site and the typed step it targets.
@@ -285,6 +300,9 @@ pub struct Return {
     /// these four before answering and its caller reads one of them back
     /// afterwards. This runtime answered `-1` where the kernel answers `1`.
     pub preserved: [u64; PRESERVED_REGISTERS],
+
+    /// Packet allocation identities retained with the preserved values.
+    pub provenance: [Option<Identity>; PRESERVED_REGISTERS],
 }
 
 /// The machine userspace BPF is.
@@ -310,6 +328,9 @@ pub struct UbpfMachine<
     helper: Option<Helper>,
     unwind_helper: Option<u32>,
     linear: &'a mut [u8],
+    packets: &'a [Context<'a>],
+    provenance: [Option<Identity>; MACHINE_REGISTERS],
+    stored_pointers: [Option<StoredPointer>; STEPS],
     options: UbpfMachineOptions,
     pointer: u64,
     registers: [u64; MACHINE_REGISTERS],
@@ -343,6 +364,9 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             helper: None,
             unwind_helper: None,
             linear,
+            packets: &[],
+            provenance: [None; MACHINE_REGISTERS],
+            stored_pointers: [None; STEPS],
             options,
             pointer,
             registers: [0; MACHINE_REGISTERS],
@@ -351,6 +375,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 pointer: 0,
                 slot: 0,
                 preserved: [0; PRESERVED_REGISTERS],
+                provenance: [None; PRESERVED_REGISTERS],
             }; DEPTH],
             written: 0,
             fixup_count: 0,
@@ -362,6 +387,23 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             frame_bytes: NO_FRAME_BYTES,
             frame_peak: NO_FRAME_BYTES,
         }
+    }
+
+    /// Lends packet contexts independently of the mutable guest address space.
+    #[inline]
+    pub fn bind_packets(&mut self, binding: Packets<'a>) -> Result<()> {
+        for (index, context) in binding.contexts.iter().copied().enumerate() {
+            packet::validate(context)?;
+            if binding.contexts[..index].iter().any(|previous| {
+                previous.address == context.address || previous.identity == context.identity
+            }) {
+                bail!(InvalidInput, "packet contexts repeat an address or identity")
+            }
+        }
+        self.packets = binding.contexts;
+        self.provenance = [None; MACHINE_REGISTERS];
+        self.stored_pointers = [None; STEPS];
+        Ok(())
     }
 
     /// Answers every instruction written, in the order it is written.
@@ -669,7 +711,27 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         self.frame_peak = NO_FRAME_BYTES;
         self.pointer = u64::from_usize(self.linear.len());
         self.registers = [0; MACHINE_REGISTERS];
+        self.provenance = [None; MACHINE_REGISTERS];
+        self.stored_pointers = [None; STEPS];
         self.retired = 0;
+    }
+
+    /// Counts physical words without assuming the kernel packet lowering size.
+    fn selected_slot(&self, position: SelectionPosition<'_>) -> Result<u32> {
+        let before = position.emits.get(..position.upto)
+            .ok_or_else(|| error!(InvalidData, "a selected branch leaves its record"))?;
+        let mut counting = Assembler::new(&self.emission, REGISTERS, Counted, 0);
+        for selected in before {
+            match selected.opcode()?.operand_layout() {
+                ::polyasm_format::executable::OperandLayout::PacketAbsolute
+                | ::polyasm_format::executable::OperandLayout::PacketIndirect
+                | ::polyasm_format::executable::OperandLayout::PacketBoundary => {
+                    counting.put(Insn::EMPTY)?;
+                }
+                _ => counting.lower(selected, Some(0))?,
+            }
+        }
+        Ok(counting.written())
     }
 
     /// Writes one already-decided eBPF word into this machine's arena.
@@ -808,6 +870,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         if register == BpfRegister::FramePointer {
             bail!(InvalidInput, "the frame pointer is not writable")
         }
+        self.provenance[register.index()] = None;
         *self.registers.get_mut(register.index()).ok_or_else(|| {
             error!(InvalidInput, "no register r{}", register.number())
         })? = value;
@@ -836,6 +899,22 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 
     /// Reads one little-endian cell of `bytes` bytes.
     fn peek(&self, base: BpfRegister, offset: i16, bytes: u32) -> Result<u64> {
+        if let Some(identity) = self.provenance[base.index()] {
+            let context = self.packets.iter().find(|context| context.identity == identity)
+                .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
+            let address = self.read(base)?.checked_add_signed(i64::from(offset))
+                .ok_or_else(|| error!(InvalidInput, "packet pointer arithmetic overflows"))?;
+            let position = address.checked_sub(context.storage.address.value)
+                .and_then(|position| usize::try_from(position).ok())
+                .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
+            let end = position.checked_add(bytes.to_usize())
+                .ok_or_else(|| error!(InvalidInput, "packet pointer access overflows"))?;
+            let source = context.storage.bytes.get(position..end)
+                .ok_or_else(|| error!(InvalidInput, "packet pointer leaves its contiguous allocation"))?;
+            let mut value = [0; 8];
+            value[..source.len()].copy_from_slice(source);
+            return Ok(u64::from_le_bytes(value));
+        }
         let address = self.cell(base, offset, bytes)?;
         let mut cells = [u8::ZERO; size_of::<u64>()];
         for (index, slot) in cells.iter_mut().take(bytes.to_usize()).enumerate()
@@ -860,7 +939,18 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         bytes: u32,
         value: u64,
     ) -> Result<()> {
+        if self.provenance[base.index()].is_some() {
+            bail!(InvalidInput, "borrowed packet storage is not writable")
+        }
         let address = self.cell(base, offset, bytes)?;
+        for stored in &mut self.stored_pointers {
+            if stored.is_some_and(|pointer| {
+                pointer.address < address + bytes.to_usize()
+                    && address < pointer.address + size_of::<u64>()
+            }) {
+                *stored = None;
+            }
+        }
         let cells = value.to_le_bytes();
         for (index, byte) in cells.iter().take(bytes.to_usize()).enumerate() {
             let slot = address
@@ -990,6 +1080,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             {
                 *argument = self.read(register)?;
             }
+            self.stored_pointers = [None; STEPS];
             let answer = helper(HelperCalling {
                 ordinal,
                 arguments,
@@ -1129,6 +1220,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
         self.linear
     }
 
+    #[inline]
+    fn packet(&mut self, lookup: Lookup) -> Option<Context<'_>> {
+        self.packets.iter().copied().find(|context| context.address == lookup.address)
+    }
+
     /// Answers the guest file, which is the front of the eBPF file.
     ///
     /// Not the whole array. This runtime holds all eleven eBPF registers
@@ -1174,6 +1270,624 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             let source = BpfRegister::decode(insn.source())?;
             let immediate = i64::from(insn.immediate).to_unsigned();
             match shape(insn)? {
+                Shape::PacketDataLoad8Abs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketDataLoad16BeAbs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketDataLoad32BeAbs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketDataLoad8Ind => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketDataLoad16BeInd => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketDataLoad32BeInd => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketMacLoad8Abs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketMacLoad16BeAbs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketMacLoad32BeAbs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketMacLoad8Ind => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketMacLoad16BeInd => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketMacLoad32BeInd => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketNetworkLoad8Abs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketNetworkLoad16BeAbs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketNetworkLoad32BeAbs => {
+                    let offset = i64::from(insn.immediate);
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketNetworkLoad8Ind => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketNetworkLoad16BeInd => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketNetworkLoad32BeInd => {
+                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
+                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(destination, value)?;
+                }
+                Shape::PacketDataStart => {
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet boundary has no execution context"))?;
+                    let value = context.storage.address.value.checked_add(context.data_start.bytes)
+                        .ok_or_else(|| error!(InvalidInput, "packet boundary overflows"))?;
+                    let identity = context.identity;
+                    self.write(destination, value)?;
+                    self.provenance[destination.index()] = Some(identity);
+                }
+                Shape::PacketDataEnd => {
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
+                        .ok_or_else(|| error!(InvalidInput, "packet boundary has no execution context"))?;
+                    let value = context.storage.address.value.checked_add(context.storage.bytes.len() as u64)
+                        .ok_or_else(|| error!(InvalidInput, "packet boundary overflows"))?;
+                    let identity = context.identity;
+                    self.write(destination, value)?;
+                    self.provenance[destination.index()] = Some(identity);
+                }
+                Shape::LinuxLoad8Abs => {
+                    let offset = insn.immediate;
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
+                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
+                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(BpfRegister::R0, value)?;
+                }
+                Shape::LinuxLoad16BeAbs => {
+                    let offset = insn.immediate;
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
+                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
+                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(BpfRegister::R0, value)?;
+                }
+                Shape::LinuxLoad32BeAbs => {
+                    let offset = insn.immediate;
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
+                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
+                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(BpfRegister::R0, value)?;
+                }
+                Shape::LinuxLoad8Ind => {
+                    let offset = low(self.read(source)?).wrapping_add(insn.immediate as u32) as i32;
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
+                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
+                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..1_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(BpfRegister::R0, value)?;
+                }
+                Shape::LinuxLoad16BeInd => {
+                    let offset = low(self.read(source)?).wrapping_add(insn.immediate as u32) as i32;
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
+                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
+                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..2_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(BpfRegister::R0, value)?;
+                }
+                Shape::LinuxLoad32BeInd => {
+                    let offset = low(self.read(source)?).wrapping_add(insn.immediate as u32) as i32;
+                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
+                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
+                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let mut value = 0_u64;
+                    let mut readable = start.is_some();
+                    for index in 0..4_u64 {
+                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
+                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
+                                .or_else(|| context.fragments.iter().find_map(|fragment| {
+                                    position.checked_sub(fragment.offset.bytes)
+                                        .and_then(|position| usize::try_from(position).ok())
+                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
+                                }))
+                        });
+                        readable &= byte.is_some();
+                        value = (value << 8) | u64::from(byte.unwrap_or(0));
+                    }
+                    if !readable {
+                        self.write(BpfRegister::R0, 0)?;
+                        return Ok(0);
+                    }
+                    self.write(BpfRegister::R0, value)?;
+                }
                 Shape::Atomic { width } => {
                     self.atomically(
                         atomic(insn.immediate)?,
@@ -1211,6 +1925,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         pointer: self.pointer,
                         slot: here.saturating_add(u32::ONE),
                         preserved,
+                        provenance: [
+                            self.provenance[BpfRegister::R6.index()],
+                            self.provenance[BpfRegister::R7.index()],
+                            self.provenance[BpfRegister::R8.index()],
+                            self.provenance[BpfRegister::R9.index()],
+                        ],
                     };
                     depth += 1;
                     self.pointer = self
@@ -1271,17 +1991,26 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     {
                         self.write(name, *held)?;
                     }
+                    for (identity, name) in frame.provenance.into_iter().zip(PRESERVED_REGISTER_NAMES) {
+                        self.provenance[name.index()] = identity;
+                    }
                     slot = frame.slot.to_usize();
                     continue;
                 }
                 Shape::Load { signed, width } => {
                     let value = self.peek(source, insn.offset, width)?;
+                    let identity = if width == 8 && self.provenance[source.index()].is_none() {
+                        let address = self.cell(source, insn.offset, width)?;
+                        self.stored_pointers.iter().flatten().find(|pointer| pointer.address == address)
+                            .map(|pointer| pointer.identity)
+                    } else { None };
                     let value = if signed {
                         widened(value, width)?
                     } else {
                         value
                     };
                     self.write(destination, value)?;
+                    self.provenance[destination.index()] = identity;
                 }
                 Shape::Extend { bits, wide } => {
                     let value = self.read(source)?;
@@ -1301,11 +2030,30 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         immediate
                     };
                     let value = operate(operation, wide, signed, left, right)?;
+                    let identity = match (operation, wide, register) {
+                        (OP_MOV, true, true) => self.provenance[source.index()],
+                        (OP_ADD | OP_SUB, true, _) => self.provenance[destination.index()]
+                            .filter(|identity| self.packets.iter().any(|context| {
+                                context.identity == *identity
+                                    && value >= context.storage.address.value
+                                    && value - context.storage.address.value <= context.storage.bytes.len() as u64
+                            })),
+                        _ => None,
+                    };
                     self.write(destination, value)?;
+                    self.provenance[destination.index()] = identity;
                 }
                 Shape::Store { width } => {
                     let value = self.read(source)?;
                     self.poke(destination, insn.offset, width, value)?;
+                    if width == 8 {
+                        if let Some(identity) = self.provenance[source.index()] {
+                            let address = self.cell(destination, insn.offset, width)?;
+                            let vacant = self.stored_pointers.iter_mut().find(|pointer| pointer.is_none())
+                                .ok_or_else(|| error!(StorageFull, "packet pointer storage identities exceed the arena"))?;
+                            *vacant = Some(StoredPointer { address, identity });
+                        }
+                    }
                 }
                 Shape::StoreImmediate { width } => {
                     self.poke(destination, insn.offset, width, immediate)?;
@@ -10212,146 +10960,186 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     "eBPF has no current runtime work-wake instruction"
                 )
             }
-            OpCode::PacketDataLoad8Abs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketDataLoad16BeAbs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketDataLoad32BeAbs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketDataLoad8Ind(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketDataLoad16BeInd(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketDataLoad32BeInd(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketMacLoad8Abs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketMacLoad16BeAbs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketMacLoad32BeAbs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketMacLoad8Ind(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketMacLoad16BeInd(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketMacLoad32BeInd(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketNetworkLoad8Abs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketNetworkLoad16BeAbs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketNetworkLoad32BeAbs(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketNetworkLoad8Ind(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketNetworkLoad16BeInd(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketNetworkLoad32BeInd(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketDataStart(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
-            OpCode::PacketDataEnd(operands) => {
-                let _ = operands;
-                bail!(
-                    Unsupported,
-                    "userspace BPF has no packet-context execution ABI"
-                )
-            }
+            OpCode::PacketDataLoad8Abs(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad8Abs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad16BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad16BeAbs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad32BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad32BeAbs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad8Ind(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad8Ind.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad16BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad16BeInd.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad32BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad32BeInd.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad8Abs(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad8Abs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad16BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad16BeAbs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad32BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad32BeAbs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad8Ind(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad8Ind.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad16BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad16BeInd.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad32BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad32BeInd.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad8Abs(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad8Abs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad16BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad16BeAbs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad32BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad32BeAbs.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad8Ind(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad8Ind.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad16BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad16BeInd.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad32BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad32BeInd.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataStart(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataStart.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataEnd(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataEnd.tag()),
+                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
         };
         Ok(1)
     }
@@ -10363,16 +11151,177 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             Assembler::new(&self.emission, REGISTERS, Bytes::new(into), 0);
         for (index, emit) in emits.iter().enumerate() {
             let distance = match emit.target {
-                Some(target) => Some(select::distance(
-                    &self.emission,
-                    REGISTERS,
-                    emits,
-                    index,
-                    target,
-                )?),
+                Some(target) => {
+                    let here = self.selected_slot(SelectionPosition { emits, upto: index })?;
+                    let there = self.selected_slot(SelectionPosition { emits, upto: target.to_usize() })?;
+                    Some(i16::try_from(i64::from(there) - i64::from(here) - 1)
+                        .map_err(|_| error!(InvalidData, "a selected transfer exceeds its displacement"))?)
+                }
                 None => None,
             };
-            assembler.lower(emit, distance)?;
+            match emit.opcode()? {
+                Opcode::PacketDataLoad8Abs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataLoad8Abs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketDataLoad16BeAbs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataLoad16BeAbs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketDataLoad32BeAbs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataLoad32BeAbs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketDataLoad8Ind => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataLoad8Ind.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketDataLoad16BeInd => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataLoad16BeInd.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketDataLoad32BeInd => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataLoad32BeInd.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketMacLoad8Abs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketMacLoad8Abs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketMacLoad16BeAbs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketMacLoad16BeAbs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketMacLoad32BeAbs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketMacLoad32BeAbs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketMacLoad8Ind => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketMacLoad8Ind.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketMacLoad16BeInd => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketMacLoad16BeInd.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketMacLoad32BeInd => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketMacLoad32BeInd.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketNetworkLoad8Abs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketNetworkLoad8Abs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketNetworkLoad16BeAbs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketNetworkLoad16BeAbs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketNetworkLoad32BeAbs => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketNetworkLoad32BeAbs.tag() as i16,
+                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                    })?;
+                }
+                Opcode::PacketNetworkLoad8Ind => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketNetworkLoad8Ind.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketNetworkLoad16BeInd => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketNetworkLoad16BeInd.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketNetworkLoad32BeInd => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketNetworkLoad32BeInd.tag() as i16,
+                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                    })?;
+                }
+                Opcode::PacketDataStart => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataStart.tag() as i16,
+                        immediate: 0,
+                    })?;
+                }
+                Opcode::PacketDataEnd => {
+                    assembler.put(Insn {
+                        opcode: NATIVE_PACKET,
+                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        offset: Opcode::PacketDataEnd.tag() as i16,
+                        immediate: 0,
+                    })?;
+                }
+                _ => assembler.lower(emit, distance)?,
+            }
         }
         Ok(assembler
             .written()
@@ -10445,11 +11394,35 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Call1 {
-            argument0: _,
-            record: _,
-        } = *operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call1`")
+        let ::polyasm_format::operands::Call1 { argument0, record } = *operands;
+        let spill_end = self.frame_bytes.checked_add(8)
+            .filter(|bytes| *bytes <= self.options.frame_bytes)
+            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+        self.frame_peak = self.frame_peak.max(spill_end);
+        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        let at = self.encode(Insn {
+            opcode: JMP | OP_CALL,
+            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -10457,12 +11430,48 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Call2 {
-            argument0: _,
-            argument1: _,
-            record: _,
-        } = *operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call2`")
+        let ::polyasm_format::operands::Call2 { argument0, argument1, record } = *operands;
+        let spill_end = self.frame_bytes.checked_add(16)
+            .filter(|bytes| *bytes <= self.options.frame_bytes)
+            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+        self.frame_peak = self.frame_peak.max(spill_end);
+        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        let argument1_slot = Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument1.register)? }.byte(),
+            offset: argument1_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R1, source: BpfRegister::FramePointer }.byte(),
+            offset: argument1_slot,
+            immediate: 0,
+        })?;
+        let at = self.encode(Insn {
+            opcode: JMP | OP_CALL,
+            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -10470,13 +11479,61 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Call3 {
-            argument0: _,
-            argument1: _,
-            argument2: _,
-            record: _,
-        } = *operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call3`")
+        let ::polyasm_format::operands::Call3 { argument0, argument1, argument2, record } = *operands;
+        let spill_end = self.frame_bytes.checked_add(24)
+            .filter(|bytes| *bytes <= self.options.frame_bytes)
+            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+        self.frame_peak = self.frame_peak.max(spill_end);
+        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        let argument1_slot = Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument1.register)? }.byte(),
+            offset: argument1_slot,
+            immediate: 0,
+        })?;
+        let argument2_slot = Self::displacement(-i64::from(self.frame_bytes) - 24)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument2.register)? }.byte(),
+            offset: argument2_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R1, source: BpfRegister::FramePointer }.byte(),
+            offset: argument1_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R2, source: BpfRegister::FramePointer }.byte(),
+            offset: argument2_slot,
+            immediate: 0,
+        })?;
+        let at = self.encode(Insn {
+            opcode: JMP | OP_CALL,
+            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -10484,14 +11541,74 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Call4 {
-            argument0: _,
-            argument1: _,
-            argument2: _,
-            argument3: _,
-            record: _,
-        } = *operands;
-        bail!(Unsupported, "eBPF places no call arguments for `Call4`")
+        let ::polyasm_format::operands::Call4 { argument0, argument1, argument2, argument3, record } = *operands;
+        let spill_end = self.frame_bytes.checked_add(32)
+            .filter(|bytes| *bytes <= self.options.frame_bytes)
+            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+        self.frame_peak = self.frame_peak.max(spill_end);
+        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        let argument1_slot = Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument1.register)? }.byte(),
+            offset: argument1_slot,
+            immediate: 0,
+        })?;
+        let argument2_slot = Self::displacement(-i64::from(self.frame_bytes) - 24)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument2.register)? }.byte(),
+            offset: argument2_slot,
+            immediate: 0,
+        })?;
+        let argument3_slot = Self::displacement(-i64::from(self.frame_bytes) - 32)?;
+        self.encode(Insn {
+            opcode: STX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument3.register)? }.byte(),
+            offset: argument3_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            offset: argument0_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R1, source: BpfRegister::FramePointer }.byte(),
+            offset: argument1_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R2, source: BpfRegister::FramePointer }.byte(),
+            offset: argument2_slot,
+            immediate: 0,
+        })?;
+        self.encode(Insn {
+            opcode: LDX | MODE_MEM | SIZE_DW,
+            registers: RegisterPair { destination: BpfRegister::R3, source: BpfRegister::FramePointer }.byte(),
+            offset: argument3_slot,
+            immediate: 0,
+        })?;
+        let at = self.encode(Insn {
+            opcode: JMP | OP_CALL,
+            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            offset: 0,
+            immediate: 0,
+        })?;
+        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -24625,241 +25742,421 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketDataLoad8Abs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataLoad8Abs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataLoad8Abs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketDataLoad16BeAbs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataLoad16BeAbs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataLoad16BeAbs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketDataLoad32BeAbs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataLoad32BeAbs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataLoad32BeAbs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketDataLoad8Ind(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataLoad8Ind { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataLoad8Ind.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketDataLoad16BeInd(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataLoad16BeInd { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataLoad16BeInd.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketDataLoad32BeInd(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataLoad32BeInd { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataLoad32BeInd.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketMacLoad8Abs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketMacLoad8Abs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketMacLoad8Abs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketMacLoad16BeAbs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketMacLoad16BeAbs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketMacLoad16BeAbs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketMacLoad32BeAbs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketMacLoad32BeAbs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketMacLoad32BeAbs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketMacLoad8Ind(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketMacLoad8Ind { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketMacLoad8Ind.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketMacLoad16BeInd(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketMacLoad16BeInd { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketMacLoad16BeInd.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketMacLoad32BeInd(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketMacLoad32BeInd { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketMacLoad32BeInd.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketNetworkLoad8Abs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketNetworkLoad8Abs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketNetworkLoad8Abs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketNetworkLoad16BeAbs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketNetworkLoad16BeAbs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketNetworkLoad16BeAbs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketNetworkLoad32BeAbs(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketNetworkLoad32BeAbs { answer, context, displacement } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketNetworkLoad32BeAbs.tag() as i16,
+            immediate: displacement,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketNetworkLoad8Ind(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
-            '_,
-        >,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketNetworkLoad8Ind { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketNetworkLoad8Ind.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketNetworkLoad16BeInd(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketNetworkLoad16BeInd { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketNetworkLoad16BeInd.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketNetworkLoad32BeInd(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketNetworkLoad32BeInd { answer, context, offset } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketNetworkLoad32BeInd.tag() as i16,
+            immediate: i32::from(self.guest(offset.register)?.number()),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketDataStart(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataStart { answer, context } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataStart.tag() as i16,
+            immediate: 0,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
     fn emit_PacketDataEnd(
         &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()> {
-        bail!(
-            Unsupported,
-            "userspace BPF has no packet-context execution ABI"
-        )
+        let ::polyasm_format::operands::PacketDataEnd { answer, context } = *operands;
+        self.encode(Insn {
+            opcode: NATIVE_PACKET,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: self.guest(context.register)?,
+            }.byte(),
+            offset: Opcode::PacketDataEnd.tag() as i16,
+            immediate: 0,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]

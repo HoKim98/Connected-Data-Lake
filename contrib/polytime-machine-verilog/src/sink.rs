@@ -126,7 +126,7 @@ impl<'a> Sink<'a> {
         self.text("\n")
     }
 
-    fn bytes_of(&mut self, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn bytes_of(&mut self, bytes: &[u8]) -> Result<()> {
         let Some(end) = self.written.checked_add(bytes.len()) else {
             bail!(StorageFull, "the object buffer is too small")
         };

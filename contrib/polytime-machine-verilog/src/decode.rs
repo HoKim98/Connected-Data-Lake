@@ -8,6 +8,7 @@
 
 use ::polyasm_format::{
     access::{AddressFamily, Direction, Value},
+    register::Register,
     executable::{
         ByteOrder, Instruction, Instructions, Opcode, OperandLayout,
         PACKED_REGISTER_BITS, PACKED_REGISTER_MASK, PACKED_SHIFT_AMOUNT_MASK,
@@ -20,7 +21,7 @@ use ::wasm_direct_core::error::{bail, error};
 use crate::consts::DRIVEN_ADDRESS_BYTES;
 
 /// The operands one instruction carries, as the wires the datapath reads.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug)]
 pub struct Fields {
     /// The unsigned immediate an opcode carries beside its registers.
     pub aux: u32,
@@ -32,11 +33,17 @@ pub struct Fields {
     /// three-slot array cannot hold one: a conditional move names a
     /// destination, a condition and two arms. Every layout narrower than that
     /// leaves the slots it does not name standing at zero.
-    pub regs: [u8; 4],
+    pub regs: [Register; 4],
     /// The record a direct call enters.
     pub record: u32,
     /// The program counter a control transfer resolved to.
     pub target: u32,
+}
+
+impl Default for Fields {
+    fn default() -> Self {
+        Self { aux: 0, immediate: 0, regs: [Register::R0; 4], record: 0, target: 0 }
+    }
 }
 
 /// The access one memory opcode names.
@@ -157,8 +164,8 @@ impl<'a> Operands<'a> {
     }
 
     #[inline]
-    fn register(&mut self) -> Result<u8> {
-        self.byte()
+    fn register(&mut self) -> Result<Register> {
+        Register::named(self.byte()?).ok_or_else(|| error!(InvalidData, "an operand names no integer register"))
     }
 
     #[inline]
@@ -287,16 +294,17 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
                 packed_register(bits, 0)?,
                 packed_register(bits, PACKED_REGISTER_BITS)?,
                 packed_register(bits, PACKED_REGISTER_BITS * 2)?,
-                0,
+                Register::R0,
             ];
         }
         OperandLayout::PackedU6 => {
             let bits = operands.u16()?;
+            fields.aux = u32::from(packed_amount(bits, PACKED_REGISTER_BITS * 2)?);
             fields.regs = [
                 packed_register(bits, 0)?,
                 packed_register(bits, PACKED_REGISTER_BITS)?,
-                packed_amount(bits, PACKED_REGISTER_BITS * 2)?,
-                0,
+                Register::R0,
+                Register::R0,
             ];
         }
         OperandLayout::Target => fields.target = target(&mut operands)?,
@@ -577,9 +585,9 @@ pub fn seek(
 /// the narrowing cannot lose anything, and it refuses rather than truncating
 /// because a field wider than a register number means the operand is not the
 /// one this layout describes.
-fn packed_register(bits: u16, shift: u16) -> Result<u8> {
+fn packed_register(bits: u16, shift: u16) -> Result<Register> {
     let field = (bits >> shift) & PACKED_REGISTER_MASK;
-    u8::try_from(field).map_err(|_| {
+    u8::try_from(field).ok().and_then(Register::named).ok_or_else(|| {
         error!(InvalidData, "a packed register operand names no register")
     })
 }

@@ -38,6 +38,9 @@ pub const HOST_CALL_WIDTH: usize = {
     widest
 };
 
+/// Return addresses held by the circuit and by its software evaluation.
+pub(crate) const CALL_DEPTH: usize = 64;
+
 /// How many bits wide an address the emitted design carries by default.
 ///
 /// Thirty-two. It is the width of the `pc` and of the memory port, so it is
@@ -159,34 +162,7 @@ pub(crate) const RESET_ACTIVE_HIGH: bool = true;
 /// Register zero, which is where PolyASM's calling convention leaves a
 /// return value. Named so that the one place this design reads an answer says
 /// which register it means rather than carrying a bare zero.
-pub(crate) const RESULT_REGISTER: u8 = 0;
-
-/// The outputs the top level multiplexes across records, with their widths.
-///
-/// Exactly the `output reg` entries of [`PORTS`] and in the same order. Only
-/// outputs appear: an input is driven into every record instance at once,
-/// while an output exists once per record and the top level has to choose
-/// which record's copy to answer with.
-///
-/// Each entry is a name and a width because three separate emissions read the
-/// same list (the per-record wire arrays, the port connections on each
-/// instance, and the top-level `assign` that selects one), and all three need
-/// both halves. A signal missing here is a signal the top level leaves
-/// floating, which no later check would catch.
-pub(crate) const SELECTED: &[(&str, &str)] = &[
-    ("done", ""),
-    ("trapped", ""),
-    ("trap_kind", "[7:0]"),
-    ("status", "[XLEN-1:0]"),
-    ("mem_address", "[ALEN-1:0]"),
-    ("mem_lock", ""),
-    ("mem_read", ""),
-    ("mem_write", ""),
-    ("mem_strobe", "[7:0]"),
-    ("mem_wdata", "[XLEN-1:0]"),
-    ("host_request", ""),
-    ("host_ordinal", "[7:0]"),
-];
+pub(crate) const RESULT_REGISTER: ::polyasm_format::register::Register = ::polyasm_format::register::Register::R0;
 
 /// How many bytes at the top of linear memory the guest stack may take.
 ///

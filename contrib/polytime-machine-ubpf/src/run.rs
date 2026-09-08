@@ -220,6 +220,84 @@ pub enum Shape {
         wide: bool,
     },
 
+    /// The native `PacketDataLoad8Abs` instruction.
+    PacketDataLoad8Abs,
+
+    /// The native `PacketDataLoad16BeAbs` instruction.
+    PacketDataLoad16BeAbs,
+
+    /// The native `PacketDataLoad32BeAbs` instruction.
+    PacketDataLoad32BeAbs,
+
+    /// The native `PacketDataLoad8Ind` instruction.
+    PacketDataLoad8Ind,
+
+    /// The native `PacketDataLoad16BeInd` instruction.
+    PacketDataLoad16BeInd,
+
+    /// The native `PacketDataLoad32BeInd` instruction.
+    PacketDataLoad32BeInd,
+
+    /// The native `PacketMacLoad8Abs` instruction.
+    PacketMacLoad8Abs,
+
+    /// The native `PacketMacLoad16BeAbs` instruction.
+    PacketMacLoad16BeAbs,
+
+    /// The native `PacketMacLoad32BeAbs` instruction.
+    PacketMacLoad32BeAbs,
+
+    /// The native `PacketMacLoad8Ind` instruction.
+    PacketMacLoad8Ind,
+
+    /// The native `PacketMacLoad16BeInd` instruction.
+    PacketMacLoad16BeInd,
+
+    /// The native `PacketMacLoad32BeInd` instruction.
+    PacketMacLoad32BeInd,
+
+    /// The native `PacketNetworkLoad8Abs` instruction.
+    PacketNetworkLoad8Abs,
+
+    /// The native `PacketNetworkLoad16BeAbs` instruction.
+    PacketNetworkLoad16BeAbs,
+
+    /// The native `PacketNetworkLoad32BeAbs` instruction.
+    PacketNetworkLoad32BeAbs,
+
+    /// The native `PacketNetworkLoad8Ind` instruction.
+    PacketNetworkLoad8Ind,
+
+    /// The native `PacketNetworkLoad16BeInd` instruction.
+    PacketNetworkLoad16BeInd,
+
+    /// The native `PacketNetworkLoad32BeInd` instruction.
+    PacketNetworkLoad32BeInd,
+
+    /// The native `PacketDataStart` instruction.
+    PacketDataStart,
+
+    /// The native `PacketDataEnd` instruction.
+    PacketDataEnd,
+
+    /// The adopted Linux `LinuxLoad8Abs` packet instruction.
+    LinuxLoad8Abs,
+
+    /// The adopted Linux `LinuxLoad16BeAbs` packet instruction.
+    LinuxLoad16BeAbs,
+
+    /// The adopted Linux `LinuxLoad32BeAbs` packet instruction.
+    LinuxLoad32BeAbs,
+
+    /// The adopted Linux `LinuxLoad8Ind` packet instruction.
+    LinuxLoad8Ind,
+
+    /// The adopted Linux `LinuxLoad16BeInd` packet instruction.
+    LinuxLoad16BeInd,
+
+    /// The adopted Linux `LinuxLoad32BeInd` packet instruction.
+    LinuxLoad32BeInd,
+
     /// A load of the whole constant this word and the next one carry.
     Wide,
 }
@@ -230,6 +308,42 @@ pub enum Shape {
 /// for a program this tree emitted means the emitter and the runtime have
 /// drifted, so it is refused loudly rather than skipped.
 pub fn shape(insn: Insn) -> Result<Shape> {
+    if insn.opcode == crate::packet::NATIVE_PACKET {
+        let opcode = match insn.offset as u16 {
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad8Abs.tag() => Shape::PacketDataLoad8Abs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad16BeAbs.tag() => Shape::PacketDataLoad16BeAbs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad32BeAbs.tag() => Shape::PacketDataLoad32BeAbs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad8Ind.tag() => Shape::PacketDataLoad8Ind,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad16BeInd.tag() => Shape::PacketDataLoad16BeInd,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad32BeInd.tag() => Shape::PacketDataLoad32BeInd,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketMacLoad8Abs.tag() => Shape::PacketMacLoad8Abs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketMacLoad16BeAbs.tag() => Shape::PacketMacLoad16BeAbs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketMacLoad32BeAbs.tag() => Shape::PacketMacLoad32BeAbs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketMacLoad8Ind.tag() => Shape::PacketMacLoad8Ind,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketMacLoad16BeInd.tag() => Shape::PacketMacLoad16BeInd,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketMacLoad32BeInd.tag() => Shape::PacketMacLoad32BeInd,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketNetworkLoad8Abs.tag() => Shape::PacketNetworkLoad8Abs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketNetworkLoad16BeAbs.tag() => Shape::PacketNetworkLoad16BeAbs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketNetworkLoad32BeAbs.tag() => Shape::PacketNetworkLoad32BeAbs,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketNetworkLoad8Ind.tag() => Shape::PacketNetworkLoad8Ind,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketNetworkLoad16BeInd.tag() => Shape::PacketNetworkLoad16BeInd,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketNetworkLoad32BeInd.tag() => Shape::PacketNetworkLoad32BeInd,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataStart.tag() => Shape::PacketDataStart,
+            tag if tag == ::polyasm_format::executable::Opcode::PacketDataEnd.tag() => Shape::PacketDataEnd,
+            _ => bail!(InvalidData, "unknown native packet opcode tag"),
+        };
+        defined(insn, opcode)?;
+        return Ok(opcode);
+    }
+    match insn.opcode {
+        48 => { defined(insn, Shape::LinuxLoad8Abs)?; return Ok(Shape::LinuxLoad8Abs); }
+        40 => { defined(insn, Shape::LinuxLoad16BeAbs)?; return Ok(Shape::LinuxLoad16BeAbs); }
+        32 => { defined(insn, Shape::LinuxLoad32BeAbs)?; return Ok(Shape::LinuxLoad32BeAbs); }
+        80 => { defined(insn, Shape::LinuxLoad8Ind)?; return Ok(Shape::LinuxLoad8Ind); }
+        72 => { defined(insn, Shape::LinuxLoad16BeInd)?; return Ok(Shape::LinuxLoad16BeInd); }
+        64 => { defined(insn, Shape::LinuxLoad32BeInd)?; return Ok(Shape::LinuxLoad32BeInd); }
+        _ => {}
+    }
     let class = insn.opcode & CLASS;
     let operation = insn.opcode & OPERATION;
     let register = insn.opcode & SOURCE == SOURCE_REGISTER;
@@ -359,6 +473,32 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
     let destination = insn.destination();
     let source = insn.source();
     let valid = match named {
+        Shape::PacketDataLoad8Abs => destination < 10 && source <= 10,
+        Shape::PacketDataLoad16BeAbs => destination < 10 && source <= 10,
+        Shape::PacketDataLoad32BeAbs => destination < 10 && source <= 10,
+        Shape::PacketDataLoad8Ind => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketDataLoad16BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketDataLoad32BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketMacLoad8Abs => destination < 10 && source <= 10,
+        Shape::PacketMacLoad16BeAbs => destination < 10 && source <= 10,
+        Shape::PacketMacLoad32BeAbs => destination < 10 && source <= 10,
+        Shape::PacketMacLoad8Ind => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketMacLoad16BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketMacLoad32BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketNetworkLoad8Abs => destination < 10 && source <= 10,
+        Shape::PacketNetworkLoad16BeAbs => destination < 10 && source <= 10,
+        Shape::PacketNetworkLoad32BeAbs => destination < 10 && source <= 10,
+        Shape::PacketNetworkLoad8Ind => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketNetworkLoad16BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketNetworkLoad32BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketDataStart => destination < 10 && source <= 10 && insn.immediate == 0,
+        Shape::PacketDataEnd => destination < 10 && source <= 10 && insn.immediate == 0,
+        Shape::LinuxLoad8Abs => destination == 0 && insn.offset == 0 && source == 0,
+        Shape::LinuxLoad16BeAbs => destination == 0 && insn.offset == 0 && source == 0,
+        Shape::LinuxLoad32BeAbs => destination == 0 && insn.offset == 0 && source == 0,
+        Shape::LinuxLoad8Ind => destination == 0 && insn.offset == 0 && source <= 10,
+        Shape::LinuxLoad16BeInd => destination == 0 && insn.offset == 0 && source <= 10,
+        Shape::LinuxLoad32BeInd => destination == 0 && insn.offset == 0 && source <= 10,
         Shape::Atomic { .. } => true,
         Shape::Call => {
             destination == 0 && source == CALL_PSEUDO && insn.offset == 0

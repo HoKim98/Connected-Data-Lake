@@ -9,7 +9,8 @@
 //! Nothing here allocates. Every buffer is a fixed array or a slice the
 //! caller lends, which is the same discipline the hardware works under.
 
-use ::core::num::NonZeroU32;
+use ::core::{num::NonZeroU32, ops::Range};
+use alloc::vec::Vec;
 
 use ::polyasm_format::{
     access::Direction as MemoryDirection,
@@ -42,7 +43,7 @@ use ::wasm_direct_core::{
 
 pub use crate::consts::HOST_CALL_WIDTH;
 use crate::{
-    consts::RESULT_REGISTER,
+    consts::{CALL_DEPTH, RESULT_REGISTER},
     decode::{
         Comparison, Fields, Relation, Right, access, comparison, fields,
         frames, seek,
@@ -80,6 +81,7 @@ struct Suspended {
     pc: u32,
     /// The caller's stack pointer.
     stack: u64,
+    ceiling: u64,
 }
 
 impl Suspended {
@@ -87,11 +89,15 @@ impl Suspended {
         record: 0,
         pc: 0,
         stack: 0,
+        ceiling: 0,
     };
 }
 
-/// Maximum direct-call nesting evaluated without host allocation.
-const CALL_DEPTH: usize = 64;
+/// One emitted record's arms before the complete circuit is assembled.
+struct EmittedRecord {
+    record: u32,
+    arms: Range<usize>,
+}
 
 /// Which port one instruction drove, which is what decides its stall.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -128,10 +134,13 @@ pub struct VerilogMachine<'a, const REGISTERS: usize> {
     code: &'a [u8],
     cycles: u64,
     emitted: usize,
+    emitted_records: Vec<EmittedRecord>,
+    frame_ceiling: u64,
     linear: &'a mut [u8],
     object: &'a mut [u8],
     opened: Option<u32>,
     opened_at: usize,
+    opened_arms: usize,
     options: VerilogMachineOptions,
     position: u32,
     records: u32,
@@ -181,10 +190,13 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             code,
             cycles: 0,
             emitted: 0,
+            emitted_records: Vec::new(),
+            frame_ceiling: stack,
             linear,
             object,
             opened: None,
             opened_at: 0,
+            opened_arms: 0,
             options,
             position: 0,
             records: 0,
@@ -221,28 +233,26 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         if self.opened.is_some() {
             bail!(InvalidInput, "a record is still open for emission")
         }
-        let stack_top = linear_length(self.linear)?;
-        let records = self.records;
-        let Self {
-            emitted,
-            object,
-            options,
-            ..
-        } = self;
-        let before = *emitted;
-        let Some(room) = object.get_mut(before..) else {
-            bail!(StorageFull, "the object buffer is too small")
-        };
-        let mut sink = Sink::new(room);
-        emit::top(
-            &mut sink,
-            options,
-            records,
-            register_width::<REGISTERS>(),
-            stack_top,
-        )?;
-        *emitted += sink.written();
-        Ok(*emitted - before)
+        if self.emitted_records.is_empty() {
+            bail!(InvalidInput, "no record is emitted")
+        }
+        let fragments = self.object[..self.emitted].to_vec();
+        let mut sink = Sink::new(self.object);
+        emit::module_open(&mut sink, emit::ModuleOpening {
+            options: &self.options,
+            record: None,
+            registers: register_width::<REGISTERS>(),
+            stack_top: linear_length(self.linear)?,
+        })?;
+        for record in &self.emitted_records {
+            sink.sized_decimal(self.options.address_bits, u64::from(record.record))?;
+            sink.text(": begin\ncase (pc)\n")?;
+            sink.bytes_of(&fragments[record.arms.clone()])?;
+            sink.text("default: begin trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1; end\nendcase\nend\n")?;
+        }
+        emit::module_close(&mut sink)?;
+        self.emitted = sink.written();
+        Ok(self.emitted)
     }
 
     /// Writes one arm of the record being emitted.
@@ -335,18 +345,18 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     }
 
     #[inline]
-    fn register(&self, index: u8) -> Result<u64> {
+    fn register(&self, index: Register) -> Result<u64> {
         self.registers
-            .get(usize::from(index))
+            .get(usize::from(index.number()))
             .copied()
-            .ok_or_else(|| error!(InvalidInput, "no register x{index}"))
+            .ok_or_else(|| error!(InvalidInput, "no register {index:?}"))
     }
 
-    fn set_register(&mut self, index: u8, value: u64) -> Result<()> {
+    fn set_register(&mut self, index: Register, value: u64) -> Result<()> {
         *self
             .registers
-            .get_mut(usize::from(index))
-            .ok_or_else(|| error!(InvalidInput, "no register x{index}"))? =
+            .get_mut(usize::from(index.number()))
+            .ok_or_else(|| error!(InvalidInput, "no register {index:?}"))? =
             value & bit_mask(self.options.register_bits);
         Ok(())
     }
@@ -630,7 +640,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 for (destination, value) in
                     Register::EVERY.into_iter().zip(arguments).take(count)
                 {
-                    self.set_register(destination.number(), value)?;
+                    self.set_register(destination, value)?;
                 }
                 Ok((
                     Edge::Call {
@@ -655,7 +665,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             row @ (Opcode::StackFree32
             | Opcode::PopFrame
             | Opcode::PopFrameRestore) => {
-                let ceiling = linear_length(self.linear)?;
+                let ceiling = self.frame_ceiling;
                 self.stack = self
                     .stack
                     .checked_add(u64::from(select::framed(fields.aux, row)))
@@ -796,7 +806,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 }
                 let folded = match opcode.operand_layout() {
                     OperandLayout::TwoRegisters => None,
-                    OperandLayout::PackedU6 => Some(u64::from(third)),
+                    OperandLayout::PackedU6 => Some(u64::from(fields.aux)),
                     OperandLayout::TwoRegistersI8
                     | OperandLayout::TwoRegistersU8
                     | OperandLayout::TwoRegistersU32 => Some(
@@ -972,6 +982,7 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
         }
         self.retired = 0;
         self.stack = linear_length(self.linear)?;
+        self.frame_ceiling = self.stack;
         let mut depth = 0_usize;
         let mut suspended = [Suspended::EMPTY; CALL_DEPTH];
         let mut cursor = frames(body, code_size)?;
@@ -1006,6 +1017,7 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                     cursor = seek(body, code_size, resumed.pc)?;
                     pc = resumed.pc;
                     self.stack = resumed.stack;
+                    self.frame_ceiling = resumed.ceiling;
                 }
                 Edge::Call { record } => {
                     let Some(slot) = suspended.get_mut(depth) else {
@@ -1018,8 +1030,10 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
                         record: current_record,
                         pc: next,
                         stack: self.stack,
+                        ceiling: self.frame_ceiling,
                     };
                     depth += 1;
+                    self.frame_ceiling = self.stack;
                     current_record = record;
                     (body, code_size) = self.body(current_record)?;
                     cursor = frames(body, code_size)?;
@@ -1133,26 +1147,28 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             bail!(StorageFull, "the object buffer is too small")
         };
         let mut sink = Sink::new(room);
-        emit::module_open(
-            &mut sink,
+        emit::module_open(&mut sink, emit::ModuleOpening {
             options,
-            record,
-            register_width::<REGISTERS>(),
+            record: Some(record),
+            registers: register_width::<REGISTERS>(),
             stack_top,
-        )?;
+        })?;
         let written = sink.written();
         *emitted += written;
         self.opened = Some(record);
         self.opened_at = self.emitted - written;
+        self.opened_arms = self.emitted;
         self.position = 0;
         Ok(())
     }
 
     #[inline]
     fn close(&mut self) -> Result<usize> {
-        if self.opened.take().is_none() {
-            bail!(InvalidInput, "no record is open for emission")
-        }
+        let record = self.opened.take().ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        self.emitted_records.push(EmittedRecord {
+            record,
+            arms: self.opened_arms..self.emitted,
+        });
         let Self {
             emitted, object, ..
         } = self;
@@ -1210,57 +1226,148 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     }
 
     #[inline]
-    fn emit_Ret(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ret<'_>,
-    ) -> Result<()> {
-        let carried::Ret { .. } = operands;
-        self.arm(emit::ret)
+    fn emit_Ret(&mut self, operands: &carried::Ret<'_>) -> Result<()> {
+        let _ = operands;
+        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.text(": begin\n")?;
+        sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]
-    fn emit_Call(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call<'_>,
-    ) -> Result<()> {
+    fn emit_Call(&mut self, operands: &carried::Call<'_>) -> Result<()> {
         let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Call call stack")
+        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.text(": begin\n")?;
+        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]
-    fn emit_Call1(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call1<'_>,
-    ) -> Result<()> {
+    fn emit_Call1(&mut self, operands: &carried::Call1<'_>) -> Result<()> {
         let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Call1 call stack")
+        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.text(": begin\n")?;
+        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+        sink.text("                        x[0] <= x[")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]
-    fn emit_Call2(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call2<'_>,
-    ) -> Result<()> {
+    fn emit_Call2(&mut self, operands: &carried::Call2<'_>) -> Result<()> {
         let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Call2 call stack")
+        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.text(": begin\n")?;
+        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+        sink.text("                        x[0] <= x[")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                        x[1] <= x[")?;
+        sink.decimal(u64::from(operands.argument1.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]
-    fn emit_Call3(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call3<'_>,
-    ) -> Result<()> {
+    fn emit_Call3(&mut self, operands: &carried::Call3<'_>) -> Result<()> {
         let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Call3 call stack")
+        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.text(": begin\n")?;
+        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+        sink.text("                        x[0] <= x[")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                        x[1] <= x[")?;
+        sink.decimal(u64::from(operands.argument1.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                        x[2] <= x[")?;
+        sink.decimal(u64::from(operands.argument2.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]
-    fn emit_Call4(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call4<'_>,
-    ) -> Result<()> {
+    fn emit_Call4(&mut self, operands: &carried::Call4<'_>) -> Result<()> {
         let _ = operands;
-        bail!(Unsupported, "this Verilog design has no Call4 call stack")
+        self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
+        let mut sink = Sink::new(room);
+        sink.text("            ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position))?;
+        sink.text(": begin\n")?;
+        sink.text("                if (phase + 32'd1 >= CALL_CYCLES) begin\n                    phase <= 32'd0;\n                    if (call_depth >= CALL_DEPTH) begin\n                        trapped <= 1'b1;\n                        trap_kind <= 8'd1;\n                        done <= 1'b1;\n                    end else begin\n                        return_record[call_depth] <= current_record;\n                        return_pc[call_depth] <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(self.position) + 1)?;
+        sink.text(";\n                        return_sp[call_depth] <= sp;\n                        return_ceiling[call_depth] <= frame_ceiling;\n                        frame_ceiling <= sp;\n                        call_depth <= call_depth + 1;\n                        current_record <= ")?;
+        sink.sized_decimal(self.options.address_bits, u64::from(operands.record))?;
+        sink.text(";\n                        pc <= {ALEN{1'b0}};\n")?;
+        sink.text("                        x[0] <= x[")?;
+        sink.decimal(u64::from(operands.argument0.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                        x[1] <= x[")?;
+        sink.decimal(u64::from(operands.argument1.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                        x[2] <= x[")?;
+        sink.decimal(u64::from(operands.argument2.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                        x[3] <= x[")?;
+        sink.decimal(u64::from(operands.argument3.register.number()))?;
+        sink.text("];\n")?;
+        sink.text("                    end\n                end else begin\n                    phase <= phase + 32'd1;\n                end\n            end\n")?;
+        self.emitted += sink.written();
+        self.position += 1;
+        Ok(())
     }
 
     #[inline]
@@ -10362,8 +10469,8 @@ fn linear_length(linear: &[u8]) -> Result<u64> {
 /// order, so the position is the number. It refuses rather than truncating
 /// because a position past the file is a host call this design cannot make.
 #[inline]
-fn register_number(position: usize) -> Result<u8> {
-    u8::try_from(position).map_err(|_| {
+fn register_number(position: usize) -> Result<Register> {
+    Register::EVERY.get(position).copied().ok_or_else(|| {
         error!(InvalidInput, "a host call names a register past the file")
     })
 }

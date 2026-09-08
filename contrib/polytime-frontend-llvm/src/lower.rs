@@ -6358,7 +6358,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return false;
         };
         let name = pointer.get_name().to_string_lossy().into_owned();
-        if packet::recognizes(&name) || self.environment.callees.contains_key(&name) {
+        if packet::recognizes(&name)
+            || self.environment.callees.contains_key(&name)
+        {
             return true;
         }
         name.starts_with(crate::consts::INTRINSIC_PREFIX)
@@ -27183,7 +27185,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         let name = pointer.get_name().to_string_lossy().into_owned();
         if packet::recognizes(name.as_str()) {
-            return self.packet(packet::Call { instruction, order, name: &name });
+            return self.packet(packet::Call {
+                instruction,
+                order,
+                name: &name,
+            });
         }
         if crate::is_transparent(name.as_str()) {
             self.expire(instruction, order);

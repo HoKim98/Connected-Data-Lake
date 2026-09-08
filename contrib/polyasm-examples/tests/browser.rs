@@ -7,31 +7,32 @@ use polytime_core::portable::{container, decode, link};
 use polytime_machine_shader::{
     Compute, Fragment, FragmentColor, Invocation, LinearMemory, NativeMachine,
     Register, RgbaReturn,
-    engine::{Dispatch, Download, Engine, Request, Upload},
+    engine::{Dispatch, Download, Engine, Render, Request, Upload},
 };
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
 const CURVE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../target/polyasm32-unknown-unknown/release/polyverse_curve_example.poly"
+    env!("POLYASM_EXAMPLE_TARGET_DIR"),
+    "/polyasm32-unknown-unknown/release/polyverse_curve_example.poly"
 ));
 const GRADIENT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../target/polyasm32-unknown-unknown/release/polyverse_gradient_example.poly"
+    env!("POLYASM_EXAMPLE_TARGET_DIR"),
+    "/polyasm32-unknown-unknown/release/polyverse_gradient_example.poly"
 ));
 const PULSE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../target/polyasm32-unknown-unknown/release/polyverse_pulse_example.poly"
+    env!("POLYASM_EXAMPLE_TARGET_DIR"),
+    "/polyasm32-unknown-unknown/release/polyverse_pulse_example.poly"
 ));
 const PALETTE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../target/polyasm32-unknown-unknown/release/polyverse_palette_example.poly"
+    env!("POLYASM_EXAMPLE_TARGET_DIR"),
+    "/polyasm32-unknown-unknown/release/polyverse_palette_example.poly"
 ));
 
 struct ShaderEntry {
     machine: NativeMachine,
+    memory: Vec<u8>,
     record: u32,
 }
 
@@ -76,7 +77,14 @@ fn compile(bytes: &[u8]) -> ShaderEntry {
         ending: shape.spread_at_an_ending,
     })
     .unwrap();
-    ShaderEntry { machine, record }
+    let mut memory =
+        vec![0; usize::try_from(envelope.header.memory_bytes).unwrap()];
+    memory[..linked.data.len()].copy_from_slice(&linked.data);
+    ShaderEntry {
+        machine,
+        memory,
+        record,
+    }
 }
 
 #[wasm_bindgen_test(async)]
@@ -148,11 +156,15 @@ async fn rust_guests_compute_and_present_in_browser_webgpu() {
     }
 
     let mut entry = compile(PALETTE);
+    let return_address = entry.memory.len().checked_add(15).unwrap() & !15;
+    entry
+        .memory
+        .resize(return_address.checked_add(16).unwrap(), 0);
     entry
         .machine
         .memory(LinearMemory {
-            bytes: 16,
-            initial: &[],
+            bytes: u32::try_from(entry.memory.len()).unwrap(),
+            initial: &entry.memory,
         })
         .unwrap();
     let (horizontal, vertical) = match option_env!("POLYASM_EXAMPLE_BACKEND") {
@@ -165,12 +177,17 @@ async fn rust_guests_compute_and_present_in_browser_webgpu() {
             color: FragmentColor::Rgba(RgbaReturn {
                 address: Register::R0,
                 horizontal,
-                offset: 0,
+                offset: u32::try_from(return_address).unwrap(),
                 vertical,
             }),
             record: entry.record,
         })
         .unwrap();
+    check_palette_pixels(PalettePixels {
+        engine: &engine,
+        shader: &shader,
+    })
+    .await;
     let session = polyverse::window::run(polyverse::window::View {
         shader,
         title: "Polyverse browser validation".into(),
@@ -195,4 +212,98 @@ async fn rust_guests_compute_and_present_in_browser_webgpu() {
     panic!(
         "the browser did not present three PolyASM frames before the deadline"
     );
+}
+
+struct PalettePixels<'a> {
+    engine: &'a Engine,
+    shader: &'a polytime_machine_shader::FragmentShader,
+}
+
+async fn check_palette_pixels(request: PalettePixels<'_>) {
+    let PalettePixels { engine, shader } = request;
+    let pipeline = engine
+        .render(Render {
+            shader,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+        })
+        .await
+        .unwrap();
+    let size = wgpu::Extent3d {
+        width: 64,
+        height: 4,
+        depth_or_array_layers: 1,
+    };
+    let texture = engine.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Rust palette browser pixels"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let output = engine.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 1024,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = engine
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &output,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: Some(4),
+            },
+        },
+        size,
+    );
+    engine.queue.submit([encoder.finish()]);
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    output
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+    receiver.await.unwrap().unwrap();
+    let pixels = output.slice(..).get_mapped_range();
+    for row in 0_u16..4 {
+        for column in 0_u16..64 {
+            let offset = usize::from(row * 64 + column) * 4;
+            let pixel = &pixels[offset..offset + 4];
+            let coordinate = (f32::from(column) + 0.5) / 64.0;
+            let color = polyverse_palette_example::polyasm_entry(coordinate);
+            let channels = [color.red, color.green, color.blue, color.alpha];
+            for (channel, expected) in pixel.iter().zip(channels) {
+                assert!(
+                    (f32::from(*channel) - expected * 255.0).abs() <= 1.0,
+                    "palette pixel ({column}, {row}): {pixel:?}, expected channel {expected}"
+                );
+            }
+        }
+    }
 }

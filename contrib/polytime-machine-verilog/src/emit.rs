@@ -22,7 +22,7 @@ use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
-    consts::{ARM, PORTS, SELECTED},
+    consts::{ARM, PORTS},
     decode::{Relation, Right, access, comparison},
     options::VerilogMachineOptions,
     sink::Sink,
@@ -906,16 +906,27 @@ fn strobe(width: u32) -> Result<u64> {
 }
 
 /// Writes the header of one record's module, up to its first arm.
-pub fn module_open(
-    sink: &mut Sink<'_>,
-    options: &VerilogMachineOptions,
-    record: u32,
-    registers: u32,
-    stack_top: u64,
-) -> Result<()> {
+pub(crate) struct ModuleOpening<'a> {
+    pub options: &'a VerilogMachineOptions,
+    pub record: Option<u32>,
+    pub registers: u32,
+    pub stack_top: u64,
+}
+
+pub(crate) fn module_open(sink: &mut Sink<'_>, opening: ModuleOpening<'_>) -> Result<()> {
+    let ModuleOpening { options, record, registers, stack_top } = opening;
     sink.text("module ")?;
-    name(sink, options, record)?;
+    match record {
+        Some(record) => name(sink, options, record)?,
+        None => {
+            sink.text(&options.module_prefix)?;
+            sink.text("_top")?;
+        }
+    }
     parameters(sink, options, registers, stack_top, 1)?;
+    if record.is_none() {
+        sink.text("    input wire [ALEN-1:0] record,\n")?;
+    }
     for port in PORTS {
         sink.indent(1)?;
         sink.text(port)?;
@@ -927,6 +938,13 @@ pub fn module_open(
         "reg [XLEN-1:0] x [0:REGISTERS-1];",
         "reg [ALEN-1:0] pc;",
         "reg [ALEN-1:0] sp;",
+        "reg [ALEN-1:0] frame_ceiling;",
+        "reg [ALEN-1:0] current_record;",
+        "integer call_depth;",
+        "reg [ALEN-1:0] return_record [0:CALL_DEPTH-1];",
+        "reg [ALEN-1:0] return_pc [0:CALL_DEPTH-1];",
+        "reg [ALEN-1:0] return_sp [0:CALL_DEPTH-1];",
+        "reg [ALEN-1:0] return_ceiling [0:CALL_DEPTH-1];",
         "reg [31:0] phase;",
         "reg host_answered;",
     ] {
@@ -978,6 +996,8 @@ pub fn module_open(
         "atomic_result <= {XLEN{1'b0}};",
         "pc <= {ALEN{1'b0}};",
         "sp <= STACK_TOP;",
+        "frame_ceiling <= STACK_TOP;",
+        "call_depth <= 0;",
         "status <= {XLEN{1'b0}};",
         "for (index = 0; index < REGISTERS; index = index + 1) begin",
     ] {
@@ -991,11 +1011,21 @@ pub fn module_open(
     sink.indent(3)?;
     sink.text("end")?;
     sink.newline()?;
+    sink.indent(3)?;
+    sink.text("current_record <= ")?;
+    match record {
+        Some(record) => sink.sized_decimal(options.address_bits, u64::from(record))?,
+        None => sink.text("record")?,
+    }
+    sink.text(";\n")?;
     sink.indent(2)?;
     sink.text("end else if (start && !done) begin")?;
     sink.newline()?;
     sink.indent(3)?;
-    sink.text("case (pc)")?;
+    sink.text(match record {
+        Some(_) => "case (pc)",
+        None => "case (current_record)",
+    })?;
     sink.newline()
 }
 
@@ -2748,15 +2778,8 @@ pub fn ret(
     position: u32,
 ) -> Result<()> {
     arm(sink, options, position)?;
-    sink.indent(ARM + 1)?;
-    sink.text("status <= ")?;
-    sink.register(0)?;
-    sink.text(";")?;
-    sink.newline()?;
-    sink.indent(ARM + 1)?;
-    sink.text("done <= 1'b1;")?;
-    sink.newline()?;
-    arm_end(sink)
+        sink.text("                if (call_depth == 0) begin\n                    status <= x[0];\n                    done <= 1'b1;\n                end else begin\n                    call_depth <= call_depth - 1;\n                    current_record <= return_record[call_depth - 1];\n                    pc <= return_pc[call_depth - 1];\n                    sp <= return_sp[call_depth - 1];\n                    frame_ceiling <= return_ceiling[call_depth - 1];\n                end\n            end\n")?;
+    Ok(())
 }
 
 /// Writes the name one record's module carries.
@@ -2785,6 +2808,8 @@ fn parameters(
         ("XLEN", u64::from(options.register_bits)),
         ("ALEN", u64::from(options.address_bits)),
         ("RECORDS", u64::from(records)),
+        ("CALL_DEPTH", crate::consts::CALL_DEPTH as u64),
+        ("STACK_FLOOR", stack_top.saturating_sub(options.stack_bytes)),
         ("CLOCK_HZ", board.clock_hz()),
         (
             "CONSTANT_CYCLES",
@@ -2832,124 +2857,3 @@ fn parameters(
     sink.text("\n) (\n")
 }
 
-/// Writes the module every emitted record is reached through.
-pub fn top(
-    sink: &mut Sink<'_>,
-    options: &VerilogMachineOptions,
-    records: u32,
-    registers: u32,
-    stack_top: u64,
-) -> Result<()> {
-    if records == 0 {
-        bail!(InvalidInput, "no record is emitted")
-    }
-    sink.text("module ")?;
-    sink.text(&options.module_prefix)?;
-    sink.text("_top")?;
-    parameters(sink, options, registers, stack_top, records)?;
-    sink.indent(1)?;
-    sink.text("input wire clk,")?;
-    sink.newline()?;
-    sink.indent(1)?;
-    sink.text("input wire rst,")?;
-    sink.newline()?;
-    sink.indent(1)?;
-    sink.text("input wire start,")?;
-    sink.newline()?;
-    sink.indent(1)?;
-    sink.text("input wire [ALEN-1:0] record,")?;
-    sink.newline()?;
-    for (signal, width) in SELECTED {
-        sink.indent(1)?;
-        sink.text("output wire ")?;
-        if !width.is_empty() {
-            sink.text(width)?;
-            sink.text(" ")?;
-        }
-        sink.text(signal)?;
-        sink.text(",")?;
-        sink.newline()?;
-    }
-    for port in [
-        "input wire [XLEN-1:0] mem_rdata,",
-        "input wire host_ready,",
-        "input wire [XLEN-1:0] host_answer",
-    ] {
-        sink.indent(1)?;
-        sink.text(port)?;
-        sink.newline()?;
-    }
-    sink.text(");\n")?;
-    for (signal, width) in SELECTED {
-        sink.indent(1)?;
-        sink.text("wire ")?;
-        if width.is_empty() {
-            sink.text("[RECORDS-1:0] record_")?;
-            sink.text(signal)?;
-            sink.text(";")?;
-        } else {
-            sink.text(width)?;
-            sink.text(" record_")?;
-            sink.text(signal)?;
-            sink.text(" [0:RECORDS-1];")?;
-        }
-        sink.newline()?;
-    }
-    sink.newline()?;
-    for record in 0..records {
-        sink.indent(1)?;
-        name(sink, options, record)?;
-        sink.text(" u_record_")?;
-        sink.decimal(u64::from(record))?;
-        sink.text(" (")?;
-        sink.newline()?;
-        for (port, signal) in [
-            ("clk", "clk"),
-            ("rst", "rst"),
-            ("mem_rdata", "mem_rdata"),
-            ("host_ready", "host_ready"),
-            ("host_answer", "host_answer"),
-        ] {
-            sink.indent(2)?;
-            sink.text(".")?;
-            sink.text(port)?;
-            sink.text("(")?;
-            sink.text(signal)?;
-            sink.text("),")?;
-            sink.newline()?;
-        }
-        sink.indent(2)?;
-        sink.text(".start(start && (record == ")?;
-        sink.sized_decimal(options.address_bits, u64::from(record))?;
-        sink.text(")),")?;
-        sink.newline()?;
-        for (index, (signal, _)) in SELECTED.iter().enumerate() {
-            sink.indent(2)?;
-            sink.text(".")?;
-            sink.text(signal)?;
-            sink.text("(record_")?;
-            sink.text(signal)?;
-            sink.text("[")?;
-            sink.decimal(u64::from(record))?;
-            sink.text("])")?;
-            if index + 1 < SELECTED.len() {
-                sink.text(",")?;
-            }
-            sink.newline()?;
-        }
-        sink.indent(1)?;
-        sink.text(");")?;
-        sink.newline()?;
-        sink.newline()?;
-    }
-    for (signal, _) in SELECTED {
-        sink.indent(1)?;
-        sink.text("assign ")?;
-        sink.text(signal)?;
-        sink.text(" = record_")?;
-        sink.text(signal)?;
-        sink.text("[record];")?;
-        sink.newline()?;
-    }
-    sink.text("endmodule\n")
-}

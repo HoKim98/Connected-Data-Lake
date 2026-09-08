@@ -78,6 +78,7 @@ fn word(opcode: u8, immediate: i32) -> Insn {
     let size = opcode & ::polytime_machine_ubpf::consts::SIZE;
     let (destination, source) = match class {
         LD if opcode & MODE == MODE_IMM && size == SIZE_W => (0, 0),
+        LD if matches!(opcode, 0x20 | 0x28 | 0x30 | 0x40 | 0x48 | 0x50) => (0, 0),
         LD => (1, 0),
         LDX => (1, 2),
         ST => (1, 0),
@@ -216,7 +217,33 @@ fn runs(insn: Insn) -> bool {
         Shape::Extend { bits, wide } => extended(0, bits, wide).is_ok(),
         Shape::Atomic { .. } => atomic(insn.immediate).is_ok(),
         Shape::Continuation => false,
-        Shape::Call
+        Shape::PacketDataLoad8Abs
+        |         Shape::PacketDataLoad16BeAbs
+        |         Shape::PacketDataLoad32BeAbs
+        |         Shape::PacketDataLoad8Ind
+        |         Shape::PacketDataLoad16BeInd
+        |         Shape::PacketDataLoad32BeInd
+        |         Shape::PacketMacLoad8Abs
+        |         Shape::PacketMacLoad16BeAbs
+        |         Shape::PacketMacLoad32BeAbs
+        |         Shape::PacketMacLoad8Ind
+        |         Shape::PacketMacLoad16BeInd
+        |         Shape::PacketMacLoad32BeInd
+        |         Shape::PacketNetworkLoad8Abs
+        |         Shape::PacketNetworkLoad16BeAbs
+        |         Shape::PacketNetworkLoad32BeAbs
+        |         Shape::PacketNetworkLoad8Ind
+        |         Shape::PacketNetworkLoad16BeInd
+        |         Shape::PacketNetworkLoad32BeInd
+        |         Shape::PacketDataStart
+        |         Shape::PacketDataEnd
+        |         Shape::LinuxLoad8Abs
+        |         Shape::LinuxLoad16BeAbs
+        |         Shape::LinuxLoad32BeAbs
+        |         Shape::LinuxLoad8Ind
+        |         Shape::LinuxLoad16BeInd
+        |         Shape::LinuxLoad32BeInd
+        | Shape::Call
         | Shape::HostCall { .. }
         | Shape::Leave
         | Shape::Load { .. }
@@ -233,79 +260,10 @@ fn swept() -> Vec<(u8, Insn)> {
         .collect()
 }
 
-/// The opcode bytes eBPF holds and this runtime refuses, and the reason for
-/// each.
-///
-/// Six, one family, and not a step PolyASM's registry names, so the
-/// encoder beside this runtime writes none of them and only a program from
-/// somewhere else carries one.
-///
-/// All six are the packet accesses, `BPF_ABS` and `BPF_IND` at four, two and
-/// one bytes: `0x20`, `0x28`, `0x30`, `0x40`, `0x48` and `0x50`. Every one of
-/// them reads a socket buffer, which is a memory the kernel puts under a
-/// filter program and nothing puts under this one.
-///
-/// # The seventh left, and it was never a word this runtime lacked
-///
-/// `0x8d` stood here as "the call through a register", and that sentence was
-/// wrong about the instruction set rather than about this runtime. Upstream
-/// spells the word `call %r2` and spells `0x85` `call 5`, and its two
-/// fixtures are the same program: `callx.data` and `call_unwind_fail.data`
-/// both set `r1` to minus one, call helper five, write two into `r0` and
-/// exit, and both expect two. One carries the helper number in the
-/// immediate and the other in a register, and nothing else separates them.
-/// So the source bit of a call selects where the number is read from. The
-/// userspace `callx` extension writes its operand register into the low,
-/// destination nibble, and the word is a host call this runtime performs.
-///
-/// It reached this list by a true reading and a false conclusion. The
-/// decoder read a call's source-register bit nowhere at all, so `callx`
-/// classified as a call of the host by the *immediate*, which is zero in
-/// that word; a run of it then stopped because helper zero is not served
-/// here, and the stop was written down as a word the set holds and this
-/// runtime has not got. The register is now read, and what stops
-/// `callx.data` is the helper number it names and not the word carrying it.
-///
-/// # Why the family that stays is refused and is not a gap
-///
-/// Teaching the runtime a word closes the other kind of entry, and it closed
-/// the five this list once carried and the sixth just named. These six stay,
-/// because there is no word
-/// to teach: the
-/// operand a packet access names is not an address at all. `BPF_ABS` reads
-/// byte `imm` of the socket buffer and `BPF_IND` reads byte `src + imm` of
-/// it, and both find that buffer through a pointer the kernel holds in `r6`
-/// by convention, never through an operand the instruction carries. There is
-/// no second register and no offset field in either word, so the whole of
-/// what the instruction says is a displacement into a region.
-///
-/// The region is the thing this machine has not got. A userspace run is lent
-/// exactly one linear window, which is the guest's own memory, named by
-/// [`::polytime_machine_ubpf::UbpfMachine`]'s caller, and PolyASM's registry
-/// has no opcode that names a packet, a socket buffer or any second region
-/// beside that window: the guest of this tree has never named one, so no
-/// record placed here can be asking for one.
-///
-/// That leaves two answers and one of them is wrong. Reading the linear
-/// window at that displacement would answer the guest bytes that happen to
-/// sit there, which is a number the program never asked for, delivered
-/// silently, in a machine whose whole claim is that it and the kernel machine
-/// answer alike, where the kernel answers packet bytes. Refusing is the
-/// other answer, and it is the true one: a program holding a packet access is
-/// a filter program, it belongs on the kernel machine where the buffer
-/// exists, and a placement reads that from this machine stopping rather than
-/// from it answering.
-///
-/// So this is a refusal about the target, in the same sense as the wasm
-/// machine's `addresses_what_this_module_cannot`, and not a gap. It closes
-/// when a guest of this tree names a second region and the registry declares
-/// it, and not before.
-///
-/// The list is the claim. An instruction this runtime stops running joins it
-/// and turns this file red; one it learns to run leaves it and turns this file
-/// red the other way.
+/// Every Linux opcode byte in the sweep is now decoded by the runtime.
+/// Packet instructions still require an explicitly lent skb context at entry.
 fn held_by_the_set_and_spelled_by_neither() -> Vec<u8> {
-    Vec::from([0x20, 0x28, 0x30, 0x40, 0x48, 0x50])
+    Vec::new()
 }
 
 /// Every word this runtime executes is an instruction the set holds.
