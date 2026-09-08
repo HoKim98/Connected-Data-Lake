@@ -222,6 +222,51 @@ impl DataRelocation {
     };
 }
 
+/// One address of a numbered data object whose placement a binder still owes.
+///
+/// Not a [`DataRelocation`], and the two must never share a list. A resolved
+/// site names the byte of the linked allocation a loader patches a map-value
+/// pointer for, and the loader needs nothing else. This site names a byte of
+/// one *data object*, and which byte of the allocation that is depends on
+/// where the linker laid that object — knowledge no emitter holds. The
+/// object's number is not that byte: an image numbering its objects zero and
+/// one says nothing about how many bytes apart they begin, so a reader
+/// spending the number as the byte would aim every object's address at the
+/// allocation's first bytes. [`BpfMachine::bind_data`] is where a site of
+/// this kind becomes a resolved one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SymbolRelocation {
+    /// The slot the first wide-constant word occupies.
+    pub at: u32,
+    /// The data object of the image, as the image numbers its objects.
+    pub target_index: u32,
+    /// How far into that object the address points, in bytes.
+    pub target_offset: u32,
+}
+
+impl SymbolRelocation {
+    /// The note naming nothing.
+    pub const EMPTY: Self = Self {
+        at: 0,
+        target_index: 0,
+        target_offset: 0,
+    };
+}
+
+/// Where one numbered data object begins in the linked allocation.
+///
+/// The one number [`BpfMachine::bind_data`] needs and cannot compute: the
+/// image numbers its objects and the emitter records those numbers, but only
+/// the linker that laid the objects out in the linked allocation knows the
+/// byte each of them begins at.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DataBinding {
+    /// The data object of the image, as the image numbers its objects.
+    pub target_index: u32,
+    /// The byte of the linked allocation where that object begins.
+    pub base_offset: u32,
+}
+
 /// Where one record's instructions sit in the arena.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
@@ -268,6 +313,7 @@ pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     fixups: [Fixup; STEPS],
     relocations: [Relocation; STEPS],
     data_relocations: [DataRelocation; STEPS],
+    symbol_relocations: [SymbolRelocation; STEPS],
     opened: [Opened; STEPS],
     packet_records: [Option<crate::packet::Record>; STEPS],
     packet_count: usize,
@@ -279,6 +325,7 @@ pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     fixup_count: usize,
     relocation_count: usize,
     data_relocation_count: usize,
+    symbol_relocation_count: usize,
     opened_count: usize,
     steps: u32,
     open: Option<u32>,
@@ -309,6 +356,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             fixups: [Fixup::EMPTY; STEPS],
             relocations: [Relocation::EMPTY; STEPS],
             data_relocations: [DataRelocation::EMPTY; STEPS],
+            symbol_relocations: [SymbolRelocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
             packet_records: [None; STEPS],
             packet_count: 0,
@@ -320,6 +368,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             fixup_count: 0,
             relocation_count: 0,
             data_relocation_count: 0,
+            symbol_relocation_count: 0,
             opened_count: 0,
             steps: 0,
             open: None,
@@ -345,13 +394,131 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
 
     /// Answers every linked-data address whose map value a loader still owes.
     ///
-    /// Sites appear in emission order, so they are already sorted by slot
-    /// and no two overlap: each owns the two slots its wide constant takes.
+    /// Sites are sorted by slot and no two overlap: emission appends them in
+    /// slot order, [`BpfMachine::bind_data`] places each resolved site where
+    /// its slot belongs, and each site owns the two slots its wide constant
+    /// takes.
     #[inline]
     pub fn data_relocations(&self) -> &[DataRelocation] {
         self.data_relocations
             .get(..self.data_relocation_count)
             .unwrap_or_default()
+    }
+
+    /// Answers every data-object address whose placement a binder still owes.
+    ///
+    /// Sites appear in emission order. The list must be empty by the time
+    /// the arena reaches a loader: [`BpfMachine::bind_data`] moves each site
+    /// into [`BpfMachine::data_relocations`] once the linker says where its
+    /// object begins, and a site still here is the address of an object
+    /// nobody placed.
+    #[inline]
+    pub fn symbol_relocations(&self) -> &[SymbolRelocation] {
+        self.symbol_relocations
+            .get(..self.symbol_relocation_count)
+            .unwrap_or_default()
+    }
+
+    /// Hears where one numbered data object begins and resolves its sites.
+    ///
+    /// Every symbolic site naming `binding.target_index` becomes a
+    /// [`DataRelocation`] whose byte is the object's beginning plus the
+    /// site's own offset, placed in slot order among the sites already
+    /// resolved, and leaves the symbolic list. Sites naming other objects
+    /// stay. The answer is how many sites this call resolved, which is zero
+    /// for an object no emitted row named.
+    ///
+    /// # The consumption contract
+    ///
+    /// A loader consumes [`BpfMachine::data_relocations`] alone and patches
+    /// the linked allocation's map-value pointer into each named pair. Only
+    /// the linker that laid the image's data objects out in that allocation
+    /// knows the number this call needs, so it calls once per object index
+    /// appearing in [`BpfMachine::symbol_relocations`], after every record
+    /// is closed and before the arena reaches a loader. A symbolic site
+    /// still in the list at load time is the address of an object nobody
+    /// placed, and the program is refused rather than loaded with a zero
+    /// where a pointer belongs.
+    ///
+    /// A refusal resolves nothing: capacity and every bound byte are judged
+    /// before the first site moves.
+    pub fn bind_data(&mut self, binding: DataBinding) -> Result<usize> {
+        let mut bound = 0_usize;
+        for site in self
+            .symbol_relocations
+            .get(..self.symbol_relocation_count)
+            .unwrap_or_default()
+        {
+            if site.target_index != binding.target_index {
+                continue;
+            }
+            binding
+                .base_offset
+                .checked_add(site.target_offset)
+                .ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "the bound byte of data object {} exceeds u32",
+                        binding.target_index
+                    )
+                })?;
+            bound += 1;
+        }
+        if bound == 0 {
+            return Ok(0);
+        }
+        let resolved_count =
+            self.data_relocation_count.checked_add(bound).ok_or_else(
+                || {
+                    ::wasm_direct_core::error::error!(
+                        OutOfMemory,
+                        "linked-data relocation count overflow"
+                    )
+                },
+            )?;
+        if resolved_count > STEPS {
+            bail!(
+                OutOfMemory,
+                "the eBPF linked-data relocation arena is full"
+            )
+        }
+        let mut kept = 0_usize;
+        for index in 0..self.symbol_relocation_count {
+            let Some(site) = self.symbol_relocations.get(index).copied()
+            else {
+                break;
+            };
+            if site.target_index != binding.target_index {
+                if let Some(slot) = self.symbol_relocations.get_mut(kept) {
+                    *slot = site;
+                }
+                kept += 1;
+                continue;
+            }
+            // Judged above, before anything moved.
+            let data_offset =
+                binding.base_offset.wrapping_add(site.target_offset);
+            let position = self
+                .data_relocations
+                .get(..self.data_relocation_count)
+                .unwrap_or_default()
+                .iter()
+                .position(|resolved| site.at < resolved.at)
+                .unwrap_or(self.data_relocation_count);
+            self.data_relocations.copy_within(
+                position..self.data_relocation_count,
+                position + 1,
+            );
+            if let Some(slot) = self.data_relocations.get_mut(position) {
+                *slot = DataRelocation {
+                    at: site.at,
+                    data_offset,
+                };
+            }
+            self.data_relocation_count += 1;
+        }
+        self.symbol_relocation_count = kept;
+        Ok(bound)
     }
 
     /// Answers every record that is opened, in the order it is opened.
@@ -456,6 +623,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         self.fixup_count = 0;
         self.relocation_count = 0;
         self.data_relocation_count = 0;
+        self.symbol_relocation_count = 0;
         self.opened_count = 0;
         self.steps = 0;
         self.open = None;
@@ -23861,11 +24029,83 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::DataAddress<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "eBPF cannot materialize the linked-image address for `DataAddress`"
-        )
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a data-object address needs an open record"
+            )
+        })?;
+        let into = crate::abi::REGISTERS
+            .get(..REGISTERS)
+            .and_then(|registers| {
+                registers.get(usize::from(operands.into.register.number()))
+            })
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the data-object address destination has no native \
+                     register"
+                )
+            })?;
+        let next = self.written.checked_add(2).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "data-object address instruction count overflow"
+            )
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "data-object address step count overflow"
+            )
+        })?;
+        let at = u32::try_from(self.written).map_err(|_| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "data-object address location exceeds u32"
+            )
+        })?;
+        let relocation = self
+            .symbol_relocations
+            .get_mut(self.symbol_relocation_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "the eBPF data-symbol relocation arena is full"
+                )
+            })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF data-object address exceeds its instruction arena"
+            )
+        })?;
+        // The pair stays the zeroed scalar wide constant `Xpcadd` leaves,
+        // and the two rows part ways in the lists beside the arena rather
+        // than in the words: `Xpcadd` names a byte of the linked allocation
+        // and its site is a `DataRelocation` a loader patches directly,
+        // while this row names a byte of one numbered data object whose
+        // placement no emitter sees, so its site carries the object's
+        // number and waits in the symbolic list until `bind_data` hears
+        // where that object begins.
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0x18,
+                registers: into.number(),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn::EMPTY,
+        ]);
+        *relocation = SymbolRelocation {
+            at,
+            target_index: operands.target_index,
+            target_offset: operands.target_offset,
+        };
+        self.symbol_relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        Ok(())
     }
 
     #[inline]

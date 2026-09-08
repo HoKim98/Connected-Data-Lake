@@ -1,4 +1,4 @@
-//! Execute the raw instruction artifact produced by the independent machine.
+//! Execute independent instruction artifacts with their owned guest memory.
 
 use super::*;
 use polytime_backend_jit::allocation::{self, Allocating};
@@ -34,12 +34,28 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
         bodies: &allocated.program,
         machine: &mut machine,
     })?;
-    bpf::relocate(bpf::Relocating {
+    let bytes = bpf::relocate(bpf::Relocating {
         instructions: machine.instructions(),
         opened: machine.opened(),
         relocations: machine.relocations(),
         entry: program.entry,
-    })
+    })?;
+    if program.memory.is_empty() {
+        return Ok(bytes);
+    }
+    let instructions = polytime_machine_linux::Program::decode(&bytes)?;
+    Ok(polytime_machine_linux::Program::linked(
+        polytime_machine_linux::LinkedProgram {
+            instructions: instructions.instructions().to_vec(),
+            data: polytime_machine_linux::LinkedData {
+                // Preserve the whole declared window, including zero-filled
+                // storage beyond the initialized linker allocation.
+                bytes: program.memory.clone(),
+                relocations: Vec::new(),
+            },
+        },
+    )?
+    .encode())
 }
 
 pub(super) struct Execution<'a> {
@@ -157,27 +173,31 @@ impl Selection {
             )
         }
         let bytes = std::fs::read(source)?;
-        let (words, remainder) =
-            bytes.as_chunks::<{ polytime_machine_ebpf::INSTRUCTION_BYTES }>();
-        if words.is_empty() || !remainder.is_empty() {
+        let image = polytime_machine_linux::Program::decode(&bytes)?;
+        if image
+            .linked_data()
+            .is_some_and(|data| !data.relocations.is_empty())
+        {
             bail!(
                 InvalidData,
-                "a BPF artifact requires complete instruction words"
+                "independent BPF cannot execute Linux map-value relocations"
             )
         }
-        let instructions: Vec<_> = words
-            .iter()
-            .copied()
-            .map(polytime_machine_ebpf::Insn::from_bytes)
-            .collect();
-        // Raw code has no data section or linear-memory declaration. The
-        // runner lends the stack at the same guest address used by the linker.
-        let initial = self
+        let mut initial = image
+            .linked_data()
+            .map(|data| data.bytes.clone())
+            .unwrap_or_default();
+        // An explicit memory input has the same prefix-override semantics
+        // as direct .poly execution, retaining the rest of the owned window.
+        if let Some(input) = self
             .machine_memory
             .as_deref()
             .map(std::fs::read)
             .transpose()?
-            .unwrap_or_default();
+        {
+            initial.resize(initial.len().max(input.len()), 0);
+            initial[..input.len()].copy_from_slice(&input);
+        }
         let mut memory = initial.clone();
         let mut stack = vec![
             0;
@@ -201,7 +221,7 @@ impl Selection {
                 .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?,
             bytes: &mut stack,
         })?;
-        machine.adopt(0, &instructions)?;
+        machine.adopt(0, image.instructions())?;
         machine.bind_packets(polytime_machine_ubpf::Packets {
             contexts: &contexts,
         })?;

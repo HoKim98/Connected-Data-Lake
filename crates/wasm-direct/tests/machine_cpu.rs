@@ -212,6 +212,133 @@ fn rust_polyasm_builds_and_executes_on_all_cpu_instruction_sets() {
 }
 
 #[test]
+fn cranelift_rust_ubpf_artifact_preserves_linked_memory_and_private_stack() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = guest(Compilation {
+        directory: directory.path(),
+        backend: Backend::Cranelift,
+        program: MEMORY_GUEST,
+    });
+    let artifact = directory.path().join("memory.bpf");
+    success(invoke(Invocation {
+        source: &source,
+        arguments: &[
+            "build",
+            "--machine",
+            "ubpf",
+            "--machine-output",
+            artifact.to_str().unwrap(),
+        ],
+    }));
+    let bytes = std::fs::read(&artifact).unwrap();
+    let image = polytime_machine_linux::Program::decode(&bytes).unwrap();
+    let initial = image.linked_data().unwrap();
+    assert!(initial.relocations.is_empty());
+    let opened = polytime_core::portable::container::decode(
+        &std::fs::read(&source).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(initial.bytes.len() as u64, opened.header.memory_bytes);
+    let mut results = Vec::new();
+    for input in [&source, &artifact] {
+        let output = directory.path().join("result.bin");
+        success(invoke(Invocation {
+            source: input,
+            arguments: &[
+                "run",
+                "--machine",
+                "ubpf",
+                "--machine-expect",
+                "r0=42",
+                "--machine-memory-output",
+                output.to_str().unwrap(),
+            ],
+        }));
+        let memory = std::fs::read(&output).unwrap();
+        assert_eq!(memory.len(), initial.bytes.len());
+        assert_ne!(memory, initial.bytes, "Rust must mutate its TOTAL static");
+        results.push(memory);
+        std::fs::remove_file(&output).unwrap();
+        // Failed result validation must not publish a successful memory dump.
+        assert!(
+            !invoke(Invocation {
+                source: input,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    "ubpf",
+                    "--machine-expect",
+                    "r0=41",
+                    "--machine-memory-output",
+                    output.to_str().unwrap(),
+                ],
+            })
+            .status
+            .success()
+        );
+        assert!(!output.exists());
+    }
+    assert_eq!(results[0], results[1]);
+
+    // Locate the initialized Rust SEED in the linked image, rather than
+    // assuming a linker order for its two independently named statics.
+    let seeds: Vec<_> = initial
+        .bytes
+        .windows(8)
+        .enumerate()
+        .filter_map(|(offset, bytes)| {
+            (bytes == 7_u64.to_le_bytes()).then_some(offset)
+        })
+        .collect();
+    assert_eq!(seeds.len(), 1);
+    let seed = seeds[0];
+    for extended in [false, true] {
+        let mut replacement = initial.bytes.clone();
+        replacement[seed..seed + 8].copy_from_slice(&4_u64.to_le_bytes());
+        if extended {
+            // A caller-owned suffix must survive execution as well as the
+            // initialized allocation, even when it exceeds the header.
+            replacement.extend_from_slice(&[0xA5; 17]);
+        } else {
+            replacement.truncate(seed + 8);
+        }
+        let prefix = directory.path().join("replacement.bin");
+        std::fs::write(&prefix, &replacement).unwrap();
+        let mut outputs = Vec::new();
+        for input in [&source, &artifact] {
+            let output = directory.path().join("replacement-result.bin");
+            success(invoke(Invocation {
+                source: input,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    "ubpf",
+                    "--machine-memory",
+                    prefix.to_str().unwrap(),
+                    "--machine-expect",
+                    "r0=27",
+                    "--machine-memory-output",
+                    output.to_str().unwrap(),
+                ],
+            }));
+            let memory = std::fs::read(&output).unwrap();
+            assert_eq!(
+                memory.len(),
+                initial.bytes.len().max(replacement.len())
+            );
+            assert_eq!(&memory[seed..seed + 8], &4_u64.to_le_bytes());
+            if extended {
+                assert_eq!(&memory[initial.bytes.len()..], &[0xA5; 17]);
+            }
+            outputs.push(memory);
+        }
+        assert_eq!(outputs[0], outputs[1]);
+        assert_eq!(std::fs::read(&prefix).unwrap(), replacement);
+    }
+    assert_eq!(std::fs::read(&artifact).unwrap(), bytes);
+}
+
+#[test]
 fn rust_traps_report_a_failure_status_on_all_cpu_instruction_sets() {
     let directory = tempfile::tempdir().unwrap();
     for backend in [Backend::Llvm, Backend::Cranelift] {

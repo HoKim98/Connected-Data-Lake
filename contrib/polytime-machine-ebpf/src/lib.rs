@@ -97,8 +97,8 @@ pub use ::polytime_core::{
 
 pub use self::{
     emit::{
-        BpfMachine, DataRelocation, Fixup, INSTRUCTION_BYTES, Insn,
-        MAX_STACK_BYTES, Opened, Relocation,
+        BpfMachine, DataBinding, DataRelocation, Fixup, INSTRUCTION_BYTES,
+        Insn, MAX_STACK_BYTES, Opened, Relocation, SymbolRelocation,
     },
     options::BpfMachineOptions,
     select::{Assembler, Bytes, Counted, Selected, Sink, Slots},

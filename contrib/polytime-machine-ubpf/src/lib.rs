@@ -49,7 +49,10 @@ pub use ::polytime_core::{
 };
 
 pub use self::{
-    machine::{Helper, HelperCalling, Return, Stack, UbpfMachine},
+    machine::{
+        DataSymbol, DataSymbols, Helper, HelperCalling, Return, Stack,
+        UbpfMachine,
+    },
     options::UbpfMachineOptions,
     packet::Packets,
     selection::Selected,

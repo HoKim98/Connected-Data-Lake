@@ -508,8 +508,12 @@ fn machine_builds_write_real_artifacts() {
         let artifact = std::fs::read(source.with_extension(extension)).unwrap();
         assert!(!artifact.is_empty());
         if expected.is_empty() {
-            assert_eq!(artifact.len() % 8, 0);
-            assert_eq!(artifact[artifact.len() - 8], 0x95);
+            let decoded =
+                polytime_machine_linux::Program::decode(&artifact).unwrap();
+            assert_eq!(decoded.instructions().last().unwrap().opcode, 0x95);
+            if machine == "ubpf" {
+                assert_eq!(decoded.linked_data().unwrap().bytes.len(), 65536);
+            }
         } else {
             assert!(
                 artifact
@@ -521,9 +525,88 @@ fn machine_builds_write_real_artifacts() {
 }
 
 #[test]
-fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
-    use polyasm_format::executable::{self, Data, Linkage};
+fn bpf_build_refuses_unbound_data_symbols_before_publishing() {
+    use polyasm_format::executable::{CallingConvention, Data, Linkage};
+    use polytime_machine_polyasm::{Body, OPERAND_OFFSET, RECORD_ALIGNMENT};
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("symbolic.poly");
+    let output = directory.path().join("symbolic.bpf");
+    let mut body = Body::new(OPERAND_OFFSET);
+    body.emit(&OpCode::DataAddress(operands::DataAddress {
+        into: integer(Register::R0),
+        target_index: 0,
+        target_offset: 0,
+    }))
+    .unwrap();
+    body.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+    let emitted = body.finish().unwrap();
+    let mut declared = Image::empty(Some(0));
+    declared.push_function(Function::defined(DefinedFunction {
+        alignment: RECORD_ALIGNMENT,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: "entry".to_owned(),
+        params: Vec::new(),
+        relocations: emitted.relocations,
+        returns: vec![AbiParam::normal(ScalarType::I64)],
+        stream: emitted.stream,
+    }));
+    declared.push_data(Data {
+        alignment: Some(8),
+        bytes: 42_u64.to_le_bytes().to_vec(),
+        linkage: Linkage::Local,
+        name: "answer".to_owned(),
+        relocations: Vec::new(),
+        tls: false,
+        writable: true,
+    });
+    std::fs::write(&source, image::envelope(&declared, 65536).unwrap())
+        .unwrap();
+    for target in ["linux-ebpf", "xdp"] {
+        for existing in [false, true] {
+            if existing {
+                std::fs::write(&output, b"previous artifact").unwrap();
+            }
+            let result = run(Run {
+                source: &source,
+                arguments: &[
+                    "build",
+                    "--machine",
+                    target,
+                    "--machine-output",
+                    output.to_str().unwrap(),
+                ],
+            });
+            assert!(!result.status.success(), "{result:?}");
+            #[cfg(feature = "tracing")]
+            assert!(
+                String::from_utf8_lossy(&result.stdout).contains(
+                    "eBPF data symbols have no linked object placement"
+                ),
+                "{result:?}"
+            );
+            if existing {
+                assert_eq!(
+                    std::fs::read(&output).unwrap(),
+                    b"previous artifact"
+                );
+                std::fs::remove_file(&output).unwrap();
+            } else {
+                assert!(!output.exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn bpf_artifacts_preserve_linked_data_and_typed_address_sites() {
+    use polyasm_format::executable::{
+        self, CallingConvention, Data, Linkage, Opcode, OperandSite,
+        Relocation, RelocationKind, RelocationTarget,
+    };
     use polytime_core::portable::{container, link};
+    use polytime_machine_polyasm::{Body, OPERAND_OFFSET, RECORD_ALIGNMENT};
 
     let directory = tempfile::tempdir().unwrap();
     for referenced in [false, true] {
@@ -531,7 +614,7 @@ fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
         if referenced {
             rows.push(OpCode::Xpcadd(operands::Xpcadd {
                 into: integer(Register::R1),
-                address: 8,
+                address: 0,
             }));
             rows.push(OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
                 value: integer(Register::R0),
@@ -550,7 +633,7 @@ fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
             }));
             rows.push(OpCode::Xpcadd(operands::Xpcadd {
                 into: integer(Register::R2),
-                address: 8,
+                address: 0,
             }));
             rows.push(OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
                 value: integer(Register::R0),
@@ -564,17 +647,67 @@ fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
             }));
         }
         rows.push(OpCode::Ret(operands::Ret {}));
-        let source = fixture(Fixture {
-            directory: directory.path(),
-            name: if referenced {
+        let source = directory
+            .path()
+            .join(if referenced {
                 "data-address"
             } else {
                 "unreferenced-data"
-            },
-            returns: &[ScalarType::I64],
-            rows: &rows,
-        });
+            })
+            .with_extension("poly");
+        // The executable linker owns data addresses; both Xpcadd operands
+        // carry a PC-relative relocation to the same data object.
+        let mut body = Body::new(OPERAND_OFFSET);
+        for row in &rows {
+            body.emit(row).unwrap();
+        }
+        let mut emitted = body.finish().unwrap();
+        let mut place_offset = 0;
+        for (index, instruction) in executable::instructions(
+            emitted.stream.bytes(),
+            emitted.stream.code_size(),
+        )
+        .unwrap()
+        .enumerate()
+        {
+            if instruction.opcode() == Opcode::Xpcadd {
+                emitted.relocations.push(Relocation {
+                    addend: 0,
+                    kind: RelocationKind::PcRelative32,
+                    name: "answer".to_owned(),
+                    offset: emitted
+                        .stream
+                        .operand_wire_offset(OperandSite {
+                            instruction: index,
+                            operand: 1,
+                        })
+                        .unwrap(),
+                    place_offset,
+                    target: RelocationTarget::Data,
+                    target_index: 0,
+                    target_offset: 0,
+                });
+            }
+            place_offset += u32::from(instruction.advance());
+        }
+        let definition = DefinedFunction {
+            alignment: RECORD_ALIGNMENT,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: "entry".to_owned(),
+            params: Vec::new(),
+            relocations: emitted.relocations,
+            returns: vec![AbiParam::normal(ScalarType::I64)],
+            stream: emitted.stream,
+        };
         if referenced {
+            let mut missing = Image::empty(Some(0));
+            missing.push_function(Function::defined(DefinedFunction {
+                relocations: Vec::new(),
+                ..definition.clone()
+            }));
+            std::fs::write(&source, image::envelope(&missing, 65536).unwrap())
+                .unwrap();
             assert!(
                 !run(Run {
                     source: &source,
@@ -585,9 +718,8 @@ fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
             );
             assert!(!source.with_extension("bpf").exists());
         }
-        let bytes = std::fs::read(&source).unwrap();
-        let opened = container::decode(&bytes).unwrap();
-        let mut declared = executable::decode(&opened.sections[0]).unwrap();
+        let mut declared = Image::empty(Some(0));
+        declared.push_function(Function::defined(definition));
         declared.push_data(Data {
             alignment: Some(8),
             bytes: 42_u64.to_le_bytes().to_vec(),
@@ -607,7 +739,7 @@ fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
         .unwrap();
         assert_eq!(&linked.data[8..16], &42_u64.to_le_bytes());
         std::fs::write(&source, &bytes).unwrap();
-        for target in ["linux-ebpf", "xdp"] {
+        for target in ["linux-ebpf", "xdp", "ubpf"] {
             success(run(Run {
                 source: &source,
                 arguments: &["build", "--machine", target],
@@ -617,8 +749,29 @@ fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
             let decoded =
                 polytime_machine_linux::Program::decode(&artifact).unwrap();
             let data = decoded.linked_data().unwrap();
-            assert_eq!(data.bytes, linked.data);
-            assert_eq!(data.relocations.len(), 2 * usize::from(referenced));
+            if target == "ubpf" {
+                assert_eq!(data.bytes.len(), 65536);
+                assert_eq!(&data.bytes[..linked.data.len()], &linked.data);
+                assert!(
+                    data.bytes[linked.data.len()..]
+                        .iter()
+                        .all(|&byte| byte == 0)
+                );
+                assert!(data.relocations.is_empty());
+            } else {
+                assert_eq!(data.bytes, linked.data);
+                assert_eq!(data.relocations.len(), 2 * usize::from(referenced));
+                if referenced {
+                    assert!(
+                        !run(Run {
+                            source: &source.with_extension("bpf"),
+                            arguments: &["run", "--machine", "ubpf"],
+                        })
+                        .status
+                        .success()
+                    );
+                }
+            }
             for relocation in &data.relocations {
                 assert_eq!(relocation.data_offset, 8);
                 let pair =
@@ -629,6 +782,37 @@ fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
                 assert_eq!(pair[1], polytime_machine_ebpf::Insn::EMPTY);
             }
             assert_eq!(decoded.encode(), artifact);
+            if target == "ubpf" {
+                for input in [&source, &source.with_extension("bpf")] {
+                    success(run(Run {
+                        source: input,
+                        arguments: &[
+                            "run",
+                            "--machine",
+                            target,
+                            "--machine-expect",
+                            if referenced { "r0=43" } else { "r0=42" },
+                        ],
+                    }));
+                    // A short explicit prefix must not truncate the stored
+                    // allocation or erase its initialized data at offset 8.
+                    let prefix = directory.path().join("prefix.bin");
+                    std::fs::write(&prefix, [0_u8; 8]).unwrap();
+                    success(run(Run {
+                        source: input,
+                        arguments: &[
+                            "run",
+                            "--machine",
+                            target,
+                            "--machine-memory",
+                            prefix.to_str().unwrap(),
+                            "--machine-expect",
+                            if referenced { "r0=43" } else { "r0=42" },
+                        ],
+                    }));
+                }
+                continue;
+            }
             // Both address sites must refer to the same initialized allocation.
             // Each CLI invocation owns a fresh load; no sample reset is
             // implied.

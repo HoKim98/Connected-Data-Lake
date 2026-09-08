@@ -36,6 +36,57 @@ pub struct RawFunction {
     pub start: u32,
 }
 
+/// One data record named by the ordinal the image declares it at, and never
+/// by an address.
+///
+/// This number and a linked address are both spelled `u32`, and one wire
+/// field holds first one and then the other: a `DataAddress` operand carries
+/// the ordinal until the linker resolves the relocation pinned on it, and the
+/// placed address afterwards. A pass that read a linked operand as this type
+/// blamed a record the image never declared, at an ordinal no numbering
+/// reaches. Named, an address cannot arrive where an ordinal belongs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DataOrdinal {
+    /// The ordinal, in the image's own data numbering.
+    pub ordinal: u32,
+}
+
+/// One guest address a linked carrier holds, and never a record ordinal.
+///
+/// The other half of [`DataOrdinal`]'s separation: what a relocated field
+/// holds once the linker has written it, which is the only number a consumer
+/// of a linked body ever decodes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LinkedAddress {
+    /// The address, measured from the start of the guest's data image.
+    pub address: u32,
+}
+
+/// Where the linker placed one data record.
+///
+/// The record's identity and its placed extent, held together so the two
+/// directions a consumer needs are both one lookup: a pre-link carrier names
+/// records by ordinal and asks where one landed, and a linked carrier holds
+/// only addresses and asks which record owns one. A heap boundary record is
+/// placed like any other and answers here with an extent of no bytes, because
+/// it names an address and never an object.
+///
+/// Two merged constants answer the one extent. The grouped placement gives
+/// two non-writable objects with the same bytes, alignment and length a
+/// single address, so their placements differ in nothing but the ordinal, and
+/// either record is the constant.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DataPlacement {
+    /// The address one past the record's last placed byte.
+    pub end: LinkedAddress,
+    /// The record placed.
+    pub record: DataOrdinal,
+    /// The address the record's first placed byte holds.
+    pub start: LinkedAddress,
+    /// Whether the guest may write the record's bytes.
+    pub writable: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LinkedImage {
     /// Every function start a relocation resolved to, anywhere in the image.
@@ -47,6 +98,17 @@ pub struct LinkedImage {
     /// tables, which no instruction of the image ever mentions.
     pub addressed: Vec<u32>,
     pub data: Vec<u8>,
+    /// Where every data record of the image was placed, by ordinal.
+    ///
+    /// The linked bytes above carry addresses and never ordinals: every
+    /// relocated field, a `DataAddress` operand included, is overwritten with
+    /// the address its record was placed at, displaced by the relocation's
+    /// own `target_offset` and addend. A consumer decoding a linked body must
+    /// read such a field as a [`LinkedAddress`], and this table is how it
+    /// reads a record identity back out of one — the placement the linker
+    /// held privately while it resolved, and dropped before anything
+    /// downstream could ask.
+    pub data_placements: Vec<DataPlacement>,
     pub pointers: Vec<(u32, u32)>,
     pub entry: Option<u32>,
     pub functions: Vec<RawFunction>,
@@ -60,6 +122,42 @@ pub struct LinkedImage {
     /// next field.
     pub pointer_width: PointerWidth,
     pub read_only: Vec<Range<usize>>,
+}
+
+impl LinkedImage {
+    /// Answers where one data record was placed.
+    ///
+    /// The direction a consumer still holding the image's own numbering
+    /// reads. A consumer holding a linked operand holds an address and not an
+    /// ordinal, and reads [`LinkedImage::data_record_holding`] instead; the
+    /// parameter type is what keeps it from asking here with the number it
+    /// has.
+    #[inline]
+    pub fn data_placement(&self, record: DataOrdinal) -> Option<DataPlacement> {
+        usize::try_from(record.ordinal)
+            .ok()
+            .and_then(|ordinal| self.data_placements.get(ordinal))
+            .copied()
+    }
+
+    /// Answers which data record owns one linked guest address.
+    ///
+    /// An address is owned where it lands on a placed byte, so the extent
+    /// read here is half-open: the one-past-end address a slice's end pointer
+    /// holds is adjacent to whatever record follows, and a record of no bytes
+    /// — a heap boundary — owns no byte at all. Both answer nothing rather
+    /// than a neighbour. Two merged constants both hold the address and the
+    /// first of them answers, which loses nothing: their placements differ in
+    /// nothing but the ordinal.
+    pub fn data_record_holding(
+        &self,
+        address: LinkedAddress,
+    ) -> Option<DataPlacement> {
+        self.data_placements.iter().copied().find(|placement| {
+            (placement.start.address..placement.end.address)
+                .contains(&address.address)
+        })
+    }
 }
 
 /// One image offered to the linker.
@@ -253,6 +351,10 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
     data_reach
         .try_reserve_exact(image.data().len())
         .map_err(|_| module(ErrorKind::InvalidModule))?;
+    let mut data_placements = Vec::new();
+    data_placements
+        .try_reserve_exact(image.data().len())
+        .map_err(|_| module(ErrorKind::InvalidModule))?;
     for (record, object) in image.data().iter().enumerate() {
         let start = data_starts
             .get(record)
@@ -263,6 +365,14 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
             .and_then(|len| start.checked_add(len))
             .ok_or_else(|| overflow(record))?;
         data_reach.push(Reach { end, start });
+        data_placements.push(DataPlacement {
+            end: LinkedAddress { address: end },
+            record: DataOrdinal {
+                ordinal: record_ordinal(record)?,
+            },
+            start: LinkedAddress { address: start },
+            writable: object.writable,
+        });
     }
 
     let mut addressed = Vec::new();
@@ -376,6 +486,7 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
     Ok(LinkedImage {
         addressed,
         data,
+        data_placements,
         pointers,
         entry,
         functions,
@@ -2107,6 +2218,223 @@ mod tests {
         .unwrap();
 
         assert_eq!(linked.functions[0].params, params);
+    }
+
+    /// Encodes one `DataAddress` body and answers where its `target_index`
+    /// field landed on the wire.
+    ///
+    /// The field is the placement contract's whole subject: it carries a
+    /// [`DataOrdinal`] until the linker resolves the relocation pinned on it,
+    /// and a [`LinkedAddress`] afterwards.
+    fn address_stream() -> (InstructionStream, u32) {
+        let stream = InstructionStream::try_encoded(&[
+            InstructionRecord {
+                advance: 10,
+                opcode: Opcode::DataAddress,
+                operand_offset: 1,
+                operands: vec![0; 9],
+            },
+            InstructionRecord {
+                advance: 1,
+                opcode: Opcode::Ret,
+                operand_offset: 1,
+                operands: vec![],
+            },
+        ])
+        .unwrap();
+        let index = stream
+            .operand_wire_offset(OperandSite {
+                instruction: 0,
+                operand: 1,
+            })
+            .unwrap();
+        (stream, index)
+    }
+
+    /// The image whose one body takes a data record's address.
+    ///
+    /// Two data records, so the referenced record's ordinal and its placed
+    /// address cannot coincide: the writable record is declared first and the
+    /// read-only one it references second, and the grouped placement moves
+    /// the read-only one ahead of it anyway.
+    struct Addressing {
+        /// What the relocation adds beyond the field it resolves.
+        addend: i64,
+        /// Which absolute spelling the relocation uses.
+        kind: RelocationKind,
+        /// Where inside the record the reference points.
+        target_offset: u32,
+    }
+
+    fn addressing_image(addressing: Addressing) -> (Image, u32) {
+        let Addressing {
+            addend,
+            kind,
+            target_offset,
+        } = addressing;
+        let (stream, index) = address_stream();
+        let mut image = Image::empty(Some(0));
+        image.push_function(Function::defined(DefinedFunction {
+            alignment: 1,
+            call_conv: CallingConvention::Fast,
+            linkage: Linkage::Export,
+            name: "entry".to_string(),
+            params: vec![],
+            returns: vec![],
+            stream,
+            relocations: vec![Relocation {
+                addend,
+                kind,
+                name: "constant".to_string(),
+                offset: index,
+                place_offset: 2,
+                target: RelocationTarget::Data,
+                target_index: 1,
+                target_offset,
+            }],
+        }));
+        image.push_data(Data {
+            alignment: Some(8),
+            bytes: vec![0xAA; 8],
+            linkage: Linkage::Local,
+            name: "mutable".to_string(),
+            relocations: vec![],
+            tls: false,
+            writable: true,
+        });
+        image.push_data(Data {
+            alignment: Some(4),
+            bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            linkage: Linkage::Local,
+            name: "constant".to_string(),
+            relocations: vec![],
+            tls: false,
+            writable: false,
+        });
+        (image, index)
+    }
+
+    /// A linked `DataAddress` operand is an address, and the placement table
+    /// is how a consumer reads the record back out of it.
+    ///
+    /// The exact confusion this refuses ran: a lane decoded the resolved
+    /// field of a linked body as the record ordinal it held before linking,
+    /// and blamed a record ordinal in the tens of thousands that no image
+    /// declares. Both absolute spellings are exercised, because a wide symbol
+    /// relocation is four bytes in code and eight in data, and the code width
+    /// is the one a decoded operand carries.
+    #[test]
+    fn a_linked_data_address_operand_is_an_address_and_never_an_ordinal() {
+        for kind in [RelocationKind::Absolute32, RelocationKind::Absolute64] {
+            let (image, index) = addressing_image(Addressing {
+                addend: 1,
+                kind,
+                target_offset: 2,
+            });
+            let linked = link_image(Linking {
+                entry: Entry::Required,
+                heap_end: None,
+                image: &image,
+            })
+            .unwrap();
+            let offset = usize::try_from(index).unwrap();
+            let operand = u32::from_le_bytes(
+                linked.functions[0].code[offset..offset + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            let placement = linked
+                .data_placement(DataOrdinal { ordinal: 1 })
+                .unwrap();
+
+            assert_eq!(operand, placement.start.address + 2 + 1);
+            assert_ne!(operand, 1, "the operand kept the ordinal it held");
+            assert!(!placement.writable);
+            assert!(
+                linked
+                    .data_placement(DataOrdinal { ordinal: 0 })
+                    .unwrap()
+                    .writable
+            );
+            let holding = linked
+                .data_record_holding(LinkedAddress { address: operand })
+                .unwrap();
+            assert_eq!(holding.record, DataOrdinal { ordinal: 1 });
+            assert_eq!(holding.start, placement.start);
+        }
+    }
+
+    /// Two merged constants answer one extent under two ordinals.
+    ///
+    /// The grouped placement gives two non-writable objects with the same
+    /// bytes, alignment and length a single address, so the table has to
+    /// answer both ordinals with that address rather than an address only one
+    /// of them was placed at.
+    #[test]
+    fn merged_constants_answer_one_placement_under_two_ordinals() {
+        let (image, _) = addressing_image(Addressing {
+            addend: 0,
+            kind: RelocationKind::Absolute32,
+            target_offset: 0,
+        });
+        let mut image = image;
+        image.push_data(Data {
+            alignment: Some(4),
+            bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            linkage: Linkage::Local,
+            name: "constant_again".to_string(),
+            relocations: vec![],
+            tls: false,
+            writable: false,
+        });
+
+        let linked = link_image(Linking {
+            entry: Entry::Required,
+            heap_end: None,
+            image: &image,
+        })
+        .unwrap();
+        let first = linked.data_placement(DataOrdinal { ordinal: 1 }).unwrap();
+        let second = linked.data_placement(DataOrdinal { ordinal: 2 }).unwrap();
+
+        assert_eq!(first.start, second.start);
+        assert_eq!(first.end, second.end);
+        assert_ne!(first.record, second.record);
+        assert_eq!(
+            linked.data_record_holding(first.start).unwrap().start,
+            first.start,
+        );
+    }
+
+    /// A heap boundary is placed as an address that owns no byte.
+    ///
+    /// The two boundary records carry no bytes, so their placements state the
+    /// two numbers they stand for and nothing a reverse lookup may answer: an
+    /// address inside the heap belongs to the guest's allocator and never to
+    /// a record of the image.
+    #[test]
+    fn heap_boundaries_are_placed_as_addresses_that_own_no_byte() {
+        let linked = link_image(Linking {
+            entry: Entry::Required,
+            heap_end: Some(4096),
+            image: &stated_image(Stating {
+                names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
+                read: 0,
+            }),
+        })
+        .unwrap();
+        let base = linked.data_placement(DataOrdinal { ordinal: 0 }).unwrap();
+        let end = linked.data_placement(DataOrdinal { ordinal: 1 }).unwrap();
+
+        assert_eq!(base.start.address, u32::from(heap_grain().bytes()));
+        assert_eq!(base.end, base.start);
+        assert_eq!(end.start.address, 4096);
+        assert_eq!(end.end, end.start);
+        assert_eq!(linked.data_record_holding(base.start), None);
+        assert_eq!(
+            linked.data_record_holding(LinkedAddress { address: 0 }),
+            None,
+        );
     }
 }
 

@@ -23,6 +23,12 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
         bodies: &allocated.program,
         machine: &mut machine,
     })?;
+    if !machine.symbol_relocations().is_empty() {
+        bail!(
+            InvalidData,
+            "eBPF data symbols have no linked object placement"
+        )
+    }
     let bytes = relocate(Relocating {
         instructions: machine.instructions(),
         opened: machine.opened(),

@@ -124,6 +124,29 @@ struct ImmediateHalves {
     high: i32,
 }
 
+/// One data record's placement in the linked guest image.
+///
+/// The index is the original executable data-record ordinal, never a byte
+/// offset. The linker supplies the address after alignment, grouping and heap
+/// boundary placement; a consumer must not reconstruct it from declaration
+/// order. Address formation permits the object's one-past address.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DataSymbol {
+    pub target_index: u32,
+    pub guest_address: u32,
+    pub byte_length: u32,
+}
+
+/// Immutable placements borrowed for symbolic `DataAddress` emission.
+///
+/// Bind before emitting any records. Copy the same linker's initialized data
+/// into guest linear memory separately. `Xpcadd` already carries a resolved
+/// address and does not consult this table. Rebinding requires `forget` and
+/// re-emission because emitted words contain the resolved address.
+pub struct DataSymbols<'a> {
+    pub symbols: &'a [DataSymbol],
+}
+
 /// A separately lent guest stack window, disjoint from linear memory.
 pub struct Stack<'a> {
     /// Guest address of the first borrowed byte.
@@ -328,6 +351,7 @@ pub struct UbpfMachine<
     helper: Option<Helper>,
     unwind_helper: Option<u32>,
     linear: &'a mut [u8],
+    data_symbols: &'a [DataSymbol],
     stack: Option<Stack<'a>>,
     packets: &'a [Context<'a>],
     provenance: [Option<PacketPointer>; MACHINE_REGISTERS],
@@ -367,6 +391,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             helper: None,
             unwind_helper: None,
             linear,
+            data_symbols: &[],
             stack: None,
             packets: &[],
             provenance: [None; MACHINE_REGISTERS],
@@ -393,6 +418,47 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             frame_steps: [crate::frame::Step::EMPTY; STEPS],
             transfer_origins: [0; STEPS],
         }
+    }
+
+    /// Binds authoritative data placements before an instruction image opens.
+    ///
+    /// Invalid bindings leave the previous table intact. This validates the
+    /// 32-bit linked address domain, not runtime load/store admission.
+    #[inline]
+    pub fn bind_data_symbols(
+        &mut self,
+        binding: DataSymbols<'a>,
+    ) -> Result<()> {
+        if self.open.is_some() || self.written != 0 {
+            bail!(
+                InvalidInput,
+                "data placements require an empty instruction image"
+            )
+        }
+        for (index, symbol) in binding.symbols.iter().enumerate() {
+            symbol
+                .guest_address
+                .checked_add(symbol.byte_length)
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "data record {} exceeds the linked address domain",
+                        symbol.target_index
+                    )
+                })?;
+            if binding.symbols[..index]
+                .iter()
+                .any(|previous| previous.target_index == symbol.target_index)
+            {
+                bail!(
+                    InvalidInput,
+                    "data record {} has duplicate placements",
+                    symbol.target_index
+                )
+            }
+        }
+        self.data_symbols = binding.symbols;
+        Ok(())
     }
 
     /// Lends packet contexts independently of the mutable guest address space.
@@ -809,6 +875,11 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 continue;
             }
             match selected.opcode()? {
+                Opcode::DataAddress => {
+                    counting.put(Insn::EMPTY)?;
+                    counting.put(Insn::EMPTY)?;
+                    continue;
+                }
                 Opcode::XLoad8U32O32 => {
                     counting.put(Insn::EMPTY)?;
                     continue;
@@ -15769,7 +15840,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     None,
                     None,
                 ],
-                immediate: 0,
+                // Preserve the symbolic addend until finish resolves the
+                // binding.
+                immediate: i64::from(operands.target_offset),
                 auxiliary: operands.target_index,
                 target: None,
                 callee: None,
@@ -16460,6 +16533,55 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 None => None,
             };
             match emit.opcode()? {
+                Opcode::DataAddress => {
+                    let target_index = emit.auxiliary;
+                    let target_offset =
+                        u32::try_from(emit.immediate).map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "DataAddress lost its symbolic offset"
+                            )
+                        })?;
+                    let into =
+                        self.guest(emit.registers[0].ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "DataAddress lost its destination"
+                            )
+                        })?)?;
+                    let symbol = self.data_symbols.iter().find(|symbol| {
+                        symbol.target_index == target_index
+                    }).ok_or_else(|| {
+                        error!(InvalidData, "DataAddress data record {target_index} has no linked placement")
+                    })?;
+                    let address = symbol.guest_address.checked_add(target_offset)
+                        .filter(|_| target_offset <= symbol.byte_length)
+                        .ok_or_else(|| {
+                            error!(InvalidData, "DataAddress offset {target_offset} leaves data record {target_index}")
+                        })?;
+                    let halves =
+                        ImmediateHalves::from_value(u64::from(address));
+                    assembler.put(Insn {
+                        opcode: LD | MODE_IMM | SIZE_DW,
+                        registers: RegisterPair {
+                            destination: into,
+                            source: BpfRegister::R0,
+                        }
+                        .byte(),
+                        offset: 0,
+                        immediate: halves.low,
+                    })?;
+                    assembler.put(Insn {
+                        opcode: 0,
+                        registers: RegisterPair {
+                            destination: BpfRegister::R0,
+                            source: BpfRegister::R0,
+                        }
+                        .byte(),
+                        offset: 0,
+                        immediate: halves.high,
+                    })?;
+                }
                 Opcode::XLoad8U32O32 => {
                     assembler.put(Insn {
                         opcode: 0x12,
@@ -31569,14 +31691,46 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::DataAddress<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::DataAddress {
-            into: _,
-            target_index: _,
-            target_offset: _,
+            into,
+            target_index,
+            target_offset,
         } = *operands;
-        bail!(
-            Unsupported,
-            "eBPF cannot materialize the linked-image address for `DataAddress`"
-        )
+        let into = self.guest(into.register)?;
+        let symbol = self.data_symbols.iter().find(|symbol| {
+            symbol.target_index == target_index
+        }).ok_or_else(|| {
+            error!(InvalidData, "DataAddress data record {target_index} has no linked placement")
+        })?;
+        let address = symbol.guest_address.checked_add(target_offset)
+            .filter(|_| target_offset <= symbol.byte_length)
+            .ok_or_else(|| {
+                error!(InvalidData, "DataAddress offset {target_offset} leaves data record {target_index}")
+            })?;
+        let halves = ImmediateHalves::from_value(u64::from(address));
+        self.encode(Insn {
+            opcode: LD | MODE_IMM | SIZE_DW,
+            registers: RegisterPair {
+                destination: into,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: halves.low,
+        })?;
+        self.encode(Insn {
+            opcode: 0,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: 0,
+            immediate: halves.high,
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -32972,6 +33126,18 @@ mod tests {
                                     .lower(&selected[0].encoding()?, distance)
                             });
 
+                            let data_symbols = [super::DataSymbol {
+                                target_index: 1,
+                                guest_address: 24,
+                                byte_length: 8,
+                            }];
+                            machine
+                                .bind_data_symbols(super::DataSymbols {
+                                    symbols: &data_symbols,
+                                })
+                                .expect(
+                                    "the census binds the symbolic data record",
+                                );
                             Emitter::open(&mut machine, 0)
                                 .expect("the direct record opens");
                             let direct = Emitter::emit(&mut machine, &built);
