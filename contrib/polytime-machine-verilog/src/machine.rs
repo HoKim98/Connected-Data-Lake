@@ -129,6 +129,7 @@ enum Port {
 /// [`Environment::registers`] before [`Environment::enter`] and the returned
 /// values remain there afterward.
 pub struct VerilogMachine<'a, const REGISTERS: usize> {
+    assembled: bool,
     board: &'static FpgaBoard,
     bodies: &'a [Body],
     code: &'a [u8],
@@ -185,6 +186,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         let board = options.board()?;
         let stack = linear_length(linear)?;
         Ok(Self {
+            assembled: false,
             board,
             bodies,
             code,
@@ -230,6 +232,9 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     /// written once every record is closed rather than by any one of
     /// them.
     pub fn emit_top(&mut self) -> Result<usize> {
+        if self.assembled {
+            return Ok(self.emitted);
+        }
         if self.opened.is_some() {
             bail!(InvalidInput, "a record is still open for emission")
         }
@@ -252,6 +257,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         }
         emit::module_close(&mut sink)?;
         self.emitted = sink.written();
+        self.assembled = true;
         Ok(self.emitted)
     }
 
@@ -1132,6 +1138,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
+        if self.assembled || self.emitted_records.iter().any(|emitted| emitted.record == record) {
+            bail!(InvalidInput, "the record is already part of the emitted circuit")
+        }
         if self.opened.is_some() {
             bail!(InvalidInput, "a record stands open for emission")
         }
@@ -1263,6 +1272,8 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call1(&mut self, operands: &carried::Call1<'_>) -> Result<()> {
         let _ = operands;
+        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(0).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
         self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
         let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
         let mut sink = Sink::new(room);
@@ -1286,6 +1297,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call2(&mut self, operands: &carried::Call2<'_>) -> Result<()> {
         let _ = operands;
+        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(usize::from(operands.argument1.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(1).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
         self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
         let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
         let mut sink = Sink::new(room);
@@ -1312,6 +1326,10 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call3(&mut self, operands: &carried::Call3<'_>) -> Result<()> {
         let _ = operands;
+        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(usize::from(operands.argument1.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(usize::from(operands.argument2.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(2).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
         self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
         let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
         let mut sink = Sink::new(room);
@@ -1341,6 +1359,11 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
     #[inline]
     fn emit_Call4(&mut self, operands: &carried::Call4<'_>) -> Result<()> {
         let _ = operands;
+        self.registers.get(usize::from(operands.argument0.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(usize::from(operands.argument1.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(usize::from(operands.argument2.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(usize::from(operands.argument3.register.number())).ok_or_else(|| error!(InvalidInput, "the call argument is outside the register file"))?;
+        self.registers.get(3).ok_or_else(|| error!(InvalidInput, "the register file has no room for the call arguments"))?;
         self.opened.ok_or_else(|| error!(InvalidInput, "no record is open for emission"))?;
         let room = self.object.get_mut(self.emitted..).ok_or_else(|| error!(StorageFull, "the object buffer is too small"))?;
         let mut sink = Sink::new(room);

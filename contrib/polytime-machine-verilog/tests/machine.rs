@@ -2005,7 +2005,7 @@ const LIVE_STATE_FLOOR: usize = 64;
 /// depends on how the reset and the enable came out, and what is being asked
 /// here is how much state survived and not which flop holds it.
 fn flops(said: &str) -> usize {
-    let Some(hierarchy) = said.split("=== design hierarchy ===").nth(1) else {
+    let Some(hierarchy) = said.rsplit("=== polytime_top ===").next() else {
         return 0;
     };
     hierarchy

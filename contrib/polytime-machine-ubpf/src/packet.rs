@@ -136,8 +136,13 @@ pub(crate) fn linux_position(position: LinuxPosition<'_>) -> Option<u64> {
     let LinuxPosition { context, offset } = position;
     match offset {
         0.. => context.data_start.bytes.checked_add(offset as u64),
-        -0x10_0000..=-1 => context.network_start.bytes.checked_add((offset + 0x10_0000) as u64),
-        -0x20_0000..=-0x10_0001 => context.mac_start.and_then(|origin| origin.bytes.checked_add((offset + 0x20_0000) as u64)),
+        -0x10_0000..=-1 => context
+            .network_start
+            .bytes
+            .checked_add((offset + 0x10_0000) as u64),
+        -0x20_0000..=-0x10_0001 => context.mac_start.and_then(|origin| {
+            origin.bytes.checked_add((offset + 0x20_0000) as u64)
+        }),
         _ => None,
     }
 }

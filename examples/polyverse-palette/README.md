@@ -6,6 +6,8 @@
 ## 1. 색을 구조체로 표현하기
 
 ```rust
+#[derive(Clone, Copy)]
+#[repr(C)]
 pub struct Color {
     pub red: f32,
     pub green: f32,
@@ -36,12 +38,25 @@ Color {
 require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
 ```
 
-색을 반환하는 함수 자체를 검사합니다. LLVM과 Cranelift에서 이 증명을 통과해
-PolyASM 산출물을 생성했습니다. 구조체 반환 ABI와 shader 저장 명령을 연결하는
-작업이 남아 있어 GPU 실행은 아직 완료되지 않았습니다. GPU 실행을 확인할 수
-있는 예제는 [그라데이션](../polyverse-gradient/README.md)입니다.
+색을 반환하는 함수 자체를 검사합니다. LLVM과 Cranelift 모두 이 증명을
+통과하며, 생성한 PolyASM은 네이티브 wgpu와 브라우저 WebGPU에서 같은 RGBA
+픽셀을 만듭니다.
+
+## 4. 화면에 표시하기
 
 ```sh
 cargo run -p polyasm-examples --features std -- palette \
-  --toolchain polyasm-stage1 --backend cranelift
+  --toolchain polyasm-stage1 --backend cranelift \
+  --output /mnt/build/polyverse-palette
+
+cargo run -p wasm-direct --features tracing -- run \
+  --gui --gui-color rgba /mnt/build/polyverse-palette/polyverse_palette_example.poly
 ```
+
+`--gui`는 기본 GUI 엔진인 Polyverse 창을 엽니다. `--gui-engine polyverse`로도
+선택할 수 있습니다. 먼저 WGSL 파일을 만들려면 위 명령의 `run`을 `build`로
+바꾸면 됩니다. LLVM 산출물은 `--gui-horizontal-register r1
+--gui-vertical-register r2`도 지정합니다.
+
+[브라우저 검증 문서](../../contrib/polyasm-examples/README.md#브라우저-webgpu)에서
+같은 함수를 WebGPU로 실행하고 실제 픽셀을 비교하는 방법을 따라 할 수 있습니다.

@@ -20,8 +20,8 @@ use super::{BasicOperand, Lowering};
 
 pub(super) struct Call<'name, 'ctx> {
     pub instruction: InstructionValue<'ctx>,
-    pub order: usize,
     pub name: &'name str,
+    pub order: usize,
 }
 
 pub(crate) fn recognizes(name: &str) -> bool {
@@ -252,6 +252,7 @@ impl<'ctx> Lowering<'_, 'ctx> {
         } = call;
         let mut temporary = Vec::new();
         let context = self.operand(instruction, 0, &mut temporary)?;
+        let context_held = self.holding(&[context]);
         match name {
             "__polyasm_packet_data_load8_abs" => {
                 let Some(BasicValueEnum::IntValue(displacement)) = instruction
@@ -862,6 +863,7 @@ impl<'ctx> Lowering<'_, 'ctx> {
                 "the packet lowering received an unknown intrinsic"
             ),
         }
+        self.unhold(context_held);
         self.discard(temporary);
         Ok(())
     }

@@ -1,18 +1,9 @@
-//! The machine userspace BPF is.
+//! Direct emission and execution for the userspace BPF target.
 //!
-//! It is one instruction set and two machines. This machine lowers every typed
-//! opcode directly into its own arena using the eBPF vocabulary, word for
-//! word; what makes it different is that nothing above it proves anything
-//! about those words first, and that the program runs here, in this process,
-//! rather than being handed to a loader.
-//!
-//! The two places this machine is not the kernel's are exactly the two places
-//! a placement decision has to read: [`Machine::capabilities`] and the
-//! [`crate::options::UbpfMachineOptions`] its lowering follows.
-//!
-//! Nothing here allocates. The register file is a fixed array whose width is
-//! the trait's own parameter, the return stack is a fixed array whose depth
-//! is another, and linear memory is a slice the caller lends.
+//! Ordinary instructions use the eBPF wire vocabulary. Native packet
+//! instructions carry their exact PolyASM tags and operate on explicitly lent
+//! contexts. Register values, pointer identities, guest memory, emitted words
+//! and suspended calls remain owned by this machine.
 
 use ::core::num::NonZeroU32;
 
@@ -27,15 +18,14 @@ use ::polytime_core::{
     Result,
     capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
     environment::{Calling, Environment},
-    packet::{Context, ContextAddress, Identity, Lookup},
     machine::{
         Bounding, Called, Emitter, Finishing, Labeled, Machine, Selecting,
         Trapped,
     },
+    packet::{Context, ContextAddress, Identity, Lookup},
 };
 use ::polytime_machine_ebpf::{
     BpfMachineOptions, Fixup, INSTRUCTION_BYTES, Insn, Opened, Relocation,
-    Selected,
     consts::{
         ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG, CALL_PSEUDO,
         CARRY, FRAME_POINTER, HALF_WORD_BITS, JMP, JMP32, LD, LDX,
@@ -47,7 +37,7 @@ use ::polytime_machine_ebpf::{
         SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER,
         STX, UNRESOLVED_TRANSFER, WORD_BITS,
     },
-    select::{self, Assembler, Bytes, Counted},
+    select::{Assembler, Bytes, Counted},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -60,11 +50,12 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, PRESERVED_REGISTERS},
     options::UbpfMachineOptions,
-    packet::{self, Packets, NATIVE_PACKET},
+    packet::{self, NATIVE_PACKET, Packets},
     run::{
         Atomic, HostCallSource, Shape, TransferDistance, atomic, extended,
         narrowed, operate, shape, swapped, taken, widened,
     },
+    selection::Selected,
 };
 
 /// One physical register named by an eBPF instruction word.
@@ -395,9 +386,13 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         for (index, context) in binding.contexts.iter().copied().enumerate() {
             packet::validate(context)?;
             if binding.contexts[..index].iter().any(|previous| {
-                previous.address == context.address || previous.identity == context.identity
+                previous.address == context.address
+                    || previous.identity == context.identity
             }) {
-                bail!(InvalidInput, "packet contexts repeat an address or identity")
+                bail!(
+                    InvalidInput,
+                    "packet contexts repeat an address or identity"
+                )
             }
         }
         self.packets = binding.contexts;
@@ -718,17 +713,20 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 
     /// Counts physical words without assuming the kernel packet lowering size.
     fn selected_slot(&self, position: SelectionPosition<'_>) -> Result<u32> {
-        let before = position.emits.get(..position.upto)
-            .ok_or_else(|| error!(InvalidData, "a selected branch leaves its record"))?;
-        let mut counting = Assembler::new(&self.emission, REGISTERS, Counted, 0);
+        let before = position.emits.get(..position.upto).ok_or_else(|| {
+            error!(InvalidData, "a selected branch leaves its record")
+        })?;
+        let mut counting =
+            Assembler::new(&self.emission, REGISTERS, Counted, 0);
         for selected in before {
             match selected.opcode()?.operand_layout() {
                 ::polyasm_format::executable::OperandLayout::PacketAbsolute
                 | ::polyasm_format::executable::OperandLayout::PacketIndirect
-                | ::polyasm_format::executable::OperandLayout::PacketBoundary => {
+                | ::polyasm_format::executable::OperandLayout::PacketBoundary =>
+                {
                     counting.put(Insn::EMPTY)?;
                 }
-                _ => counting.lower(selected, Some(0))?,
+                _ => counting.lower(&selected.encoding()?, Some(0))?,
             }
         }
         Ok(counting.written())
@@ -900,17 +898,39 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// Reads one little-endian cell of `bytes` bytes.
     fn peek(&self, base: BpfRegister, offset: i16, bytes: u32) -> Result<u64> {
         if let Some(identity) = self.provenance[base.index()] {
-            let context = self.packets.iter().find(|context| context.identity == identity)
-                .ok_or_else(|| error!(InvalidInput, "packet pointer lost its context"))?;
-            let address = self.read(base)?.checked_add_signed(i64::from(offset))
-                .ok_or_else(|| error!(InvalidInput, "packet pointer arithmetic overflows"))?;
-            let position = address.checked_sub(context.storage.address.value)
+            let context = self
+                .packets
+                .iter()
+                .find(|context| context.identity == identity)
+                .ok_or_else(|| {
+                    error!(InvalidInput, "packet pointer lost its context")
+                })?;
+            let address = self
+                .read(base)?
+                .checked_add_signed(i64::from(offset))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "packet pointer arithmetic overflows")
+                })?;
+            let position = address
+                .checked_sub(context.storage.address.value)
                 .and_then(|position| usize::try_from(position).ok())
-                .ok_or_else(|| error!(InvalidInput, "packet pointer precedes its allocation"))?;
-            let end = position.checked_add(bytes.to_usize())
-                .ok_or_else(|| error!(InvalidInput, "packet pointer access overflows"))?;
-            let source = context.storage.bytes.get(position..end)
-                .ok_or_else(|| error!(InvalidInput, "packet pointer leaves its contiguous allocation"))?;
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "packet pointer precedes its allocation"
+                    )
+                })?;
+            let end =
+                position.checked_add(bytes.to_usize()).ok_or_else(|| {
+                    error!(InvalidInput, "packet pointer access overflows")
+                })?;
+            let source =
+                context.storage.bytes.get(position..end).ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "packet pointer leaves its contiguous allocation"
+                    )
+                })?;
             let mut value = [0; 8];
             value[..source.len()].copy_from_slice(source);
             return Ok(u64::from_le_bytes(value));
@@ -1148,49 +1168,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// Answers what userspace BPF can do, which is the same instruction set
     /// under none of the verifier's restrictions.
     ///
-    /// Five fields differ from the kernel machine's and nothing else does.
-    /// `ground` is hosted rather than virtual, because this runs in a process
-    /// and can be handed a pointer to that process's memory. `heap` is true
-    /// for the same reason. `linear_bytes` is the window the caller lent
-    /// rather than zero, because there is no verifier to demand a proof
-    /// before it is addressed. `stack_bytes` is what a caller asked for
-    /// rather than five hundred and twelve. And
-    /// `integer_divide` is true by default, because whether a signed divide
-    /// exists is a question about which revision of the instruction set the
-    /// runtime implements, and the runtime is the one in this crate.
-    ///
-    /// [`Capabilities::requires`] is the last difference and the one this
-    /// pair is built to produce. It is empty here and it is
-    /// [`::polytime_machine_ebpf::consts::REQUIRES`] on the kernel machine,
-    /// and that one field is the whole of what a verifier is to a placement:
-    /// the kernel machine names `Role::Loops`, `Demands::met_by` reads the
-    /// chain's verdict for that role, and a record whose loops nothing proved
-    /// to end is declined before it is walked. A userspace run has no loader
-    /// above it, names nobody, and takes the body.
-    ///
-    /// Naming the role *is* the demand, and no field of this machine's says
-    /// it a second time. Whether a body's loops are bounded is a question
-    /// answered over the body's own steps, which is a plugin's subject and
-    /// never a machine's; a `bounded_loops` beside the name is a second
-    /// answer to one question and is gone. So is every ceiling: how many
-    /// instructions a body may hold and how deep it may call are numbers a
-    /// check enforces, so they are a plugin's too.
-    ///
-    /// This is therefore the one answer
-    /// [`crate::UbpfMachineOptions::as_the_kernel_would`] does not reach.
-    /// That policy changes numbers, and the plugin chain is not a number this
-    /// machine holds.
-    ///
-    /// # What may take a body away
-    ///
-    /// [`::polytime_core::capability::Context::None`], inherited from
-    /// [`Capabilities::BPF`], and the same answer the kernel machine gives.
-    /// [`Self::enter`] runs a record to its `exit` in this process and there
-    /// is no point at which it hands the target over: the register file, the
-    /// frame pointer and the return stack are this machine's own fields and
-    /// could be described to a scheduler, but nothing here suspends and
-    /// nothing above it resumes. Answering [`Context::Cooperative`] would name
-    /// a yield this runtime does not have.
+    /// Describes the hosted register file and caller-supplied address space.
+    /// Plugin requirements remain placement policy; the execution engine does
+    /// not substitute a verifier or invent a cooperative suspension point.
     fn capabilities(&self) -> Capabilities {
         let mut instructions =
             Instructions::FUSED_BRANCH.union(Instructions::FOLD_IMMEDIATE);
@@ -1217,12 +1197,16 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
 
     #[inline]
     fn linear(&mut self) -> &mut [u8] {
+        self.stored_pointers = [None; STEPS];
         self.linear
     }
 
     #[inline]
     fn packet(&mut self, lookup: Lookup) -> Option<Context<'_>> {
-        self.packets.iter().copied().find(|context| context.address == lookup.address)
+        self.packets
+            .iter()
+            .copied()
+            .find(|context| context.address == lookup.address)
     }
 
     /// Answers the guest file, which is the front of the eBPF file.
@@ -1236,6 +1220,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     /// the guest can name.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
+        self.provenance = [None; MACHINE_REGISTERS];
         let guest = if REGISTERS < MACHINE_REGISTERS {
             REGISTERS
         } else {
@@ -1272,20 +1257,59 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             match shape(insn)? {
                 Shape::PacketDataLoad8Abs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = Some(context.data_start).and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1297,20 +1321,59 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketDataLoad16BeAbs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = Some(context.data_start).and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1322,20 +1385,59 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketDataLoad32BeAbs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = Some(context.data_start).and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1346,21 +1448,69 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketDataLoad8Ind => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = Some(context.data_start).and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1371,21 +1521,69 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketDataLoad16BeInd => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = Some(context.data_start).and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1396,21 +1594,69 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketDataLoad32BeInd => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.data_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = Some(context.data_start).and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1422,20 +1668,59 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketMacLoad8Abs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = context.mac_start.and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1447,20 +1732,59 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketMacLoad16BeAbs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = context.mac_start.and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1472,20 +1796,59 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketMacLoad32BeAbs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = context.mac_start.and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1496,21 +1859,69 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketMacLoad8Ind => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = context.mac_start.and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1521,21 +1932,69 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketMacLoad16BeInd => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = context.mac_start.and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1546,21 +2005,69 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketMacLoad32BeInd => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = context.mac_start.and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start = context.mac_start.and_then(|origin| {
+                        origin.bytes.checked_add_signed(offset)
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1572,20 +2079,60 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketNetworkLoad8Abs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start =
+                        Some(context.network_start).and_then(|origin| {
+                            origin.bytes.checked_add_signed(offset)
+                        });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1597,20 +2144,60 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketNetworkLoad16BeAbs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start =
+                        Some(context.network_start).and_then(|origin| {
+                            origin.bytes.checked_add_signed(offset)
+                        });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1622,20 +2209,60 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::PacketNetworkLoad32BeAbs => {
                     let offset = i64::from(insn.immediate);
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start =
+                        Some(context.network_start).and_then(|origin| {
+                            origin.bytes.checked_add_signed(offset)
+                        });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1646,21 +2273,70 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketNetworkLoad8Ind => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start =
+                        Some(context.network_start).and_then(|origin| {
+                            origin.bytes.checked_add_signed(offset)
+                        });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1671,21 +2347,70 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketNetworkLoad16BeInd => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start =
+                        Some(context.network_start).and_then(|origin| {
+                            origin.bytes.checked_add_signed(offset)
+                        });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1696,21 +2421,70 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketNetworkLoad32BeInd => {
-                    let offset = self.read(BpfRegister::decode(u8::try_from(insn.immediate).map_err(|_| error!(InvalidData, "packet offset names no register"))?)?)?.to_signed();
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet read has no execution context"))?;
-                    let start = Some(context.network_start).and_then(|origin| origin.bytes.checked_add_signed(offset));
+                    let offset = self
+                        .read(BpfRegister::decode(
+                            u8::try_from(insn.immediate).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "packet offset names no register"
+                                )
+                            })?,
+                        )?)?
+                        .to_signed();
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet read has no execution context"
+                        )
+                    })?;
+                    let start =
+                        Some(context.network_start).and_then(|origin| {
+                            origin.bytes.checked_add_signed(offset)
+                        });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1721,39 +2495,115 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(destination, value)?;
                 }
                 Shape::PacketDataStart => {
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet boundary has no execution context"))?;
-                    let value = context.storage.address.value.checked_add(context.data_start.bytes)
-                        .ok_or_else(|| error!(InvalidInput, "packet boundary overflows"))?;
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet boundary has no execution context"
+                        )
+                    })?;
+                    let value = context
+                        .storage
+                        .address
+                        .value
+                        .checked_add(context.data_start.bytes)
+                        .ok_or_else(|| {
+                            error!(InvalidInput, "packet boundary overflows")
+                        })?;
                     let identity = context.identity;
                     self.write(destination, value)?;
                     self.provenance[destination.index()] = Some(identity);
                 }
                 Shape::PacketDataEnd => {
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(source)? } })
-                        .ok_or_else(|| error!(InvalidInput, "packet boundary has no execution context"))?;
-                    let value = context.storage.address.value.checked_add(context.storage.bytes.len() as u64)
-                        .ok_or_else(|| error!(InvalidInput, "packet boundary overflows"))?;
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(source)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "packet boundary has no execution context"
+                        )
+                    })?;
+                    let value = context
+                        .storage
+                        .address
+                        .value
+                        .checked_add(context.storage.bytes.len() as u64)
+                        .ok_or_else(|| {
+                            error!(InvalidInput, "packet boundary overflows")
+                        })?;
                     let identity = context.identity;
                     self.write(destination, value)?;
                     self.provenance[destination.index()] = Some(identity);
                 }
                 Shape::LinuxLoad8Abs => {
                     let offset = insn.immediate;
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
-                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
-                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(BpfRegister::R6)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "Linux packet load has no skb execution context"
+                        )
+                    })?;
+                    let start = packet::linux_position(packet::LinuxPosition {
+                        context,
+                        offset,
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1765,20 +2615,60 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::LinuxLoad16BeAbs => {
                     let offset = insn.immediate;
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
-                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
-                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(BpfRegister::R6)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "Linux packet load has no skb execution context"
+                        )
+                    })?;
+                    let start = packet::linux_position(packet::LinuxPosition {
+                        context,
+                        offset,
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1790,20 +2680,60 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::LinuxLoad32BeAbs => {
                     let offset = insn.immediate;
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
-                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
-                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(BpfRegister::R6)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "Linux packet load has no skb execution context"
+                        )
+                    })?;
+                    let start = packet::linux_position(packet::LinuxPosition {
+                        context,
+                        offset,
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1814,21 +2744,63 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(BpfRegister::R0, value)?;
                 }
                 Shape::LinuxLoad8Ind => {
-                    let offset = low(self.read(source)?).wrapping_add(insn.immediate as u32) as i32;
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
-                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
-                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let offset = low(self.read(source)?)
+                        .wrapping_add(insn.immediate as u32)
+                        as i32;
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(BpfRegister::R6)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "Linux packet load has no skb execution context"
+                        )
+                    })?;
+                    let start = packet::linux_position(packet::LinuxPosition {
+                        context,
+                        offset,
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..1_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1839,21 +2811,63 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(BpfRegister::R0, value)?;
                 }
                 Shape::LinuxLoad16BeInd => {
-                    let offset = low(self.read(source)?).wrapping_add(insn.immediate as u32) as i32;
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
-                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
-                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let offset = low(self.read(source)?)
+                        .wrapping_add(insn.immediate as u32)
+                        as i32;
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(BpfRegister::R6)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "Linux packet load has no skb execution context"
+                        )
+                    })?;
+                    let start = packet::linux_position(packet::LinuxPosition {
+                        context,
+                        offset,
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..2_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1864,21 +2878,63 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.write(BpfRegister::R0, value)?;
                 }
                 Shape::LinuxLoad32BeInd => {
-                    let offset = low(self.read(source)?).wrapping_add(insn.immediate as u32) as i32;
-                    let context = Environment::packet(self, Lookup { address: ContextAddress { value: self.read(BpfRegister::R6)? } })
-                        .ok_or_else(|| error!(InvalidInput, "Linux packet load has no skb execution context"))?;
-                    let start = packet::linux_position(packet::LinuxPosition { context, offset });
+                    let offset = low(self.read(source)?)
+                        .wrapping_add(insn.immediate as u32)
+                        as i32;
+                    let context = Environment::packet(
+                        self,
+                        Lookup {
+                            address: ContextAddress {
+                                value: self.read(BpfRegister::R6)?,
+                            },
+                        },
+                    )
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidInput,
+                            "Linux packet load has no skb execution context"
+                        )
+                    })?;
+                    let start = packet::linux_position(packet::LinuxPosition {
+                        context,
+                        offset,
+                    });
                     let mut value = 0_u64;
                     let mut readable = start.is_some();
                     for index in 0..4_u64 {
-                        let byte = start.and_then(|start| start.checked_add(index)).and_then(|position| {
-                            usize::try_from(position).ok().and_then(|position| context.storage.bytes.get(position)).copied()
-                                .or_else(|| context.fragments.iter().find_map(|fragment| {
-                                    position.checked_sub(fragment.offset.bytes)
-                                        .and_then(|position| usize::try_from(position).ok())
-                                        .and_then(|position| fragment.storage.bytes.get(position)).copied()
-                                }))
-                        });
+                        let byte = start
+                            .and_then(|start| start.checked_add(index))
+                            .and_then(|position| {
+                                usize::try_from(position)
+                                    .ok()
+                                    .and_then(|position| {
+                                        context.storage.bytes.get(position)
+                                    })
+                                    .copied()
+                                    .or_else(|| {
+                                        context.fragments.iter().find_map(
+                                            |fragment| {
+                                                position
+                                                    .checked_sub(
+                                                        fragment.offset.bytes,
+                                                    )
+                                                    .and_then(|position| {
+                                                        usize::try_from(
+                                                            position,
+                                                        )
+                                                        .ok()
+                                                    })
+                                                    .and_then(|position| {
+                                                        fragment
+                                                            .storage
+                                                            .bytes
+                                                            .get(position)
+                                                    })
+                                                    .copied()
+                                            },
+                                        )
+                                    })
+                            });
                         readable &= byte.is_some();
                         value = (value << 8) | u64::from(byte.unwrap_or(0));
                     }
@@ -1991,7 +3047,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     {
                         self.write(name, *held)?;
                     }
-                    for (identity, name) in frame.provenance.into_iter().zip(PRESERVED_REGISTER_NAMES) {
+                    for (identity, name) in frame
+                        .provenance
+                        .into_iter()
+                        .zip(PRESERVED_REGISTER_NAMES)
+                    {
                         self.provenance[name.index()] = identity;
                     }
                     slot = frame.slot.to_usize();
@@ -1999,11 +3059,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::Load { signed, width } => {
                     let value = self.peek(source, insn.offset, width)?;
-                    let identity = if width == 8 && self.provenance[source.index()].is_none() {
+                    let identity = if width == 8
+                        && self.provenance[source.index()].is_none()
+                    {
                         let address = self.cell(source, insn.offset, width)?;
-                        self.stored_pointers.iter().flatten().find(|pointer| pointer.address == address)
+                        self.stored_pointers
+                            .iter()
+                            .flatten()
+                            .find(|pointer| pointer.address == address)
                             .map(|pointer| pointer.identity)
-                    } else { None };
+                    } else {
+                        None
+                    };
                     let value = if signed {
                         widened(value, width)?
                     } else {
@@ -2032,12 +3099,53 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let value = operate(operation, wide, signed, left, right)?;
                     let identity = match (operation, wide, register) {
                         (OP_MOV, true, true) => self.provenance[source.index()],
-                        (OP_ADD | OP_SUB, true, _) => self.provenance[destination.index()]
-                            .filter(|identity| self.packets.iter().any(|context| {
-                                context.identity == *identity
-                                    && value >= context.storage.address.value
-                                    && value - context.storage.address.value <= context.storage.bytes.len() as u64
-                            })),
+                        (OP_SUB, true, true)
+                            if self.provenance[source.index()].is_some() =>
+                        {
+                            if self.provenance[source.index()]
+                                != self.provenance[destination.index()]
+                            {
+                                bail!(
+                                    InvalidInput,
+                                    "packet pointer difference crosses allocations"
+                                )
+                            }
+                            None
+                        }
+                        (OP_ADD | OP_SUB, true, _) => {
+                            let identity = self.provenance[destination.index()];
+                            if let Some(identity) = identity {
+                                let displacement = right.to_signed();
+                                let unwrapped = if operation == OP_ADD {
+                                    left.checked_add_signed(displacement)
+                                } else {
+                                    displacement.checked_neg().and_then(
+                                        |displacement| {
+                                            left.checked_add_signed(
+                                                displacement,
+                                            )
+                                        },
+                                    )
+                                };
+                                if unwrapped != Some(value)
+                                    || !self.packets.iter().any(|context| {
+                                        context.identity == identity
+                                            && value
+                                                >= context.storage.address.value
+                                            && value
+                                                - context.storage.address.value
+                                                <= context.storage.bytes.len()
+                                                    as u64
+                                    })
+                                {
+                                    bail!(
+                                        InvalidInput,
+                                        "packet pointer arithmetic leaves its allocation"
+                                    )
+                                }
+                            }
+                            identity
+                        }
                         _ => None,
                     };
                     self.write(destination, value)?;
@@ -2047,8 +3155,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let value = self.read(source)?;
                     self.poke(destination, insn.offset, width, value)?;
                     if width == 8 {
-                        if let Some(identity) = self.provenance[source.index()] {
-                            let address = self.cell(destination, insn.offset, width)?;
+                        if let Some(identity) = self.provenance[source.index()]
+                        {
+                            let address =
+                                self.cell(destination, insn.offset, width)?;
                             let vacant = self.stored_pointers.iter_mut().find(|pointer| pointer.is_none())
                                 .ok_or_else(|| error!(StorageFull, "packet pointer storage identities exceed the arena"))?;
                             *vacant = Some(StoredPointer { address, identity });
@@ -2170,2358 +3280,2863 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         };
         *slot = match opcode {
             OpCode::Nop(_operands) => Selected {
-                operation: u32::from(Opcode::Nop.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Nop),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Ret(_operands) => Selected {
-                operation: u32::from(Opcode::Ret.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Ret),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Call(operands) => Selected {
-                operation: u32::from(Opcode::Call.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Call),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: Some(operands.record),
+                shift: None,
                 pc: 0,
             },
             OpCode::Call1(operands) => Selected {
-                operation: u32::from(Opcode::Call1.tag()),
+                opcode: Some(Opcode::Call1),
                 registers: [
-                    operands.argument0.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.argument0.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: Some(operands.record),
+                shift: None,
                 pc: 0,
             },
             OpCode::Call2(operands) => Selected {
-                operation: u32::from(Opcode::Call2.tag()),
+                opcode: Some(Opcode::Call2),
                 registers: [
-                    operands.argument0.register.number(),
-                    operands.argument1.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.argument0.register),
+                    Some(operands.argument1.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: Some(operands.record),
+                shift: None,
                 pc: 0,
             },
             OpCode::Call3(operands) => Selected {
-                operation: u32::from(Opcode::Call3.tag()),
+                opcode: Some(Opcode::Call3),
                 registers: [
-                    operands.argument0.register.number(),
-                    operands.argument1.register.number(),
-                    operands.argument2.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.argument0.register),
+                    Some(operands.argument1.register),
+                    Some(operands.argument2.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: Some(operands.record),
+                shift: None,
                 pc: 0,
             },
             OpCode::Call4(operands) => Selected {
-                operation: u32::from(Opcode::Call4.tag()),
+                opcode: Some(Opcode::Call4),
                 registers: [
-                    operands.argument0.register.number(),
-                    operands.argument1.register.number(),
-                    operands.argument2.register.number(),
-                    operands.argument3.register.number(),
-                    0,
-                    0,
+                    Some(operands.argument0.register),
+                    Some(operands.argument1.register),
+                    Some(operands.argument2.register),
+                    Some(operands.argument3.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: Some(operands.record),
+                shift: None,
                 pc: 0,
             },
             OpCode::CallIndirect(operands) => Selected {
-                operation: u32::from(Opcode::CallIndirect.tag()),
-                registers: [operands.target.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::CallIndirect),
+                registers: [
+                    Some(operands.target.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Jump(operands) => Selected {
-                operation: u32::from(Opcode::Jump.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Jump),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIf(operands) => Selected {
-                operation: u32::from(Opcode::BrIf.tag()),
+                opcode: Some(Opcode::BrIf),
                 registers: [
-                    operands.condition.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.condition.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfNot(operands) => Selected {
-                operation: u32::from(Opcode::BrIfNot.tag()),
+                opcode: Some(Opcode::BrIfNot),
                 registers: [
-                    operands.condition.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.condition.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXeq32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXeq32.tag()),
+                opcode: Some(Opcode::BrIfXeq32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXneq32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXneq32.tag()),
+                opcode: Some(Opcode::BrIfXneq32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslt32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslt32.tag()),
+                opcode: Some(Opcode::BrIfXslt32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslteq32.tag()),
+                opcode: Some(Opcode::BrIfXslteq32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXult32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXult32.tag()),
+                opcode: Some(Opcode::BrIfXult32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXulteq32.tag()),
+                opcode: Some(Opcode::BrIfXulteq32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXeq64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXeq64.tag()),
+                opcode: Some(Opcode::BrIfXeq64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXneq64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXneq64.tag()),
+                opcode: Some(Opcode::BrIfXneq64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslt64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslt64.tag()),
+                opcode: Some(Opcode::BrIfXslt64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslteq64.tag()),
+                opcode: Some(Opcode::BrIfXslteq64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXult64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXult64.tag()),
+                opcode: Some(Opcode::BrIfXult64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXulteq64.tag()),
+                opcode: Some(Opcode::BrIfXulteq64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXeq32I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXeq32I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXeq32I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXeq32I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXeq32I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXeq32I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXneq32I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXneq32I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXneq32I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXneq32I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXneq32I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXneq32I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslt32I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslt32I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslt32I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslt32I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslt32I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslt32I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt32I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgt32I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgt32I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt32I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgt32I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgt32I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq32I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslteq32I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslteq32I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq32I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslteq32I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslteq32I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq32I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgteq32I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgteq32I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq32I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgteq32I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgteq32I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXult32U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXult32U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXult32U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXult32U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXult32U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXult32U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq32U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXulteq32U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXulteq32U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq32U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXulteq32U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXulteq32U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugt32U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugt32U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugt32U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugt32U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugt32U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugt32U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq32U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugteq32U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugteq32U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq32U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugteq32U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugteq32U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXeq64I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXeq64I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXeq64I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXeq64I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXeq64I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXeq64I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXneq64I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXneq64I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXneq64I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXneq64I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXneq64I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXneq64I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslt64I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslt64I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslt64I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslt64I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslt64I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslt64I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt64I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgt64I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgt64I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt64I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgt64I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgt64I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq64I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslteq64I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslteq64I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq64I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXslteq64I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXslteq64I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq64I8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgteq64I8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgteq64I8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i8::from_ne_bytes([operands.rhs])),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq64I32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgteq64I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXsgteq64I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(i32::from_ne_bytes(
                     operands.rhs.to_ne_bytes(),
                 )),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXult64U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXult64U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXult64U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXult64U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXult64U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXult64U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq64U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXulteq64U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXulteq64U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq64U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXulteq64U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXulteq64U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugt64U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugt64U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugt64U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugt64U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugt64U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugt64U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq64U8(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugteq64U8.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugteq64U8),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq64U32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugteq64U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrIfXugteq64U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.rhs),
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrTable32(operands) => Selected {
-                operation: u32::from(Opcode::BrTable32.tag()),
-                registers: [operands.index.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::BrTable32),
+                registers: [
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmov(operands) => Selected {
-                operation: u32::from(Opcode::Xmov.tag()),
+                opcode: Some(Opcode::Xmov),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xzero(operands) => Selected {
-                operation: u32::from(Opcode::Xzero.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xzero),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xone(operands) => Selected {
-                operation: u32::from(Opcode::Xone.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xone),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xconst8(operands) => Selected {
-                operation: u32::from(Opcode::Xconst8.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xconst8),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xconst16(operands) => Selected {
-                operation: u32::from(Opcode::Xconst16.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xconst16),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xconst32(operands) => Selected {
-                operation: u32::from(Opcode::Xconst32.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xconst32),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xconst64(operands) => Selected {
-                operation: u32::from(Opcode::Xconst64.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xconst64),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd32(operands) => Selected {
-                operation: u32::from(Opcode::Xadd32.tag()),
+                opcode: Some(Opcode::Xadd32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd32U8(operands) => Selected {
-                operation: u32::from(Opcode::Xadd32U8.tag()),
+                opcode: Some(Opcode::Xadd32U8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd32U32(operands) => Selected {
-                operation: u32::from(Opcode::Xadd32U32.tag()),
+                opcode: Some(Opcode::Xadd32U32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd64(operands) => Selected {
-                operation: u32::from(Opcode::Xadd64.tag()),
+                opcode: Some(Opcode::Xadd64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd64U8(operands) => Selected {
-                operation: u32::from(Opcode::Xadd64U8.tag()),
+                opcode: Some(Opcode::Xadd64U8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd64U32(operands) => Selected {
-                operation: u32::from(Opcode::Xadd64U32.tag()),
+                opcode: Some(Opcode::Xadd64U32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmadd32(operands) => Selected {
-                operation: u32::from(Opcode::Xmadd32.tag()),
+                opcode: Some(Opcode::Xmadd32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    operands.addend.register.number(),
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    Some(operands.addend.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmadd64(operands) => Selected {
-                operation: u32::from(Opcode::Xmadd64.tag()),
+                opcode: Some(Opcode::Xmadd64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    operands.addend.register.number(),
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    Some(operands.addend.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsub32(operands) => Selected {
-                operation: u32::from(Opcode::Xsub32.tag()),
+                opcode: Some(Opcode::Xsub32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsub32U8(operands) => Selected {
-                operation: u32::from(Opcode::Xsub32U8.tag()),
+                opcode: Some(Opcode::Xsub32U8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsub32U32(operands) => Selected {
-                operation: u32::from(Opcode::Xsub32U32.tag()),
+                opcode: Some(Opcode::Xsub32U32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsub64(operands) => Selected {
-                operation: u32::from(Opcode::Xsub64.tag()),
+                opcode: Some(Opcode::Xsub64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsub64U8(operands) => Selected {
-                operation: u32::from(Opcode::Xsub64U8.tag()),
+                opcode: Some(Opcode::Xsub64U8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsub64U32(operands) => Selected {
-                operation: u32::from(Opcode::Xsub64U32.tag()),
+                opcode: Some(Opcode::Xsub64U32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XMul32(operands) => Selected {
-                operation: u32::from(Opcode::XMul32.tag()),
+                opcode: Some(Opcode::XMul32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmul32S8(operands) => Selected {
-                operation: u32::from(Opcode::Xmul32S8.tag()),
+                opcode: Some(Opcode::Xmul32S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmul32S32(operands) => Selected {
-                operation: u32::from(Opcode::Xmul32S32.tag()),
+                opcode: Some(Opcode::Xmul32S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XMul64(operands) => Selected {
-                operation: u32::from(Opcode::XMul64.tag()),
+                opcode: Some(Opcode::XMul64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmul64S8(operands) => Selected {
-                operation: u32::from(Opcode::Xmul64S8.tag()),
+                opcode: Some(Opcode::Xmul64S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmul64S32(operands) => Selected {
-                operation: u32::from(Opcode::Xmul64S32.tag()),
+                opcode: Some(Opcode::Xmul64S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xctz32(operands) => Selected {
-                operation: u32::from(Opcode::Xctz32.tag()),
+                opcode: Some(Opcode::Xctz32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xctz64(operands) => Selected {
-                operation: u32::from(Opcode::Xctz64.tag()),
+                opcode: Some(Opcode::Xctz64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xclz32(operands) => Selected {
-                operation: u32::from(Opcode::Xclz32.tag()),
+                opcode: Some(Opcode::Xclz32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xclz64(operands) => Selected {
-                operation: u32::from(Opcode::Xclz64.tag()),
+                opcode: Some(Opcode::Xclz64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xpopcnt32(operands) => Selected {
-                operation: u32::from(Opcode::Xpopcnt32.tag()),
+                opcode: Some(Opcode::Xpopcnt32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xpopcnt64(operands) => Selected {
-                operation: u32::from(Opcode::Xpopcnt64.tag()),
+                opcode: Some(Opcode::Xpopcnt64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xrotl32(operands) => Selected {
-                operation: u32::from(Opcode::Xrotl32.tag()),
+                opcode: Some(Opcode::Xrotl32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xrotl64(operands) => Selected {
-                operation: u32::from(Opcode::Xrotl64.tag()),
+                opcode: Some(Opcode::Xrotl64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xrotr32(operands) => Selected {
-                operation: u32::from(Opcode::Xrotr32.tag()),
+                opcode: Some(Opcode::Xrotr32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xrotr64(operands) => Selected {
-                operation: u32::from(Opcode::Xrotr64.tag()),
+                opcode: Some(Opcode::Xrotr64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xshl32(operands) => Selected {
-                operation: u32::from(Opcode::Xshl32.tag()),
+                opcode: Some(Opcode::Xshl32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xshr32S(operands) => Selected {
-                operation: u32::from(Opcode::Xshr32S.tag()),
+                opcode: Some(Opcode::Xshr32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xshr32U(operands) => Selected {
-                operation: u32::from(Opcode::Xshr32U.tag()),
+                opcode: Some(Opcode::Xshr32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xshl64(operands) => Selected {
-                operation: u32::from(Opcode::Xshl64.tag()),
+                opcode: Some(Opcode::Xshl64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xshr64S(operands) => Selected {
-                operation: u32::from(Opcode::Xshr64S.tag()),
+                opcode: Some(Opcode::Xshr64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xshr64U(operands) => Selected {
-                operation: u32::from(Opcode::Xshr64U.tag()),
+                opcode: Some(Opcode::Xshr64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xshl32U6(operands) => Selected {
-                operation: u32::from(Opcode::Xshl32U6.tag()),
+                opcode: Some(Opcode::Xshl32U6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::Xshr32SU6(operands) => Selected {
-                operation: u32::from(Opcode::Xshr32SU6.tag()),
+                opcode: Some(Opcode::Xshr32SU6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::Xshr32UU6(operands) => Selected {
-                operation: u32::from(Opcode::Xshr32UU6.tag()),
+                opcode: Some(Opcode::Xshr32UU6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::Xshl64U6(operands) => Selected {
-                operation: u32::from(Opcode::Xshl64U6.tag()),
+                opcode: Some(Opcode::Xshl64U6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::Xshr64SU6(operands) => Selected {
-                operation: u32::from(Opcode::Xshr64SU6.tag()),
+                opcode: Some(Opcode::Xshr64SU6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::Xshr64UU6(operands) => Selected {
-                operation: u32::from(Opcode::Xshr64UU6.tag()),
+                opcode: Some(Opcode::Xshr64UU6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::Xneg32(operands) => Selected {
-                operation: u32::from(Opcode::Xneg32.tag()),
+                opcode: Some(Opcode::Xneg32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xneg64(operands) => Selected {
-                operation: u32::from(Opcode::Xneg64.tag()),
+                opcode: Some(Opcode::Xneg64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xeq64(operands) => Selected {
-                operation: u32::from(Opcode::Xeq64.tag()),
+                opcode: Some(Opcode::Xeq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xneq64(operands) => Selected {
-                operation: u32::from(Opcode::Xneq64.tag()),
+                opcode: Some(Opcode::Xneq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xslt64(operands) => Selected {
-                operation: u32::from(Opcode::Xslt64.tag()),
+                opcode: Some(Opcode::Xslt64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xslteq64(operands) => Selected {
-                operation: u32::from(Opcode::Xslteq64.tag()),
+                opcode: Some(Opcode::Xslteq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xult64(operands) => Selected {
-                operation: u32::from(Opcode::Xult64.tag()),
+                opcode: Some(Opcode::Xult64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xulteq64(operands) => Selected {
-                operation: u32::from(Opcode::Xulteq64.tag()),
+                opcode: Some(Opcode::Xulteq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xeq32(operands) => Selected {
-                operation: u32::from(Opcode::Xeq32.tag()),
+                opcode: Some(Opcode::Xeq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xneq32(operands) => Selected {
-                operation: u32::from(Opcode::Xneq32.tag()),
+                opcode: Some(Opcode::Xneq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xslt32(operands) => Selected {
-                operation: u32::from(Opcode::Xslt32.tag()),
+                opcode: Some(Opcode::Xslt32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xslteq32(operands) => Selected {
-                operation: u32::from(Opcode::Xslteq32.tag()),
+                opcode: Some(Opcode::Xslteq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xult32(operands) => Selected {
-                operation: u32::from(Opcode::Xult32.tag()),
+                opcode: Some(Opcode::Xult32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xulteq32(operands) => Selected {
-                operation: u32::from(Opcode::Xulteq32.tag()),
+                opcode: Some(Opcode::Xulteq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32O32.tag()),
+                opcode: Some(Opcode::XLoad8U32O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32O32.tag()),
+                opcode: Some(Opcode::XLoad8S32O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32O32.tag()),
+                opcode: Some(Opcode::XLoad16LeU32O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32O32.tag()),
+                opcode: Some(Opcode::XLoad16LeS32O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeO32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeO32.tag()),
+                opcode: Some(Opcode::XLoad32LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeO32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeO32.tag()),
+                opcode: Some(Opcode::XLoad64LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8O32(operands) => Selected {
-                operation: u32::from(Opcode::XStore8O32.tag()),
+                opcode: Some(Opcode::XStore8O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeO32(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeO32.tag()),
+                opcode: Some(Opcode::XStore16LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeO32(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeO32.tag()),
+                opcode: Some(Opcode::XStore32LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeO32(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeO32.tag()),
+                opcode: Some(Opcode::XStore64LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32Z(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32Z.tag()),
+                opcode: Some(Opcode::XLoad8U32Z),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32Z(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32Z.tag()),
+                opcode: Some(Opcode::XLoad8S32Z),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32Z(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32Z.tag()),
+                opcode: Some(Opcode::XLoad16LeU32Z),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32Z(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32Z.tag()),
+                opcode: Some(Opcode::XLoad16LeS32Z),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeZ(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeZ.tag()),
+                opcode: Some(Opcode::XLoad32LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeZ(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeZ.tag()),
+                opcode: Some(Opcode::XLoad64LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8Z(operands) => Selected {
-                operation: u32::from(Opcode::XStore8Z.tag()),
+                opcode: Some(Opcode::XStore8Z),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeZ(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeZ.tag()),
+                opcode: Some(Opcode::XStore16LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeZ(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeZ.tag()),
+                opcode: Some(Opcode::XStore32LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeZ(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeZ.tag()),
+                opcode: Some(Opcode::XStore64LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32G32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32G32.tag()),
+                opcode: Some(Opcode::XLoad8U32G32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32G32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32G32.tag()),
+                opcode: Some(Opcode::XLoad8S32G32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32G32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32G32.tag()),
+                opcode: Some(Opcode::XLoad16LeU32G32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32G32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32G32.tag()),
+                opcode: Some(Opcode::XLoad16LeS32G32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeG32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeG32.tag()),
+                opcode: Some(Opcode::XLoad32LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeG32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeG32.tag()),
+                opcode: Some(Opcode::XLoad64LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8G32(operands) => Selected {
-                operation: u32::from(Opcode::XStore8G32.tag()),
+                opcode: Some(Opcode::XStore8G32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeG32(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeG32.tag()),
+                opcode: Some(Opcode::XStore16LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeG32(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeG32.tag()),
+                opcode: Some(Opcode::XStore32LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeG32(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeG32.tag()),
+                opcode: Some(Opcode::XStore64LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32G32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32G32Bne.tag()),
+                opcode: Some(Opcode::XLoad8U32G32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32G32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32G32Bne.tag()),
+                opcode: Some(Opcode::XLoad8S32G32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32G32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32G32Bne.tag()),
+                opcode: Some(Opcode::XLoad16LeU32G32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32G32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32G32Bne.tag()),
+                opcode: Some(Opcode::XLoad16LeS32G32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeG32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeG32Bne.tag()),
+                opcode: Some(Opcode::XLoad32LeG32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeG32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeG32Bne.tag()),
+                opcode: Some(Opcode::XLoad64LeG32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8G32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XStore8G32Bne.tag()),
+                opcode: Some(Opcode::XStore8G32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeG32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeG32Bne.tag()),
+                opcode: Some(Opcode::XStore16LeG32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeG32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeG32Bne.tag()),
+                opcode: Some(Opcode::XStore32LeG32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeG32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeG32Bne.tag()),
+                opcode: Some(Opcode::XStore64LeG32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PushFrame(_operands) => Selected {
-                operation: u32::from(Opcode::PushFrame.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::PushFrame),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PopFrame(_operands) => Selected {
-                operation: u32::from(Opcode::PopFrame.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::PopFrame),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PushFrameSave(operands) => Selected {
-                operation: u32::from(Opcode::PushFrameSave.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::PushFrameSave),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: operands
                     .extent
@@ -4529,11 +6144,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     .unwrap_or(0),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PopFrameRestore(operands) => Selected {
-                operation: u32::from(Opcode::PopFrameRestore.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::PopFrameRestore),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: operands
                     .extent
@@ -4541,6397 +6157,6891 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     .unwrap_or(0),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::StackAlloc32(operands) => Selected {
-                operation: u32::from(Opcode::StackAlloc32.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::StackAlloc32),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: operands.word,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::StackFree32(operands) => Selected {
-                operation: u32::from(Opcode::StackFree32.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::StackFree32),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: operands.word,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Zext8(operands) => Selected {
-                operation: u32::from(Opcode::Zext8.tag()),
+                opcode: Some(Opcode::Zext8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Zext16(operands) => Selected {
-                operation: u32::from(Opcode::Zext16.tag()),
+                opcode: Some(Opcode::Zext16),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Zext32(operands) => Selected {
-                operation: u32::from(Opcode::Zext32.tag()),
+                opcode: Some(Opcode::Zext32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Sext8(operands) => Selected {
-                operation: u32::from(Opcode::Sext8.tag()),
+                opcode: Some(Opcode::Sext8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Sext16(operands) => Selected {
-                operation: u32::from(Opcode::Sext16.tag()),
+                opcode: Some(Opcode::Sext16),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Sext32(operands) => Selected {
-                operation: u32::from(Opcode::Sext32.tag()),
+                opcode: Some(Opcode::Sext32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XAbs32(operands) => Selected {
-                operation: u32::from(Opcode::XAbs32.tag()),
+                opcode: Some(Opcode::XAbs32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XAbs64(operands) => Selected {
-                operation: u32::from(Opcode::XAbs64.tag()),
+                opcode: Some(Opcode::XAbs64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XDiv32S(operands) => Selected {
-                operation: u32::from(Opcode::XDiv32S.tag()),
+                opcode: Some(Opcode::XDiv32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XDiv64S(operands) => Selected {
-                operation: u32::from(Opcode::XDiv64S.tag()),
+                opcode: Some(Opcode::XDiv64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XDiv32U(operands) => Selected {
-                operation: u32::from(Opcode::XDiv32U.tag()),
+                opcode: Some(Opcode::XDiv32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XDiv64U(operands) => Selected {
-                operation: u32::from(Opcode::XDiv64U.tag()),
+                opcode: Some(Opcode::XDiv64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XRem32S(operands) => Selected {
-                operation: u32::from(Opcode::XRem32S.tag()),
+                opcode: Some(Opcode::XRem32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XRem64S(operands) => Selected {
-                operation: u32::from(Opcode::XRem64S.tag()),
+                opcode: Some(Opcode::XRem64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XRem32U(operands) => Selected {
-                operation: u32::from(Opcode::XRem32U.tag()),
+                opcode: Some(Opcode::XRem32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XRem64U(operands) => Selected {
-                operation: u32::from(Opcode::XRem64U.tag()),
+                opcode: Some(Opcode::XRem64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBand32(operands) => Selected {
-                operation: u32::from(Opcode::XBand32.tag()),
+                opcode: Some(Opcode::XBand32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xband32S8(operands) => Selected {
-                operation: u32::from(Opcode::Xband32S8.tag()),
+                opcode: Some(Opcode::Xband32S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xband32S32(operands) => Selected {
-                operation: u32::from(Opcode::Xband32S32.tag()),
+                opcode: Some(Opcode::Xband32S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBand64(operands) => Selected {
-                operation: u32::from(Opcode::XBand64.tag()),
+                opcode: Some(Opcode::XBand64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xband64S8(operands) => Selected {
-                operation: u32::from(Opcode::Xband64S8.tag()),
+                opcode: Some(Opcode::Xband64S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xband64S32(operands) => Selected {
-                operation: u32::from(Opcode::Xband64S32.tag()),
+                opcode: Some(Opcode::Xband64S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBor32(operands) => Selected {
-                operation: u32::from(Opcode::XBor32.tag()),
+                opcode: Some(Opcode::XBor32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbor32S8(operands) => Selected {
-                operation: u32::from(Opcode::Xbor32S8.tag()),
+                opcode: Some(Opcode::Xbor32S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbor32S32(operands) => Selected {
-                operation: u32::from(Opcode::Xbor32S32.tag()),
+                opcode: Some(Opcode::Xbor32S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBor64(operands) => Selected {
-                operation: u32::from(Opcode::XBor64.tag()),
+                opcode: Some(Opcode::XBor64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbor64S8(operands) => Selected {
-                operation: u32::from(Opcode::Xbor64S8.tag()),
+                opcode: Some(Opcode::Xbor64S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbor64S32(operands) => Selected {
-                operation: u32::from(Opcode::Xbor64S32.tag()),
+                opcode: Some(Opcode::Xbor64S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBxor32(operands) => Selected {
-                operation: u32::from(Opcode::XBxor32.tag()),
+                opcode: Some(Opcode::XBxor32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbxor32S8(operands) => Selected {
-                operation: u32::from(Opcode::Xbxor32S8.tag()),
+                opcode: Some(Opcode::Xbxor32S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbxor32S32(operands) => Selected {
-                operation: u32::from(Opcode::Xbxor32S32.tag()),
+                opcode: Some(Opcode::Xbxor32S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBxor64(operands) => Selected {
-                operation: u32::from(Opcode::XBxor64.tag()),
+                opcode: Some(Opcode::XBxor64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbxor64S8(operands) => Selected {
-                operation: u32::from(Opcode::Xbxor64S8.tag()),
+                opcode: Some(Opcode::Xbxor64S8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbxor64S32(operands) => Selected {
-                operation: u32::from(Opcode::Xbxor64S32.tag()),
+                opcode: Some(Opcode::Xbxor64S32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.immediate,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBnot32(operands) => Selected {
-                operation: u32::from(Opcode::XBnot32.tag()),
+                opcode: Some(Opcode::XBnot32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XBnot64(operands) => Selected {
-                operation: u32::from(Opcode::XBnot64.tag()),
+                opcode: Some(Opcode::XBnot64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmin32U(operands) => Selected {
-                operation: u32::from(Opcode::Xmin32U.tag()),
+                opcode: Some(Opcode::Xmin32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmin32S(operands) => Selected {
-                operation: u32::from(Opcode::Xmin32S.tag()),
+                opcode: Some(Opcode::Xmin32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmax32U(operands) => Selected {
-                operation: u32::from(Opcode::Xmax32U.tag()),
+                opcode: Some(Opcode::Xmax32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmax32S(operands) => Selected {
-                operation: u32::from(Opcode::Xmax32S.tag()),
+                opcode: Some(Opcode::Xmax32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmin64U(operands) => Selected {
-                operation: u32::from(Opcode::Xmin64U.tag()),
+                opcode: Some(Opcode::Xmin64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmin64S(operands) => Selected {
-                operation: u32::from(Opcode::Xmin64S.tag()),
+                opcode: Some(Opcode::Xmin64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmax64U(operands) => Selected {
-                operation: u32::from(Opcode::Xmax64U.tag()),
+                opcode: Some(Opcode::Xmax64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xmax64S(operands) => Selected {
-                operation: u32::from(Opcode::Xmax64S.tag()),
+                opcode: Some(Opcode::Xmax64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XSelect32(operands) => Selected {
-                operation: u32::from(Opcode::XSelect32.tag()),
+                opcode: Some(Opcode::XSelect32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.condition.register.number(),
-                    operands.if_true.register.number(),
-                    operands.if_false.register.number(),
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.condition.register),
+                    Some(operands.if_true.register),
+                    Some(operands.if_false.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XSelect64(operands) => Selected {
-                operation: u32::from(Opcode::XSelect64.tag()),
+                opcode: Some(Opcode::XSelect64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.condition.register.number(),
-                    operands.if_true.register.number(),
-                    operands.if_false.register.number(),
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.condition.register),
+                    Some(operands.if_true.register),
+                    Some(operands.if_false.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Trap(operands) => Selected {
-                operation: u32::from(Opcode::Trap.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Trap),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: operands.site,
             },
             OpCode::CallIndirectHost(operands) => Selected {
-                operation: u32::from(Opcode::CallIndirectHost.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::CallIndirectHost),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: u32::from(operands.syscall),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xpcadd(operands) => Selected {
-                operation: u32::from(Opcode::Xpcadd.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xpcadd),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.address,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XmovFp(operands) => Selected {
-                operation: u32::from(Opcode::XmovFp.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::XmovFp),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XmovLr(operands) => Selected {
-                operation: u32::from(Opcode::XmovLr.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::XmovLr),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Bswap32(operands) => Selected {
-                operation: u32::from(Opcode::Bswap32.tag()),
+                opcode: Some(Opcode::Bswap32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Bswap64(operands) => Selected {
-                operation: u32::from(Opcode::Bswap64.tag()),
+                opcode: Some(Opcode::Bswap64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd32UoverflowTrap(operands) => Selected {
-                operation: u32::from(Opcode::Xadd32UoverflowTrap.tag()),
+                opcode: Some(Opcode::Xadd32UoverflowTrap),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd64UoverflowTrap(operands) => Selected {
-                operation: u32::from(Opcode::Xadd64UoverflowTrap.tag()),
+                opcode: Some(Opcode::Xadd64UoverflowTrap),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XMulHi64S(operands) => Selected {
-                operation: u32::from(Opcode::XMulHi64S.tag()),
+                opcode: Some(Opcode::XMulHi64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XMulHi64U(operands) => Selected {
-                operation: u32::from(Opcode::XMulHi64U.tag()),
+                opcode: Some(Opcode::XMulHi64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbmask32(operands) => Selected {
-                operation: u32::from(Opcode::Xbmask32.tag()),
+                opcode: Some(Opcode::Xbmask32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xbmask64(operands) => Selected {
-                operation: u32::from(Opcode::Xbmask64.tag()),
+                opcode: Some(Opcode::Xbmask64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16BeU32O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16BeU32O32.tag()),
+                opcode: Some(Opcode::XLoad16BeU32O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16BeS32O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16BeS32O32.tag()),
+                opcode: Some(Opcode::XLoad16BeS32O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32BeO32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32BeO32.tag()),
+                opcode: Some(Opcode::XLoad32BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64BeO32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64BeO32.tag()),
+                opcode: Some(Opcode::XLoad64BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16BeO32(operands) => Selected {
-                operation: u32::from(Opcode::XStore16BeO32.tag()),
+                opcode: Some(Opcode::XStore16BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32BeO32(operands) => Selected {
-                operation: u32::from(Opcode::XStore32BeO32.tag()),
+                opcode: Some(Opcode::XStore32BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64BeO32(operands) => Selected {
-                operation: u32::from(Opcode::XStore64BeO32.tag()),
+                opcode: Some(Opcode::XStore64BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload32BeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fload32BeO32.tag()),
+                opcode: Some(Opcode::Fload32BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload64BeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fload64BeO32.tag()),
+                opcode: Some(Opcode::Fload64BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore32BeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fstore32BeO32.tag()),
+                opcode: Some(Opcode::Fstore32BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore64BeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fstore64BeO32.tag()),
+                opcode: Some(Opcode::Fstore64BeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload32LeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fload32LeO32.tag()),
+                opcode: Some(Opcode::Fload32LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload64LeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fload64LeO32.tag()),
+                opcode: Some(Opcode::Fload64LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore32LeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fstore32LeO32.tag()),
+                opcode: Some(Opcode::Fstore32LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore64LeO32(operands) => Selected {
-                operation: u32::from(Opcode::Fstore64LeO32.tag()),
+                opcode: Some(Opcode::Fstore64LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload32LeZ(operands) => Selected {
-                operation: u32::from(Opcode::Fload32LeZ.tag()),
+                opcode: Some(Opcode::Fload32LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload64LeZ(operands) => Selected {
-                operation: u32::from(Opcode::Fload64LeZ.tag()),
+                opcode: Some(Opcode::Fload64LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore32LeZ(operands) => Selected {
-                operation: u32::from(Opcode::Fstore32LeZ.tag()),
+                opcode: Some(Opcode::Fstore32LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore64LeZ(operands) => Selected {
-                operation: u32::from(Opcode::Fstore64LeZ.tag()),
+                opcode: Some(Opcode::Fstore64LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload32LeG32(operands) => Selected {
-                operation: u32::from(Opcode::Fload32LeG32.tag()),
+                opcode: Some(Opcode::Fload32LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fload64LeG32(operands) => Selected {
-                operation: u32::from(Opcode::Fload64LeG32.tag()),
+                opcode: Some(Opcode::Fload64LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore32LeG32(operands) => Selected {
-                operation: u32::from(Opcode::Fstore32LeG32.tag()),
+                opcode: Some(Opcode::Fstore32LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fstore64LeG32(operands) => Selected {
-                operation: u32::from(Opcode::Fstore64LeG32.tag()),
+                opcode: Some(Opcode::Fstore64LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad128O32(operands) => Selected {
-                operation: u32::from(Opcode::VLoad128O32.tag()),
+                opcode: Some(Opcode::VLoad128O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Vstore128LeO32(operands) => Selected {
-                operation: u32::from(Opcode::Vstore128LeO32.tag()),
+                opcode: Some(Opcode::Vstore128LeO32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad128Z(operands) => Selected {
-                operation: u32::from(Opcode::VLoad128Z.tag()),
+                opcode: Some(Opcode::VLoad128Z),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Vstore128LeZ(operands) => Selected {
-                operation: u32::from(Opcode::Vstore128LeZ.tag()),
+                opcode: Some(Opcode::Vstore128LeZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad128G32(operands) => Selected {
-                operation: u32::from(Opcode::VLoad128G32.tag()),
+                opcode: Some(Opcode::VLoad128G32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Vstore128LeG32(operands) => Selected {
-                operation: u32::from(Opcode::Vstore128LeG32.tag()),
+                opcode: Some(Opcode::Vstore128LeG32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fmov(operands) => Selected {
-                operation: u32::from(Opcode::Fmov.tag()),
+                opcode: Some(Opcode::Fmov),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Vmov(operands) => Selected {
-                operation: u32::from(Opcode::Vmov.tag()),
+                opcode: Some(Opcode::Vmov),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BitcastIntFromFloat32(operands) => Selected {
-                operation: u32::from(Opcode::BitcastIntFromFloat32.tag()),
+                opcode: Some(Opcode::BitcastIntFromFloat32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BitcastIntFromFloat64(operands) => Selected {
-                operation: u32::from(Opcode::BitcastIntFromFloat64.tag()),
+                opcode: Some(Opcode::BitcastIntFromFloat64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BitcastFloatFromInt32(operands) => Selected {
-                operation: u32::from(Opcode::BitcastFloatFromInt32.tag()),
+                opcode: Some(Opcode::BitcastFloatFromInt32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BitcastFloatFromInt64(operands) => Selected {
-                operation: u32::from(Opcode::BitcastFloatFromInt64.tag()),
+                opcode: Some(Opcode::BitcastFloatFromInt64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FConst32(operands) => Selected {
-                operation: u32::from(Opcode::FConst32.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::FConst32),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.value),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FConst64(operands) => Selected {
-                operation: u32::from(Opcode::FConst64.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::FConst64),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.immediate),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Feq32(operands) => Selected {
-                operation: u32::from(Opcode::Feq32.tag()),
+                opcode: Some(Opcode::Feq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fneq32(operands) => Selected {
-                operation: u32::from(Opcode::Fneq32.tag()),
+                opcode: Some(Opcode::Fneq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Flt32(operands) => Selected {
-                operation: u32::from(Opcode::Flt32.tag()),
+                opcode: Some(Opcode::Flt32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Flteq32(operands) => Selected {
-                operation: u32::from(Opcode::Flteq32.tag()),
+                opcode: Some(Opcode::Flteq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Feq64(operands) => Selected {
-                operation: u32::from(Opcode::Feq64.tag()),
+                opcode: Some(Opcode::Feq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fneq64(operands) => Selected {
-                operation: u32::from(Opcode::Fneq64.tag()),
+                opcode: Some(Opcode::Fneq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Flt64(operands) => Selected {
-                operation: u32::from(Opcode::Flt64.tag()),
+                opcode: Some(Opcode::Flt64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Flteq64(operands) => Selected {
-                operation: u32::from(Opcode::Flteq64.tag()),
+                opcode: Some(Opcode::Flteq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FSelect32(operands) => Selected {
-                operation: u32::from(Opcode::FSelect32.tag()),
+                opcode: Some(Opcode::FSelect32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.condition.register.number(),
-                    operands.if_true.register.number(),
-                    operands.if_false.register.number(),
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.condition.register),
+                    Some(operands.if_true.register),
+                    Some(operands.if_false.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FSelect64(operands) => Selected {
-                operation: u32::from(Opcode::FSelect64.tag()),
+                opcode: Some(Opcode::FSelect64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.condition.register.number(),
-                    operands.if_true.register.number(),
-                    operands.if_false.register.number(),
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.condition.register),
+                    Some(operands.if_true.register),
+                    Some(operands.if_false.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F32FromF64(operands) => Selected {
-                operation: u32::from(Opcode::F32FromF64.tag()),
+                opcode: Some(Opcode::F32FromF64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F64FromF32(operands) => Selected {
-                operation: u32::from(Opcode::F64FromF32.tag()),
+                opcode: Some(Opcode::F64FromF32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F32FromX32S(operands) => Selected {
-                operation: u32::from(Opcode::F32FromX32S.tag()),
+                opcode: Some(Opcode::F32FromX32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F32FromX32U(operands) => Selected {
-                operation: u32::from(Opcode::F32FromX32U.tag()),
+                opcode: Some(Opcode::F32FromX32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F32FromX64S(operands) => Selected {
-                operation: u32::from(Opcode::F32FromX64S.tag()),
+                opcode: Some(Opcode::F32FromX64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F32FromX64U(operands) => Selected {
-                operation: u32::from(Opcode::F32FromX64U.tag()),
+                opcode: Some(Opcode::F32FromX64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F64FromX32S(operands) => Selected {
-                operation: u32::from(Opcode::F64FromX32S.tag()),
+                opcode: Some(Opcode::F64FromX32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F64FromX32U(operands) => Selected {
-                operation: u32::from(Opcode::F64FromX32U.tag()),
+                opcode: Some(Opcode::F64FromX32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F64FromX64S(operands) => Selected {
-                operation: u32::from(Opcode::F64FromX64S.tag()),
+                opcode: Some(Opcode::F64FromX64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::F64FromX64U(operands) => Selected {
-                operation: u32::from(Opcode::F64FromX64U.tag()),
+                opcode: Some(Opcode::F64FromX64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF32S(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF32S.tag()),
+                opcode: Some(Opcode::X32FromF32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF32U(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF32U.tag()),
+                opcode: Some(Opcode::X32FromF32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF64S(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF64S.tag()),
+                opcode: Some(Opcode::X32FromF64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF64U(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF64U.tag()),
+                opcode: Some(Opcode::X32FromF64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF32S(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF32S.tag()),
+                opcode: Some(Opcode::X64FromF32S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF32U(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF32U.tag()),
+                opcode: Some(Opcode::X64FromF32U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF64S(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF64S.tag()),
+                opcode: Some(Opcode::X64FromF64S),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF64U(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF64U.tag()),
+                opcode: Some(Opcode::X64FromF64U),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF32SSat(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF32SSat.tag()),
+                opcode: Some(Opcode::X32FromF32SSat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF32USat(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF32USat.tag()),
+                opcode: Some(Opcode::X32FromF32USat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF64SSat(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF64SSat.tag()),
+                opcode: Some(Opcode::X32FromF64SSat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X32FromF64USat(operands) => Selected {
-                operation: u32::from(Opcode::X32FromF64USat.tag()),
+                opcode: Some(Opcode::X32FromF64USat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF32SSat(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF32SSat.tag()),
+                opcode: Some(Opcode::X64FromF32SSat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF32USat(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF32USat.tag()),
+                opcode: Some(Opcode::X64FromF32USat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF64SSat(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF64SSat.tag()),
+                opcode: Some(Opcode::X64FromF64SSat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::X64FromF64USat(operands) => Selected {
-                operation: u32::from(Opcode::X64FromF64USat.tag()),
+                opcode: Some(Opcode::X64FromF64USat),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FCopySign32(operands) => Selected {
-                operation: u32::from(Opcode::FCopySign32.tag()),
+                opcode: Some(Opcode::FCopySign32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FCopySign64(operands) => Selected {
-                operation: u32::from(Opcode::FCopySign64.tag()),
+                opcode: Some(Opcode::FCopySign64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fadd32(operands) => Selected {
-                operation: u32::from(Opcode::Fadd32.tag()),
+                opcode: Some(Opcode::Fadd32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fsub32(operands) => Selected {
-                operation: u32::from(Opcode::Fsub32.tag()),
+                opcode: Some(Opcode::Fsub32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fmul32(operands) => Selected {
-                operation: u32::from(Opcode::Fmul32.tag()),
+                opcode: Some(Opcode::Fmul32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fdiv32(operands) => Selected {
-                operation: u32::from(Opcode::Fdiv32.tag()),
+                opcode: Some(Opcode::Fdiv32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fmaximum32(operands) => Selected {
-                operation: u32::from(Opcode::Fmaximum32.tag()),
+                opcode: Some(Opcode::Fmaximum32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fminimum32(operands) => Selected {
-                operation: u32::from(Opcode::Fminimum32.tag()),
+                opcode: Some(Opcode::Fminimum32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Ftrunc32(operands) => Selected {
-                operation: u32::from(Opcode::Ftrunc32.tag()),
+                opcode: Some(Opcode::Ftrunc32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Ffloor32(operands) => Selected {
-                operation: u32::from(Opcode::Ffloor32.tag()),
+                opcode: Some(Opcode::Ffloor32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fceil32(operands) => Selected {
-                operation: u32::from(Opcode::Fceil32.tag()),
+                opcode: Some(Opcode::Fceil32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fnearest32(operands) => Selected {
-                operation: u32::from(Opcode::Fnearest32.tag()),
+                opcode: Some(Opcode::Fnearest32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fsqrt32(operands) => Selected {
-                operation: u32::from(Opcode::Fsqrt32.tag()),
+                opcode: Some(Opcode::Fsqrt32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fneg32(operands) => Selected {
-                operation: u32::from(Opcode::Fneg32.tag()),
+                opcode: Some(Opcode::Fneg32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fabs32(operands) => Selected {
-                operation: u32::from(Opcode::Fabs32.tag()),
+                opcode: Some(Opcode::Fabs32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fadd64(operands) => Selected {
-                operation: u32::from(Opcode::Fadd64.tag()),
+                opcode: Some(Opcode::Fadd64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fsub64(operands) => Selected {
-                operation: u32::from(Opcode::Fsub64.tag()),
+                opcode: Some(Opcode::Fsub64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fmul64(operands) => Selected {
-                operation: u32::from(Opcode::Fmul64.tag()),
+                opcode: Some(Opcode::Fmul64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fdiv64(operands) => Selected {
-                operation: u32::from(Opcode::Fdiv64.tag()),
+                opcode: Some(Opcode::Fdiv64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fmaximum64(operands) => Selected {
-                operation: u32::from(Opcode::Fmaximum64.tag()),
+                opcode: Some(Opcode::Fmaximum64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fminimum64(operands) => Selected {
-                operation: u32::from(Opcode::Fminimum64.tag()),
+                opcode: Some(Opcode::Fminimum64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Ftrunc64(operands) => Selected {
-                operation: u32::from(Opcode::Ftrunc64.tag()),
+                opcode: Some(Opcode::Ftrunc64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Ffloor64(operands) => Selected {
-                operation: u32::from(Opcode::Ffloor64.tag()),
+                opcode: Some(Opcode::Ffloor64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fceil64(operands) => Selected {
-                operation: u32::from(Opcode::Fceil64.tag()),
+                opcode: Some(Opcode::Fceil64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fnearest64(operands) => Selected {
-                operation: u32::from(Opcode::Fnearest64.tag()),
+                opcode: Some(Opcode::Fnearest64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fsqrt64(operands) => Selected {
-                operation: u32::from(Opcode::Fsqrt64.tag()),
+                opcode: Some(Opcode::Fsqrt64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fneg64(operands) => Selected {
-                operation: u32::from(Opcode::Fneg64.tag()),
+                opcode: Some(Opcode::Fneg64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Fabs64(operands) => Selected {
-                operation: u32::from(Opcode::Fabs64.tag()),
+                opcode: Some(Opcode::Fabs64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Vconst128(operands) => Selected {
-                operation: u32::from(Opcode::Vconst128.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Vconst128),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad8x8SZ(operands) => Selected {
-                operation: u32::from(Opcode::VLoad8x8SZ.tag()),
+                opcode: Some(Opcode::VLoad8x8SZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad8x8UZ(operands) => Selected {
-                operation: u32::from(Opcode::VLoad8x8UZ.tag()),
+                opcode: Some(Opcode::VLoad8x8UZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad16x4LeSZ(operands) => Selected {
-                operation: u32::from(Opcode::VLoad16x4LeSZ.tag()),
+                opcode: Some(Opcode::VLoad16x4LeSZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad16x4LeUZ(operands) => Selected {
-                operation: u32::from(Opcode::VLoad16x4LeUZ.tag()),
+                opcode: Some(Opcode::VLoad16x4LeUZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad32x2LeSZ(operands) => Selected {
-                operation: u32::from(Opcode::VLoad32x2LeSZ.tag()),
+                opcode: Some(Opcode::VLoad32x2LeSZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VLoad32x2LeUZ(operands) => Selected {
-                operation: u32::from(Opcode::VLoad32x2LeUZ.tag()),
+                opcode: Some(Opcode::VLoad32x2LeUZ),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XExtractV8x16(operands) => Selected {
-                operation: u32::from(Opcode::XExtractV8x16.tag()),
+                opcode: Some(Opcode::XExtractV8x16),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XExtractV16x8(operands) => Selected {
-                operation: u32::from(Opcode::XExtractV16x8.tag()),
+                opcode: Some(Opcode::XExtractV16x8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XExtractV32x4(operands) => Selected {
-                operation: u32::from(Opcode::XExtractV32x4.tag()),
+                opcode: Some(Opcode::XExtractV32x4),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XExtractV64x2(operands) => Selected {
-                operation: u32::from(Opcode::XExtractV64x2.tag()),
+                opcode: Some(Opcode::XExtractV64x2),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FExtractV32x4(operands) => Selected {
-                operation: u32::from(Opcode::FExtractV32x4.tag()),
+                opcode: Some(Opcode::FExtractV32x4),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FExtractV64x2(operands) => Selected {
-                operation: u32::from(Opcode::FExtractV64x2.tag()),
+                opcode: Some(Opcode::FExtractV64x2),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.immediate),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VInsertX8(operands) => Selected {
-                operation: u32::from(Opcode::VInsertX8.tag()),
+                opcode: Some(Opcode::VInsertX8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.lane_source.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    Some(operands.lane_source.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.lane),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VInsertX16(operands) => Selected {
-                operation: u32::from(Opcode::VInsertX16.tag()),
+                opcode: Some(Opcode::VInsertX16),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.lane_source.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    Some(operands.lane_source.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.lane),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VInsertX32(operands) => Selected {
-                operation: u32::from(Opcode::VInsertX32.tag()),
+                opcode: Some(Opcode::VInsertX32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.lane_source.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    Some(operands.lane_source.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.lane),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VInsertX64(operands) => Selected {
-                operation: u32::from(Opcode::VInsertX64.tag()),
+                opcode: Some(Opcode::VInsertX64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.lane_source.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    Some(operands.lane_source.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.lane),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VInsertF32(operands) => Selected {
-                operation: u32::from(Opcode::VInsertF32.tag()),
+                opcode: Some(Opcode::VInsertF32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.lane_source.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    Some(operands.lane_source.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.lane),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VInsertF64(operands) => Selected {
-                operation: u32::from(Opcode::VInsertF64.tag()),
+                opcode: Some(Opcode::VInsertF64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.lane_source.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    Some(operands.lane_source.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: u32::from(operands.lane),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VShuffle(operands) => Selected {
-                operation: u32::from(Opcode::VShuffle.tag()),
+                opcode: Some(Opcode::VShuffle),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xadd128(operands) => Selected {
-                operation: u32::from(Opcode::Xadd128.tag()),
+                opcode: Some(Opcode::Xadd128),
                 registers: [
-                    operands.into_low.register.number(),
-                    operands.into_high.register.number(),
-                    operands.lhs_low.register.number(),
-                    operands.lhs_high.register.number(),
-                    operands.rhs_low.register.number(),
-                    operands.rhs_high.register.number(),
+                    Some(operands.into_low.register),
+                    Some(operands.into_high.register),
+                    Some(operands.lhs_low.register),
+                    Some(operands.lhs_high.register),
+                    Some(operands.rhs_low.register),
+                    Some(operands.rhs_high.register),
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsub128(operands) => Selected {
-                operation: u32::from(Opcode::Xsub128.tag()),
+                opcode: Some(Opcode::Xsub128),
                 registers: [
-                    operands.into_low.register.number(),
-                    operands.into_high.register.number(),
-                    operands.lhs_low.register.number(),
-                    operands.lhs_high.register.number(),
-                    operands.rhs_low.register.number(),
-                    operands.rhs_high.register.number(),
+                    Some(operands.into_low.register),
+                    Some(operands.into_high.register),
+                    Some(operands.lhs_low.register),
+                    Some(operands.lhs_high.register),
+                    Some(operands.rhs_low.register),
+                    Some(operands.rhs_high.register),
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xwidemul64S(operands) => Selected {
-                operation: u32::from(Opcode::Xwidemul64S.tag()),
+                opcode: Some(Opcode::Xwidemul64S),
                 registers: [
-                    operands.into_low.register.number(),
-                    operands.into_high.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
+                    Some(operands.into_low.register),
+                    Some(operands.into_high.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xwidemul64U(operands) => Selected {
-                operation: u32::from(Opcode::Xwidemul64U.tag()),
+                opcode: Some(Opcode::Xwidemul64U),
                 registers: [
-                    operands.into_low.register.number(),
-                    operands.into_high.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
+                    Some(operands.into_low.register),
+                    Some(operands.into_high.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicLoadI8.tag()),
+                opcode: Some(Opcode::AtomicLoadI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicLoadI16Little.tag()),
+                opcode: Some(Opcode::AtomicLoadI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicLoadI16Big.tag()),
+                opcode: Some(Opcode::AtomicLoadI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicLoadI32Little.tag()),
+                opcode: Some(Opcode::AtomicLoadI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicLoadI32Big.tag()),
+                opcode: Some(Opcode::AtomicLoadI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicLoadI64Little.tag()),
+                opcode: Some(Opcode::AtomicLoadI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicLoadI64Big.tag()),
+                opcode: Some(Opcode::AtomicLoadI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicStoreI8.tag()),
+                opcode: Some(Opcode::AtomicStoreI8),
                 registers: [
-                    0,
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicStoreI16Little.tag()),
+                opcode: Some(Opcode::AtomicStoreI16Little),
                 registers: [
-                    0,
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicStoreI16Big.tag()),
+                opcode: Some(Opcode::AtomicStoreI16Big),
                 registers: [
-                    0,
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicStoreI32Little.tag()),
+                opcode: Some(Opcode::AtomicStoreI32Little),
                 registers: [
-                    0,
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicStoreI32Big.tag()),
+                opcode: Some(Opcode::AtomicStoreI32Big),
                 registers: [
-                    0,
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicStoreI64Little.tag()),
+                opcode: Some(Opcode::AtomicStoreI64Little),
                 registers: [
-                    0,
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicStoreI64Big.tag()),
+                opcode: Some(Opcode::AtomicStoreI64Big),
                 registers: [
-                    0,
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    None,
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicCompareAndSwapI8.tag()),
+                opcode: Some(Opcode::AtomicCompareAndSwapI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI16Little(operands) => Selected {
-                operation: u32::from(
-                    Opcode::AtomicCompareAndSwapI16Little.tag(),
-                ),
+                opcode: Some(Opcode::AtomicCompareAndSwapI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicCompareAndSwapI16Big.tag()),
+                opcode: Some(Opcode::AtomicCompareAndSwapI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI32Little(operands) => Selected {
-                operation: u32::from(
-                    Opcode::AtomicCompareAndSwapI32Little.tag(),
-                ),
+                opcode: Some(Opcode::AtomicCompareAndSwapI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicCompareAndSwapI32Big.tag()),
+                opcode: Some(Opcode::AtomicCompareAndSwapI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI64Little(operands) => Selected {
-                operation: u32::from(
-                    Opcode::AtomicCompareAndSwapI64Little.tag(),
-                ),
+                opcode: Some(Opcode::AtomicCompareAndSwapI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicCompareAndSwapI64Big.tag()),
+                opcode: Some(Opcode::AtomicCompareAndSwapI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAddI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAddI8.tag()),
+                opcode: Some(Opcode::AtomicAddI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAddI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAddI16Little.tag()),
+                opcode: Some(Opcode::AtomicAddI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAddI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAddI16Big.tag()),
+                opcode: Some(Opcode::AtomicAddI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAddI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAddI32Little.tag()),
+                opcode: Some(Opcode::AtomicAddI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAddI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAddI32Big.tag()),
+                opcode: Some(Opcode::AtomicAddI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAddI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAddI64Little.tag()),
+                opcode: Some(Opcode::AtomicAddI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAddI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAddI64Big.tag()),
+                opcode: Some(Opcode::AtomicAddI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSubI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSubI8.tag()),
+                opcode: Some(Opcode::AtomicSubI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSubI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSubI16Little.tag()),
+                opcode: Some(Opcode::AtomicSubI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSubI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSubI16Big.tag()),
+                opcode: Some(Opcode::AtomicSubI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSubI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSubI32Little.tag()),
+                opcode: Some(Opcode::AtomicSubI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSubI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSubI32Big.tag()),
+                opcode: Some(Opcode::AtomicSubI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSubI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSubI64Little.tag()),
+                opcode: Some(Opcode::AtomicSubI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSubI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSubI64Big.tag()),
+                opcode: Some(Opcode::AtomicSubI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAndI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAndI8.tag()),
+                opcode: Some(Opcode::AtomicAndI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAndI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAndI16Little.tag()),
+                opcode: Some(Opcode::AtomicAndI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAndI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAndI16Big.tag()),
+                opcode: Some(Opcode::AtomicAndI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAndI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAndI32Little.tag()),
+                opcode: Some(Opcode::AtomicAndI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAndI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAndI32Big.tag()),
+                opcode: Some(Opcode::AtomicAndI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAndI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAndI64Little.tag()),
+                opcode: Some(Opcode::AtomicAndI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicAndI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicAndI64Big.tag()),
+                opcode: Some(Opcode::AtomicAndI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicNandI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicNandI8.tag()),
+                opcode: Some(Opcode::AtomicNandI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicNandI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicNandI16Little.tag()),
+                opcode: Some(Opcode::AtomicNandI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicNandI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicNandI16Big.tag()),
+                opcode: Some(Opcode::AtomicNandI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicNandI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicNandI32Little.tag()),
+                opcode: Some(Opcode::AtomicNandI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicNandI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicNandI32Big.tag()),
+                opcode: Some(Opcode::AtomicNandI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicNandI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicNandI64Little.tag()),
+                opcode: Some(Opcode::AtomicNandI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicNandI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicNandI64Big.tag()),
+                opcode: Some(Opcode::AtomicNandI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicOrI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicOrI8.tag()),
+                opcode: Some(Opcode::AtomicOrI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicOrI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicOrI16Little.tag()),
+                opcode: Some(Opcode::AtomicOrI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicOrI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicOrI16Big.tag()),
+                opcode: Some(Opcode::AtomicOrI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicOrI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicOrI32Little.tag()),
+                opcode: Some(Opcode::AtomicOrI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicOrI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicOrI32Big.tag()),
+                opcode: Some(Opcode::AtomicOrI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicOrI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicOrI64Little.tag()),
+                opcode: Some(Opcode::AtomicOrI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicOrI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicOrI64Big.tag()),
+                opcode: Some(Opcode::AtomicOrI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicXorI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicXorI8.tag()),
+                opcode: Some(Opcode::AtomicXorI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicXorI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicXorI16Little.tag()),
+                opcode: Some(Opcode::AtomicXorI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicXorI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicXorI16Big.tag()),
+                opcode: Some(Opcode::AtomicXorI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicXorI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicXorI32Little.tag()),
+                opcode: Some(Opcode::AtomicXorI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicXorI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicXorI32Big.tag()),
+                opcode: Some(Opcode::AtomicXorI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicXorI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicXorI64Little.tag()),
+                opcode: Some(Opcode::AtomicXorI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicXorI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicXorI64Big.tag()),
+                opcode: Some(Opcode::AtomicXorI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicExchangeI8.tag()),
+                opcode: Some(Opcode::AtomicExchangeI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicExchangeI16Little.tag()),
+                opcode: Some(Opcode::AtomicExchangeI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicExchangeI16Big.tag()),
+                opcode: Some(Opcode::AtomicExchangeI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicExchangeI32Little.tag()),
+                opcode: Some(Opcode::AtomicExchangeI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicExchangeI32Big.tag()),
+                opcode: Some(Opcode::AtomicExchangeI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicExchangeI64Little.tag()),
+                opcode: Some(Opcode::AtomicExchangeI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicExchangeI64Big.tag()),
+                opcode: Some(Opcode::AtomicExchangeI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMinI8.tag()),
+                opcode: Some(Opcode::AtomicSignedMinI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMinI16Little.tag()),
+                opcode: Some(Opcode::AtomicSignedMinI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMinI16Big.tag()),
+                opcode: Some(Opcode::AtomicSignedMinI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMinI32Little.tag()),
+                opcode: Some(Opcode::AtomicSignedMinI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMinI32Big.tag()),
+                opcode: Some(Opcode::AtomicSignedMinI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMinI64Little.tag()),
+                opcode: Some(Opcode::AtomicSignedMinI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMinI64Big.tag()),
+                opcode: Some(Opcode::AtomicSignedMinI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMaxI8.tag()),
+                opcode: Some(Opcode::AtomicSignedMaxI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMaxI16Little.tag()),
+                opcode: Some(Opcode::AtomicSignedMaxI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMaxI16Big.tag()),
+                opcode: Some(Opcode::AtomicSignedMaxI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMaxI32Little.tag()),
+                opcode: Some(Opcode::AtomicSignedMaxI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMaxI32Big.tag()),
+                opcode: Some(Opcode::AtomicSignedMaxI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMaxI64Little.tag()),
+                opcode: Some(Opcode::AtomicSignedMaxI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicSignedMaxI64Big.tag()),
+                opcode: Some(Opcode::AtomicSignedMaxI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMinI8.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMinI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMinI16Little.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMinI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMinI16Big.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMinI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMinI32Little.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMinI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMinI32Big.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMinI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMinI64Little.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMinI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMinI64Big.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMinI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI8(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMaxI8.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMaxI8),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI16Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMaxI16Little.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMaxI16Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI16Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMaxI16Big.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMaxI16Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI32Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMaxI32Little.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMaxI32Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI32Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMaxI32Big.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMaxI32Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI64Little(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMaxI64Little.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMaxI64Little),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI64Big(operands) => Selected {
-                operation: u32::from(Opcode::AtomicUnsignedMaxI64Big.tag()),
+                opcode: Some(Opcode::AtomicUnsignedMaxI64Big),
                 registers: [
-                    operands.into.register.number(),
-                    operands.base.register.number(),
-                    operands.operand.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.base.register),
+                    Some(operands.operand.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::AtomicFence(_operands) => Selected {
-                operation: u32::from(Opcode::AtomicFence.tag()),
-                registers: [0, 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::AtomicFence),
+                registers: [None, None, None, None, None, None],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorSplat8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorSplat8X128.tag()),
+                opcode: Some(Opcode::VectorSplat8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorLoadX128(operands) => Selected {
-                operation: u32::from(Opcode::VectorLoadX128.tag()),
+                opcode: Some(Opcode::VectorLoadX128),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorStoreX128(operands) => Selected {
-                operation: u32::from(Opcode::VectorStoreX128.tag()),
+                opcode: Some(Opcode::VectorStoreX128),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorCompareEq8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorCompareEq8X128.tag()),
+                opcode: Some(Opcode::VectorCompareEq8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorAndX128(operands) => Selected {
-                operation: u32::from(Opcode::VectorAndX128.tag()),
+                opcode: Some(Opcode::VectorAndX128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorOrX128(operands) => Selected {
-                operation: u32::from(Opcode::VectorOrX128.tag()),
+                opcode: Some(Opcode::VectorOrX128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorBitmask8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorBitmask8X128.tag()),
+                opcode: Some(Opcode::VectorBitmask8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorSwizzle8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorSwizzle8X128.tag()),
+                opcode: Some(Opcode::VectorSwizzle8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorShiftLeft8X128.tag()),
+                opcode: Some(Opcode::VectorShiftLeft8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X128(operands) => Selected {
-                operation: u32::from(
-                    Opcode::VectorShiftRightUnsigned8X128.tag(),
-                ),
+                opcode: Some(Opcode::VectorShiftRightUnsigned8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorShiftRightSigned8X128.tag()),
+                opcode: Some(Opcode::VectorShiftRightSigned8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShuffle8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorShuffle8X128.tag()),
+                opcode: Some(Opcode::VectorShuffle8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorCompareSlt8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorCompareSlt8X128.tag()),
+                opcode: Some(Opcode::VectorCompareSlt8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorCompareSlteq8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorCompareSlteq8X128.tag()),
+                opcode: Some(Opcode::VectorCompareSlteq8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorCompareUlt8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorCompareUlt8X128.tag()),
+                opcode: Some(Opcode::VectorCompareUlt8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorCompareUlteq8X128(operands) => Selected {
-                operation: u32::from(Opcode::VectorCompareUlteq8X128.tag()),
+                opcode: Some(Opcode::VectorCompareUlteq8X128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorSplat8X256(operands) => Selected {
-                operation: u32::from(Opcode::VectorSplat8X256.tag()),
+                opcode: Some(Opcode::VectorSplat8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorLoadX256(operands) => Selected {
-                operation: u32::from(Opcode::VectorLoadX256.tag()),
+                opcode: Some(Opcode::VectorLoadX256),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorStoreX256(operands) => Selected {
-                operation: u32::from(Opcode::VectorStoreX256.tag()),
+                opcode: Some(Opcode::VectorStoreX256),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorCompareEq8X256(operands) => Selected {
-                operation: u32::from(Opcode::VectorCompareEq8X256.tag()),
+                opcode: Some(Opcode::VectorCompareEq8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorAndX256(operands) => Selected {
-                operation: u32::from(Opcode::VectorAndX256.tag()),
+                opcode: Some(Opcode::VectorAndX256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorOrX256(operands) => Selected {
-                operation: u32::from(Opcode::VectorOrX256.tag()),
+                opcode: Some(Opcode::VectorOrX256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorBitmask8X256(operands) => Selected {
-                operation: u32::from(Opcode::VectorBitmask8X256.tag()),
+                opcode: Some(Opcode::VectorBitmask8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorSwizzle8X256(operands) => Selected {
-                operation: u32::from(Opcode::VectorSwizzle8X256.tag()),
+                opcode: Some(Opcode::VectorSwizzle8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X256(operands) => Selected {
-                operation: u32::from(Opcode::VectorShiftLeft8X256.tag()),
+                opcode: Some(Opcode::VectorShiftLeft8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X256(operands) => Selected {
-                operation: u32::from(
-                    Opcode::VectorShiftRightUnsigned8X256.tag(),
-                ),
+                opcode: Some(Opcode::VectorShiftRightUnsigned8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X256(operands) => Selected {
-                operation: u32::from(Opcode::VectorShiftRightSigned8X256.tag()),
+                opcode: Some(Opcode::VectorShiftRightSigned8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShuffle8X256(operands) => Selected {
-                operation: u32::from(Opcode::VectorShuffle8X256.tag()),
+                opcode: Some(Opcode::VectorShuffle8X256),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorSplat8X512(operands) => Selected {
-                operation: u32::from(Opcode::VectorSplat8X512.tag()),
+                opcode: Some(Opcode::VectorSplat8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorLoadX512(operands) => Selected {
-                operation: u32::from(Opcode::VectorLoadX512.tag()),
+                opcode: Some(Opcode::VectorLoadX512),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorStoreX512(operands) => Selected {
-                operation: u32::from(Opcode::VectorStoreX512.tag()),
+                opcode: Some(Opcode::VectorStoreX512),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorCompareEq8X512(operands) => Selected {
-                operation: u32::from(Opcode::VectorCompareEq8X512.tag()),
+                opcode: Some(Opcode::VectorCompareEq8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorAndX512(operands) => Selected {
-                operation: u32::from(Opcode::VectorAndX512.tag()),
+                opcode: Some(Opcode::VectorAndX512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorOrX512(operands) => Selected {
-                operation: u32::from(Opcode::VectorOrX512.tag()),
+                opcode: Some(Opcode::VectorOrX512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorBitmask8X512(operands) => Selected {
-                operation: u32::from(Opcode::VectorBitmask8X512.tag()),
+                opcode: Some(Opcode::VectorBitmask8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorSwizzle8X512(operands) => Selected {
-                operation: u32::from(Opcode::VectorSwizzle8X512.tag()),
+                opcode: Some(Opcode::VectorSwizzle8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X512(operands) => Selected {
-                operation: u32::from(Opcode::VectorShiftLeft8X512.tag()),
+                opcode: Some(Opcode::VectorShiftLeft8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X512(operands) => Selected {
-                operation: u32::from(
-                    Opcode::VectorShiftRightUnsigned8X512.tag(),
-                ),
+                opcode: Some(Opcode::VectorShiftRightUnsigned8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X512(operands) => Selected {
-                operation: u32::from(Opcode::VectorShiftRightSigned8X512.tag()),
+                opcode: Some(Opcode::VectorShiftRightSigned8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorShuffle8X512(operands) => Selected {
-                operation: u32::from(Opcode::VectorShuffle8X512.tag()),
+                opcode: Some(Opcode::VectorShuffle8X512),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32O64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32O64.tag()),
+                opcode: Some(Opcode::XLoad8U32O64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32O64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32O64.tag()),
+                opcode: Some(Opcode::XLoad8S32O64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32O64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32O64.tag()),
+                opcode: Some(Opcode::XLoad16LeU32O64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32O64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32O64.tag()),
+                opcode: Some(Opcode::XLoad16LeS32O64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeO64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeO64.tag()),
+                opcode: Some(Opcode::XLoad32LeO64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeO64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeO64.tag()),
+                opcode: Some(Opcode::XLoad64LeO64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8O64(operands) => Selected {
-                operation: u32::from(Opcode::XStore8O64.tag()),
+                opcode: Some(Opcode::XStore8O64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeO64(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeO64.tag()),
+                opcode: Some(Opcode::XStore16LeO64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeO64(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeO64.tag()),
+                opcode: Some(Opcode::XStore32LeO64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeO64(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeO64.tag()),
+                opcode: Some(Opcode::XStore64LeO64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32G64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32G64.tag()),
+                opcode: Some(Opcode::XLoad8U32G64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32G64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32G64.tag()),
+                opcode: Some(Opcode::XLoad8S32G64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32G64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32G64.tag()),
+                opcode: Some(Opcode::XLoad16LeU32G64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32G64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32G64.tag()),
+                opcode: Some(Opcode::XLoad16LeS32G64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeG64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeG64.tag()),
+                opcode: Some(Opcode::XLoad32LeG64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeG64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeG64.tag()),
+                opcode: Some(Opcode::XLoad64LeG64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8G64(operands) => Selected {
-                operation: u32::from(Opcode::XStore8G64.tag()),
+                opcode: Some(Opcode::XStore8G64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeG64(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeG64.tag()),
+                opcode: Some(Opcode::XStore16LeG64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeG64(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeG64.tag()),
+                opcode: Some(Opcode::XStore32LeG64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeG64(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeG64.tag()),
+                opcode: Some(Opcode::XStore64LeG64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64O32.tag()),
+                opcode: Some(Opcode::XLoad32LeS64O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64Z(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64Z.tag()),
+                opcode: Some(Opcode::XLoad32LeS64Z),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64G32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64G32.tag()),
+                opcode: Some(Opcode::XLoad32LeS64G32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64G32Bne(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64G32Bne.tag()),
+                opcode: Some(Opcode::XLoad32LeS64G32Bne),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64O64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64O64.tag()),
+                opcode: Some(Opcode::XLoad32LeS64O64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64G64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64G64.tag()),
+                opcode: Some(Opcode::XLoad32LeS64G64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.memory.register.number(),
-                    operands.bound.register.number(),
-                    operands.address.register.number(),
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.memory.register),
+                    Some(operands.bound.register),
+                    Some(operands.address.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: operands.displacement,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32BeS64O32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32BeS64O32.tag()),
+                opcode: Some(Opcode::XLoad32BeS64O32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::VectorXorX128(operands) => Selected {
-                operation: u32::from(Opcode::VectorXorX128.tag()),
+                opcode: Some(Opcode::VectorXorX128),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32X32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32X32.tag()),
+                opcode: Some(Opcode::XLoad8U32X32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32X32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32X32.tag()),
+                opcode: Some(Opcode::XLoad8S32X32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32X32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32X32.tag()),
+                opcode: Some(Opcode::XLoad16LeU32X32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32X32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32X32.tag()),
+                opcode: Some(Opcode::XLoad16LeS32X32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeX32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeX32.tag()),
+                opcode: Some(Opcode::XLoad32LeX32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeX32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeX32.tag()),
+                opcode: Some(Opcode::XLoad64LeX32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64X32(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64X32.tag()),
+                opcode: Some(Opcode::XLoad32LeS64X32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8X32(operands) => Selected {
-                operation: u32::from(Opcode::XStore8X32.tag()),
+                opcode: Some(Opcode::XStore8X32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeX32(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeX32.tag()),
+                opcode: Some(Opcode::XStore16LeX32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeX32(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeX32.tag()),
+                opcode: Some(Opcode::XStore32LeX32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeX32(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeX32.tag()),
+                opcode: Some(Opcode::XStore64LeX32),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8U32X64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8U32X64.tag()),
+                opcode: Some(Opcode::XLoad8U32X64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad8S32X64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad8S32X64.tag()),
+                opcode: Some(Opcode::XLoad8S32X64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32X64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeU32X64.tag()),
+                opcode: Some(Opcode::XLoad16LeU32X64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32X64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad16LeS32X64.tag()),
+                opcode: Some(Opcode::XLoad16LeS32X64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeX64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeX64.tag()),
+                opcode: Some(Opcode::XLoad32LeX64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad64LeX64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad64LeX64.tag()),
+                opcode: Some(Opcode::XLoad64LeX64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64X64(operands) => Selected {
-                operation: u32::from(Opcode::XLoad32LeS64X64.tag()),
+                opcode: Some(Opcode::XLoad32LeS64X64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore8X64(operands) => Selected {
-                operation: u32::from(Opcode::XStore8X64.tag()),
+                opcode: Some(Opcode::XStore8X64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore16LeX64(operands) => Selected {
-                operation: u32::from(Opcode::XStore16LeX64.tag()),
+                opcode: Some(Opcode::XStore16LeX64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore32LeX64(operands) => Selected {
-                operation: u32::from(Opcode::XStore32LeX64.tag()),
+                opcode: Some(Opcode::XStore32LeX64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XStore64LeX64(operands) => Selected {
-                operation: u32::from(Opcode::XStore64LeX64.tag()),
+                opcode: Some(Opcode::XStore64LeX64),
                 registers: [
-                    operands.value.register.number(),
-                    operands.base.register.number(),
-                    operands.index.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.value.register),
+                    Some(operands.base.register),
+                    Some(operands.index.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: u32::from(operands.scale),
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsgt32(operands) => Selected {
-                operation: u32::from(Opcode::Xsgt32.tag()),
+                opcode: Some(Opcode::Xsgt32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsgteq32(operands) => Selected {
-                operation: u32::from(Opcode::Xsgteq32.tag()),
+                opcode: Some(Opcode::Xsgteq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xugt32(operands) => Selected {
-                operation: u32::from(Opcode::Xugt32.tag()),
+                opcode: Some(Opcode::Xugt32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xugteq32(operands) => Selected {
-                operation: u32::from(Opcode::Xugteq32.tag()),
+                opcode: Some(Opcode::Xugteq32),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsgt64(operands) => Selected {
-                operation: u32::from(Opcode::Xsgt64.tag()),
+                opcode: Some(Opcode::Xsgt64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xsgteq64(operands) => Selected {
-                operation: u32::from(Opcode::Xsgteq64.tag()),
+                opcode: Some(Opcode::Xsgteq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xugt64(operands) => Selected {
-                operation: u32::from(Opcode::Xugt64.tag()),
+                opcode: Some(Opcode::Xugt64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xugteq64(operands) => Selected {
-                operation: u32::from(Opcode::Xugteq64.tag()),
+                opcode: Some(Opcode::Xugteq64),
                 registers: [
-                    operands.into.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgt32.tag()),
+                opcode: Some(Opcode::BrIfXsgt32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgteq32.tag()),
+                opcode: Some(Opcode::BrIfXsgteq32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugt32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugt32.tag()),
+                opcode: Some(Opcode::BrIfXugt32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq32(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugteq32.tag()),
+                opcode: Some(Opcode::BrIfXugteq32),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgt64.tag()),
+                opcode: Some(Opcode::BrIfXsgt64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXsgteq64.tag()),
+                opcode: Some(Opcode::BrIfXsgteq64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugt64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugt64.tag()),
+                opcode: Some(Opcode::BrIfXugt64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq64(operands) => Selected {
-                operation: u32::from(Opcode::BrIfXugteq64.tag()),
+                opcode: Some(Opcode::BrIfXugteq64),
                 registers: [
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: Some(operands.target),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::MemoryCopy(operands) => Selected {
-                operation: u32::from(Opcode::MemoryCopy.tag()),
+                opcode: Some(Opcode::MemoryCopy),
                 registers: [
-                    operands.destination.register.number(),
-                    operands.source.register.number(),
-                    operands.count.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.destination.register),
+                    Some(operands.source.register),
+                    Some(operands.count.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::MemoryMove(operands) => Selected {
-                operation: u32::from(Opcode::MemoryMove.tag()),
+                opcode: Some(Opcode::MemoryMove),
                 registers: [
-                    operands.destination.register.number(),
-                    operands.source.register.number(),
-                    operands.count.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.destination.register),
+                    Some(operands.source.register),
+                    Some(operands.count.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::MemorySet(operands) => Selected {
-                operation: u32::from(Opcode::MemorySet.tag()),
+                opcode: Some(Opcode::MemorySet),
                 registers: [
-                    operands.destination.register.number(),
-                    operands.fill.register.number(),
-                    operands.count.register.number(),
-                    0,
-                    0,
-                    0,
+                    Some(operands.destination.register),
+                    Some(operands.fill.register),
+                    Some(operands.count.register),
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::MemoryCompare(operands) => Selected {
-                operation: u32::from(Opcode::MemoryCompare.tag()),
+                opcode: Some(Opcode::MemoryCompare),
                 registers: [
-                    operands.answer.register.number(),
-                    operands.lhs.register.number(),
-                    operands.rhs.register.number(),
-                    operands.count.register.number(),
-                    0,
-                    0,
+                    Some(operands.answer.register),
+                    Some(operands.lhs.register),
+                    Some(operands.rhs.register),
+                    Some(operands.count.register),
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::MemoryCopy8(operands) => Selected {
-                operation: u32::from(Opcode::MemoryCopy8.tag()),
+                opcode: Some(Opcode::MemoryCopy8),
                 registers: [
-                    operands.destination.register.number(),
-                    operands.source.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.destination.register),
+                    Some(operands.source.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::MemoryCopy64(operands) => Selected {
-                operation: u32::from(Opcode::MemoryCopy64.tag()),
+                opcode: Some(Opcode::MemoryCopy64),
                 registers: [
-                    operands.destination.register.number(),
-                    operands.source.register.number(),
-                    0,
-                    0,
-                    0,
-                    0,
+                    Some(operands.destination.register),
+                    Some(operands.source.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::DataAddress(operands) => Selected {
-                operation: u32::from(Opcode::DataAddress.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::DataAddress),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.target_index,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::FunctionAddress(operands) => Selected {
-                operation: u32::from(Opcode::FunctionAddress.tag()),
-                registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::FunctionAddress),
+                registers: [
+                    Some(operands.into.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.target_index,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xlowbits32U6(operands) => Selected {
-                operation: u32::from(Opcode::Xlowbits32U6.tag()),
+                opcode: Some(Opcode::Xlowbits32U6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::Xlowbits64U6(operands) => Selected {
-                operation: u32::from(Opcode::Xlowbits64U6.tag()),
+                opcode: Some(Opcode::Xlowbits64U6),
                 registers: [
-                    operands.into.register.number(),
-                    operands.from.register.number(),
-                    operands.by,
-                    0,
-                    0,
-                    0,
+                    Some(operands.into.register),
+                    Some(operands.from.register),
+                    None,
+                    None,
+                    None,
+                    None,
                 ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: Some(operands.by),
                 pc: 0,
             },
             OpCode::XaddBrIfXneq32I32(operands) => Selected {
-                operation: u32::from(Opcode::XaddBrIfXneq32I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::XaddBrIfXneq32I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.rhs,
                 target: Some(operands.landing),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::XaddBrIfXneq64I32(operands) => Selected {
-                operation: u32::from(Opcode::XaddBrIfXneq64I32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::XaddBrIfXneq64I32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.rhs,
                 target: Some(operands.landing),
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xacc32U32(operands) => Selected {
-                operation: u32::from(Opcode::Xacc32U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xacc32U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.rhs,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xacc64U32(operands) => Selected {
-                operation: u32::from(Opcode::Xacc64U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xacc64U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.rhs,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xand32U32(operands) => Selected {
-                operation: u32::from(Opcode::Xand32U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xand32U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.rhs,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::Xand64U32(operands) => Selected {
-                operation: u32::from(Opcode::Xand64U32.tag()),
-                registers: [operands.lhs.register.number(), 0, 0, 0, 0, 0],
+                opcode: Some(Opcode::Xand64U32),
+                registers: [
+                    Some(operands.lhs.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: operands.rhs,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::EpipeRunHost(operands) => {
@@ -10961,183 +13071,343 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 )
             }
             OpCode::PacketDataLoad8Abs(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataLoad8Abs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketDataLoad8Abs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad16BeAbs(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataLoad16BeAbs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketDataLoad16BeAbs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad32BeAbs(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataLoad32BeAbs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketDataLoad32BeAbs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad8Ind(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataLoad8Ind.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketDataLoad8Ind),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad16BeInd(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataLoad16BeInd.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketDataLoad16BeInd),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad32BeInd(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataLoad32BeInd.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketDataLoad32BeInd),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad8Abs(operands) => Selected {
-                operation: u32::from(Opcode::PacketMacLoad8Abs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketMacLoad8Abs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad16BeAbs(operands) => Selected {
-                operation: u32::from(Opcode::PacketMacLoad16BeAbs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketMacLoad16BeAbs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad32BeAbs(operands) => Selected {
-                operation: u32::from(Opcode::PacketMacLoad32BeAbs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketMacLoad32BeAbs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad8Ind(operands) => Selected {
-                operation: u32::from(Opcode::PacketMacLoad8Ind.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketMacLoad8Ind),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad16BeInd(operands) => Selected {
-                operation: u32::from(Opcode::PacketMacLoad16BeInd.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketMacLoad16BeInd),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad32BeInd(operands) => Selected {
-                operation: u32::from(Opcode::PacketMacLoad32BeInd.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketMacLoad32BeInd),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad8Abs(operands) => Selected {
-                operation: u32::from(Opcode::PacketNetworkLoad8Abs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketNetworkLoad8Abs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad16BeAbs(operands) => Selected {
-                operation: u32::from(Opcode::PacketNetworkLoad16BeAbs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketNetworkLoad16BeAbs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad32BeAbs(operands) => Selected {
-                operation: u32::from(Opcode::PacketNetworkLoad32BeAbs.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketNetworkLoad32BeAbs),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: i64::from(operands.displacement),
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad8Ind(operands) => Selected {
-                operation: u32::from(Opcode::PacketNetworkLoad8Ind.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketNetworkLoad8Ind),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad16BeInd(operands) => Selected {
-                operation: u32::from(Opcode::PacketNetworkLoad16BeInd.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketNetworkLoad16BeInd),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad32BeInd(operands) => Selected {
-                operation: u32::from(Opcode::PacketNetworkLoad32BeInd.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), operands.offset.register.number(), 0, 0, 0],
+                opcode: Some(Opcode::PacketNetworkLoad32BeInd),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    Some(operands.offset.register),
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketDataStart(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataStart.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketDataStart),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
             OpCode::PacketDataEnd(operands) => Selected {
-                operation: u32::from(Opcode::PacketDataEnd.tag()),
-                registers: [operands.answer.register.number(), operands.context.register.number(), 0, 0, 0, 0],
+                opcode: Some(Opcode::PacketDataEnd),
+                registers: [
+                    Some(operands.answer.register),
+                    Some(operands.context.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 immediate: 0,
                 auxiliary: 0,
                 target: None,
                 callee: None,
+                shift: None,
                 pc: 0,
             },
         };
@@ -11152,10 +13422,23 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         for (index, emit) in emits.iter().enumerate() {
             let distance = match emit.target {
                 Some(target) => {
-                    let here = self.selected_slot(SelectionPosition { emits, upto: index })?;
-                    let there = self.selected_slot(SelectionPosition { emits, upto: target.to_usize() })?;
-                    Some(i16::try_from(i64::from(there) - i64::from(here) - 1)
-                        .map_err(|_| error!(InvalidData, "a selected transfer exceeds its displacement"))?)
+                    let here = self.selected_slot(SelectionPosition {
+                        emits,
+                        upto: index,
+                    })?;
+                    let there = self.selected_slot(SelectionPosition {
+                        emits,
+                        upto: target.to_usize(),
+                    })?;
+                    Some(
+                        i16::try_from(i64::from(there) - i64::from(here) - 1)
+                            .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "a selected transfer exceeds its displacement"
+                            )
+                        })?,
+                    )
                 }
                 None => None,
             };
@@ -11163,151 +13446,646 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 Opcode::PacketDataLoad8Abs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataLoad8Abs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketDataLoad16BeAbs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataLoad16BeAbs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketDataLoad32BeAbs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataLoad32BeAbs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketDataLoad8Ind => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataLoad8Ind.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketDataLoad16BeInd => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataLoad16BeInd.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketDataLoad32BeInd => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataLoad32BeInd.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketMacLoad8Abs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketMacLoad8Abs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketMacLoad16BeAbs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketMacLoad16BeAbs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketMacLoad32BeAbs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketMacLoad32BeAbs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketMacLoad8Ind => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketMacLoad8Ind.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketMacLoad16BeInd => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketMacLoad16BeInd.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketMacLoad32BeInd => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketMacLoad32BeInd.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketNetworkLoad8Abs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketNetworkLoad8Abs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketNetworkLoad16BeAbs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketNetworkLoad16BeAbs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketNetworkLoad32BeAbs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketNetworkLoad32BeAbs.tag() as i16,
-                        immediate: i32::try_from(emit.immediate).map_err(|_| error!(InvalidData, "packet displacement exceeds i32"))?,
+                        immediate: i32::try_from(emit.immediate).map_err(
+                            |_| {
+                                error!(
+                                    InvalidData,
+                                    "packet displacement exceeds i32"
+                                )
+                            },
+                        )?,
                     })?;
                 }
                 Opcode::PacketNetworkLoad8Ind => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketNetworkLoad8Ind.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketNetworkLoad16BeInd => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketNetworkLoad16BeInd.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketNetworkLoad32BeInd => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketNetworkLoad32BeInd.tag() as i16,
-                        immediate: i32::from(BpfRegister::decode(emit.registers[2])?.number()),
+                        immediate: i32::from(
+                            self.guest(emit.registers[2].ok_or_else(
+                                || {
+                                    error!(
+                                        InvalidData,
+                                        "a packet offset register is missing"
+                                    )
+                                },
+                            )?)?
+                            .number(),
+                        ),
                     })?;
                 }
                 Opcode::PacketDataStart => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataStart.tag() as i16,
                         immediate: 0,
                     })?;
@@ -11315,12 +14093,30 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 Opcode::PacketDataEnd => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
-                        registers: RegisterPair { destination: BpfRegister::decode(emit.registers[0])?, source: BpfRegister::decode(emit.registers[1])? }.byte(),
+                        registers: RegisterPair {
+                            destination: self.guest(
+                                emit.registers[0].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet answer register is missing"
+                                    )
+                                })?,
+                            )?,
+                            source: self.guest(
+                                emit.registers[1].ok_or_else(|| {
+                                    error!(
+                                        InvalidData,
+                                        "a packet context register is missing"
+                                    )
+                                })?,
+                            )?,
+                        }
+                        .byte(),
                         offset: Opcode::PacketDataEnd.tag() as i16,
                         immediate: 0,
                     })?;
                 }
-                _ => assembler.lower(emit, distance)?,
+                _ => assembler.lower(&emit.encoding()?, distance)?,
             }
         }
         Ok(assembler
@@ -11395,30 +14191,50 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Call1 { argument0, record } = *operands;
-        let spill_end = self.frame_bytes.checked_add(8)
+        let spill_end = self
+            .frame_bytes
+            .checked_add(8)
             .filter(|bytes| *bytes <= self.options.frame_bytes)
-            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+            .ok_or_else(|| {
+                error!(OutOfMemory, "call arguments exceed the available frame")
+            })?;
         self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        let argument0_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument0.register)?,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
         let at = self.encode(Insn {
             opcode: JMP | OP_CALL,
-            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            registers: CallRegisterPair {
+                destination: BpfRegister::R0,
+                source: CallSource::LocalRecord,
+            }
+            .byte(),
             offset: 0,
             immediate: 0,
         })?;
-        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.relocate(PendingCall {
+            instruction: at,
+            target_record: record,
+        })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -11430,44 +14246,77 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Call2 { argument0, argument1, record } = *operands;
-        let spill_end = self.frame_bytes.checked_add(16)
+        let ::polyasm_format::operands::Call2 {
+            argument0,
+            argument1,
+            record,
+        } = *operands;
+        let spill_end = self
+            .frame_bytes
+            .checked_add(16)
             .filter(|bytes| *bytes <= self.options.frame_bytes)
-            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+            .ok_or_else(|| {
+                error!(OutOfMemory, "call arguments exceed the available frame")
+            })?;
         self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        let argument0_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument0.register)?,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
-        let argument1_slot = Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        let argument1_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 16)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument1.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument1.register)?,
+            }
+            .byte(),
             offset: argument1_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R1, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R1,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument1_slot,
             immediate: 0,
         })?;
         let at = self.encode(Insn {
             opcode: JMP | OP_CALL,
-            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            registers: CallRegisterPair {
+                destination: BpfRegister::R0,
+                source: CallSource::LocalRecord,
+            }
+            .byte(),
             offset: 0,
             immediate: 0,
         })?;
-        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.relocate(PendingCall {
+            instruction: at,
+            target_record: record,
+        })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -11479,57 +14328,100 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Call3 { argument0, argument1, argument2, record } = *operands;
-        let spill_end = self.frame_bytes.checked_add(24)
+        let ::polyasm_format::operands::Call3 {
+            argument0,
+            argument1,
+            argument2,
+            record,
+        } = *operands;
+        let spill_end = self
+            .frame_bytes
+            .checked_add(24)
             .filter(|bytes| *bytes <= self.options.frame_bytes)
-            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+            .ok_or_else(|| {
+                error!(OutOfMemory, "call arguments exceed the available frame")
+            })?;
         self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        let argument0_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument0.register)?,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
-        let argument1_slot = Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        let argument1_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 16)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument1.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument1.register)?,
+            }
+            .byte(),
             offset: argument1_slot,
             immediate: 0,
         })?;
-        let argument2_slot = Self::displacement(-i64::from(self.frame_bytes) - 24)?;
+        let argument2_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 24)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument2.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument2.register)?,
+            }
+            .byte(),
             offset: argument2_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R1, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R1,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument1_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R2, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R2,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument2_slot,
             immediate: 0,
         })?;
         let at = self.encode(Insn {
             opcode: JMP | OP_CALL,
-            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            registers: CallRegisterPair {
+                destination: BpfRegister::R0,
+                source: CallSource::LocalRecord,
+            }
+            .byte(),
             offset: 0,
             immediate: 0,
         })?;
-        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.relocate(PendingCall {
+            instruction: at,
+            target_record: record,
+        })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -11541,70 +14433,123 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::Call4 { argument0, argument1, argument2, argument3, record } = *operands;
-        let spill_end = self.frame_bytes.checked_add(32)
+        let ::polyasm_format::operands::Call4 {
+            argument0,
+            argument1,
+            argument2,
+            argument3,
+            record,
+        } = *operands;
+        let spill_end = self
+            .frame_bytes
+            .checked_add(32)
             .filter(|bytes| *bytes <= self.options.frame_bytes)
-            .ok_or_else(|| error!(OutOfMemory, "call arguments exceed the available frame"))?;
+            .ok_or_else(|| {
+                error!(OutOfMemory, "call arguments exceed the available frame")
+            })?;
         self.frame_peak = self.frame_peak.max(spill_end);
-        let argument0_slot = Self::displacement(-i64::from(self.frame_bytes) - 8)?;
+        let argument0_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 8)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument0.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument0.register)?,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
-        let argument1_slot = Self::displacement(-i64::from(self.frame_bytes) - 16)?;
+        let argument1_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 16)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument1.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument1.register)?,
+            }
+            .byte(),
             offset: argument1_slot,
             immediate: 0,
         })?;
-        let argument2_slot = Self::displacement(-i64::from(self.frame_bytes) - 24)?;
+        let argument2_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 24)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument2.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument2.register)?,
+            }
+            .byte(),
             offset: argument2_slot,
             immediate: 0,
         })?;
-        let argument3_slot = Self::displacement(-i64::from(self.frame_bytes) - 32)?;
+        let argument3_slot =
+            Self::displacement(-i64::from(self.frame_bytes) - 32)?;
         self.encode(Insn {
             opcode: STX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::FramePointer, source: self.guest(argument3.register)? }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::FramePointer,
+                source: self.guest(argument3.register)?,
+            }
+            .byte(),
             offset: argument3_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R0, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument0_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R1, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R1,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument1_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R2, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R2,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument2_slot,
             immediate: 0,
         })?;
         self.encode(Insn {
             opcode: LDX | MODE_MEM | SIZE_DW,
-            registers: RegisterPair { destination: BpfRegister::R3, source: BpfRegister::FramePointer }.byte(),
+            registers: RegisterPair {
+                destination: BpfRegister::R3,
+                source: BpfRegister::FramePointer,
+            }
+            .byte(),
             offset: argument3_slot,
             immediate: 0,
         })?;
         let at = self.encode(Insn {
             opcode: JMP | OP_CALL,
-            registers: CallRegisterPair { destination: BpfRegister::R0, source: CallSource::LocalRecord }.byte(),
+            registers: CallRegisterPair {
+                destination: BpfRegister::R0,
+                source: CallSource::LocalRecord,
+            }
+            .byte(),
             offset: 0,
             immediate: 0,
         })?;
-        self.relocate(PendingCall { instruction: at, target_record: record })?;
+        self.relocate(PendingCall {
+            instruction: at,
+            target_record: record,
+        })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
         })?;
@@ -25744,13 +28689,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataLoad8Abs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketDataLoad8Abs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataLoad8Abs.tag() as i16,
             immediate: displacement,
         })?;
@@ -25763,15 +28713,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketDataLoad16BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataLoad16BeAbs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketDataLoad16BeAbs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataLoad16BeAbs.tag() as i16,
             immediate: displacement,
         })?;
@@ -25784,15 +28741,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketDataLoad32BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataLoad32BeAbs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketDataLoad32BeAbs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataLoad32BeAbs.tag() as i16,
             immediate: displacement,
         })?;
@@ -25807,13 +28771,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataLoad8Ind { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketDataLoad8Ind {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataLoad8Ind.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -25826,15 +28795,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketDataLoad16BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataLoad16BeInd { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketDataLoad16BeInd {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataLoad16BeInd.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -25847,15 +28823,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketDataLoad32BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<'_>,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataLoad32BeInd { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketDataLoad32BeInd {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataLoad32BeInd.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -25870,13 +28853,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketMacLoad8Abs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketMacLoad8Abs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketMacLoad8Abs.tag() as i16,
             immediate: displacement,
         })?;
@@ -25889,15 +28877,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketMacLoad16BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketMacLoad16BeAbs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketMacLoad16BeAbs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketMacLoad16BeAbs.tag() as i16,
             immediate: displacement,
         })?;
@@ -25910,15 +28905,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketMacLoad32BeAbs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketMacLoad32BeAbs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketMacLoad32BeAbs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketMacLoad32BeAbs.tag() as i16,
             immediate: displacement,
         })?;
@@ -25933,13 +28935,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketMacLoad8Ind { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketMacLoad8Ind {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketMacLoad8Ind.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -25952,15 +28959,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketMacLoad16BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<'_>,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketMacLoad16BeInd { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketMacLoad16BeInd {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketMacLoad16BeInd.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -25973,15 +28987,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketMacLoad32BeInd(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<'_>,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketMacLoad32BeInd { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketMacLoad32BeInd {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketMacLoad32BeInd.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -25994,15 +29015,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketNetworkLoad8Abs(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<'_>,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketNetworkLoad8Abs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketNetworkLoad8Abs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketNetworkLoad8Abs.tag() as i16,
             immediate: displacement,
         })?;
@@ -26017,13 +29045,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketNetworkLoad16BeAbs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketNetworkLoad16BeAbs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketNetworkLoad16BeAbs.tag() as i16,
             immediate: displacement,
         })?;
@@ -26038,13 +29071,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketNetworkLoad32BeAbs { answer, context, displacement } = *operands;
+        let ::polyasm_format::operands::PacketNetworkLoad32BeAbs {
+            answer,
+            context,
+            displacement,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketNetworkLoad32BeAbs.tag() as i16,
             immediate: displacement,
         })?;
@@ -26057,15 +29095,22 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     #[inline]
     fn emit_PacketNetworkLoad8Ind(
         &mut self,
-        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<'_>,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketNetworkLoad8Ind { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketNetworkLoad8Ind {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketNetworkLoad8Ind.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -26080,13 +29125,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketNetworkLoad16BeInd { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketNetworkLoad16BeInd {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketNetworkLoad16BeInd.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -26101,13 +29151,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketNetworkLoad32BeInd { answer, context, offset } = *operands;
+        let ::polyasm_format::operands::PacketNetworkLoad32BeInd {
+            answer,
+            context,
+            offset,
+        } = *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketNetworkLoad32BeInd.tag() as i16,
             immediate: i32::from(self.guest(offset.register)?.number()),
         })?;
@@ -26122,13 +29177,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataStart { answer, context } = *operands;
+        let ::polyasm_format::operands::PacketDataStart { answer, context } =
+            *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataStart.tag() as i16,
             immediate: 0,
         })?;
@@ -26143,13 +29200,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()> {
-        let ::polyasm_format::operands::PacketDataEnd { answer, context } = *operands;
+        let ::polyasm_format::operands::PacketDataEnd { answer, context } =
+            *operands;
         self.encode(Insn {
             opcode: NATIVE_PACKET,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: self.guest(context.register)?,
-            }.byte(),
+            }
+            .byte(),
             offset: Opcode::PacketDataEnd.tag() as i16,
             immediate: 0,
         })?;
@@ -26331,17 +29390,19 @@ mod tests {
         bank::IntegerFile,
         decode::{Fields, decoded},
         executable::Opcode,
-        operands::carried,
+        operands::{OpCode, carried},
         register::{Banked, Register},
     };
     use ::polytime_core::machine::{Labeled, Selecting};
     use ::polytime_machine_ebpf::{
-        Insn, Selected,
+        Insn,
         select::{Assembler, Slots},
     };
     use ::wasm_direct_core::error::ErrorKind;
 
-    use super::{Emitter, Environment, UbpfMachine, UbpfMachineOptions};
+    use super::{
+        Emitter, Environment, Selected, UbpfMachine, UbpfMachineOptions,
+    };
 
     /// A typed constant and return write directly into this machine's arena
     /// and execute without an emitter wrapper standing between them.
@@ -26353,18 +29414,18 @@ mod tests {
             UbpfMachineOptions::default(),
         );
         Emitter::open(&mut machine, 0).expect("the record opens");
-        Emitter::emit_Xconst64(
+        Emitter::emit(
             &mut machine,
-            &carried::Xconst64 {
+            &OpCode::Xconst64(carried::Xconst64 {
                 into: Banked {
                     register: Register::R0,
                     file: IntegerFile,
                 },
                 immediate: 42,
-            },
+            }),
         )
         .expect("the typed constant emits");
-        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
             .expect("the typed return emits");
         Emitter::close(&mut machine).expect("the record closes");
 
@@ -26387,40 +29448,40 @@ mod tests {
             UbpfMachineOptions::default(),
         );
         Emitter::open(&mut machine, 0).expect("the record opens");
-        Emitter::emit_Xconst64(
+        Emitter::emit(
             &mut machine,
-            &carried::Xconst64 {
+            &OpCode::Xconst64(carried::Xconst64 {
                 into: integer(Register::R0),
                 immediate: 7,
-            },
+            }),
         )
         .expect("the left operand emits");
-        Emitter::emit_Xconst64(
+        Emitter::emit(
             &mut machine,
-            &carried::Xconst64 {
+            &OpCode::Xconst64(carried::Xconst64 {
                 into: integer(Register::R1),
                 immediate: 3,
-            },
+            }),
         )
         .expect("the right operand emits");
-        Emitter::emit_Xsub64(
+        Emitter::emit(
             &mut machine,
-            &carried::Xsub64 {
+            &OpCode::Xsub64(carried::Xsub64 {
                 into: integer(Register::R1),
                 lhs: integer(Register::R0),
                 rhs: integer(Register::R1),
-            },
+            }),
         )
         .expect("the aliased subtraction emits");
-        Emitter::emit_Xmov(
+        Emitter::emit(
             &mut machine,
-            &carried::Xmov {
+            &OpCode::Xmov(carried::Xmov {
                 into: integer(Register::R0),
                 from: integer(Register::R1),
-            },
+            }),
         )
         .expect("the answer move emits");
-        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
             .expect("the return emits");
         Emitter::close(&mut machine).expect("the record closes");
 
@@ -26428,32 +29489,32 @@ mod tests {
 
         machine.forget();
         Emitter::open(&mut machine, 1).expect("the comparison record opens");
-        Emitter::emit_Xconst64(
+        Emitter::emit(
             &mut machine,
-            &carried::Xconst64 {
+            &OpCode::Xconst64(carried::Xconst64 {
                 into: integer(Register::R0),
                 immediate: 7,
-            },
+            }),
         )
         .expect("the comparison left operand emits");
-        Emitter::emit_Xconst64(
+        Emitter::emit(
             &mut machine,
-            &carried::Xconst64 {
+            &OpCode::Xconst64(carried::Xconst64 {
                 into: integer(Register::R1),
                 immediate: 7,
-            },
+            }),
         )
         .expect("the comparison right operand emits");
-        Emitter::emit_Xeq64(
+        Emitter::emit(
             &mut machine,
-            &carried::Xeq64 {
+            &OpCode::Xeq64(carried::Xeq64 {
                 into: integer(Register::R0),
                 lhs: integer(Register::R0),
                 rhs: integer(Register::R1),
-            },
+            }),
         )
         .expect("the aliased comparison emits");
-        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
             .expect("the comparison return emits");
         Emitter::close(&mut machine).expect("the comparison record closes");
 
@@ -26476,32 +29537,32 @@ mod tests {
             UbpfMachineOptions::default(),
         );
         Emitter::open(&mut machine, 0).expect("the atomic record opens");
-        Emitter::emit_Xzero(
+        Emitter::emit(
             &mut machine,
-            &carried::Xzero {
+            &OpCode::Xzero(carried::Xzero {
                 into: integer(Register::R1),
-            },
+            }),
         )
         .expect("the base emits");
-        Emitter::emit_Xconst32(
+        Emitter::emit(
             &mut machine,
-            &carried::Xconst32 {
+            &OpCode::Xconst32(carried::Xconst32 {
                 into: integer(Register::R2),
                 immediate: 3,
-            },
+            }),
         )
         .expect("the operand emits");
-        Emitter::emit_AtomicAddI32Little(
+        Emitter::emit(
             &mut machine,
-            &carried::AtomicAddI32Little {
+            &OpCode::AtomicAddI32Little(carried::AtomicAddI32Little {
                 into: integer(Register::R0),
                 base: integer(Register::R1),
                 operand: integer(Register::R2),
                 displacement: 0,
-            },
+            }),
         )
         .expect("the fixed atomic emits");
-        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
             .expect("the atomic return emits");
         Emitter::close(&mut machine).expect("the atomic record closes");
 
@@ -26524,23 +29585,23 @@ mod tests {
             UbpfMachineOptions::default(),
         );
         Emitter::open(&mut machine, 0).expect("the immediate record opens");
-        Emitter::emit_Xone(
+        Emitter::emit(
             &mut machine,
-            &carried::Xone {
+            &OpCode::Xone(carried::Xone {
                 into: integer(Register::R0),
-            },
+            }),
         )
         .expect("the left operand emits");
-        Emitter::emit_Xadd64U32(
+        Emitter::emit(
             &mut machine,
-            &carried::Xadd64U32 {
+            &OpCode::Xadd64U32(carried::Xadd64U32 {
                 into: integer(Register::R0),
                 from: integer(Register::R0),
                 immediate: u32::MAX,
-            },
+            }),
         )
         .expect("the fixed wide addition emits");
-        Emitter::emit_Ret(&mut machine, &carried::Ret {})
+        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
             .expect("the immediate return emits");
         Emitter::close(&mut machine).expect("the immediate record closes");
         machine.enter(0).expect("the immediate record runs");
@@ -26560,9 +29621,9 @@ mod tests {
             &mut linear,
             UbpfMachineOptions::default(),
         );
-        let epipe = Emitter::emit_EpipeRunHost(
+        let epipe = Emitter::emit(
             &mut machine,
-            &carried::EpipeRunHost {
+            &OpCode::EpipeRunHost(carried::EpipeRunHost {
                 answer: Banked {
                     register: Register::R0,
                     file: IntegerFile,
@@ -26579,42 +29640,42 @@ mod tests {
                     register: Register::R3,
                     file: IntegerFile,
                 },
-            },
+            }),
         )
         .expect_err("userspace BPF must refuse an ePipe host run");
-        let read = Emitter::emit_RuntimeWorkRead(
+        let read = Emitter::emit(
             &mut machine,
-            &carried::RuntimeWorkRead {
+            &OpCode::RuntimeWorkRead(carried::RuntimeWorkRead {
                 answer: Banked {
                     register: Register::R4,
                     file: IntegerFile,
                 },
-            },
+            }),
         )
         .expect_err("userspace BPF must refuse a runtime work read");
-        let abort = Emitter::emit_RuntimeWorkAbort(
+        let abort = Emitter::emit(
             &mut machine,
-            &carried::RuntimeWorkAbort {
+            &OpCode::RuntimeWorkAbort(carried::RuntimeWorkAbort {
                 target: Banked {
                     register: Register::R5,
                     file: IntegerFile,
                 },
-            },
+            }),
         )
         .expect_err("userspace BPF must refuse a runtime work abort");
-        let wake = Emitter::emit_RuntimeWorkWake(
+        let wake = Emitter::emit(
             &mut machine,
-            &carried::RuntimeWorkWake {
+            &OpCode::RuntimeWorkWake(carried::RuntimeWorkWake {
                 target: Banked {
                     register: Register::R6,
                     file: IntegerFile,
                 },
-            },
+            }),
         )
         .expect_err("userspace BPF must refuse a targeted runtime work wake");
-        let wake_current = Emitter::emit_RuntimeWorkWakeCurrent(
+        let wake_current = Emitter::emit(
             &mut machine,
-            &carried::RuntimeWorkWakeCurrent {},
+            &OpCode::RuntimeWorkWakeCurrent(carried::RuntimeWorkWakeCurrent {}),
         )
         .expect_err("userspace BPF must refuse a current runtime work wake");
 
@@ -26751,7 +29812,8 @@ mod tests {
                                     Slots::new(&mut expected_words),
                                     0,
                                 );
-                                assembler.lower(&selected[0], distance)
+                                assembler
+                                    .lower(&selected[0].encoding()?, distance)
                             });
 
                             Emitter::open(&mut machine, 0)

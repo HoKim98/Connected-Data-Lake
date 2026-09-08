@@ -1,6 +1,9 @@
 //! Link a real Rust-produced PolyASM container for a machine's record ABI.
 
 use super::*;
+use polyasm_format::executable::{
+    InstructionRecord, InstructionStream, instructions,
+};
 use polyasm_format::ir::{Program as _, Site};
 use polyasm_format::plugin::Role;
 use polytime_backend_jit::{
@@ -129,6 +132,8 @@ impl Program {
         if let Some(initial) = initial {
             linear[..initial.len()].copy_from_slice(&initial);
         }
+        let mut bodies = Bodies::open(&bytes)?;
+        bodies.mark_landings();
         let mut code = Vec::new();
         let mut records = Vec::new();
         for function in &linked.functions {
@@ -138,17 +143,60 @@ impl Program {
                     "machine execution requires contiguous defined record ordinals"
                 )
             }
-            let (Ok(offset), Ok(length)) = (
-                u32::try_from(code.len()),
-                u32::try_from(function.code.len()),
-            ) else {
+            let Ok(offset) = u32::try_from(code.len()) else {
                 bail!(OutOfMemory, "instruction image exceeds 32-bit offsets")
             };
-            records.push([offset, length, function.code_size]);
-            code.extend_from_slice(&function.code);
+            let frames = match instructions(
+                &function.code,
+                function.code_size,
+            ) {
+                Ok(frames) => frames,
+                Err(error) => bail!(
+                    InvalidData,
+                    "record {} does not frame: {error}",
+                    function.record
+                ),
+            };
+            let mut normalized = Vec::new();
+            for (index, frame) in frames.enumerate() {
+                let mut operands = frame.operands().to_vec();
+                if let Some(record) = bodies.callee(Site {
+                    record: function.record,
+                    index: u32::try_from(index).map_err(|_| {
+                        Error::from_kind(ErrorKind::OutOfMemory)
+                    })?,
+                }) {
+                    let Some(target) = operands.last_chunk_mut::<4>() else {
+                        bail!(
+                            InvalidData,
+                            "a direct call has no record operand"
+                        )
+                    };
+                    *target = record.to_le_bytes();
+                }
+                normalized.push(InstructionRecord {
+                    advance: frame.advance(),
+                    opcode: frame.opcode(),
+                    operand_offset: frame.operand_offset(),
+                    operands,
+                });
+            }
+            let stream = match InstructionStream::try_encoded(&normalized) {
+                Ok(stream) => stream,
+                Err(error) => bail!(
+                    InvalidData,
+                    "normalized record {} does not frame: {error}",
+                    function.record
+                ),
+            };
+            if stream.code_size() != function.code_size {
+                bail!(InvalidData, "a normalized record changed its counter")
+            }
+            let length = u32::try_from(stream.bytes().len())
+                .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
+            records.push([offset, length, stream.code_size()]);
+            code.extend_from_slice(stream.bytes());
         }
-        let mut bodies = Bodies::open(&bytes)?;
-        bodies.mark_landings();
         Ok(Self {
             bodies,
             code,
@@ -160,13 +208,26 @@ impl Program {
 
     #[inline]
     pub(super) fn emit(&self, machine: &mut impl Machine) -> Result<()> {
+        self.emit_bodies(&self.bodies, machine)
+    }
+
+    #[inline]
+    pub(super) const fn bodies(&self) -> &Bodies {
+        &self.bodies
+    }
+
+    #[inline]
+    pub(super) fn emit_bodies(
+        &self,
+        bodies: &Bodies,
+        machine: &mut impl Machine,
+    ) -> Result<()> {
         let mut scratch = Vec::new();
         let mut reachable = vec![self.entry];
         let mut next = 0;
         while let Some(&record) = reachable.get(next) {
             next += 1;
-            let Some(body) = self
-                .bodies
+            let Some(body) = bodies
                 .bodies()
                 .iter()
                 .find(|body| body.record == record)
@@ -177,18 +238,16 @@ impl Program {
                 )
             };
             for index in 0..body.count {
-                if let Some(callee) = self.bodies.callee(Site { record, index })
+                if let Some(callee) = bodies.callee(Site { record, index })
                     && !reachable.contains(&callee)
                 {
                     reachable.push(callee);
                 }
             }
             if let Err(error) = walk::direct(Directing {
-                bodies: &self.bodies,
+                bodies,
                 body,
-                plugin: &Required {
-                    bodies: &self.bodies,
-                },
+                plugin: &Required { bodies },
                 machine,
                 scratch: &mut scratch,
                 placed: &[],
@@ -201,7 +260,7 @@ impl Program {
                 bail!(
                     Unsupported,
                     "machine could not lower record {record} ({}): {error}",
-                    String::from_utf8_lossy(self.bodies.name(body))
+                    String::from_utf8_lossy(bodies.name(body))
                 )
             }
         }

@@ -336,12 +336,30 @@ pub fn shape(insn: Insn) -> Result<Shape> {
         return Ok(opcode);
     }
     match insn.opcode {
-        48 => { defined(insn, Shape::LinuxLoad8Abs)?; return Ok(Shape::LinuxLoad8Abs); }
-        40 => { defined(insn, Shape::LinuxLoad16BeAbs)?; return Ok(Shape::LinuxLoad16BeAbs); }
-        32 => { defined(insn, Shape::LinuxLoad32BeAbs)?; return Ok(Shape::LinuxLoad32BeAbs); }
-        80 => { defined(insn, Shape::LinuxLoad8Ind)?; return Ok(Shape::LinuxLoad8Ind); }
-        72 => { defined(insn, Shape::LinuxLoad16BeInd)?; return Ok(Shape::LinuxLoad16BeInd); }
-        64 => { defined(insn, Shape::LinuxLoad32BeInd)?; return Ok(Shape::LinuxLoad32BeInd); }
+        48 => {
+            defined(insn, Shape::LinuxLoad8Abs)?;
+            return Ok(Shape::LinuxLoad8Abs);
+        }
+        40 => {
+            defined(insn, Shape::LinuxLoad16BeAbs)?;
+            return Ok(Shape::LinuxLoad16BeAbs);
+        }
+        32 => {
+            defined(insn, Shape::LinuxLoad32BeAbs)?;
+            return Ok(Shape::LinuxLoad32BeAbs);
+        }
+        80 => {
+            defined(insn, Shape::LinuxLoad8Ind)?;
+            return Ok(Shape::LinuxLoad8Ind);
+        }
+        72 => {
+            defined(insn, Shape::LinuxLoad16BeInd)?;
+            return Ok(Shape::LinuxLoad16BeInd);
+        }
+        64 => {
+            defined(insn, Shape::LinuxLoad32BeInd)?;
+            return Ok(Shape::LinuxLoad32BeInd);
+        }
         _ => {}
     }
     let class = insn.opcode & CLASS;
@@ -476,29 +494,81 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
         Shape::PacketDataLoad8Abs => destination < 10 && source <= 10,
         Shape::PacketDataLoad16BeAbs => destination < 10 && source <= 10,
         Shape::PacketDataLoad32BeAbs => destination < 10 && source <= 10,
-        Shape::PacketDataLoad8Ind => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
-        Shape::PacketDataLoad16BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
-        Shape::PacketDataLoad32BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketDataLoad8Ind => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
+        Shape::PacketDataLoad16BeInd => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
+        Shape::PacketDataLoad32BeInd => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
         Shape::PacketMacLoad8Abs => destination < 10 && source <= 10,
         Shape::PacketMacLoad16BeAbs => destination < 10 && source <= 10,
         Shape::PacketMacLoad32BeAbs => destination < 10 && source <= 10,
-        Shape::PacketMacLoad8Ind => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
-        Shape::PacketMacLoad16BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
-        Shape::PacketMacLoad32BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
+        Shape::PacketMacLoad8Ind => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
+        Shape::PacketMacLoad16BeInd => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
+        Shape::PacketMacLoad32BeInd => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
         Shape::PacketNetworkLoad8Abs => destination < 10 && source <= 10,
         Shape::PacketNetworkLoad16BeAbs => destination < 10 && source <= 10,
         Shape::PacketNetworkLoad32BeAbs => destination < 10 && source <= 10,
-        Shape::PacketNetworkLoad8Ind => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
-        Shape::PacketNetworkLoad16BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
-        Shape::PacketNetworkLoad32BeInd => destination < 10 && source <= 10 && (0..=9).contains(&insn.immediate),
-        Shape::PacketDataStart => destination < 10 && source <= 10 && insn.immediate == 0,
-        Shape::PacketDataEnd => destination < 10 && source <= 10 && insn.immediate == 0,
-        Shape::LinuxLoad8Abs => destination == 0 && insn.offset == 0 && source == 0,
-        Shape::LinuxLoad16BeAbs => destination == 0 && insn.offset == 0 && source == 0,
-        Shape::LinuxLoad32BeAbs => destination == 0 && insn.offset == 0 && source == 0,
-        Shape::LinuxLoad8Ind => destination == 0 && insn.offset == 0 && source <= 10,
-        Shape::LinuxLoad16BeInd => destination == 0 && insn.offset == 0 && source <= 10,
-        Shape::LinuxLoad32BeInd => destination == 0 && insn.offset == 0 && source <= 10,
+        Shape::PacketNetworkLoad8Ind => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
+        Shape::PacketNetworkLoad16BeInd => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
+        Shape::PacketNetworkLoad32BeInd => {
+            destination < 10
+                && source <= 10
+                && (0..=9).contains(&insn.immediate)
+        }
+        Shape::PacketDataStart => {
+            destination < 10 && source <= 10 && insn.immediate == 0
+        }
+        Shape::PacketDataEnd => {
+            destination < 10 && source <= 10 && insn.immediate == 0
+        }
+        Shape::LinuxLoad8Abs => {
+            destination == 0 && insn.offset == 0 && source == 0
+        }
+        Shape::LinuxLoad16BeAbs => {
+            destination == 0 && insn.offset == 0 && source == 0
+        }
+        Shape::LinuxLoad32BeAbs => {
+            destination == 0 && insn.offset == 0 && source == 0
+        }
+        Shape::LinuxLoad8Ind => {
+            destination == 0 && insn.offset == 0 && source <= 10
+        }
+        Shape::LinuxLoad16BeInd => {
+            destination == 0 && insn.offset == 0 && source <= 10
+        }
+        Shape::LinuxLoad32BeInd => {
+            destination == 0 && insn.offset == 0 && source <= 10
+        }
         Shape::Atomic { .. } => true,
         Shape::Call => {
             destination == 0 && source == CALL_PSEUDO && insn.offset == 0

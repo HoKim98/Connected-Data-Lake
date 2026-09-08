@@ -926,6 +926,7 @@ pub(crate) fn module_open(sink: &mut Sink<'_>, opening: ModuleOpening<'_>) -> Re
     parameters(sink, options, registers, stack_top, 1)?;
     if record.is_none() {
         sink.text("    input wire [ALEN-1:0] record,\n")?;
+        sink.text("    input wire [REGISTERS*XLEN-1:0] arguments,\n")?;
     }
     for port in PORTS {
         sink.indent(1)?;
@@ -1006,7 +1007,10 @@ pub(crate) fn module_open(sink: &mut Sink<'_>, opening: ModuleOpening<'_>) -> Re
         sink.newline()?;
     }
     sink.indent(4)?;
-    sink.text("x[index] <= {XLEN{1'b0}};")?;
+    sink.text(match record {
+        Some(_) => "x[index] <= {XLEN{1'b0}};",
+        None => "x[index] <= arguments[index*XLEN +: XLEN];",
+    })?;
     sink.newline()?;
     sink.indent(3)?;
     sink.text("end")?;
@@ -1035,7 +1039,7 @@ pub fn module_close(sink: &mut Sink<'_>) -> Result<()> {
     sink.text("default: begin")?;
     sink.newline()?;
     sink.indent(ARM + 1)?;
-    sink.text("done <= 1'b1;")?;
+    sink.text("trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;")?;
     sink.newline()?;
     sink.indent(ARM)?;
     sink.text("end")?;
@@ -2717,12 +2721,24 @@ pub fn frame(
 ) -> Result<()> {
     arm(sink, options, position)?;
     sink.indent(ARM + 1)?;
+    sink.text(if opening { "if ((sp < " } else { "if ((frame_ceiling < sp) || (frame_ceiling - sp < " })?;
+    sink.sized_decimal(options.address_bits, u64::from(bytes))?;
+    if opening {
+        sink.text(") || (sp - ")?;
+        sink.sized_decimal(options.address_bits, u64::from(bytes))?;
+        sink.text(" < STACK_FLOOR)) begin\n")?;
+    } else {
+        sink.text(")) begin\n")?;
+    }
+    sink.text("trapped <= 1'b1; trap_kind <= 8'd1; done <= 1'b1;\nend else begin\n")?;
+    sink.indent(ARM + 1)?;
     sink.text("sp <= sp")?;
     sink.text(if opening { " - " } else { " + " })?;
     sink.sized_decimal(options.address_bits, u64::from(bytes))?;
     sink.text(";")?;
     sink.newline()?;
     transfer(sink, options, ARM + 1, position + 1)?;
+    sink.text("end\n")?;
     arm_end(sink)
 }
 
@@ -2856,4 +2872,3 @@ fn parameters(
     sink.sized_decimal(options.address_bits, stack_top)?;
     sink.text("\n) (\n")
 }
-

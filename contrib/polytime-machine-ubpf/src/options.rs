@@ -122,7 +122,7 @@ impl UbpfMachineOptions {
     ///
     /// This is the seam the whole crate turns on. The instruction set is one
     /// crate's, and this machine lowers directly under the same policy shape.
-    /// Nothing else about the instruction spelling differs.
+    /// Native packet instructions use this crate's explicit packet encoding.
     #[inline]
     pub const fn emission(&self) -> ::polytime_machine_ebpf::BpfMachineOptions {
         ::polytime_machine_ebpf::BpfMachineOptions {

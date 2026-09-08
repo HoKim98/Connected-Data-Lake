@@ -78,7 +78,9 @@ fn word(opcode: u8, immediate: i32) -> Insn {
     let size = opcode & ::polytime_machine_ubpf::consts::SIZE;
     let (destination, source) = match class {
         LD if opcode & MODE == MODE_IMM && size == SIZE_W => (0, 0),
-        LD if matches!(opcode, 0x20 | 0x28 | 0x30 | 0x40 | 0x48 | 0x50) => (0, 0),
+        LD if matches!(opcode, 0x20 | 0x28 | 0x30 | 0x40 | 0x48 | 0x50) => {
+            (0, 0)
+        }
         LD => (1, 0),
         LDX => (1, 2),
         ST => (1, 0),
@@ -218,31 +220,31 @@ fn runs(insn: Insn) -> bool {
         Shape::Atomic { .. } => atomic(insn.immediate).is_ok(),
         Shape::Continuation => false,
         Shape::PacketDataLoad8Abs
-        |         Shape::PacketDataLoad16BeAbs
-        |         Shape::PacketDataLoad32BeAbs
-        |         Shape::PacketDataLoad8Ind
-        |         Shape::PacketDataLoad16BeInd
-        |         Shape::PacketDataLoad32BeInd
-        |         Shape::PacketMacLoad8Abs
-        |         Shape::PacketMacLoad16BeAbs
-        |         Shape::PacketMacLoad32BeAbs
-        |         Shape::PacketMacLoad8Ind
-        |         Shape::PacketMacLoad16BeInd
-        |         Shape::PacketMacLoad32BeInd
-        |         Shape::PacketNetworkLoad8Abs
-        |         Shape::PacketNetworkLoad16BeAbs
-        |         Shape::PacketNetworkLoad32BeAbs
-        |         Shape::PacketNetworkLoad8Ind
-        |         Shape::PacketNetworkLoad16BeInd
-        |         Shape::PacketNetworkLoad32BeInd
-        |         Shape::PacketDataStart
-        |         Shape::PacketDataEnd
-        |         Shape::LinuxLoad8Abs
-        |         Shape::LinuxLoad16BeAbs
-        |         Shape::LinuxLoad32BeAbs
-        |         Shape::LinuxLoad8Ind
-        |         Shape::LinuxLoad16BeInd
-        |         Shape::LinuxLoad32BeInd
+        | Shape::PacketDataLoad16BeAbs
+        | Shape::PacketDataLoad32BeAbs
+        | Shape::PacketDataLoad8Ind
+        | Shape::PacketDataLoad16BeInd
+        | Shape::PacketDataLoad32BeInd
+        | Shape::PacketMacLoad8Abs
+        | Shape::PacketMacLoad16BeAbs
+        | Shape::PacketMacLoad32BeAbs
+        | Shape::PacketMacLoad8Ind
+        | Shape::PacketMacLoad16BeInd
+        | Shape::PacketMacLoad32BeInd
+        | Shape::PacketNetworkLoad8Abs
+        | Shape::PacketNetworkLoad16BeAbs
+        | Shape::PacketNetworkLoad32BeAbs
+        | Shape::PacketNetworkLoad8Ind
+        | Shape::PacketNetworkLoad16BeInd
+        | Shape::PacketNetworkLoad32BeInd
+        | Shape::PacketDataStart
+        | Shape::PacketDataEnd
+        | Shape::LinuxLoad8Abs
+        | Shape::LinuxLoad16BeAbs
+        | Shape::LinuxLoad32BeAbs
+        | Shape::LinuxLoad8Ind
+        | Shape::LinuxLoad16BeInd
+        | Shape::LinuxLoad32BeInd
         | Shape::Call
         | Shape::HostCall { .. }
         | Shape::Leave
@@ -266,7 +268,9 @@ fn held_by_the_set_and_spelled_by_neither() -> Vec<u8> {
     Vec::new()
 }
 
-/// Every word this runtime executes is an instruction the set holds.
+/// Every raw BPF word accepted by the opcode-byte sweep belongs to the set.
+/// Native packet envelopes additionally carry a nonzero PolyASM tag and are
+/// tested separately; this sweep does not label those extensions Linux BPF.
 ///
 /// The direction that makes a program run here and nowhere else. A word this
 /// runtime steps through and LLVM refuses is a word no other eBPF carries, so

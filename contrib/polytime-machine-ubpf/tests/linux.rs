@@ -1,7 +1,8 @@
 //! Linux's verifier-positive socket programs executed by the Rust uBPF VM.
 
 use ::polytime_machine_ubpf::{
-    Environment, HelperCalling, Packets, Result, UbpfMachine, UbpfMachineOptions,
+    Environment, HelperCalling, Packets, Result, UbpfMachine,
+    UbpfMachineOptions,
 };
 
 #[path = "../../polytime-machine-ebpf/tests/support/linux.rs"]
@@ -27,15 +28,21 @@ fn linux_verifier_positive_programs_answer_in_the_independent_runtime() {
         memory[..4]
             .copy_from_slice(&((case.memory.len() - 14) as u32).to_le_bytes());
         let contexts = [::polytime_core::packet::Context {
-            identity: ::polytime_core::packet::Identity { value: case.index as u64 },
+            identity: ::polytime_core::packet::Identity {
+                value: case.index as u64,
+            },
             address: ::polytime_core::packet::ContextAddress { value: 0 },
             storage: ::polytime_core::packet::Storage {
-                address: ::polytime_core::packet::StorageAddress { value: 0x1_0000_0000 },
+                address: ::polytime_core::packet::StorageAddress {
+                    value: 0x1_0000_0000,
+                },
                 bytes: &case.memory,
             },
             data_start: ::polytime_core::packet::StorageOffset { bytes: 14 },
             network_start: ::polytime_core::packet::StorageOffset { bytes: 14 },
-            mac_start: Some(::polytime_core::packet::StorageOffset { bytes: 0 }),
+            mac_start: Some(::polytime_core::packet::StorageOffset {
+                bytes: 0,
+            }),
             fragments: &[],
         }];
         let mut machine = UbpfMachine::<10, 128, 32>::new(
@@ -46,7 +53,11 @@ fn linux_verifier_positive_programs_answer_in_the_independent_runtime() {
             },
         );
         machine.serve_helpers(helper);
-        machine.bind_packets(Packets { contexts: &contexts }).unwrap();
+        machine
+            .bind_packets(Packets {
+                contexts: &contexts,
+            })
+            .unwrap();
         if let Err(error) = machine.adopt(0, &case.instructions) {
             failed.push(format!(
                 "#{} {} adoption: {error}",

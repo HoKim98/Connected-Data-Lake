@@ -37,16 +37,18 @@ match u16::from_be_bytes([header[12], header[13]]) {
 
 ## 4. Linux 진입점 연결하기
 
-Linux는 `R1`에 `xdp_md` 주소를 전달합니다. `polyasm_entry`는 `data`와 `data_end`를 읽고, 더하기의 순환과 14바이트 상한을 모두 확인한 뒤 EtherType 두 바이트만 읽습니다.
+실행기가 빌려준 `PacketContext`에서 패킷 바이트를 얻습니다. 같은 `filter`를
+호출하므로 길이 검사와 EtherType 판정을 다시 작성할 필요가 없습니다.
 
 ```rust
-let header_end = data.wrapping_add(14);
-if header_end < data || header_end > data_end {
-    return Action::Drop as u32;
+pub fn polyasm_entry(context: &polyasm::PacketContext) -> u32 {
+    filter(context.bytes()) as u32
 }
 ```
 
-PolyASM의 정수 반환 레지스터 `R0`에는 Linux XDP 값 `1` 또는 `2`가 남습니다.
+`PacketContext`는 사용자 코드가 주소를 조합해서 만드는 구조체가 아닙니다.
+빌린 바이트의 수명은 컨텍스트보다 길 수 없습니다. 반환값은 Linux XDP 값
+`1` 또는 `2`입니다.
 
 ## 5. 컴파일 시점 증명
 
@@ -97,4 +99,6 @@ cargo test --locked --offline \
 
 이 최소 시험은 예제 컴파일을 제외하고 eBPF machine의 적재·실행·부착 경계만 빠르게 검사합니다.
 
-실제 `filter`의 LLVM·Cranelift 컴파일은 통과했습니다. 공개 XDP 실행 경로는 전체 패킷 주소를 보존하는 전용 opcode를 연결하는 중이며, 위 통합 시험의 성공은 아직 확인되지 않았습니다.
+실제 `filter`의 LLVM·Cranelift 컴파일은 통과했습니다. 공개 XDP 실행 경로는
+Rust 산출물의 레지스터 배치와 함수 호출을 eBPF machine에 연결하는 검증이
+남아 있어, 위 통합 시험의 성공은 아직 확인되지 않았습니다.

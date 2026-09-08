@@ -1,6 +1,12 @@
 //! Raw eBPF relocation and real Linux verifier/test-run execution.
 
 use super::*;
+use polyasm_format::{
+    bank::Bank,
+    executable::STACK_POINTER,
+    register::Register,
+};
+use polytime_backend_jit::analysis::Bodies;
 
 pub(super) struct Relocating<'a> {
     pub instructions: &'a [polytime_machine_ebpf::Insn],
@@ -12,13 +18,99 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
     let mut machine = polytime_machine_ebpf::BpfMachine::<10, 4096>::new(
         polytime_machine_ebpf::BpfMachineOptions::default(),
     );
-    program.emit(&mut machine)?;
-    relocate(Relocating {
+    let bodies = narrow_registers(program.bodies())?;
+    program.emit_bodies(&bodies, &mut machine)?;
+    let image = relocate(Relocating {
         instructions: machine.instructions(),
         opened: machine.opened(),
         relocations: machine.relocations(),
         entry: program.entry,
-    })
+    })?;
+    let entry_context = polytime_machine_ebpf::Insn {
+        opcode: 0xbf,
+        registers: Register::R0.number() | (Register::R1.number() << 4),
+        offset: 0,
+        immediate: 0,
+    };
+    let mut adapted = Vec::with_capacity(
+        image.len().saturating_add(polytime_machine_ebpf::INSTRUCTION_BYTES),
+    );
+    adapted.extend_from_slice(&entry_context.bytes());
+    adapted.extend_from_slice(&image);
+    Ok(adapted)
+}
+
+fn narrow_registers(bodies: &Bodies) -> Result<Bodies> {
+    const MACHINE_REGISTERS: usize = 10;
+
+    let mut narrowed = bodies.clone();
+    let ranges: Vec<_> = narrowed.bodies().iter().map(Bodies::range).collect();
+    for range in ranges {
+        let Some(steps) = narrowed.steps_mut().get_mut(range) else {
+            bail!(InvalidData, "a PolyASM body exceeds its step arena")
+        };
+        let mut occupied = [false; MACHINE_REGISTERS];
+        let mut wanted = [false; Register::WIDTH];
+        for step in &*steps {
+            for (bank, register) in
+                step.opcode.banks().slots().iter().zip(step.regs)
+            {
+                if *bank != Some(Bank::Integer) {
+                    continue;
+                }
+                let Some(register) = register else {
+                    continue;
+                };
+                let index = usize::from(register.number());
+                wanted[index] = true;
+                if index < MACHINE_REGISTERS {
+                    occupied[index] = true;
+                }
+            }
+        }
+        let mut renamed = [None; Register::WIDTH];
+        for source in Register::EVERY {
+            let source_index = usize::from(source.number());
+            if !wanted[source_index]
+                || source_index < MACHINE_REGISTERS
+                || source == STACK_POINTER
+            {
+                continue;
+            }
+            let Some((destination_index, destination)) = Register::EVERY
+                [..MACHINE_REGISTERS]
+                .iter()
+                .copied()
+                .enumerate()
+                .find(|(index, _)| !occupied[*index])
+            else {
+                bail!(
+                    Unsupported,
+                    "an eBPF record needs more than ten simultaneous PolyASM register names"
+                )
+            };
+            occupied[destination_index] = true;
+            renamed[source_index] = Some(destination);
+        }
+        for step in steps {
+            for (bank, register) in
+                step.opcode.banks().slots().iter().zip(&mut step.regs)
+            {
+                if *bank != Some(Bank::Integer) {
+                    continue;
+                }
+                let Some(source) = *register else {
+                    continue;
+                };
+                if let Some(destination) =
+                    renamed[usize::from(source.number())]
+                {
+                    *register = Some(destination);
+                }
+            }
+        }
+    }
+    Ok(narrowed)
 }
 pub(super) fn relocate(relocating: Relocating<'_>) -> Result<Vec<u8>> {
     let Relocating {
