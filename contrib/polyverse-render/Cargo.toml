@@ -1,0 +1,22 @@
+[package]
+name = "polyverse-render"
+description = "Reusable PolyASM rendering into wgpu texture views"
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+std = ["polytime-machine-shader/std"]
+tracing = ["polytime-machine-shader/tracing"]
+
+[dependencies]
+polytime-machine-shader = { workspace = true, features = ["engine"] }
+wgpu = { version = "29.0.0", default-features = false, features = ["dx12", "metal", "std", "vulkan", "webgpu", "wgsl"] }
+
+[dev-dependencies]
+pollster = "0.4.0"

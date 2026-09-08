@@ -1,0 +1,36 @@
+[package]
+name = "polytime-machine-shader"
+authors = { workspace = true }
+description = "PolyASM shader emission and native/browser wgpu execution"
+documentation = { workspace = true }
+edition = { workspace = true }
+homepage = { workspace = true }
+include = ["Cargo.toml", "README.md", "src/**/*.rs", "tests/**/*.rs"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = "README.md"
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+engine = ["dep:naga", "dep:wgpu", "wasm-direct-core/foreign-lang-items"]
+std = ["polytime-core/std", "wasm-direct-core/foreign-lang-items"]
+tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
+
+[dependencies]
+naga = { version = "29.0.0", default-features = false, features = ["wgsl-in"], optional = true }
+polyasm-format = { workspace = true }
+polytime-core = { workspace = true }
+tracing = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true }
+wgpu = { version = "29.0.0", default-features = false, features = ["dx12", "metal", "std", "vulkan", "webgpu", "wgsl"], optional = true }
+
+[dev-dependencies]
+naga = { version = "29.0.0", default-features = false, features = ["wgsl-in"] }
+pollster = "0.4.0"
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

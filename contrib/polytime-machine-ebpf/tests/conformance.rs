@@ -1,11 +1,11 @@
 //! The uBPF project's official assembly fixtures held against their raw words.
 //!
-//! The suite vendors six files with both forms. They are an independent
-//! spelling authority for every core eBPF family: arithmetic at both widths,
-//! jumps and calls, loads, and both immediate and register stores. This test
-//! deliberately compares fields only after both sides have become [`Insn`],
-//! then compares bytes as well so neither the field layout nor the wire layout
-//! can hide a disagreement in the other.
+//! The root-level suite vendors six files with both forms. They are an
+//! independent spelling authority for every core eBPF family: arithmetic at
+//! both widths, jumps and calls, loads, and both immediate and register stores.
+//! This test deliberately compares fields only after both sides have become
+//! [`Insn`], then compares bytes as well so neither the field layout nor the
+//! wire layout can hide a disagreement in the other.
 
 use ::std::{
     collections::BTreeSet, process::Command, string::String, vec::Vec,
@@ -26,7 +26,7 @@ const NEGATIVE_CASES: usize = 45;
 const NEGATIVE_SOURCE_CASES: usize = 15;
 
 #[test]
-fn the_complete_official_suite_is_present_once() {
+fn the_complete_official_root_suite_is_present_once() {
     let cases = fixture::cases();
     assert_eq!(
         cases.len(),

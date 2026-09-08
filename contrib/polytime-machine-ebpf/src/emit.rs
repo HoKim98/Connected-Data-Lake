@@ -18,8 +18,8 @@
 //! in an emission.
 //!
 //! A comparison has no instruction: eBPF compares only in a branch, so a
-//! directive that wants a comparison in a register becomes a move, a
-//! conditional skip and a second move. An arithmetic step reads and writes
+//! directive that wants a comparison in a register becomes a conditional
+//! branch between two moves. An arithmetic step reads and writes
 //! one register: `dst = dst op src`, never `dst = left op right`, so a
 //! three-operand directive whose destination is also its right operand needs
 //! a register PolyASM reserves for nobody. And memory is not a window the
@@ -243,6 +243,8 @@ pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     fixups: [Fixup; STEPS],
     relocations: [Relocation; STEPS],
     opened: [Opened; STEPS],
+    packet_records: [Option<crate::packet::Record>; STEPS],
+    packet_count: usize,
     linear: [u8; 0],
     registers: [u64; REGISTERS],
     written: usize,
@@ -276,6 +278,8 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             fixups: [Fixup::EMPTY; STEPS],
             relocations: [Relocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
+            packet_records: [None; STEPS],
+            packet_count: 0,
             linear: [],
             registers: [0; REGISTERS],
             written: 0,
@@ -400,6 +404,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// Forgets everything written, keeping the policy it is built with.
     pub fn forget(&mut self) {
         self.written = 0;
+        self.packet_count = 0;
         self.fixup_count = 0;
         self.relocation_count = 0;
         self.opened_count = 0;
@@ -416,8 +421,8 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// The one bridge between the two roads into this machine. A directive is
     /// answered by the same [`Assembler`] a selection is answered by, over this
     /// machine's own arena of [`Insn`] instead of over a caller's bytes, so a
-    /// spelling eBPF forced (a comparison that is three instructions, a wide
-    /// constant that is two slots) is chosen once and not twice.
+    /// spelling eBPF forced (a comparison that is a branch-and-move run, a
+    /// wide constant that is two slots) is chosen once and not twice.
     fn assemble<T>(
         &mut self,
         body: impl FnOnce(&mut Assembler<'_, Slots<'_>>) -> Result<T>,
@@ -608,6 +613,326 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         };
         *slot = match opcode {
+            OpCode::PacketDataLoad8Abs(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad8Abs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad8Ind(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad8Ind.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad16BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad16BeAbs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad16BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad16BeInd.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad32BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad32BeAbs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataLoad32BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataLoad32BeInd.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad8Abs(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad8Abs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad8Ind(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad8Ind.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad16BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad16BeAbs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad16BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad16BeInd.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad32BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad32BeAbs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketMacLoad32BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketMacLoad32BeInd.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad8Abs(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad8Abs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad8Ind(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad8Ind.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad16BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad16BeAbs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad16BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad16BeInd.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad32BeAbs(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad32BeAbs.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: i64::from(operands.displacement),
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketNetworkLoad32BeInd(operands) => Selected {
+                operation: u32::from(Opcode::PacketNetworkLoad32BeInd.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    operands.offset.register.number(),
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataStart(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataStart.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
+            OpCode::PacketDataEnd(operands) => Selected {
+                operation: u32::from(Opcode::PacketDataEnd.tag()),
+                registers: [
+                    operands.answer.register.number(),
+                    operands.context.register.number(),
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                immediate: 0,
+                auxiliary: 0,
+                target: None,
+                callee: None,
+                pc: 0,
+            },
             OpCode::Nop(_operands) => Selected {
                 operation: u32::from(Opcode::Nop.tag()),
                 registers: [0, 0, 0, 0, 0, 0],
@@ -9406,8 +9731,51 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     #[inline]
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, into } = finishing;
-        let mut assembler =
-            Assembler::new(&self.options, REGISTERS, Bytes::new(into), 0);
+        let packet_loads = emits.iter().try_fold(false, |packet_loads, selected| {
+            Ok::<_, ::wasm_direct_core::error::Error>(packet_loads || matches!(selected.opcode()?.operand_layout(),
+                ::polyasm_format::executable::OperandLayout::PacketAbsolute | ::polyasm_format::executable::OperandLayout::PacketIndirect))
+        })?;
+        if !packet_loads {
+            let mut assembler =
+                Assembler::new(&self.options, REGISTERS, Bytes::new(into), 0);
+            for (index, emit) in emits.iter().enumerate() {
+                let distance = match emit.target {
+                    Some(target) => Some(select::distance(
+                        &self.options,
+                        REGISTERS,
+                        emits,
+                        index,
+                        target,
+                    )?),
+                    None => None,
+                };
+                assembler.lower(emit, distance)?;
+            }
+            return Ok(assembler
+                .written()
+                .to_usize()
+                .saturating_mul(INSTRUCTION_BYTES));
+        }
+        fn integer(
+            encoded: u8,
+        ) -> Result<
+            ::polyasm_format::register::Banked<
+                ::polyasm_format::bank::IntegerFile,
+            >,
+        > {
+            Ok(::polyasm_format::register::Banked {
+                register: ::polyasm_format::register::Register::named(encoded)
+                    .ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            InvalidInput,
+                            "packet selection names an invalid register"
+                        )
+                    })?,
+                file: ::polyasm_format::bank::IntegerFile,
+            })
+        }
+        let mut machine = Self::new(self.options);
+        machine.open(0)?;
         for (index, emit) in emits.iter().enumerate() {
             let distance = match emit.target {
                 Some(target) => Some(select::distance(
@@ -9419,12 +9787,305 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 )?),
                 None => None,
             };
-            assembler.lower(emit, distance)?;
+            match emit.opcode()? {
+                Opcode::PushFrame => machine.emit(&OpCode::PushFrame(
+                    ::polyasm_format::operands::PushFrame {},
+                ))?,
+                Opcode::PopFrame => machine.emit(&OpCode::PopFrame(
+                    ::polyasm_format::operands::PopFrame {},
+                ))?,
+                Opcode::StackAlloc32 => machine.emit(&OpCode::StackAlloc32(
+                    ::polyasm_format::operands::StackAlloc32 {
+                        word: emit.auxiliary,
+                    },
+                ))?,
+                Opcode::StackFree32 => machine.emit(&OpCode::StackFree32(
+                    ::polyasm_format::operands::StackFree32 {
+                        word: emit.auxiliary,
+                    },
+                ))?,
+                Opcode::PushFrameSave => {
+                    machine.emit(&OpCode::PushFrameSave(
+                        ::polyasm_format::operands::PushFrameSave {
+                            extent: ::core::num::NonZeroU32::new(
+                                emit.auxiliary,
+                            ),
+                            preserved: 0,
+                        },
+                    ))?
+                }
+                Opcode::PopFrameRestore => {
+                    machine.emit(&OpCode::PopFrameRestore(
+                        ::polyasm_format::operands::PopFrameRestore {
+                            extent: ::core::num::NonZeroU32::new(
+                                emit.auxiliary,
+                            ),
+                            preserved: 0,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataLoad8Abs => {
+                    machine.emit(&OpCode::PacketDataLoad8Abs(
+                        ::polyasm_format::operands::PacketDataLoad8Abs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataLoad8Ind => {
+                    machine.emit(&OpCode::PacketDataLoad8Ind(
+                        ::polyasm_format::operands::PacketDataLoad8Ind {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataLoad16BeAbs => {
+                    machine.emit(&OpCode::PacketDataLoad16BeAbs(
+                        ::polyasm_format::operands::PacketDataLoad16BeAbs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataLoad16BeInd => {
+                    machine.emit(&OpCode::PacketDataLoad16BeInd(
+                        ::polyasm_format::operands::PacketDataLoad16BeInd {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataLoad32BeAbs => {
+                    machine.emit(&OpCode::PacketDataLoad32BeAbs(
+                        ::polyasm_format::operands::PacketDataLoad32BeAbs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataLoad32BeInd => {
+                    machine.emit(&OpCode::PacketDataLoad32BeInd(
+                        ::polyasm_format::operands::PacketDataLoad32BeInd {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketMacLoad8Abs => {
+                    machine.emit(&OpCode::PacketMacLoad8Abs(
+                        ::polyasm_format::operands::PacketMacLoad8Abs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketMacLoad8Ind => {
+                    machine.emit(&OpCode::PacketMacLoad8Ind(
+                        ::polyasm_format::operands::PacketMacLoad8Ind {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketMacLoad16BeAbs => {
+                    machine.emit(&OpCode::PacketMacLoad16BeAbs(
+                        ::polyasm_format::operands::PacketMacLoad16BeAbs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketMacLoad16BeInd => {
+                    machine.emit(&OpCode::PacketMacLoad16BeInd(
+                        ::polyasm_format::operands::PacketMacLoad16BeInd {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketMacLoad32BeAbs => {
+                    machine.emit(&OpCode::PacketMacLoad32BeAbs(
+                        ::polyasm_format::operands::PacketMacLoad32BeAbs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketMacLoad32BeInd => {
+                    machine.emit(&OpCode::PacketMacLoad32BeInd(
+                        ::polyasm_format::operands::PacketMacLoad32BeInd {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketNetworkLoad8Abs => {
+                    machine.emit(&OpCode::PacketNetworkLoad8Abs(
+                        ::polyasm_format::operands::PacketNetworkLoad8Abs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketNetworkLoad8Ind => {
+                    machine.emit(&OpCode::PacketNetworkLoad8Ind(
+                        ::polyasm_format::operands::PacketNetworkLoad8Ind {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketNetworkLoad16BeAbs => {
+                    machine.emit(&OpCode::PacketNetworkLoad16BeAbs(
+                        ::polyasm_format::operands::PacketNetworkLoad16BeAbs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketNetworkLoad16BeInd => {
+                    machine.emit(&OpCode::PacketNetworkLoad16BeInd(
+                        ::polyasm_format::operands::PacketNetworkLoad16BeInd {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketNetworkLoad32BeAbs => {
+                    machine.emit(&OpCode::PacketNetworkLoad32BeAbs(
+                        ::polyasm_format::operands::PacketNetworkLoad32BeAbs {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            displacement: emit.immediate.try_into().map_err(
+                                |_| {
+                                    ::wasm_direct_core::error::error!(
+                                        InvalidInput,
+                                        "packet displacement is not i32"
+                                    )
+                                },
+                            )?,
+                        },
+                    ))?
+                }
+                Opcode::PacketNetworkLoad32BeInd => {
+                    machine.emit(&OpCode::PacketNetworkLoad32BeInd(
+                        ::polyasm_format::operands::PacketNetworkLoad32BeInd {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                            offset: integer(emit.registers[2])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataStart => {
+                    machine.emit(&OpCode::PacketDataStart(
+                        ::polyasm_format::operands::PacketDataStart {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                        },
+                    ))?
+                }
+                Opcode::PacketDataEnd => {
+                    machine.emit(&OpCode::PacketDataEnd(
+                        ::polyasm_format::operands::PacketDataEnd {
+                            answer: integer(emit.registers[0])?,
+                            context: integer(emit.registers[1])?,
+                        },
+                    ))?
+                }
+                _ => {
+                    machine.assemble(|assembler| {
+                        assembler.lower(emit, distance)
+                    })?;
+                }
+            }
         }
-        Ok(assembler
-            .written()
-            .to_usize()
-            .saturating_mul(INSTRUCTION_BYTES))
+        let written = machine.close()?;
+        let room = into.get_mut(..written).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF selection exceeds its output buffer"
+            )
+        })?;
+        for (destination, instruction) in room
+            .chunks_exact_mut(INSTRUCTION_BYTES)
+            .zip(machine.instructions())
+        {
+            destination.copy_from_slice(&instruction.bytes());
+        }
+        Ok(written)
     }
 
     #[inline]
@@ -20738,17 +21399,46 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
     ) -> Result<()> {
-        let at = self.assemble(|assembler| {
-            assembler.branch(
-                u32::from(Opcode::BrIfXugt64.tag()),
-                operands.lhs.register.number(),
-                operands.rhs.register.number(),
-                0,
-                UNRESOLVED_TRANSFER,
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a branch needs an open record"
             )
         })?;
+        let lhs = crate::packet::held(crate::packet::Holding {
+            register: operands.lhs.register,
+            registers: REGISTERS,
+        })?;
+        let rhs = crate::packet::held(crate::packet::Holding {
+            register: operands.rhs.register,
+            registers: REGISTERS,
+        })?;
+        let at = u32::try_from(self.written).map_err(|_| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the branch slot exceeds u32"
+            )
+        })?;
+        *self.code.get_mut(self.written).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the branch needs one instruction slot"
+            )
+        })? = Insn {
+            opcode: 0x2d,
+            registers: lhs.number() | (rhs.number() << 4),
+            offset: UNRESOLVED_TRANSFER,
+            immediate: 0,
+        };
+        self.written += 1;
         self.note(at, operands.target)?;
-        self.stepped()
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the branch step count overflowed"
+            )
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -21014,6 +21704,2014 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
     }
 
     #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 2147483647,
+            bias: 0,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 48,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 2147483647,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 80,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 2147483647,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 2147483647,
+            bias: 0,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 40,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 2147483647,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 72,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 2147483647,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 2147483647,
+            bias: 0,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 32,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 2147483647,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 64,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 2147483647,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 1048575,
+            bias: -2097152,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 48,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 80,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: -2097152,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 1048575,
+            bias: -2097152,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 40,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 72,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: -2097152,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 1048575,
+            bias: -2097152,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 32,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 64,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: -2097152,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 1048575,
+            bias: -1048576,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 48,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 80,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: -1048576,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 1048575,
+            bias: -1048576,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 40,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 72,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: -1048576,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let displacement = crate::packet::absolute(crate::packet::Absolute {
+            displacement: operands.displacement,
+            maximum: 1048575,
+            bias: -1048576,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 32,
+                registers: 0,
+                offset: 0,
+                immediate: displacement,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: None,
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        let offset = crate::packet::held(crate::packet::Holding {
+            register: operands.offset.register,
+            registers: REGISTERS,
+        })?;
+        let first = self.written;
+        let next = first.checked_add(19).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet instruction count overflow"
+            )
+        })?;
+        let record = self
+            .packet_records
+            .get_mut(self.packet_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "no packet record slot remains"
+                )
+            })?;
+        let room = self.code.get_mut(first..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet load needs nineteen instruction slots"
+            )
+        })?;
+        room.copy_from_slice(&[
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (offset.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: Register::R6.number() | (context.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 0x79,
+                registers: Register::R0.number()
+                    | (Register::R10.number() << 4),
+                offset: -456,
+                immediate: 0,
+            },
+            Insn {
+                opcode: 64,
+                registers: Register::R0.number() << 4,
+                offset: 0,
+                immediate: -1048576,
+            },
+            Insn {
+                opcode: 0xbf,
+                registers: answer.number() | (Register::R0.number() << 4),
+                offset: 0,
+                immediate: 0,
+            },
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+            crate::packet::EMPTY_SLOT,
+        ]);
+        *record = Some(crate::packet::Record {
+            first,
+            answer,
+            context,
+            offset: Some(offset),
+            maximum_offset: 1048575,
+        });
+        self.packet_count += 1;
+        self.written = next;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        *self.code.get_mut(self.written).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet boundary needs one instruction"
+            )
+        })? = Insn {
+            opcode: 0x61,
+            registers: answer.number() | (context.number() << 4),
+            offset: 0,
+            immediate: 0,
+        };
+        self.written += 1;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a packet instruction needs an open record"
+            )
+        })?;
+        let answer = crate::packet::held(crate::packet::Holding {
+            register: operands.answer.register,
+            registers: REGISTERS,
+        })?;
+        let context = crate::packet::held(crate::packet::Holding {
+            register: operands.context.register,
+            registers: REGISTERS,
+        })?;
+        *self.code.get_mut(self.written).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF packet boundary needs one instruction"
+            )
+        })? = Insn {
+            opcode: 0x61,
+            registers: answer.number() | (context.number() << 4),
+            offset: 4,
+            immediate: 0,
+        };
+        self.written += 1;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "packet step count overflow"
+            )
+        })?;
+        Ok(())
+    }
+
+    #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opens while another stands open")
@@ -21027,6 +23725,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 "eBPF holds {FRAME_POINTER} writable registers and is asked for a guest file of {REGISTERS}"
             )
         }
+        self.packet_count = 0;
         self.open = Some(record);
         self.record_slot = self.written;
         self.fixup_count = 0;
@@ -21070,6 +23769,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             };
             transfer.offset = distance;
         }
+        self.frame_peak =
+            crate::packet::resolve::<STEPS>(crate::packet::Resolving {
+                code: &mut self.code[..self.written],
+                records: &self.packet_records[..self.packet_count],
+                frame_peak: self.frame_peak,
+                first: self.record_slot,
+            })?;
         let (Some(count), Some(first)) = (
             self.written
                 .checked_sub(self.record_slot)

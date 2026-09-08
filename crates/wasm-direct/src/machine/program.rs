@@ -134,8 +134,10 @@ impl Program {
             records.push([offset, length, function.code_size]);
             code.extend_from_slice(&function.code);
         }
+        let mut bodies = Bodies::open(&bytes)?;
+        bodies.mark_landings();
         Ok(Self {
-            bodies: Bodies::open(&bytes)?,
+            bodies,
             code,
             entry,
             memory: linear,

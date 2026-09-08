@@ -236,6 +236,9 @@ impl Program {
                 | OperandLayout::RuntimeWorkRead
                 | OperandLayout::RuntimeWorkAbort
                 | OperandLayout::RuntimeWorkWake
+                | OperandLayout::PacketAbsolute
+                | OperandLayout::PacketIndirect
+                | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
@@ -714,7 +717,7 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
                 instruction.arms.push(Some(cursor.target(origin)?));
             }
         }
-        OperandLayout::TwoRegisters => {
+        OperandLayout::PacketBoundary | OperandLayout::TwoRegisters => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.regs[1] = Some(cursor.reg()?);
         }
@@ -781,13 +784,15 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
                 *register = Some(cursor.reg()?);
             }
         }
-        OperandLayout::CountedCopy | OperandLayout::CountedFill => {
+        OperandLayout::PacketIndirect
+        | OperandLayout::CountedCopy
+        | OperandLayout::CountedFill => {
             let [first, second, third, ..] = &mut instruction.regs;
             for register in [first, second, third] {
                 *register = Some(cursor.reg()?);
             }
         }
-        OperandLayout::AddressOffsetLoad => {
+        OperandLayout::PacketAbsolute | OperandLayout::AddressOffsetLoad => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.regs[1] = Some(cursor.reg()?);
             instruction.immediate = i64::from(cursor.i32()?);
@@ -1063,6 +1068,9 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 | OperandLayout::RuntimeWorkRead
                 | OperandLayout::RuntimeWorkAbort
                 | OperandLayout::RuntimeWorkWake
+                | OperandLayout::PacketAbsolute
+                | OperandLayout::PacketIndirect
+                | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32
@@ -1915,6 +1923,9 @@ mod tests {
             | OperandLayout::RuntimeWorkRead
             | OperandLayout::RuntimeWorkAbort
             | OperandLayout::RuntimeWorkWake
+            | OperandLayout::PacketAbsolute
+            | OperandLayout::PacketIndirect
+            | OperandLayout::PacketBoundary
             | OperandLayout::RuntimeWorkWakeCurrent
             | OperandLayout::AccumulateU32
             | OperandLayout::RegisterU32
@@ -2214,6 +2225,9 @@ mod tests {
                 | OperandLayout::RuntimeWorkRead
                 | OperandLayout::RuntimeWorkAbort
                 | OperandLayout::RuntimeWorkWake
+                | OperandLayout::PacketAbsolute
+                | OperandLayout::PacketIndirect
+                | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
                 | OperandLayout::AccumulateU32
                 | OperandLayout::RegisterU32

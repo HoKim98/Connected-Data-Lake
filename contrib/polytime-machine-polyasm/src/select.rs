@@ -20,15 +20,20 @@ use ::core::num::NonZeroU32;
 
 use ::polyasm_format::{
     access::{AddressFamily, GuardedRegisters, access},
+    bank::IntegerFile,
     executable::{
         Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
         PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, TRANSFER_BYTES,
     },
-    operands::OpCode,
-    register::Register,
+    operands::{self, OpCode},
+    register::{Banked, Register},
     transfer::trailing_landing_bytes,
 };
-use ::wasm_direct_core::{error::bail, primitive::Primitive};
+use ::polytime_core::machine::Emitter;
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::Primitive,
+};
 
 use crate::{
     Result,
@@ -190,6 +195,9 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::RuntimeWorkAbort => 1,
         OperandLayout::RuntimeWorkWake => 1,
         OperandLayout::RuntimeWorkWakeCurrent => 0,
+        OperandLayout::PacketAbsolute => 6,
+        OperandLayout::PacketIndirect => 3,
+        OperandLayout::PacketBoundary => 2,
         OperandLayout::Register => 1,
         OperandLayout::PackedU6 => 2,
         OperandLayout::PackedRegisters => 2,
@@ -329,6 +337,553 @@ pub fn encode(
     into: &mut [u8; SCRATCH],
 ) -> Result<usize> {
     let opcode = selected.opcode();
+    // Packet rows are reconstructed with their own named operand types and
+    // pass through the required emitter dispatcher. The schema encoder below
+    // never chooses a packet origin or spells packet operand bytes.
+    let packet = match opcode {
+        Opcode::PacketDataLoad8Abs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketDataLoad8Abs(operands::PacketDataLoad8Abs {
+                answer,
+                context,
+                displacement,
+            }))
+        }
+        Opcode::PacketDataLoad16BeAbs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketDataLoad16BeAbs(
+                operands::PacketDataLoad16BeAbs {
+                    answer,
+                    context,
+                    displacement,
+                },
+            ))
+        }
+        Opcode::PacketDataLoad32BeAbs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketDataLoad32BeAbs(
+                operands::PacketDataLoad32BeAbs {
+                    answer,
+                    context,
+                    displacement,
+                },
+            ))
+        }
+        Opcode::PacketDataLoad8Ind => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketDataLoad8Ind(operands::PacketDataLoad8Ind {
+                answer,
+                context,
+                offset,
+            }))
+        }
+        Opcode::PacketDataLoad16BeInd => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketDataLoad16BeInd(
+                operands::PacketDataLoad16BeInd {
+                    answer,
+                    context,
+                    offset,
+                },
+            ))
+        }
+        Opcode::PacketDataLoad32BeInd => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketDataLoad32BeInd(
+                operands::PacketDataLoad32BeInd {
+                    answer,
+                    context,
+                    offset,
+                },
+            ))
+        }
+        Opcode::PacketMacLoad8Abs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketMacLoad8Abs(operands::PacketMacLoad8Abs {
+                answer,
+                context,
+                displacement,
+            }))
+        }
+        Opcode::PacketMacLoad16BeAbs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketMacLoad16BeAbs(
+                operands::PacketMacLoad16BeAbs {
+                    answer,
+                    context,
+                    displacement,
+                },
+            ))
+        }
+        Opcode::PacketMacLoad32BeAbs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketMacLoad32BeAbs(
+                operands::PacketMacLoad32BeAbs {
+                    answer,
+                    context,
+                    displacement,
+                },
+            ))
+        }
+        Opcode::PacketMacLoad8Ind => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketMacLoad8Ind(operands::PacketMacLoad8Ind {
+                answer,
+                context,
+                offset,
+            }))
+        }
+        Opcode::PacketMacLoad16BeInd => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketMacLoad16BeInd(
+                operands::PacketMacLoad16BeInd {
+                    answer,
+                    context,
+                    offset,
+                },
+            ))
+        }
+        Opcode::PacketMacLoad32BeInd => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketMacLoad32BeInd(
+                operands::PacketMacLoad32BeInd {
+                    answer,
+                    context,
+                    offset,
+                },
+            ))
+        }
+        Opcode::PacketNetworkLoad8Abs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketNetworkLoad8Abs(
+                operands::PacketNetworkLoad8Abs {
+                    answer,
+                    context,
+                    displacement,
+                },
+            ))
+        }
+        Opcode::PacketNetworkLoad16BeAbs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketNetworkLoad16BeAbs(
+                operands::PacketNetworkLoad16BeAbs {
+                    answer,
+                    context,
+                    displacement,
+                },
+            ))
+        }
+        Opcode::PacketNetworkLoad32BeAbs => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let displacement =
+                i32::try_from(selected.immediate).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "{opcode:?} displacement exceeds signed 32 bits"
+                    )
+                })?;
+            Some(OpCode::PacketNetworkLoad32BeAbs(
+                operands::PacketNetworkLoad32BeAbs {
+                    answer,
+                    context,
+                    displacement,
+                },
+            ))
+        }
+        Opcode::PacketNetworkLoad8Ind => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketNetworkLoad8Ind(
+                operands::PacketNetworkLoad8Ind {
+                    answer,
+                    context,
+                    offset,
+                },
+            ))
+        }
+        Opcode::PacketNetworkLoad16BeInd => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketNetworkLoad16BeInd(
+                operands::PacketNetworkLoad16BeInd {
+                    answer,
+                    context,
+                    offset,
+                },
+            ))
+        }
+        Opcode::PacketNetworkLoad32BeInd => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            let offset = Banked {
+                register: selected.registers[2].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no offset register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketNetworkLoad32BeInd(
+                operands::PacketNetworkLoad32BeInd {
+                    answer,
+                    context,
+                    offset,
+                },
+            ))
+        }
+        Opcode::PacketDataStart => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketDataStart(operands::PacketDataStart {
+                answer,
+                context,
+            }))
+        }
+        Opcode::PacketDataEnd => {
+            let answer = Banked {
+                register: selected.registers[0].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no answer register")
+                })?,
+                file: IntegerFile,
+            };
+            let context = Banked {
+                register: selected.registers[1].ok_or_else(|| {
+                    error!(InvalidInput, "{opcode:?} has no context register")
+                })?,
+                file: IntegerFile,
+            };
+            Some(OpCode::PacketDataEnd(operands::PacketDataEnd {
+                answer,
+                context,
+            }))
+        }
+        _ => None,
+    };
+    if let Some(packet) = packet {
+        if distance.is_some() {
+            bail!(InvalidInput, "a packet row carries no transfer distance")
+        }
+        let mut machine =
+            crate::emit::PolyasmMachine::<32, SCRATCH, 1>::default();
+        Emitter::open(&mut machine, 0)?;
+        Emitter::emit(&mut machine, &packet)?;
+        Emitter::close(&mut machine)?;
+        let bytes = machine.bytes();
+        let length = bytes.len();
+        into.get_mut(..length)
+            .ok_or_else(|| {
+                error!(OutOfMemory, "packet operands exceed the output buffer")
+            })?
+            .copy_from_slice(bytes);
+        return Ok(length);
+    }
     let Some(length) = operand_bytes(opcode) else {
         bail!(
             Unsupported,

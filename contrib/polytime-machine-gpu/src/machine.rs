@@ -7726,6 +7726,186 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         let _ = operands;
         bail!(Unsupported, "this GPU has no current runtime work-wake ABI")
     }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "this GPU has no packet-context ABI")
+    }
 }
 
 /// This machine walks the program it is handed, and nothing else here reads

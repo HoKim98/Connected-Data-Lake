@@ -1,0 +1,25 @@
+[package]
+name = "polyverse-window"
+description = "Native windows and browser canvases for PolyASM wgpu rendering"
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+std = ["polyverse-render/std"]
+tracing = ["dep:tracing", "polyverse-render/tracing"]
+
+[dependencies]
+polyverse-render = { path = "../polyverse-render" }
+tracing = { workspace = true, optional = true }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+
+[[test]]
+name = "presentation"
+path = "tests/presentation.rs"
+harness = false

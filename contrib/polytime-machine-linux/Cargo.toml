@@ -1,0 +1,33 @@
+[package]
+name = "polytime-machine-linux"
+
+authors = { workspace = true }
+description = "Linux eBPF and XDP execution boundary for Polytime machine artifacts"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+std = ["polytime-machine-ebpf/std", "wasm-direct-core/std"]
+tracing = [
+    "dep:tracing",
+    "polytime-machine-ebpf/tracing",
+    "std",
+    "wasm-direct-core/tracing",
+]
+
+[dependencies]
+polytime-machine-ebpf = { workspace = true }
+tracing = { workspace = true, features = ["attributes"], optional = true }
+wasm-direct-core = { workspace = true, features = ["alloc"] }

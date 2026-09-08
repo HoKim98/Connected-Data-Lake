@@ -52,33 +52,28 @@ const fn integer(register: Register) -> Banked<IntegerFile> {
 fn xdp_pass_canary() -> Vec<Insn> {
     let mut machine = CanaryMachine::new(BpfMachineOptions::default());
     Emitter::open(&mut machine, 0).expect("the XDP canary record opens");
-    Emitter::emit_XLoad32LeO64(
-        &mut machine,
-        &operands::XLoad32LeO64 {
-            value: integer(Register::R2),
-            base: integer(Register::R1),
-            displacement: 0,
-        },
-    )
-    .expect("the XDP canary reads xdp_md.data");
-    Emitter::emit_XLoad32LeO64(
-        &mut machine,
-        &operands::XLoad32LeO64 {
-            value: integer(Register::R3),
-            base: integer(Register::R1),
-            displacement: 4,
-        },
-    )
-    .expect("the XDP canary reads xdp_md.data_end");
-    Emitter::emit_Xconst32(
-        &mut machine,
-        &operands::Xconst32 {
+    machine
+        .emit(&operands::OpCode::PacketDataStart(
+            operands::PacketDataStart {
+                answer: integer(Register::R2),
+                context: integer(Register::R1),
+            },
+        ))
+        .expect("the XDP canary obtains the full packet start pointer");
+    machine
+        .emit(&operands::OpCode::PacketDataEnd(operands::PacketDataEnd {
+            answer: integer(Register::R3),
+            context: integer(Register::R1),
+        }))
+        .expect("the XDP canary obtains the matching packet end pointer");
+    machine
+        .emit(&operands::OpCode::Xconst32(operands::Xconst32 {
             into: integer(Register::R0),
             immediate: XDP_PASS,
-        },
-    )
-    .expect("the XDP canary selects XDP_PASS");
-    Emitter::emit_Ret(&mut machine, &operands::Ret {})
+        }))
+        .expect("the XDP canary selects XDP_PASS");
+    machine
+        .emit(&operands::OpCode::Ret(operands::Ret {}))
         .expect("the XDP canary exits");
     let written = Emitter::close(&mut machine).expect("the XDP canary closes");
     assert_eq!(

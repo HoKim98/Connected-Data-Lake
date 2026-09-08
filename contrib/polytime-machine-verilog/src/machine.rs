@@ -19,6 +19,7 @@ use ::polyasm_format::{
     },
     ir::Program,
     operands::carried,
+    register::Register,
     syscall::{self, Id, PointerWidth},
     width::{Width, width},
 };
@@ -63,10 +64,34 @@ pub type Body = [u32; 3];
 /// What one clock edge settled the program counter on.
 enum Edge {
     /// The design raised `done`, answering with `status`.
-    Done(u32),
+    Return { status: u32 },
+    /// A direct call enters another record.
+    Call { record: u32 },
     /// The program counter the next edge reads.
     Pc(u32),
 }
+
+/// One caller held while the software design evaluates its callee.
+#[derive(Copy, Clone, Debug)]
+struct Suspended {
+    /// The record execution returns to.
+    record: u32,
+    /// The program counter execution resumes at.
+    pc: u32,
+    /// The caller's stack pointer.
+    stack: u64,
+}
+
+impl Suspended {
+    const EMPTY: Self = Self {
+        record: 0,
+        pc: 0,
+        stack: 0,
+    };
+}
+
+/// Maximum direct-call nesting evaluated without host allocation.
+const CALL_DEPTH: usize = 64;
 
 /// Which port one instruction drove, which is what decides its stall.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -79,6 +104,8 @@ enum Port {
     Atomic,
     /// The host handshake is driven.
     Host,
+    /// Another PolyASM record is entered.
+    Call,
     /// A transfer is taken, so the fetch ahead of it is thrown away.
     Taken,
 }
@@ -90,9 +117,11 @@ enum Port {
 /// caller, and the guest stack descends from its top by no more than the
 /// options allow.
 ///
-/// Starting a record is the design's reset: the file goes to zero, the stack
-/// pointer to the top of memory and the cycle counter to nothing, so what
-/// the counter answers is the cost of that record alone.
+/// Starting a record preserves the integer file the host prepared, moves the
+/// stack pointer to the top of memory and resets the cycle counter. This is
+/// the invocation boundary: arguments are written through
+/// [`Environment::registers`] before [`Environment::enter`] and the returned
+/// values remain there afterward.
 pub struct VerilogMachine<'a, const REGISTERS: usize> {
     board: &'static FpgaBoard,
     bodies: &'a [Body],
@@ -266,6 +295,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             Port::Memory => InstructionClass::Memory,
             Port::Atomic => InstructionClass::Atomic,
             Port::Host => InstructionClass::Call,
+            Port::Call => InstructionClass::Call,
             Port::Taken => InstructionClass::Control,
         };
         u64::from(self.board.cycles(class))
@@ -523,9 +553,11 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 let answered = self.register(RESULT_REGISTER)?;
                 let [first, second, third, fourth, ..] = answered.to_le_bytes();
                 Ok((
-                    Edge::Done(u32::from_le_bytes([
-                        first, second, third, fourth,
-                    ])),
+                    Edge::Return {
+                        status: u32::from_le_bytes([
+                            first, second, third, fourth,
+                        ]),
+                    },
                     Port::None,
                 ))
             }
@@ -576,6 +608,37 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
                 Ok((Edge::Pc(next), Port::None))
             }
             Opcode::Jump => Ok((Edge::Pc(fields.target), Port::Taken)),
+            opcode @ (Opcode::Call
+            | Opcode::Call1
+            | Opcode::Call2
+            | Opcode::Call3
+            | Opcode::Call4) => {
+                let count = match opcode {
+                    Opcode::Call => 0,
+                    Opcode::Call1 => 1,
+                    Opcode::Call2 => 2,
+                    Opcode::Call3 => 3,
+                    Opcode::Call4 => 4,
+                    _ => unreachable!(),
+                };
+                let mut arguments = [0_u64; 4];
+                for (value, source) in
+                    arguments.iter_mut().zip(fields.regs).take(count)
+                {
+                    *value = self.register(source)?;
+                }
+                for (destination, value) in
+                    Register::EVERY.into_iter().zip(arguments).take(count)
+                {
+                    self.set_register(destination.number(), value)?;
+                }
+                Ok((
+                    Edge::Call {
+                        record: fields.record,
+                    },
+                    Port::Call,
+                ))
+            }
             row @ (Opcode::StackAlloc32
             | Opcode::PushFrame
             | Opcode::PushFrameSave) => {
@@ -900,25 +963,68 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
         #[cfg(feature = "tracing")]
         ::tracing::debug!(record, "starting a record");
 
-        let (body, code_size) = self.body(record)?;
+        let mut current_record = record;
+        let (mut body, mut code_size) = self.body(current_record)?;
         self.cycles = 0;
-        self.registers = [0; REGISTERS];
+        let register_mask = bit_mask(self.options.register_bits);
+        for register in &mut self.registers {
+            *register &= register_mask;
+        }
         self.retired = 0;
         self.stack = linear_length(self.linear)?;
+        let mut depth = 0_usize;
+        let mut suspended = [Suspended::EMPTY; CALL_DEPTH];
         let mut cursor = frames(body, code_size)?;
         let mut pc: u32 = 0;
         loop {
             let frame = cursor.next().ok_or_else(|| {
-                error!(InvalidData, "record {record} ran off its own end")
+                error!(
+                    InvalidData,
+                    "record {current_record} ran off its own end"
+                )
             })?;
             let next = pc.checked_add(u32::from(frame.advance())).ok_or_else(
-                || error!(InvalidData, "record {record} outran its counter"),
+                || {
+                    error!(
+                        InvalidData,
+                        "record {current_record} outran its counter"
+                    )
+                },
             )?;
             let (edge, port) = self.edge(frame, pc, next)?;
             self.cycles = self.cycles.saturating_add(self.cost(port));
             self.retired += 1;
             match edge {
-                Edge::Done(status) => return Ok(status),
+                Edge::Return { status } => {
+                    if depth == 0 {
+                        return Ok(status);
+                    }
+                    depth -= 1;
+                    let resumed = suspended[depth];
+                    current_record = resumed.record;
+                    (body, code_size) = self.body(current_record)?;
+                    cursor = seek(body, code_size, resumed.pc)?;
+                    pc = resumed.pc;
+                    self.stack = resumed.stack;
+                }
+                Edge::Call { record } => {
+                    let Some(slot) = suspended.get_mut(depth) else {
+                        bail!(
+                            OutOfMemory,
+                            "a call reached deeper than {CALL_DEPTH} records"
+                        )
+                    };
+                    *slot = Suspended {
+                        record: current_record,
+                        pc: next,
+                        stack: self.stack,
+                    };
+                    depth += 1;
+                    current_record = record;
+                    (body, code_size) = self.body(current_record)?;
+                    cursor = frames(body, code_size)?;
+                    pc = 0;
+                }
                 Edge::Pc(target) => {
                     if target != next {
                         cursor = seek(body, code_size, target)?;
@@ -9968,6 +10074,246 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         bail!(
             Unsupported,
             "this Verilog design has no current-work wake unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "this Verilog design has no packet-context unit"
         )
     }
 }

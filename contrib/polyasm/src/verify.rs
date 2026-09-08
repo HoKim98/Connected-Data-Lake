@@ -279,6 +279,14 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             function.code().iter().enumerate().find(|(_, instruction)| {
                 instruction.opcode == Opcode::PortableFallback
             });
+        let aggregate = crate::abi::aggregate_return(portable)
+            .map_err(|_| error(ErrorKind::InvalidType))?;
+        // Domain calls carry scalar argument types, with no indication of
+        // caller-owned aggregate storage. The portable call graph preserves
+        // that convention; a domain caller must not invent it from an integer.
+        if aggregate.is_some() && has_domain_caller(module, ordinal) {
+            return Err(error(ErrorKind::InvalidCall));
+        }
         let signature_matches = portable_signature_matches(function, portable);
         let opaque_internal = !signature_matches
             && fallback.is_some()
@@ -287,7 +295,12 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             && function.result().is_none()
             && module.entry != Some(ordinal)
             && !has_domain_caller(module, ordinal);
-        if !signature_matches && !opaque_internal {
+        let opaque_aggregate = aggregate.is_some()
+            && fallback.is_some()
+            && function.params().is_empty()
+            && function.registers().is_empty()
+            && function.result().is_none();
+        if !signature_matches && !opaque_internal && !opaque_aggregate {
             return Err(error(ErrorKind::InvalidType));
         }
 

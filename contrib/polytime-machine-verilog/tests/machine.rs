@@ -156,6 +156,81 @@ fn a_stepped_branch_repeats_until_the_value_it_writes_reaches_its_bound() {
 }
 
 #[test]
+fn a_record_reads_the_typed_integer_registers_its_host_prepared() {
+    let stream = framed(&[
+        packed(
+            Opcode::Xadd64,
+            Register::R0.number(),
+            Register::R0.number(),
+            Register::R1.number(),
+        ),
+        Built::Plain(Opcode::Ret, Vec::new()),
+    ]);
+    let code = stream.bytes().to_vec();
+    let length = u32::try_from_usize(code.len())
+        .expect("the hand-sized record fits its body window");
+    let bodies = [[0, length, stream.code_size()]];
+    let mut linear = vec![0; 1 << 16];
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut machine = VerilogMachine::<REGISTERS>::new(
+        &code,
+        &bodies,
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes the record");
+    let registers = Environment::registers(&mut machine);
+    registers[usize::from(Register::R0.number())] = 40;
+    registers[usize::from(Register::R1.number())] = 2;
+    assert_eq!(machine.enter(0).expect("the record runs"), 42);
+}
+
+#[test]
+fn a_direct_call_places_typed_arguments_and_returns_to_its_caller() {
+    let mut call_operands = vec![Register::R2.number(), Register::R3.number()];
+    call_operands.extend_from_slice(&1_u32.to_le_bytes());
+    let caller = framed(&[
+        Built::Plain(Opcode::Call2, call_operands),
+        Built::Plain(Opcode::Ret, Vec::new()),
+    ]);
+    let callee = framed(&[
+        packed(
+            Opcode::Xadd64,
+            Register::R0.number(),
+            Register::R0.number(),
+            Register::R1.number(),
+        ),
+        Built::Plain(Opcode::Ret, Vec::new()),
+    ]);
+    let caller_length = u32::try_from_usize(caller.bytes().len())
+        .expect("the caller fits its body window");
+    let callee_length = u32::try_from_usize(callee.bytes().len())
+        .expect("the callee fits its body window");
+    let mut code = caller.bytes().to_vec();
+    code.extend_from_slice(callee.bytes());
+    let bodies = [
+        [0, caller_length, caller.code_size()],
+        [caller_length, callee_length, callee.code_size()],
+    ];
+    let mut linear = vec![0; 1 << 16];
+    let mut object = vec![0; OBJECT_BYTES];
+    let mut machine = VerilogMachine::<REGISTERS>::new(
+        &code,
+        &bodies,
+        &mut linear,
+        &mut object,
+        options(),
+    )
+    .expect("the design takes both records");
+    let registers = Environment::registers(&mut machine);
+    registers[usize::from(Register::R2.number())] = 40;
+    registers[usize::from(Register::R3.number())] = 2;
+    assert_eq!(machine.enter(0).expect("the records run"), 42);
+    assert_eq!(machine.retired(), 4);
+}
+
+#[test]
 fn an_overflowing_add_stops_the_software_design() {
     for opcode in [Opcode::Xadd32UoverflowTrap, Opcode::Xadd64UoverflowTrap] {
         let built = [

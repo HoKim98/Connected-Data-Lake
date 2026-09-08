@@ -56,6 +56,7 @@
 extern crate std;
 
 pub mod consts;
+pub mod elf;
 mod global;
 pub mod machine;
 pub mod options;

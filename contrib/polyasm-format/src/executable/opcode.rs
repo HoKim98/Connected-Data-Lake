@@ -100,6 +100,12 @@ pub enum OperandLayout {
     RuntimeWorkAbort,
     RuntimeWorkWake,
     RuntimeWorkWakeCurrent,
+    /// Packet context, answer register, and signed constant displacement.
+    PacketAbsolute,
+    /// Packet context, answer register, and precomputed offset register.
+    PacketIndirect,
+    /// Packet context and one provenance-preserving boundary answer.
+    PacketBoundary,
     /// One integer register read and written, and an unsigned constant.
     ///
     /// The one schema whose register slot is both an operand and the
@@ -2449,6 +2455,46 @@ macro_rules! opcode_registry {
                     => None;
                 RuntimeWorkWakeCurrent = 5150 => RuntimeWorkWakeCurrent => []
                     => None;
+                PacketDataLoad8Abs = 5376 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketDataLoad16BeAbs = 5377 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketDataLoad32BeAbs = 5378 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketDataLoad8Ind = 5379 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketDataLoad16BeInd = 5380 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketDataLoad32BeInd = 5381 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketMacLoad8Abs = 5382 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketMacLoad16BeAbs = 5383 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketMacLoad32BeAbs = 5384 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketMacLoad8Ind = 5385 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketMacLoad16BeInd = 5386 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketMacLoad32BeInd = 5387 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketNetworkLoad8Abs = 5388 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketNetworkLoad16BeAbs = 5389 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketNetworkLoad32BeAbs = 5390 => PacketAbsolute
+                    => [Integer Integer] => Some(Signed);
+                PacketNetworkLoad8Ind = 5391 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketNetworkLoad16BeInd = 5392 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketNetworkLoad32BeInd = 5393 => PacketIndirect
+                    => [Integer Integer Integer] => None;
+                PacketDataStart = 5394 => PacketBoundary
+                    => [Integer Integer] => None;
+                PacketDataEnd = 5395 => PacketBoundary
+                    => [Integer Integer] => None;
         }
     };
 }

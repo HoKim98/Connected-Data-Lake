@@ -1328,7 +1328,27 @@ mod tests {
                     Directive::Directed { opcode, .. } => Some(*opcode),
                     Directive::Label { .. }
                     | Directive::Foreign { .. }
-                    | Directive::Trap { .. } => None,
+                    | Directive::Trap { .. }
+                    | Directive::PacketDataLoad8Abs(..)
+                    | Directive::PacketDataLoad16BeAbs(..)
+                    | Directive::PacketDataLoad32BeAbs(..)
+                    | Directive::PacketDataLoad8Ind(..)
+                    | Directive::PacketDataLoad16BeInd(..)
+                    | Directive::PacketDataLoad32BeInd(..)
+                    | Directive::PacketMacLoad8Abs(..)
+                    | Directive::PacketMacLoad16BeAbs(..)
+                    | Directive::PacketMacLoad32BeAbs(..)
+                    | Directive::PacketMacLoad8Ind(..)
+                    | Directive::PacketMacLoad16BeInd(..)
+                    | Directive::PacketMacLoad32BeInd(..)
+                    | Directive::PacketNetworkLoad8Abs(..)
+                    | Directive::PacketNetworkLoad16BeAbs(..)
+                    | Directive::PacketNetworkLoad32BeAbs(..)
+                    | Directive::PacketNetworkLoad8Ind(..)
+                    | Directive::PacketNetworkLoad16BeInd(..)
+                    | Directive::PacketNetworkLoad32BeInd(..)
+                    | Directive::PacketDataStart(..)
+                    | Directive::PacketDataEnd(..) => None,
                 })
                 .collect::<Vec<_>>(),
             [

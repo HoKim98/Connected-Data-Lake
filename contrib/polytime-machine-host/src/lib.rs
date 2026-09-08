@@ -59,11 +59,14 @@ pub mod consts;
 pub mod global;
 
 mod arch;
+pub mod executable;
 pub mod file;
 pub mod fixed;
 pub mod native;
 pub mod options;
 pub mod portable;
+#[cfg(all(test, target_os = "linux"))]
+mod qemu_tests;
 pub mod record;
 pub mod sys;
 pub mod syscall;

@@ -222,6 +222,19 @@ pub trait Environment {
         linear.get_mut(start..end)
     }
 
+    /// Lends one validated packet context independently of guest memory.
+    ///
+    /// Absence means this environment has no context with the requested
+    /// address. It is a context lookup failure, not a packet read range
+    /// failure. A machine validates the context before executing packet rows.
+    #[inline]
+    fn packet(
+        &mut self,
+        _lookup: crate::packet::Lookup,
+    ) -> Option<crate::packet::Context<'_>> {
+        None
+    }
+
     /// Answers the guest register file.
     ///
     /// A slice, because the width is the machine's property and
@@ -367,6 +380,15 @@ impl<T: Environment + ?Sized> Environment for &mut T {
         (**self).write_at(ranged)
     }
 
+    /// Forwards packet context identity, storage and fragments intact.
+    #[inline]
+    fn packet(
+        &mut self,
+        lookup: crate::packet::Lookup,
+    ) -> Option<crate::packet::Context<'_>> {
+        (**self).packet(lookup)
+    }
+
     /// Forwards to the value borrowed.
     #[inline]
     fn registers(&mut self) -> &mut [u64] {
@@ -436,6 +458,15 @@ impl<T: Environment + ?Sized> Environment for Box<T> {
     #[inline]
     fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
         (**self).write_at(ranged)
+    }
+
+    /// Forwards packet context identity, storage and fragments intact.
+    #[inline]
+    fn packet(
+        &mut self,
+        lookup: crate::packet::Lookup,
+    ) -> Option<crate::packet::Context<'_>> {
+        (**self).packet(lookup)
     }
 
     /// Forwards to the value held.

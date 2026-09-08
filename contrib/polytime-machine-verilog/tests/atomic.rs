@@ -1,11 +1,11 @@
 //! Atomic execution in the software model and in the emitted FPGA design.
 //!
 //! The registry carries ninety-eight accesses plus one fence.  Every access
-//! is executed below at its declared width and byte order, and every one is
-//! also emitted into a module for each registered FPGA target.  A separate
-//! circuit test runs a big-endian read-modify-write through Icarus and then
-//! hands that same circuit to Yosys, so accepting the text is not mistaken
-//! for implementing the transaction.
+//! is executed below at its declared width and byte order. Every access is
+//! also simulated for each registered FPGA target, checking memory strobes,
+//! transaction counts, lock duration and the board cycle table. A separate
+//! circuit test hands a big-endian read-modify-write to Yosys, so accepting
+//! the text is not mistaken for implementing the transaction.
 
 #![feature(const_trait_impl)]
 
@@ -274,135 +274,154 @@ fn memory_read(
 
 #[test]
 fn every_atomic_row_executes_with_its_width_order_and_operation() {
-    let target = FPGA_BOARDS[0];
     let mut walked = 0_usize;
-    for tag in FIRST_ATOMIC_OPCODE.tag()..=LAST_ATOMIC_OPCODE.tag() {
-        let opcode = Opcode::from_tag(tag).expect("the atomic run is closed");
-        let stream = program(opcode, OLD, OPERAND);
-        let code = stream.bytes().to_vec();
-        let bodies = [[
-            0,
-            u32::try_from_usize(code.len()).expect("the record fits a body"),
-            stream.code_size(),
-        ]];
-        let mut linear = vec![0_u8; LINEAR_BYTES];
-        let mut object = vec![0_u8; OBJECT_BYTES];
+    for target in FPGA_BOARDS {
+        for tag in FIRST_ATOMIC_OPCODE.tag()..=LAST_ATOMIC_OPCODE.tag() {
+            let opcode =
+                Opcode::from_tag(tag).expect("the atomic run is closed");
+            let stream = program(opcode, OLD, OPERAND);
+            let code = stream.bytes().to_vec();
+            let bodies = [[
+                0,
+                u32::try_from_usize(code.len())
+                    .expect("the record fits a body"),
+                stream.code_size(),
+            ]];
+            let mut linear = vec![0_u8; LINEAR_BYTES];
+            let mut object = vec![0_u8; OBJECT_BYTES];
 
-        let expected_destination;
-        let expected_memory;
-        let (width, order) = if let Some(shape) = access(opcode) {
+            let expected_destination;
+            let expected_memory;
+            let (width, order) = if let Some(shape) = access(opcode) {
+                let width = usize::from(shape.width.bytes());
+                let bits = shape.width.bits();
+                let order = shape.order.unwrap_or(ByteOrder::Little);
+                let old = OLD & mask(bits);
+                let operand = OPERAND & mask(bits);
+                memory_write(&mut linear, ADDRESS, width, order, old);
+                let operation =
+                    shape.atomic.expect("the run names atomics only");
+                expected_destination = match operation {
+                    AtomicOperation::Store => OLD,
+                    AtomicOperation::Load
+                    | AtomicOperation::CompareAndSwap
+                    | AtomicOperation::Add
+                    | AtomicOperation::Sub
+                    | AtomicOperation::And
+                    | AtomicOperation::Nand
+                    | AtomicOperation::Or
+                    | AtomicOperation::Xor
+                    | AtomicOperation::Exchange
+                    | AtomicOperation::SignedMin
+                    | AtomicOperation::SignedMax
+                    | AtomicOperation::UnsignedMin
+                    | AtomicOperation::UnsignedMax => old,
+                };
+                expected_memory = written(operation, old, old, operand, bits);
+                (width, order)
+            } else {
+                assert_eq!(opcode, Opcode::AtomicFence);
+                expected_destination = OLD;
+                expected_memory = 0;
+                (8, ByteOrder::Little)
+            };
+
+            let mut machine = VerilogMachine::<REGISTERS>::new(
+                &code,
+                &bodies,
+                &mut linear,
+                &mut object,
+                options(target.target()),
+            )
+            .expect("the target accepts the atomic record");
+            machine.enter(0).expect("the atomic record runs");
+            let destination = Environment::registers(&mut machine)[2];
+            let memory = memory_read(
+                Environment::linear(&mut machine),
+                ADDRESS,
+                width,
+                order,
+            );
+            assert_eq!(destination, expected_destination, "{opcode:?}");
+            assert_eq!(memory, expected_memory, "{opcode:?}");
+            assert_eq!(machine.retired(), 5, "{opcode:?}");
+            assert_eq!(
+                machine.cycles(),
+                4 + u64::from(target.cycles(InstructionClass::Atomic)),
+                "{opcode:?}"
+            );
+            walked += 1;
+        }
+    }
+    assert_eq!(
+        walked,
+        99 * FPGA_BOARDS.len(),
+        "the atomic run changed without this test"
+    );
+}
+
+#[test]
+fn every_compare_and_swap_spelling_preserves_memory_when_comparison_fails() {
+    let mut walked = 0_usize;
+    for target in FPGA_BOARDS {
+        for tag in FIRST_ATOMIC_OPCODE.tag()..=LAST_ATOMIC_OPCODE.tag() {
+            let opcode =
+                Opcode::from_tag(tag).expect("the atomic run is closed");
+            let Some(shape) = access(opcode) else {
+                continue;
+            };
+            if !matches!(shape.atomic, Some(AtomicOperation::CompareAndSwap)) {
+                continue;
+            }
             let width = usize::from(shape.width.bytes());
             let bits = shape.width.bits();
             let order = shape.order.unwrap_or(ByteOrder::Little);
             let old = OLD & mask(bits);
             let operand = OPERAND & mask(bits);
+            let expected = old ^ 1;
+            let stream = program(opcode, expected, operand);
+            let code = stream.bytes().to_vec();
+            let bodies = [[
+                0,
+                u32::try_from_usize(code.len())
+                    .expect("the record fits a body"),
+                stream.code_size(),
+            ]];
+            let mut linear = vec![0_u8; LINEAR_BYTES];
             memory_write(&mut linear, ADDRESS, width, order, old);
-            let operation = shape.atomic.expect("the run names atomics only");
-            expected_destination = match operation {
-                AtomicOperation::Store => OLD,
-                AtomicOperation::Load
-                | AtomicOperation::CompareAndSwap
-                | AtomicOperation::Add
-                | AtomicOperation::Sub
-                | AtomicOperation::And
-                | AtomicOperation::Nand
-                | AtomicOperation::Or
-                | AtomicOperation::Xor
-                | AtomicOperation::Exchange
-                | AtomicOperation::SignedMin
-                | AtomicOperation::SignedMax
-                | AtomicOperation::UnsignedMin
-                | AtomicOperation::UnsignedMax => old,
-            };
-            expected_memory = written(operation, old, old, operand, bits);
-            (width, order)
-        } else {
-            assert_eq!(opcode, Opcode::AtomicFence);
-            expected_destination = OLD;
-            expected_memory = 0;
-            (8, ByteOrder::Little)
-        };
-
-        let mut machine = VerilogMachine::<REGISTERS>::new(
-            &code,
-            &bodies,
-            &mut linear,
-            &mut object,
-            options(target.target()),
-        )
-        .expect("the target accepts the atomic record");
-        machine.enter(0).expect("the atomic record runs");
-        let destination = Environment::registers(&mut machine)[2];
-        let memory = memory_read(
-            Environment::linear(&mut machine),
-            ADDRESS,
-            width,
-            order,
-        );
-        assert_eq!(destination, expected_destination, "{opcode:?}");
-        assert_eq!(memory, expected_memory, "{opcode:?}");
-        assert_eq!(machine.retired(), 5, "{opcode:?}");
-        assert_eq!(
-            machine.cycles(),
-            4 + u64::from(target.cycles(InstructionClass::Atomic)),
-            "{opcode:?}"
-        );
-        walked += 1;
-    }
-    assert_eq!(walked, 99, "the atomic run changed without this test");
-}
-
-#[test]
-fn every_compare_and_swap_spelling_preserves_memory_when_comparison_fails() {
-    let target = FPGA_BOARDS[0];
-    let mut walked = 0_usize;
-    for tag in FIRST_ATOMIC_OPCODE.tag()..=LAST_ATOMIC_OPCODE.tag() {
-        let opcode = Opcode::from_tag(tag).expect("the atomic run is closed");
-        let Some(shape) = access(opcode) else {
-            continue;
-        };
-        if !matches!(shape.atomic, Some(AtomicOperation::CompareAndSwap)) {
-            continue;
+            let mut object = vec![0_u8; OBJECT_BYTES];
+            let mut machine = VerilogMachine::<REGISTERS>::new(
+                &code,
+                &bodies,
+                &mut linear,
+                &mut object,
+                options(target.target()),
+            )
+            .expect("the target accepts the compare-and-swap record");
+            machine.enter(0).expect("compare-and-swap runs");
+            assert_eq!(
+                Environment::registers(&mut machine)[2],
+                old,
+                "{opcode:?}"
+            );
+            assert_eq!(
+                memory_read(
+                    Environment::linear(&mut machine),
+                    ADDRESS,
+                    width,
+                    order,
+                ),
+                old,
+                "{opcode:?}"
+            );
+            walked += 1;
         }
-        let width = usize::from(shape.width.bytes());
-        let bits = shape.width.bits();
-        let order = shape.order.unwrap_or(ByteOrder::Little);
-        let old = OLD & mask(bits);
-        let operand = OPERAND & mask(bits);
-        let expected = old ^ 1;
-        let stream = program(opcode, expected, operand);
-        let code = stream.bytes().to_vec();
-        let bodies = [[
-            0,
-            u32::try_from_usize(code.len()).expect("the record fits a body"),
-            stream.code_size(),
-        ]];
-        let mut linear = vec![0_u8; LINEAR_BYTES];
-        memory_write(&mut linear, ADDRESS, width, order, old);
-        let mut object = vec![0_u8; OBJECT_BYTES];
-        let mut machine = VerilogMachine::<REGISTERS>::new(
-            &code,
-            &bodies,
-            &mut linear,
-            &mut object,
-            options(target.target()),
-        )
-        .expect("the target accepts the compare-and-swap record");
-        machine.enter(0).expect("compare-and-swap runs");
-        assert_eq!(Environment::registers(&mut machine)[2], old, "{opcode:?}");
-        assert_eq!(
-            memory_read(
-                Environment::linear(&mut machine),
-                ADDRESS,
-                width,
-                order,
-            ),
-            old,
-            "{opcode:?}"
-        );
-        walked += 1;
     }
-    assert_eq!(walked, 7, "every atomic width and order has one CAS row");
+    assert_eq!(
+        walked,
+        7 * FPGA_BOARDS.len(),
+        "every board executes each CAS width and order"
+    );
 }
 
 fn all_atomic_design(board: &FpgaBoard) -> String {
@@ -565,13 +584,32 @@ fn physical_word(value: u64, width: usize, order: ByteOrder) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-fn bench(
-    board: &FpgaBoard,
+struct Bench<'a> {
+    board: &'a FpgaBoard,
     initial: u64,
     status: u64,
     final_word: u64,
-    saw_lock: bool,
-) -> String {
+    reads: u32,
+    writes: u32,
+    scalar_cycles: u32,
+}
+
+fn bench(case: Bench<'_>) -> String {
+    let Bench {
+        board,
+        initial,
+        status,
+        final_word,
+        reads,
+        writes,
+        scalar_cycles,
+    } = case;
+    let atomic_cycles = u32::from(board.cycles(InstructionClass::Atomic));
+    let lock_cycles = if reads + writes == 0 {
+        0
+    } else {
+        atomic_cycles - 1
+    };
     format!(
         "`timescale 1ns/1ps\n\
          module bench;\n\
@@ -594,7 +632,10 @@ fn bench(
              reg host_ready;\n\
              reg [63:0] host_answer;\n\
              reg [63:0] memory;\n\
-             reg saw_lock;\n\
+             integer lock_cycles;\n\
+             integer read_cycles;\n\
+             integer write_cycles;\n\
+             integer active_cycles;\n\
              integer spun;\n\
              assign mem_rdata = memory;\n\
              polytime_r0 dut (\n\
@@ -609,8 +650,14 @@ fn bench(
              );\n\
              always #5 clk = ~clk;\n\
              always @(posedge clk) begin\n\
-                 if (mem_lock) saw_lock <= 1'b1;\n\
+                 if (!rst && start && !done) active_cycles <= active_cycles + 1;\n\
+                 if (mem_lock) lock_cycles <= lock_cycles + 1;\n\
+                 if (mem_read) read_cycles <= read_cycles + 1;\n\
+                 if (mem_read && !mem_lock) $fatal(1, \"unlocked atomic read\");\n\
+                 if (mem_write && !mem_lock) $fatal(1, \"unlocked atomic write\");\n\
+                 if (mem_read && mem_write) $fatal(1, \"overlapping atomic phases\");\n\
                  if (mem_write) begin\n\
+                     write_cycles <= write_cycles + 1;\n\
                      if (mem_strobe[0]) memory[7:0] <= mem_wdata[7:0];\n\
                      if (mem_strobe[1]) memory[15:8] <= mem_wdata[15:8];\n\
                      if (mem_strobe[2]) memory[23:16] <= mem_wdata[23:16];\n\
@@ -628,7 +675,10 @@ fn bench(
                  host_ready = 1'b0;\n\
                  host_answer = 64'd0;\n\
                  memory = 64'h{initial:016x};\n\
-                 saw_lock = 1'b0;\n\
+                 lock_cycles = 0;\n\
+                 read_cycles = 0;\n\
+                 write_cycles = 0;\n\
+                 active_cycles = 0;\n\
                  repeat (2) @(posedge clk);\n\
                  @(negedge clk);\n\
                  rst = 1'b0;\n\
@@ -643,14 +693,17 @@ fn bench(
                  if (trapped !== 1'b0) $fatal(1, \"atomic trapped\");\n\
                  if (status !== 64'h{status:016x}) $fatal(1, \"old value missing\");\n\
                  if (memory !== 64'h{final_word:016x}) $fatal(1, \"memory differs\");\n\
-                 if (saw_lock !== 1'b{expected_lock}) $fatal(1, \"lock differs\");\n\
+                 if (lock_cycles !== {lock_cycles}) $fatal(1, \"lock duration differs\");\n\
+                 if (read_cycles !== {reads}) $fatal(1, \"read count differs\");\n\
+                 if (write_cycles !== {writes}) $fatal(1, \"write count differs\");\n\
+                 if (active_cycles !== {total_cycles}) $fatal(1, \"retired cycle count differs\");\n\
                  if (mem_lock !== 1'b0) $fatal(1, \"lock stayed held\");\n\
                  if (dut.ATOMIC_CYCLES !== {cycles}) $fatal(1, \"wrong cycle profile\");\n\
                  $finish;\n\
              end\n\
          endmodule\n",
         cycles = board.cycles(InstructionClass::Atomic),
-        expected_lock = u8::from(saw_lock),
+        total_cycles = scalar_cycles + atomic_cycles,
     )
 }
 
@@ -664,8 +717,19 @@ fn run_circuit(board: &FpgaBoard, design_text: &str) {
     let answer = old.wrapping_add(operand) & u64::from(u32::MAX);
     let initial = physical_word(old, 4, ByteOrder::Big);
     let final_word = physical_word(answer, 4, ByteOrder::Big);
-    std::fs::write(&testbench, bench(board, initial, old, final_word, true))
-        .expect("the testbench reaches a file");
+    std::fs::write(
+        &testbench,
+        bench(Bench {
+            board,
+            initial,
+            status: old,
+            final_word,
+            reads: 1,
+            writes: 1,
+            scalar_cycles: 4,
+        }),
+    )
+    .expect("the testbench reaches a file");
     let compiled = std::process::Command::new("iverilog")
         .arg("-g2012")
         .arg("-o")
@@ -691,8 +755,9 @@ fn run_circuit(board: &FpgaBoard, design_text: &str) {
         .expect("the temporary simulation is removed");
     assert!(
         ran.status.success(),
-        "the atomic circuit failed for {}:\n{}",
+        "the atomic circuit failed for {}:\n{}\n{}",
         board.target(),
+        String::from_utf8_lossy(&ran.stdout),
         String::from_utf8_lossy(&ran.stderr),
     );
 }
@@ -733,77 +798,102 @@ fn run_atomic_circuit(
         .expect("the temporary simulation is removed");
     assert!(
         ran.status.success(),
-        "the atomic circuit failed for {named}:\n{}",
+        "the atomic circuit failed for {named} on {}:\n{}\n{}",
+        board.target(),
+        String::from_utf8_lossy(&ran.stdout),
         String::from_utf8_lossy(&ran.stderr),
     );
 }
 
 #[test]
 fn every_emitted_atomic_operation_runs_in_a_verilog_simulator() {
-    let board = &FPGA_BOARDS[0];
     let mut simulated = 0_usize;
-    for tag in FIRST_ATOMIC_OPCODE.tag()..=LAST_ATOMIC_OPCODE.tag() {
-        let opcode = Opcode::from_tag(tag).expect("the atomic run is closed");
-        let Some(shape) = access(opcode) else {
-            assert_eq!(opcode, Opcode::AtomicFence);
-            let text = single_atomic_design(board, opcode, OLD, OPERAND);
-            let initial = physical_word(OLD, 8, ByteOrder::Little);
-            let testbench = bench(board, initial, OLD, initial, false);
-            run_atomic_circuit(
-                board,
-                &format!("{}-fence", opcode.tag()),
-                &text,
-                &testbench,
-            );
-            simulated += 1;
-            continue;
-        };
-        let operation = shape.atomic.expect("the run names atomics only");
-        let width = usize::from(shape.width.bytes());
-        let bits = shape.width.bits();
-        let order = shape.order.unwrap_or(ByteOrder::Little);
-        let old = OLD & mask(bits);
-        let operand = OPERAND & mask(bits);
-        let cases = if matches!(operation, AtomicOperation::CompareAndSwap) {
-            [Some(old), Some(old ^ 1)]
-        } else {
-            [Some(old), None]
-        };
-        for (case, expected) in cases.into_iter().flatten().enumerate() {
-            let destination = match operation {
-                AtomicOperation::Store => expected,
-                AtomicOperation::Load
-                | AtomicOperation::CompareAndSwap
-                | AtomicOperation::Add
-                | AtomicOperation::Sub
-                | AtomicOperation::And
-                | AtomicOperation::Nand
-                | AtomicOperation::Or
-                | AtomicOperation::Xor
-                | AtomicOperation::Exchange
-                | AtomicOperation::SignedMin
-                | AtomicOperation::SignedMax
-                | AtomicOperation::UnsignedMin
-                | AtomicOperation::UnsignedMax => old,
+    for board in FPGA_BOARDS {
+        for tag in FIRST_ATOMIC_OPCODE.tag()..=LAST_ATOMIC_OPCODE.tag() {
+            let opcode =
+                Opcode::from_tag(tag).expect("the atomic run is closed");
+            let Some(shape) = access(opcode) else {
+                assert_eq!(opcode, Opcode::AtomicFence);
+                let text = single_atomic_design(board, opcode, OLD, OPERAND);
+                let initial = physical_word(OLD, 8, ByteOrder::Little);
+                let testbench = bench(Bench {
+                    board,
+                    initial,
+                    status: OLD,
+                    final_word: initial,
+                    reads: 0,
+                    writes: 0,
+                    scalar_cycles: 5,
+                });
+                run_atomic_circuit(
+                    board,
+                    &format!("{}-fence", opcode.tag()),
+                    &text,
+                    &testbench,
+                );
+                simulated += 1;
+                continue;
             };
-            let final_value = written(operation, old, expected, operand, bits);
-            let initial = physical_word(old, width, order);
-            let final_word = physical_word(final_value, width, order);
-            let text = single_atomic_design(board, opcode, expected, operand);
-            let testbench =
-                bench(board, initial, destination, final_word, true);
-            run_atomic_circuit(
-                board,
-                &format!("{}-{case}", opcode.tag()),
-                &text,
-                &testbench,
-            );
-            simulated += 1;
+            let operation = shape.atomic.expect("the run names atomics only");
+            let width = usize::from(shape.width.bytes());
+            let bits = shape.width.bits();
+            let order = shape.order.unwrap_or(ByteOrder::Little);
+            let old = OLD & mask(bits);
+            let operand = OPERAND & mask(bits);
+            let cases = if matches!(operation, AtomicOperation::CompareAndSwap)
+            {
+                [Some(old), Some(old ^ 1)]
+            } else {
+                [Some(old), None]
+            };
+            for (case, expected) in cases.into_iter().flatten().enumerate() {
+                let destination = match operation {
+                    AtomicOperation::Store => expected,
+                    AtomicOperation::Load
+                    | AtomicOperation::CompareAndSwap
+                    | AtomicOperation::Add
+                    | AtomicOperation::Sub
+                    | AtomicOperation::And
+                    | AtomicOperation::Nand
+                    | AtomicOperation::Or
+                    | AtomicOperation::Xor
+                    | AtomicOperation::Exchange
+                    | AtomicOperation::SignedMin
+                    | AtomicOperation::SignedMax
+                    | AtomicOperation::UnsignedMin
+                    | AtomicOperation::UnsignedMax => old,
+                };
+                let final_value =
+                    written(operation, old, expected, operand, bits);
+                let untouched = 0xa5a5_a5a5_a5a5_a5a5 & !mask(bits);
+                let initial = physical_word(old, width, order) | untouched;
+                let final_word =
+                    physical_word(final_value, width, order) | untouched;
+                let text =
+                    single_atomic_design(board, opcode, expected, operand);
+                let testbench = bench(Bench {
+                    board,
+                    initial,
+                    status: destination,
+                    final_word,
+                    reads: u32::from(operation != AtomicOperation::Store),
+                    writes: u32::from(operation != AtomicOperation::Load),
+                    scalar_cycles: 5,
+                });
+                run_atomic_circuit(
+                    board,
+                    &format!("{}-{case}", opcode.tag()),
+                    &text,
+                    &testbench,
+                );
+                simulated += 1;
+            }
         }
     }
     assert_eq!(
-        simulated, 106,
-        "ninety-eight accesses, seven extra failed comparisons and one fence"
+        simulated,
+        106 * FPGA_BOARDS.len(),
+        "each board runs ninety-eight accesses, seven failed comparisons and one fence"
     );
 }
 

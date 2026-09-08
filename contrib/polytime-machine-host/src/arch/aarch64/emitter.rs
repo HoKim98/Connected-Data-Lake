@@ -22311,23 +22311,12 @@ impl Emitter for Emission<'_> {
         let carried::DataAddress {
             into,
             target_index,
-            target_offset,
+            target_offset: _,
         } = *operands;
-        let transfer = self.assembler.pending_address(scratch())?;
-        let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
-        else {
-            bail!(
-                OutOfMemory,
-                "no relocation slot remains for data object {target_index}"
-            )
-        };
-        *cell = Some(Pending {
-            transfer,
-            entered: Entered::Data {
-                target_index,
-                target_offset,
-            },
-        });
+        self.assembler.immediate(Immediate {
+            destination: scratch(),
+            value: u64::from(target_index),
+        })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
             source: scratch(),
@@ -22504,6 +22493,166 @@ impl Emitter for Emission<'_> {
             entered: Entered::RuntimeWorkWakeCurrent,
         });
         self.assembler.word(0xf841_07fe)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        _operands: &carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        _operands: &carried::PacketDataLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        _operands: &carried::PacketDataLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        _operands: &carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        _operands: &carried::PacketDataLoad16BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        _operands: &carried::PacketDataLoad32BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        _operands: &carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        _operands: &carried::PacketMacLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        _operands: &carried::PacketMacLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        _operands: &carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        _operands: &carried::PacketMacLoad16BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        _operands: &carried::PacketMacLoad32BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        _operands: &carried::PacketNetworkLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        _operands: &carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        _operands: &carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        _operands: &carried::PacketNetworkLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        _operands: &carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        _operands: &carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        _operands: &carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        _operands: &carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "AArch64 host code has no packet-context ABI")
     }
 
     #[inline]

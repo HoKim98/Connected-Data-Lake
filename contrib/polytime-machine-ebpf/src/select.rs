@@ -52,8 +52,8 @@ use crate::{
         OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE,
         OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB,
         OP_XOR, REFUSED_STATUS, SECOND_SCRATCH, SIGN_SHIFT, SIGNED, SIZE_B,
-        SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER,
-        STX, THIRD_SCRATCH, WORD_BITS,
+        SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SKIPS_TWO, SOURCE_IMMEDIATE,
+        SOURCE_REGISTER, STX, THIRD_SCRATCH, WORD_BITS,
     },
     emit::Insn,
     options::BpfMachineOptions,
@@ -533,6 +533,7 @@ pub fn transfer(opcode: Opcode) -> Result<(u8, u8, bool)> {
         Opcode::BrIfXslteq64 => (JMP, OP_JSLE, false),
         Opcode::BrIfXult64 => (JMP, OP_JLT, false),
         Opcode::BrIfXulteq64 => (JMP, OP_JLE, false),
+        Opcode::BrIfXugt64 => (JMP, OP_JGT, false),
         Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => (JMP32, OP_JEQ, true),
         Opcode::BrIfXneq32I8 | Opcode::BrIfXneq32I32 => (JMP32, OP_JNE, true),
         Opcode::BrIfXslt32I8 | Opcode::BrIfXslt32I32 => (JMP32, OP_JSLT, true),
@@ -1195,8 +1196,12 @@ impl<'a, S: Sink> Assembler<'a, S> {
     /// and everything else needs a register to stage the left operand in.
     ///
     /// A comparison is not arithmetic here at all. eBPF compares only inside
-    /// a branch, so `Xeq64` and its kin become a move of one, a conditional
-    /// skip and a move of zero.
+    /// a branch, so `Xeq64` and its kin become a conditional branch between
+    /// moves of zero and one. Where the result is neither input, the first
+    /// move can precede the comparison and the run is three instructions.
+    /// Where it overlaps an input, the comparison must happen first and an
+    /// unconditional branch makes the run four instructions without a
+    /// scratch register.
     pub fn binary(
         &mut self,
         operation: u32,
@@ -1218,11 +1223,29 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 )
             }
             if into == left || into == right {
-                bail!(
-                    InvalidInput,
-                    "a comparison writing one of its own operands cannot be \
-                     staged, and eBPF reserves no register for it"
-                )
+                self.put(Insn::new(
+                    class | transfer | SOURCE_REGISTER,
+                    left,
+                    right,
+                    SKIPS_TWO,
+                    0,
+                ))?;
+                self.put(Insn::new(
+                    ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+                    into,
+                    0,
+                    0,
+                    0,
+                ))?;
+                self.put(Insn::new(JMP | OP_JA, 0, 0, SKIPS_ONE, 0))?;
+                self.put(Insn::new(
+                    ALU64 | OP_MOV | SOURCE_IMMEDIATE,
+                    into,
+                    0,
+                    0,
+                    1,
+                ))?;
+                return Ok(());
             }
             self.put(Insn::new(
                 ALU64 | OP_MOV | SOURCE_IMMEDIATE,
@@ -2206,6 +2229,134 @@ impl<'a, S: Sink> Assembler<'a, S> {
             };
         }
         match opcode {
+            Opcode::PacketDataLoad8Abs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketDataLoad8Ind => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketDataLoad16BeAbs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketDataLoad16BeInd => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketDataLoad32BeAbs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketDataLoad32BeInd => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketMacLoad8Abs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketMacLoad8Ind => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketMacLoad16BeAbs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketMacLoad16BeInd => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketMacLoad32BeAbs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketMacLoad32BeInd => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketNetworkLoad8Abs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketNetworkLoad8Ind => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketNetworkLoad16BeAbs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketNetworkLoad16BeInd => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketNetworkLoad32BeAbs => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketNetworkLoad32BeInd => {
+                bail!(
+                    Unsupported,
+                    "packet loads require the complete record for register preservation"
+                )
+            }
+            Opcode::PacketDataStart => {
+                self.put(Insn {
+                    opcode: 0x61,
+                    registers: self.holds(*first)?
+                        | (self.holds(*second)? << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                Ok(())
+            }
+            Opcode::PacketDataEnd => {
+                self.put(Insn {
+                    opcode: 0x61,
+                    registers: self.holds(*first)?
+                        | (self.holds(*second)? << 4),
+                    offset: 4,
+                    immediate: 0,
+                })?;
+                Ok(())
+            }
             Opcode::Nop => Ok(()),
             Opcode::Jump => {
                 let Some(distance) = distance else {
@@ -2337,7 +2488,18 @@ pub fn slot_of(
     };
     let mut counting = Assembler::new(options, registers, Counted, 0);
     for emit in before {
-        counting.lower(emit, Some(0))?;
+        match emit.opcode()?.operand_layout() {
+            OperandLayout::PacketAbsolute | OperandLayout::PacketIndirect => {
+                counting.written =
+                    counting.written.checked_add(19).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "packet instruction count overflow"
+                        )
+                    })?;
+            }
+            _ => counting.lower(emit, Some(0))?,
+        }
     }
     Ok(counting.written())
 }

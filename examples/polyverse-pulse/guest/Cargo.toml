@@ -1,0 +1,23 @@
+[package]
+name = "polyverse-pulse-example"
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+std = ["polyasm/std"]
+
+[dependencies]
+polyasm = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["alloc"] }
+
+[dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

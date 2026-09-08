@@ -143,7 +143,9 @@ mod tests {
     /// and those four are the whole reason this declaration lives on the row.
     fn schema_immediate(layout: OperandLayout) -> Option<Option<Immediate>> {
         Some(match layout {
-            OperandLayout::None
+            OperandLayout::PacketBoundary
+            | OperandLayout::PacketIndirect
+            | OperandLayout::None
             | OperandLayout::Site
             | OperandLayout::Target
             | OperandLayout::Record
@@ -172,7 +174,8 @@ mod tests {
             | OperandLayout::RuntimeWorkAbort
             | OperandLayout::RuntimeWorkWake
             | OperandLayout::RuntimeWorkWakeCurrent => None,
-            OperandLayout::RegisterI8
+            OperandLayout::PacketAbsolute
+            | OperandLayout::RegisterI8
             | OperandLayout::RegisterI16
             | OperandLayout::RegisterI32
             | OperandLayout::RegisterI64
@@ -227,7 +230,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 531);
+        assert_eq!(covered, 551);
         assert_eq!(
             every_opcode().len() - covered,
             52,
@@ -381,10 +384,10 @@ mod tests {
             }
         }
 
-        assert_eq!(signed, 235);
+        assert_eq!(signed, 244);
         assert_eq!(unsigned, 100);
-        assert_eq!(absent, 248);
-        assert_eq!(signed + unsigned + absent, 583);
+        assert_eq!(absent, 259);
+        assert_eq!(signed + unsigned + absent, 603);
     }
 
     /// The registry holds no four-byte integer constant read as unsigned.

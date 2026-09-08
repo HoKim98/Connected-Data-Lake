@@ -12373,6 +12373,420 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataLoad8Abs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataLoad16BeAbs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataLoad32BeAbs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataLoad8Ind,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataLoad16BeInd,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataLoad32BeInd,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketMacLoad8Abs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketMacLoad16BeAbs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketMacLoad32BeAbs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketMacLoad8Ind,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketMacLoad16BeInd,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketMacLoad32BeInd,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketNetworkLoad8Abs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketNetworkLoad16BeAbs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        let [least, low, high, most] = row.displacement.to_le_bytes();
+        self.pending.push(Pending {
+            opcode: Opcode::PacketNetworkLoad32BeAbs,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                least,
+                low,
+                high,
+                most,
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketNetworkLoad8Ind,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketNetworkLoad16BeInd,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketNetworkLoad32BeInd,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+                row.offset.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataStart,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        row: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        self.pending.push(Pending {
+            opcode: Opcode::PacketDataEnd,
+            operands: [
+                row.answer.register.number(),
+                row.context.register.number(),
+            ]
+            .into(),
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn select(
         &self,
         selecting: Selecting<'_, '_, Self::Emit>,

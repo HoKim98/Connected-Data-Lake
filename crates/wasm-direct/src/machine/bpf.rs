@@ -9,7 +9,7 @@ pub(super) struct Relocating<'a> {
     pub entry: u32,
 }
 pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
-    let mut machine = polytime_machine_ebpf::BpfMachine::<8, 4096>::new(
+    let mut machine = polytime_machine_ebpf::BpfMachine::<10, 4096>::new(
         polytime_machine_ebpf::BpfMachineOptions::default(),
     );
     program.emit(&mut machine)?;

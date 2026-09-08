@@ -5454,6 +5454,146 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()>;
+
     /// Directs whichever row this instruction is.
     ///
     /// The one call a backend outside an implementation makes. It holds a row
@@ -6567,6 +6707,66 @@ pub trait Emitter: Environment {
             }
             OpCode::RuntimeWorkWakeCurrent(operands) => {
                 self.emit_RuntimeWorkWakeCurrent(operands)
+            }
+            OpCode::PacketDataLoad8Abs(operands) => {
+                self.emit_PacketDataLoad8Abs(operands)
+            }
+            OpCode::PacketDataLoad16BeAbs(operands) => {
+                self.emit_PacketDataLoad16BeAbs(operands)
+            }
+            OpCode::PacketDataLoad32BeAbs(operands) => {
+                self.emit_PacketDataLoad32BeAbs(operands)
+            }
+            OpCode::PacketDataLoad8Ind(operands) => {
+                self.emit_PacketDataLoad8Ind(operands)
+            }
+            OpCode::PacketDataLoad16BeInd(operands) => {
+                self.emit_PacketDataLoad16BeInd(operands)
+            }
+            OpCode::PacketDataLoad32BeInd(operands) => {
+                self.emit_PacketDataLoad32BeInd(operands)
+            }
+            OpCode::PacketMacLoad8Abs(operands) => {
+                self.emit_PacketMacLoad8Abs(operands)
+            }
+            OpCode::PacketMacLoad16BeAbs(operands) => {
+                self.emit_PacketMacLoad16BeAbs(operands)
+            }
+            OpCode::PacketMacLoad32BeAbs(operands) => {
+                self.emit_PacketMacLoad32BeAbs(operands)
+            }
+            OpCode::PacketMacLoad8Ind(operands) => {
+                self.emit_PacketMacLoad8Ind(operands)
+            }
+            OpCode::PacketMacLoad16BeInd(operands) => {
+                self.emit_PacketMacLoad16BeInd(operands)
+            }
+            OpCode::PacketMacLoad32BeInd(operands) => {
+                self.emit_PacketMacLoad32BeInd(operands)
+            }
+            OpCode::PacketNetworkLoad8Abs(operands) => {
+                self.emit_PacketNetworkLoad8Abs(operands)
+            }
+            OpCode::PacketNetworkLoad16BeAbs(operands) => {
+                self.emit_PacketNetworkLoad16BeAbs(operands)
+            }
+            OpCode::PacketNetworkLoad32BeAbs(operands) => {
+                self.emit_PacketNetworkLoad32BeAbs(operands)
+            }
+            OpCode::PacketNetworkLoad8Ind(operands) => {
+                self.emit_PacketNetworkLoad8Ind(operands)
+            }
+            OpCode::PacketNetworkLoad16BeInd(operands) => {
+                self.emit_PacketNetworkLoad16BeInd(operands)
+            }
+            OpCode::PacketNetworkLoad32BeInd(operands) => {
+                self.emit_PacketNetworkLoad32BeInd(operands)
+            }
+            OpCode::PacketDataStart(operands) => {
+                self.emit_PacketDataStart(operands)
+            }
+            OpCode::PacketDataEnd(operands) => {
+                self.emit_PacketDataEnd(operands)
             }
         }
     }
@@ -11388,6 +11588,186 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         >,
     ) -> Result<()> {
         (**self).emit_RuntimeWorkWakeCurrent(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataStart(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataEnd(operands)
     }
 
     /// Forwards to the value borrowed.
@@ -16312,6 +16692,186 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         >,
     ) -> Result<()> {
         (**self).emit_RuntimeWorkWakeCurrent(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketDataLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketMacLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad8Abs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad16BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad32BeAbs(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad8Ind(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad16BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketNetworkLoad32BeInd(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataStart(operands)
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        (**self).emit_PacketDataEnd(operands)
     }
 
     /// Forwards to the value held.
@@ -23766,6 +24326,246 @@ mod tests {
         }
 
         #[inline]
+        fn emit_PacketDataLoad8Abs(
+            &mut self,
+            operands: &carried::PacketDataLoad8Abs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataLoad8Abs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad16BeAbs(
+            &mut self,
+            operands: &carried::PacketDataLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataLoad16BeAbs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad32BeAbs(
+            &mut self,
+            operands: &carried::PacketDataLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataLoad32BeAbs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad8Ind(
+            &mut self,
+            operands: &carried::PacketDataLoad8Ind<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataLoad8Ind,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad16BeInd(
+            &mut self,
+            operands: &carried::PacketDataLoad16BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataLoad16BeInd,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad32BeInd(
+            &mut self,
+            operands: &carried::PacketDataLoad32BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataLoad32BeInd,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad8Abs(
+            &mut self,
+            operands: &carried::PacketMacLoad8Abs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketMacLoad8Abs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad16BeAbs(
+            &mut self,
+            operands: &carried::PacketMacLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketMacLoad16BeAbs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad32BeAbs(
+            &mut self,
+            operands: &carried::PacketMacLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketMacLoad32BeAbs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad8Ind(
+            &mut self,
+            operands: &carried::PacketMacLoad8Ind<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketMacLoad8Ind,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad16BeInd(
+            &mut self,
+            operands: &carried::PacketMacLoad16BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketMacLoad16BeInd,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad32BeInd(
+            &mut self,
+            operands: &carried::PacketMacLoad32BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketMacLoad32BeInd,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad8Abs(
+            &mut self,
+            operands: &carried::PacketNetworkLoad8Abs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketNetworkLoad8Abs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad16BeAbs(
+            &mut self,
+            operands: &carried::PacketNetworkLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketNetworkLoad16BeAbs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad32BeAbs(
+            &mut self,
+            operands: &carried::PacketNetworkLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketNetworkLoad32BeAbs,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad8Ind(
+            &mut self,
+            operands: &carried::PacketNetworkLoad8Ind<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketNetworkLoad8Ind,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad16BeInd(
+            &mut self,
+            operands: &carried::PacketNetworkLoad16BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketNetworkLoad16BeInd,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad32BeInd(
+            &mut self,
+            operands: &carried::PacketNetworkLoad32BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketNetworkLoad32BeInd,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataStart(
+            &mut self,
+            operands: &carried::PacketDataStart<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataStart,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataEnd(
+            &mut self,
+            operands: &carried::PacketDataEnd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::PacketDataEnd,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -30740,6 +31540,246 @@ mod tests {
         }
 
         #[inline]
+        fn emit_PacketDataLoad8Abs(
+            &mut self,
+            _operands: &carried::PacketDataLoad8Abs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad16BeAbs(
+            &mut self,
+            _operands: &carried::PacketDataLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad32BeAbs(
+            &mut self,
+            _operands: &carried::PacketDataLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad8Ind(
+            &mut self,
+            _operands: &carried::PacketDataLoad8Ind<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad16BeInd(
+            &mut self,
+            _operands: &carried::PacketDataLoad16BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad32BeInd(
+            &mut self,
+            _operands: &carried::PacketDataLoad32BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad8Abs(
+            &mut self,
+            _operands: &carried::PacketMacLoad8Abs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad16BeAbs(
+            &mut self,
+            _operands: &carried::PacketMacLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad32BeAbs(
+            &mut self,
+            _operands: &carried::PacketMacLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad8Ind(
+            &mut self,
+            _operands: &carried::PacketMacLoad8Ind<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad16BeInd(
+            &mut self,
+            _operands: &carried::PacketMacLoad16BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad32BeInd(
+            &mut self,
+            _operands: &carried::PacketMacLoad32BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad8Abs(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad8Abs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad16BeAbs(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad32BeAbs(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad8Ind(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad8Ind<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad16BeInd(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad16BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad32BeInd(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad32BeInd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataStart(
+            &mut self,
+            _operands: &carried::PacketDataStart<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_PacketDataEnd(
+            &mut self,
+            _operands: &carried::PacketDataEnd<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -35377,6 +36417,166 @@ mod tests {
         fn emit_RuntimeWorkWakeCurrent(
             &mut self,
             _operands: &carried::RuntimeWorkWakeCurrent<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad8Abs(
+            &mut self,
+            _operands: &carried::PacketDataLoad8Abs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad16BeAbs(
+            &mut self,
+            _operands: &carried::PacketDataLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad32BeAbs(
+            &mut self,
+            _operands: &carried::PacketDataLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad8Ind(
+            &mut self,
+            _operands: &carried::PacketDataLoad8Ind<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad16BeInd(
+            &mut self,
+            _operands: &carried::PacketDataLoad16BeInd<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataLoad32BeInd(
+            &mut self,
+            _operands: &carried::PacketDataLoad32BeInd<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad8Abs(
+            &mut self,
+            _operands: &carried::PacketMacLoad8Abs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad16BeAbs(
+            &mut self,
+            _operands: &carried::PacketMacLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad32BeAbs(
+            &mut self,
+            _operands: &carried::PacketMacLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad8Ind(
+            &mut self,
+            _operands: &carried::PacketMacLoad8Ind<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad16BeInd(
+            &mut self,
+            _operands: &carried::PacketMacLoad16BeInd<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketMacLoad32BeInd(
+            &mut self,
+            _operands: &carried::PacketMacLoad32BeInd<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad8Abs(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad8Abs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad16BeAbs(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad16BeAbs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad32BeAbs(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad32BeAbs<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad8Ind(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad8Ind<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad16BeInd(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad16BeInd<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketNetworkLoad32BeInd(
+            &mut self,
+            _operands: &carried::PacketNetworkLoad32BeInd<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataStart(
+            &mut self,
+            _operands: &carried::PacketDataStart<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_PacketDataEnd(
+            &mut self,
+            _operands: &carried::PacketDataEnd<'_>,
         ) -> Result<()> {
             bail!(Unsupported, "this machine has answered no row")
         }

@@ -13,9 +13,9 @@
 //! Neither owns the lowering: both run [`Assembler`], over the same instruction
 //! vocabulary, and differ only in what they write into, a directive fills this
 //! machine's own arena of [`Insn`], and a selection fills the caller's bytes.
-//! So a spelling eBPF forced (a comparison that is three instructions, a sign
-//! extension that is two shifts, a wide constant that is two slots) is chosen
-//! once.
+//! So a spelling eBPF forced (a comparison that is a branch-and-move run, a
+//! sign extension that is two shifts, a wide constant that is two slots) is
+//! chosen once.
 //!
 //! # It is the target whose refusals matter most
 //!
@@ -80,6 +80,7 @@ extern crate std;
 
 pub mod consts;
 mod global;
+mod packet;
 
 pub mod emit;
 pub mod options;

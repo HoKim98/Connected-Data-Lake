@@ -1768,7 +1768,10 @@ fn walked(bodies: &Bodies, body: &Body) -> Option<Walked> {
             || matches!(step.opcode, Opcode::RuntimeWorkAbort)
             || matches!(step.opcode, Opcode::RuntimeWorkWake)
             || matches!(step.opcode, Opcode::RuntimeWorkWakeCurrent);
-        if !step.transfers() || calls {
+        if !step.transfers()
+            || calls
+            || ::polyasm_format::packet::effects(step.opcode).is_some()
+        {
             continue;
         }
         let landing = step.target.map(ShortPrimitive::to_usize)?;
@@ -2073,6 +2076,9 @@ pub fn drop_dead_definitions(named: Passing<'_>) {
 /// the difference between a guard and a list somebody wrote once.
 fn spare(step: &Step) -> Option<Register> {
     let register = self::writes_integer(step)?;
+    if ::polyasm_format::packet::effects(step.opcode).is_some() {
+        return None;
+    }
     if ::polyasm_format::fault::fault(step.opcode).is_some() {
         return None;
     }
@@ -2913,6 +2919,10 @@ pub fn run(named: Passing<'_>) {
             break;
         }
     }
+    // Labels are required even when every optional rewrite is disabled.
+    // Recompute after the last rewrite so a removed landing resolves to the
+    // surviving instruction that emission will actually write.
+    bodies.mark_landings();
     let live = bodies.steps().iter().filter(|step| step.live).count();
     // SAFETY: the live steps are a subset of the arena, which
     // `Bodies::push_step` proved fits the `u32` numbering.

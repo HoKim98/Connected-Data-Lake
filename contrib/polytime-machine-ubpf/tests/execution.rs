@@ -1,4 +1,4 @@
-//! Every executable fixture in the uBPF project's vendored official suite.
+//! Every executable root fixture in the uBPF project's vendored official suite.
 //!
 //! The assembly is read by the conformance fixture shared with the kernel
 //! machine's test. Here those words are adopted exactly as outside eBPF,
@@ -211,7 +211,7 @@ fn every_official_reload_without_unload_is_refused() {
 }
 
 #[test]
-fn every_authoritative_raw_negative_is_refused_at_its_first_word() {
+fn every_authoritative_raw_negative_is_refused_before_execution() {
     let cases = fixture::negative_cases();
     assert_eq!(
         cases.len(),
@@ -229,7 +229,6 @@ fn every_authoritative_raw_negative_is_refused_at_its_first_word() {
     );
 
     let mut accepted = Vec::new();
-    let mut late = Vec::new();
     for case in cases {
         let mut linear = vec![0_u8; LINEAR];
         let mut machine =
@@ -238,22 +237,14 @@ fn every_authoritative_raw_negative_is_refused_at_its_first_word() {
                 UbpfMachineOptions::default(),
             ));
         machine.serve_helpers(any_helper);
-        machine.adopt(0, &case.words).unwrap_or_else(|error| {
-            panic!("{} cannot be adopted: {error}", case.id)
-        });
-        if machine.enter(0).is_ok() {
+        if machine.adopt(0, &case.words).is_ok() {
             accepted.push(case.id);
-        } else if machine.retired() != 1 {
-            late.push((case.id, machine.retired()));
         }
+        assert_eq!(machine.retired(), 0);
     }
     assert!(
         accepted.is_empty(),
         "authoritative negative programs this runtime accepted: {accepted:?}",
-    );
-    assert!(
-        late.is_empty(),
-        "authoritative negative programs reached beyond their invalid first word: {late:?}",
     );
 }
 
@@ -275,11 +266,17 @@ fn every_authoritative_source_negative_reaches_its_stated_boundary() {
                 "{} is an authoritative reader rejection this assembler accepted",
                 case.id,
             ),
-            fixture::SourceOutcome::Empty => assert!(
-                assembled.is_ok_and(|words| words.is_empty()),
-                "{} no longer assembles to the empty program",
-                case.id,
-            ),
+            fixture::SourceOutcome::Empty => {
+                let words = assembled.expect("the empty program assembles");
+                assert!(words.is_empty(), "{} is no longer empty", case.id);
+                let mut linear = vec![0_u8; LINEAR];
+                let mut machine =
+                    Box::new(UbpfMachine::<REGISTERS, STEPS, DEPTH>::new(
+                        &mut linear,
+                        UbpfMachineOptions::default(),
+                    ));
+                assert!(machine.adopt(0, &words).is_err());
+            }
             fixture::SourceOutcome::VerifierReject => assert!(
                 assembled.is_ok_and(|words| !words.is_empty()),
                 "{} is valid source which no longer assembles",
@@ -291,11 +288,16 @@ fn every_authoritative_source_negative_reaches_its_stated_boundary() {
                     "{} changed",
                     case.id
                 );
-                assert!(
-                    assembled.is_ok_and(|words| !words.is_empty()),
-                    "{} is valid source which no longer assembles",
-                    case.id,
-                );
+                let executable = fixture::Case {
+                    id: case.id,
+                    words: assembled.expect("the mismatch program assembles"),
+                    raw: None,
+                    memory: case.memory,
+                    expected: Some(expected),
+                    reload: false,
+                    unload: false,
+                };
+                assert_ne!(answer(&executable), expected);
             }
         }
     }

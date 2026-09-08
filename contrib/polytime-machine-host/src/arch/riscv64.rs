@@ -6,9 +6,10 @@
 //! this file only spells instructions and resolves their immediate fields.
 
 mod emitter;
+mod executable;
 mod stub;
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "riscv64"))]
 mod emission_tests;
 
 pub(crate) type Emitter<'lent> = emitter::Emission<'lent>;

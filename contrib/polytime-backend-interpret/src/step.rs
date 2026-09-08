@@ -44,6 +44,7 @@ use ::polyasm_format::{
         STACK_SLOT_BYTES,
     },
     frame::Frame as FrameMove,
+    immediate::Immediate,
     register::{Register, RegisterSet},
     saved,
     transfer::branches,
@@ -51,7 +52,7 @@ use ::polyasm_format::{
 };
 use ::polytime_backend_jit::analysis::{
     Bodies, passes,
-    steps::{Body, Step},
+    steps::{Body, Rebasing, Step, Window, program_target},
 };
 use ::polytime_core::{
     Result,
@@ -73,7 +74,7 @@ use crate::{
         WIDEST_HOST_CALL,
     },
     options::InterpretOptions,
-    vector,
+    packet, vector,
 };
 
 /// Where one run is when it entered a body.
@@ -164,7 +165,17 @@ where
             index += 1;
             continue;
         }
-        match taken::<E>(bodies, step, environment, options)? {
+        match taken(Taking {
+            bodies,
+            body,
+            step,
+            environment,
+            options,
+        })? {
+            Next::PacketRejected => {
+                write(environment, Some(Register::R0), 0)?;
+                return Ok(answer);
+            }
             Next::Onward => index += 1,
             Next::At(target) => index = landing(bodies, body, target)?,
             Next::Enter(record) => {
@@ -208,9 +219,11 @@ where
 /// Where one step leaves the run.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Next {
+    /// A packet range failure ends the invocation across every open frame.
+    PacketRejected,
     /// The step after this one.
     Onward,
-    /// The step this index names, within the same body.
+    /// The program-wide step index, checked against the current body.
     At(u32),
     /// The first step of this record.
     Enter(u32),
@@ -256,16 +269,27 @@ fn landing(bodies: &Bodies, body: &Body, target: u32) -> Result<u32> {
     Ok(resolved - body.first)
 }
 
+/// One step, its owning record, and the state against which it executes.
+struct Taking<'a, E: ?Sized> {
+    bodies: &'a Bodies,
+    body: &'a Body,
+    step: &'a Step,
+    environment: &'a mut E,
+    options: &'a InterpretOptions,
+}
+
 /// Performs one step and answers where the run goes next.
-fn taken<E>(
-    bodies: &Bodies,
-    step: &Step,
-    environment: &mut E,
-    options: &InterpretOptions,
-) -> Result<Next>
+fn taken<E>(taking: Taking<'_, E>) -> Result<Next>
 where
     E: Environment + ?Sized,
 {
+    let Taking {
+        bodies,
+        body,
+        step,
+        environment,
+        options,
+    } = taking;
     held(step, environment.registers().len())?;
     if let Some(shape) = vector::named(step.opcode) {
         vector::performed::<E>(shape, bodies, step, environment)?;
@@ -301,7 +325,12 @@ where
         Opcode::Nop => Next::Onward,
         Opcode::Ret => Next::Leave,
         Opcode::Jump => Next::At(transfer(step)?),
-        Opcode::BrTable32 => Next::At(armed(bodies, step, environment)?),
+        Opcode::BrTable32 => Next::At(armed(Arming {
+            bodies,
+            body,
+            step,
+            environment,
+        })?),
         Opcode::Call
         | Opcode::Call1
         | Opcode::Call2
@@ -352,6 +381,1154 @@ where
             "a run reached a refusal the guest placed at {}",
             step.pc
         ),
+        Opcode::PacketDataLoad8Abs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad8Abs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad8Abs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.data_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 1];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(environment, step.regs[0], u64::from(bytes[0]))?;
+            Next::Onward
+        }
+        Opcode::PacketDataLoad8Ind => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad8Ind names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad8Ind received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.data_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 1];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(environment, step.regs[0], u64::from(bytes[0]))?;
+            Next::Onward
+        }
+        Opcode::PacketDataLoad16BeAbs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad16BeAbs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad16BeAbs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.data_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 2];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u16::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketDataLoad16BeInd => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad16BeInd names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad16BeInd received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.data_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 2];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u16::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketDataLoad32BeAbs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad32BeAbs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad32BeAbs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.data_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 4];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u32::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketDataLoad32BeInd => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad32BeInd names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataLoad32BeInd received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.data_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 4];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u32::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketMacLoad8Abs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad8Abs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad8Abs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(origin) = packet.mac_start else {
+                return Ok(Next::PacketRejected);
+            };
+            let Some(start) = origin.bytes.checked_add_signed(offset) else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 1];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(environment, step.regs[0], u64::from(bytes[0]))?;
+            Next::Onward
+        }
+        Opcode::PacketMacLoad8Ind => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad8Ind names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad8Ind received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(origin) = packet.mac_start else {
+                return Ok(Next::PacketRejected);
+            };
+            let Some(start) = origin.bytes.checked_add_signed(offset) else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 1];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(environment, step.regs[0], u64::from(bytes[0]))?;
+            Next::Onward
+        }
+        Opcode::PacketMacLoad16BeAbs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad16BeAbs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad16BeAbs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(origin) = packet.mac_start else {
+                return Ok(Next::PacketRejected);
+            };
+            let Some(start) = origin.bytes.checked_add_signed(offset) else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 2];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u16::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketMacLoad16BeInd => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad16BeInd names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad16BeInd received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(origin) = packet.mac_start else {
+                return Ok(Next::PacketRejected);
+            };
+            let Some(start) = origin.bytes.checked_add_signed(offset) else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 2];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u16::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketMacLoad32BeAbs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad32BeAbs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad32BeAbs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(origin) = packet.mac_start else {
+                return Ok(Next::PacketRejected);
+            };
+            let Some(start) = origin.bytes.checked_add_signed(offset) else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 4];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u32::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketMacLoad32BeInd => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad32BeInd names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketMacLoad32BeInd received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(origin) = packet.mac_start else {
+                return Ok(Next::PacketRejected);
+            };
+            let Some(start) = origin.bytes.checked_add_signed(offset) else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 4];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u32::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketNetworkLoad8Abs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad8Abs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad8Abs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.network_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 1];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(environment, step.regs[0], u64::from(bytes[0]))?;
+            Next::Onward
+        }
+        Opcode::PacketNetworkLoad8Ind => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad8Ind names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad8Ind received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.network_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 1];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(environment, step.regs[0], u64::from(bytes[0]))?;
+            Next::Onward
+        }
+        Opcode::PacketNetworkLoad16BeAbs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad16BeAbs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad16BeAbs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.network_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 2];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u16::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketNetworkLoad16BeInd => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad16BeInd names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad16BeInd received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.network_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 2];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u16::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketNetworkLoad32BeAbs => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset =
+                i64::from(i32::try_from(step.immediate).map_err(|_| {
+                    error!(
+                        InvalidData,
+                        "a packet displacement exceeds signed 32 bits"
+                    )
+                })?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad32BeAbs names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad32BeAbs received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.network_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 4];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u32::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketNetworkLoad32BeInd => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let offset = signed(read(environment, step.regs[2])?);
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad32BeInd names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketNetworkLoad32BeInd received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let Some(start) =
+                packet.network_start.bytes.checked_add_signed(offset)
+            else {
+                return Ok(Next::PacketRejected);
+            };
+            let mut bytes = [0_u8; 4];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Some(position) = u64::try_from(index)
+                    .ok()
+                    .and_then(|index| start.checked_add(index))
+                else {
+                    return Ok(Next::PacketRejected);
+                };
+                let loaded = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| packet.storage.bytes.get(position))
+                    .or_else(|| {
+                        packet.fragments.iter().find_map(|fragment| {
+                            position
+                                .checked_sub(fragment.offset.bytes)
+                                .and_then(|offset| usize::try_from(offset).ok())
+                                .and_then(|offset| {
+                                    fragment.storage.bytes.get(offset)
+                                })
+                        })
+                    });
+                let Some(loaded) = loaded else {
+                    return Ok(Next::PacketRejected);
+                };
+                *byte = *loaded;
+            }
+            write(
+                environment,
+                step.regs[0],
+                u64::from(u32::from_be_bytes(bytes)),
+            )?;
+            Next::Onward
+        }
+        Opcode::PacketDataStart => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataStart names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataStart received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let offset = packet.data_start.bytes;
+            let Some(boundary) =
+                packet.storage.address.value.checked_add(offset)
+            else {
+                bail!(
+                    InvalidInput,
+                    "the packet boundary overflows its storage address"
+                )
+            };
+            write(environment, step.regs[0], boundary)?;
+            Next::Onward
+        }
+        Opcode::PacketDataEnd => {
+            let address = ::polytime_core::packet::ContextAddress {
+                value: read(environment, step.regs[1])?,
+            };
+            let Some(packet) =
+                environment.packet(::polytime_core::packet::Lookup { address })
+            else {
+                bail!(
+                    InvalidInput,
+                    "PacketDataEnd names an unavailable packet context"
+                )
+            };
+            if packet.address != address {
+                bail!(
+                    InvalidInput,
+                    "PacketDataEnd received a different packet context"
+                )
+            }
+            packet::validate(packet)?;
+            let offset =
+                u64::try_from(packet.storage.bytes.len()).map_err(|_| {
+                    error!(
+                        InvalidInput,
+                        "the packet allocation length exceeds its address space"
+                    )
+                })?;
+            let Some(boundary) =
+                packet.storage.address.value.checked_add(offset)
+            else {
+                bail!(
+                    InvalidInput,
+                    "the packet boundary overflows its storage address"
+                )
+            };
+            write(environment, step.regs[0], boundary)?;
+            Next::Onward
+        }
         Opcode::AtomicFence => {
             performed_fence();
             Next::Onward
@@ -540,7 +1717,10 @@ where
         OperandLayout::RuntimeWorkAbort => return Ok(()),
         OperandLayout::RuntimeWorkWake => return Ok(()),
         OperandLayout::RuntimeWorkWakeCurrent => return Ok(()),
-        OperandLayout::None
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary
+        | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
@@ -679,7 +1859,10 @@ const fn atomic(layout: OperandLayout) -> bool {
         OperandLayout::RuntimeWorkAbort => false,
         OperandLayout::RuntimeWorkWake => false,
         OperandLayout::RuntimeWorkWakeCurrent => false,
-        OperandLayout::None
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary
+        | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
@@ -762,7 +1945,10 @@ where
         OperandLayout::RuntimeWorkAbort => None,
         OperandLayout::RuntimeWorkWake => None,
         OperandLayout::RuntimeWorkWakeCurrent => None,
-        OperandLayout::None
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary
+        | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
@@ -977,6 +2163,8 @@ const fn comparison(opcode: Opcode) -> Option<Family> {
 /// compared against in the auxiliary word and the step it reaches in the
 /// immediate, so a reader that took the immediate would compare against the
 /// destination.
+/// The opcode's immediate column decides whether the auxiliary field is
+/// sign extended or zero extended; its byte width alone cannot decide that.
 ///
 /// Every other shape is [`::polytime_backend_jit::walk::immediate_of`]'s
 /// answer and never a second reading of the same layouts. A copy of that
@@ -995,17 +2183,27 @@ const fn comparison(opcode: Opcode) -> Option<Family> {
 fn immediate(step: &Step) -> i64 {
     match step.opcode.operand_layout() {
         OperandLayout::RegisterImmediate8Target => {
-            lowest_byte_of_word(step.aux).to_signed().to_i64()
+            let byte = lowest_byte_of_word(step.aux);
+            match step.opcode.immediate() {
+                Some(Immediate::Signed) => byte.to_signed().to_i64(),
+                Some(Immediate::Unsigned) | None => byte.to_i64(),
+            }
         }
         OperandLayout::RegisterImmediate32Target => {
-            step.aux.to_signed().to_i64()
+            match step.opcode.immediate() {
+                Some(Immediate::Signed) => step.aux.to_signed().to_i64(),
+                Some(Immediate::Unsigned) | None => step.aux.to_i64(),
+            }
         }
         OperandLayout::EpipeRunHost => 0,
         OperandLayout::RuntimeWorkRead => 0,
         OperandLayout::RuntimeWorkAbort => 0,
         OperandLayout::RuntimeWorkWake => 0,
         OperandLayout::RuntimeWorkWakeCurrent => 0,
-        OperandLayout::None
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary
+        | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
@@ -1155,7 +2353,10 @@ where
             "`RuntimeWorkWakeCurrent` cannot borrow the interpreter's \
              arithmetic path"
         ),
-        OperandLayout::None
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary
+        | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record
@@ -1250,10 +2451,27 @@ fn placed(opcode: Opcode, step: &Step) -> Option<u64> {
 /// whose arms nothing survived is a switch whose cases were dropped by a
 /// pass, and reaching the default in its place is an answer nobody can tell
 /// from the switch having been written that way.
-fn armed<E>(bodies: &Bodies, step: &Step, environment: &mut E) -> Result<u32>
+///
+/// Arms are stored as record-local indexes. The transfer loop expects a
+/// program-wide index, so the selected arm is rebased through its owner's
+/// window before it reaches that loop.
+struct Arming<'a, E: ?Sized> {
+    bodies: &'a Bodies,
+    body: &'a Body,
+    step: &'a Step,
+    environment: &'a mut E,
+}
+
+fn armed<E>(arming: Arming<'_, E>) -> Result<u32>
 where
     E: Environment + ?Sized,
 {
+    let Arming {
+        bodies,
+        body,
+        step,
+        environment,
+    } = arming;
     let arms = bodies.table(step);
     let Some((last, named)) = arms.split_last() else {
         bail!(InvalidData, "a table names no arm to reach")
@@ -1264,8 +2482,14 @@ where
         .and_then(|at| named.get(at))
         .copied()
         .unwrap_or(*last);
-    let Some(target) = arm else {
-        bail!(InvalidData, "a table arm reaches no step at all")
+    let Some(target) = program_target(Rebasing {
+        index: arm,
+        window: Window {
+            first: body.first,
+            count: body.count,
+        },
+    }) else {
+        bail!(InvalidData, "a table arm reaches no step in its own record")
     };
     Ok(target)
 }

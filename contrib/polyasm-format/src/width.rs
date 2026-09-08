@@ -843,6 +843,19 @@ const EXTENSION_ROWS: [Opcode; 6] = [
 /// every row that writes no integer register at all.
 #[must_use]
 pub fn seated(opcode: Opcode) -> Option<Extension> {
+    if let Some(crate::packet::Effects {
+        action: crate::packet::Action::Read(read),
+        ..
+    }) = crate::packet::effects(opcode)
+    {
+        let bits = match read.width {
+            crate::packet::ReadWidth::Octet => 8,
+            crate::packet::ReadWidth::BigEndian16 => 16,
+            crate::packet::ReadWidth::BigEndian32 => 32,
+        };
+        return self::narrower(bits, false);
+    }
+
     if let Some(carried) = self::extension(opcode) {
         return Some(carried);
     }
@@ -1406,9 +1419,8 @@ mod tests {
         assert_eq!(widening, 3, "the unsigned widenings are not three rows");
         assert_eq!(
             promised.len(),
-            122,
-            "the rows outside the two families are the narrow unsigned reads \
-             and there are thirty-one of them",
+            140,
+            "the arithmetic, packet reads and unsigned memory loads promise zero fill",
         );
         for opcode in promised {
             if let Some(carried) = extension(opcode) {
@@ -1425,6 +1437,19 @@ mod tests {
                     "{opcode:?} promises a zero fill and defines the whole \
                      register"
                 );
+                continue;
+            }
+            if let Some(crate::packet::Effects {
+                action: crate::packet::Action::Read(read),
+                ..
+            }) = crate::packet::effects(opcode)
+            {
+                assert!(matches!(
+                    read.width,
+                    crate::packet::ReadWidth::Octet
+                        | crate::packet::ReadWidth::BigEndian16
+                        | crate::packet::ReadWidth::BigEndian32
+                ));
                 continue;
             }
             assert_eq!(
@@ -1607,7 +1632,7 @@ mod tests {
         assert_ne!(unsigned, 0, "no row of the registry seats with zeroes");
         assert_eq!(
             (seating.len(), signed, unsigned),
-            (154, 32, 122),
+            (172, 32, 140),
             "the seating census moved",
         );
         assert_eq!(

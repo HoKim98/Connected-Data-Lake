@@ -330,6 +330,7 @@ pub mod limits;
 pub mod operands;
 pub mod options;
 pub mod packed;
+pub mod packet;
 pub mod place;
 pub mod plugin;
 pub mod record;

@@ -382,7 +382,10 @@ fn lane_of(step: &Step) -> Result<usize> {
             InvalidData,
             "`RuntimeWorkWakeCurrent` names no vector lane index"
         ),
-        OperandLayout::None
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary
+        | OperandLayout::None
         | OperandLayout::Site
         | OperandLayout::Target
         | OperandLayout::Record

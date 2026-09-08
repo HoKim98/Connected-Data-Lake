@@ -121,6 +121,39 @@ fn ubpf_and_verilog_execute_and_check_actual_register_results() {
 }
 
 #[test]
+fn ubpf_and_verilog_apply_typed_initial_integer_registers() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "initial-registers",
+        rows: &[
+            OpCode::Xadd64(operands::Xadd64 {
+                into: integer(Register::R0),
+                lhs: integer(Register::R0),
+                rhs: integer(Register::R1),
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    for machine in ["ubpf", "verilog"] {
+        success(run(Run {
+            source: &source,
+            arguments: &[
+                "run",
+                "--machine",
+                machine,
+                "--machine-register",
+                "r0=40",
+                "--machine-register",
+                "r1=2",
+                "--machine-expect",
+                "r0=42",
+            ],
+        }));
+    }
+}
+
+#[test]
 fn machine_builds_write_real_artifacts() {
     let directory = tempfile::tempdir().unwrap();
     let source = fixture(Fixture {
@@ -136,6 +169,7 @@ fn machine_builds_write_real_artifacts() {
     });
     for (machine, extension, expected) in [
         ("ebpf", "bpf", b"".as_slice()),
+        ("xdp", "bpf", b"".as_slice()),
         ("ubpf", "bpf", b"".as_slice()),
         ("verilog", "v", b"module".as_slice()),
         ("ptx", "ptx", b".entry".as_slice()),
@@ -316,42 +350,44 @@ fn ptx_is_assembled_and_crosses_an_inventory_checked_cuda_launcher() {
     }));
     let cubin = std::fs::read(source.with_extension("cubin")).unwrap();
     assert_eq!(&cubin[..4], b"\x7fELF");
-    success(run(Run {
-        source: &source,
-        arguments: &[
-            "run",
-            "--machine",
-            "gpu",
-            "--machine-nvidia-smi",
-            inventory.to_str().unwrap(),
-            "--machine-device-runner",
-            "/bin/true",
-        ],
-    }));
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
+    for machine in ["ptx", "gpu"] {
         success(run(Run {
             source: &source,
             arguments: &[
-                "bench",
+                "run",
                 "--machine",
-                "cuda",
+                machine,
                 "--machine-nvidia-smi",
                 inventory.to_str().unwrap(),
                 "--machine-device-runner",
                 "/bin/true",
-                "--sample-size",
-                "2",
-                "--machine-perf",
-                csv.to_str().unwrap(),
             ],
         }));
-        assert!(
-            std::fs::read_to_string(csv)
-                .unwrap()
-                .contains("polytime-machine-cuda")
-        );
+    }
+    #[cfg(feature = "bench")]
+    {
+        let csv = directory.path().join("PERF.csv");
+        for machine in ["ptx", "cuda"] {
+            success(run(Run {
+                source: &source,
+                arguments: &[
+                    "bench",
+                    "--machine",
+                    machine,
+                    "--machine-nvidia-smi",
+                    inventory.to_str().unwrap(),
+                    "--machine-device-runner",
+                    "/bin/true",
+                    "--sample-size",
+                    "2",
+                    "--machine-perf",
+                    csv.to_str().unwrap(),
+                ],
+            }));
+        }
+        let report = std::fs::read_to_string(csv).unwrap();
+        assert!(report.contains("polytime-machine-ptx"));
+        assert!(report.contains("polytime-machine-cuda"));
     }
     assert!(
         !run(Run {

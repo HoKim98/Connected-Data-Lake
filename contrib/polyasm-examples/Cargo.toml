@@ -1,0 +1,50 @@
+[package]
+name = "polyasm-examples"
+description = "Executable PolyASM packet filtering, checksum, and atomic examples"
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "polyasm-examples"
+path = "src/main.rs"
+required-features = ["std"]
+
+[features]
+compiler-tests = []
+default = []
+std = ["dep:clap", "polyasm-atomic-example/std", "polyasm-checksum-example/std", "polyasm-xdp-example/std", "wasm-direct-core/std"]
+tracing = ["dep:tracing"]
+
+[dependencies]
+clap = { workspace = true, optional = true, features = ["derive", "help", "std"] }
+polyasm-atomic-example = { path = "../../examples/polyasm-atomic/guest" }
+polyasm-checksum-example = { path = "../../examples/polyasm-checksum/guest" }
+polyasm-format = { workspace = true }
+polyasm-xdp-example = { path = "../../examples/polyasm-xdp/guest" }
+tracing = { workspace = true, optional = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+[dev-dependencies]
+pollster = "0.4.0"
+polytime-backend-jit = { workspace = true }
+polytime-core = { workspace = true }
+polytime-machine-shader = { workspace = true, features = ["engine"] }
+polyverse-curve-example = { path = "../../examples/polyverse-curve/guest" }
+polyverse-gradient-example = { path = "../../examples/polyverse-gradient/guest" }
+polyverse-palette-example = { path = "../../examples/polyverse-palette/guest" }
+polyverse-pulse-example = { path = "../../examples/polyverse-pulse/guest" }
+wgpu = { version = "29.0.0", default-features = false, features = ["vulkan", "wgsl"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+polytime-machine-linux = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+futures = { workspace = true, features = ["async-await", "std"] }
+gloo-timers = { version = "0.3.0", features = ["futures"] }
+polyverse = { workspace = true, features = ["window"] }
+wasm-bindgen-test = "=0.3.76"

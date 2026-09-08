@@ -333,9 +333,9 @@ fn artifact() -> Option<(PathBuf, Vec<u8>)> {
 
 /// A real built container names exactly one payload layout.
 ///
-/// A payload either opens with domain records or is a section table from its
-/// first byte, and the header's `source_count` is what a reader decides
-/// between them by. A container whose header says "domain records" while its
+/// A payload either opens with source or function records or is a section
+/// table from its first byte. Both record counts in the header determine
+/// that boundary. A container whose header says "domain records" while its
 /// whole payload also reads as a bare section table is two programs at once,
 /// and a reader that guesses between them is guessing. This holds the header
 /// and the payload to the same answer, and folds both into the message so a
@@ -349,7 +349,8 @@ fn artifact_payload_layout() {
     let view = decode_container(&bytes).expect("the envelope decodes");
     let header = view.header();
     let bare = decode_sections(view.payload());
-    let carries_records = header.source_count != 0;
+    let carries_records =
+        header.source_count != 0 || header.function_count != 0;
     assert_ne!(
         carries_records,
         bare.is_ok(),

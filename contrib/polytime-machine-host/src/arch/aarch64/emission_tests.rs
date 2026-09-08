@@ -890,49 +890,20 @@ fn guarded_integer_division_returns_the_trapped_status() {
 }
 
 #[test]
-fn a_data_address_preserves_its_relocation() {
-    let mut bytes = [u8::default(); LENT];
-    let mut linear = [u8::default(); LENT];
-    let mut file = vec![u64::default(); register_file_bytes() / 8];
-    let mut landings: [Option<usize>; ROOM] = [None; ROOM];
-    let mut transfers: [Option<Waiting>; ROOM] = [None; ROOM];
-    let mut pending: [Option<Pending>; ROOM] = [None; ROOM];
-    {
-        let mut emission = NativeEmitter::create(NativeMachineInput {
-            code: &mut bytes,
-            capabilities: Capabilities::default(),
-            landings: &mut landings,
-            linear_memory: &mut linear,
-            options: NativeMachineOptions::default(),
-            pending_relocations: &mut pending,
-            register_file: &mut file,
-            waiting_transfers: &mut transfers,
-        })
-        .expect("an AArch64 emission that will not be created");
-        emission
-            .open(u32::default())
-            .expect("an AArch64 record that will not open");
-        emission
-            .emit_DataAddress(&carried::DataAddress {
+fn linked_data_addresses_keep_their_linear_memory_offset() {
+    let bytes = emitted(|emission| {
+        emission.emit(&polyasm_format::operands::OpCode::DataAddress(
+            carried::DataAddress {
                 into: integer(Guest::R0),
-                target_index: 17,
-                target_offset: 29,
-            })
-            .expect("an AArch64 data address that will not emit");
-        emission
-            .close()
-            .expect("an AArch64 record that will not close");
-    }
-    let relocated = pending[0].expect("one data relocation");
-    assert_eq!(relocated.transfer.patch, 0);
-    assert_eq!(relocated.transfer.after, 4);
-    assert_eq!(
-        relocated.entered,
-        Entered::Data {
-            target_index: 17,
-            target_offset: 29,
-        }
-    );
+                target_index: 0xfffe_0100,
+                target_offset: 0,
+            },
+        ))
+    });
+    let mut file = vec![u64::default(); register_file_bytes() / 8];
+    let mut linear = [u8::default(); 64];
+    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+    assert_eq!(file[usize::from(Guest::R0.number())], 0xfffe_0100);
 }
 
 #[test]

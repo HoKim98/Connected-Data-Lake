@@ -1,0 +1,271 @@
+//! Standalone Linux ELF images compiled from a PolyASM record entry.
+//!
+//! The process initializes the guest register banks and linear memory, enters
+//! the selected record, and exits with the low byte of integer register R0.
+//! Guest host-service imports require a service runtime and are refused here.
+
+use alloc::{vec, vec::Vec};
+use polyasm_format::{
+    ir::{Program as _, Site},
+    plugin::Role,
+};
+use polytime_backend_jit::{
+    analysis::Bodies,
+    walk::{self, Directing},
+};
+use polytime_core::{
+    Result,
+    capability::Capabilities,
+    ir::{Image, LinkedBytes},
+    machine::Machine,
+    plugin::{Guard, Refused},
+    portable::{container, link},
+};
+use wasm_direct_core::error::{bail, error};
+
+use crate::{
+    NativeMachineInput, NativeMachineOptions, native::Pending, record::Waiting,
+};
+
+/// The instruction set of an ELF image, independent of the compiling host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Architecture {
+    X86_64,
+    Aarch64,
+    Riscv64,
+}
+
+/// One standalone process image requested by its named inputs.
+pub struct Build<'a> {
+    /// Encoded PolyASM container produced by a frontend.
+    pub container: &'a [u8],
+    /// Instruction set of the resulting Linux ELF executable.
+    pub architecture: Architecture,
+    /// Record ordinal; absent selects the container's declared entry.
+    pub entry: Option<u32>,
+}
+
+impl Build<'_> {
+    /// Compiles every reachable record and links a static executable.
+    pub fn build(self) -> Result<Vec<u8>> {
+        let opened = container::decode(self.container).map_err(|failure| {
+            error!(InvalidData, "invalid PolyASM container: {failure}")
+        })?;
+        let memory_bytes = opened.header.memory_bytes;
+        let linked = link::link(link::Linkable {
+            sections: &opened.sections,
+            header: opened.header,
+            heap_end: Some(memory_bytes),
+        })
+        .map_err(|failure| {
+            error!(InvalidData, "PolyASM link failed: {failure}")
+        })?;
+        if linked.lifecycle.is_some() {
+            bail!(
+                InvalidInput,
+                "standalone CPU compilation requires a record entry, not work lifecycle entries"
+            )
+        }
+        let entry = match self.entry {
+            Some(record) => record,
+            None => linked
+                .functions
+                .iter()
+                .find(|function| Some(function.start) == linked.entry)
+                .map(|function| function.record)
+                .ok_or_else(|| {
+                    error!(InvalidData, "the entry PC names no defined record")
+                })?,
+        };
+        if !linked
+            .functions
+            .iter()
+            .any(|function| function.record == entry)
+        {
+            bail!(InvalidInput, "the CPU image has no entry record {entry}")
+        }
+        if linked.data.len() as u64 > memory_bytes {
+            bail!(InvalidData, "CPU image data does not fit declared memory")
+        }
+        let image = Image::try_linked(LinkedBytes {
+            bytes: self.container.to_vec(),
+            heap_end: Some(memory_bytes),
+        })?;
+        let mut bodies = Bodies::from_ir(&image)?;
+        bodies.mark_landings();
+        let mut records = vec![entry];
+        let mut next = 0;
+        while let Some(&record) = records.get(next) {
+            next += 1;
+            let body = bodies
+                .bodies()
+                .iter()
+                .find(|body| body.record == record)
+                .ok_or_else(|| {
+                    error!(
+                        Unsupported,
+                        "CPU record {record} requires an imported host service"
+                    )
+                })?;
+            for index in 0..body.count {
+                if let Some(callee) = bodies.callee(Site { record, index }) {
+                    if !records.contains(&callee) {
+                        records.push(callee);
+                    }
+                }
+            }
+        }
+        let plan = Plan {
+            bodies,
+            records,
+            entry,
+            data: linked.data,
+            memory_bytes,
+        };
+        match self.architecture {
+            Architecture::X86_64 => {
+                crate::arch::x86_64::Machine::executable(&plan)
+            }
+            Architecture::Aarch64 => {
+                crate::arch::aarch64::Machine::executable(&plan)
+            }
+            Architecture::Riscv64 => {
+                crate::arch::riscv64::Machine::executable(&plan)
+            }
+        }
+    }
+}
+
+pub(crate) const STARTUP_BYTES: usize = 512;
+const PAGE: usize = 4096;
+
+pub(crate) struct Plan {
+    pub(crate) bodies: Bodies,
+    pub(crate) records: Vec<u32>,
+    pub(crate) entry: u32,
+    pub(crate) data: Vec<u8>,
+    pub(crate) memory_bytes: u64,
+}
+
+pub(crate) struct Storage {
+    pub(crate) code: Vec<u8>,
+    file: Vec<u64>,
+    landings: Vec<Option<usize>>,
+    linear: Vec<u8>,
+    pending: Vec<Option<Pending>>,
+    waiting: Vec<Option<Waiting>>,
+}
+impl Storage {
+    pub(crate) fn create(plan: &Plan) -> Result<Self> {
+        let instructions = plan
+            .records
+            .iter()
+            .filter_map(|record| {
+                plan.bodies
+                    .bodies()
+                    .iter()
+                    .find(|body| body.record == *record)
+            })
+            .try_fold(0usize, |sum, body| sum.checked_add(body.count as usize))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "CPU instruction count overflowed")
+            })?;
+        let code_bytes = instructions
+            .checked_mul(2048)
+            .and_then(|size| size.checked_add(STARTUP_BYTES + PAGE))
+            .ok_or_else(|| {
+                error!(OutOfMemory, "CPU instruction image overflowed")
+            })?;
+        Ok(Self {
+            code: vec![0; code_bytes],
+            file: vec![0; crate::file::register_file_bytes() / 8],
+            landings: vec![None; instructions * 8 + 1],
+            linear: Vec::new(),
+            pending: vec![None; instructions * 4 + 1],
+            waiting: vec![None; instructions * 8 + 1],
+        })
+    }
+
+    pub(crate) fn input(
+        &mut self,
+        capabilities: Capabilities,
+    ) -> NativeMachineInput<'_> {
+        NativeMachineInput {
+            code: &mut self.code,
+            capabilities,
+            register_file: &mut self.file,
+            landings: &mut self.landings,
+            linear_memory: &mut self.linear,
+            options: NativeMachineOptions {
+                status_returned: 0,
+                status_trapped: 1,
+                ..NativeMachineOptions::default()
+            },
+            pending_relocations: &mut self.pending,
+            waiting_transfers: &mut self.waiting,
+        }
+    }
+}
+
+struct Required<'a> {
+    bodies: &'a Bodies,
+}
+impl Guard for Required<'_> {
+    #[inline]
+    fn name(&self) -> Role {
+        Role::Noop
+    }
+
+    #[inline]
+    fn refuse(&self, refusal: Refused) -> Result<()> {
+        let opcode = self
+            .bodies
+            .steps()
+            .iter()
+            .find(|step| step.pc == refusal.site.pc)
+            .map(|step| step.opcode);
+        bail!(
+            Unsupported,
+            "CPU refused record {} at PC {} ({opcode:?}): {:?}",
+            refusal.site.function,
+            refusal.site.pc,
+            refusal.refusal
+        )
+    }
+}
+pub(crate) struct Lowering<'a, M> {
+    pub(crate) machine: &'a mut M,
+    pub(crate) plan: &'a Plan,
+    pub(crate) record: u32,
+}
+pub(crate) fn lower<M: Machine>(lowering: Lowering<'_, M>) -> Result<()> {
+    let Lowering {
+        machine,
+        plan,
+        record,
+    } = lowering;
+    let body = plan
+        .bodies
+        .bodies()
+        .iter()
+        .find(|body| body.record == record)
+        .ok_or_else(|| error!(InvalidData, "CPU record disappeared"))?;
+    walk::direct(Directing {
+        bodies: &plan.bodies,
+        body,
+        plugin: &Required {
+            bodies: &plan.bodies,
+        },
+        machine,
+        scratch: &mut Vec::new(),
+        placed: &[],
+        here: 0,
+        forwarding: false,
+        widening: false,
+        turning: false,
+        ending: false,
+    })?;
+    Ok(())
+}
+
+pub(crate) use crate::sys::linux::executable::{Layout, Packing, pack};

@@ -83,13 +83,13 @@ pub struct BpfMachineOptions {
     )]
     pub stack_bytes: u32,
 
-    /// Whether a comparison is materialised as a three-instruction run.
+    /// Whether a comparison is materialised as a branch-and-move run.
     ///
     /// eBPF has no instruction that writes a comparison into a register: a
     /// compare is only ever a branch. A PolyASM `Xeq64` and its kin therefore
-    /// become a move of one, a conditional skip and a move of zero. Turning
-    /// this off refuses those directives instead, which is what a caller
-    /// wanting to see exactly which of them a body contains asks for.
+    /// become a conditional branch between moves of zero and one. Turning this
+    /// off refuses those directives instead, which is what a caller wanting to
+    /// see exactly which of them a body contains asks for.
     #[arg(
         long = "machine-ebpf-synthesise-compares",
         env = "POLYTIME_MACHINE_EBPF_SYNTHESISE_COMPARES",

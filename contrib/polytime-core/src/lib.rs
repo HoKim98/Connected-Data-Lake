@@ -161,6 +161,7 @@ pub mod frontend;
 pub mod geometry;
 pub mod ir;
 pub mod machine;
+pub mod packet;
 pub mod placement;
 pub mod plugin;
 pub mod portable;

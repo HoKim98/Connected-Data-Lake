@@ -33,6 +33,8 @@ pub struct Fields {
     /// destination, a condition and two arms. Every layout narrower than that
     /// leaves the slots it does not name standing at zero.
     pub regs: [u8; 4],
+    /// The record a direct call enters.
+    pub record: u32,
     /// The program counter a control transfer resolved to.
     pub target: u32,
 }
@@ -209,6 +211,29 @@ pub fn fields(frame: Instruction<'_>, pc: u32) -> Result<Fields> {
     };
     match frame.opcode().operand_layout() {
         OperandLayout::None | OperandLayout::Site => {}
+        OperandLayout::Record => fields.record = operands.u32()?,
+        OperandLayout::OneRegisterRecord => {
+            fields.regs[0] = operands.register()?;
+            fields.record = operands.u32()?;
+        }
+        OperandLayout::TwoRegistersRecord => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.record = operands.u32()?;
+        }
+        OperandLayout::ThreeRegistersRecord => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.regs[2] = operands.register()?;
+            fields.record = operands.u32()?;
+        }
+        OperandLayout::FourRegistersRecord => {
+            fields.regs[0] = operands.register()?;
+            fields.regs[1] = operands.register()?;
+            fields.regs[2] = operands.register()?;
+            fields.regs[3] = operands.register()?;
+            fields.record = operands.u32()?;
+        }
         OperandLayout::Register => fields.regs[0] = operands.register()?,
         OperandLayout::TwoRegisters => {
             fields.regs[0] = operands.register()?;

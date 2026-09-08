@@ -41,6 +41,75 @@ use ::wasm_direct_core::{
 /// One directive a backend issued.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Directive {
+    /// The complete operands of `PacketDataLoad8Abs`, retained without
+    /// reinterpreting them.
+    PacketDataLoad8Abs(::polyasm_format::operands::PacketDataLoad8Abs),
+    /// The complete operands of `PacketDataLoad16BeAbs`, retained without
+    /// reinterpreting them.
+    PacketDataLoad16BeAbs(::polyasm_format::operands::PacketDataLoad16BeAbs),
+    /// The complete operands of `PacketDataLoad32BeAbs`, retained without
+    /// reinterpreting them.
+    PacketDataLoad32BeAbs(::polyasm_format::operands::PacketDataLoad32BeAbs),
+    /// The complete operands of `PacketDataLoad8Ind`, retained without
+    /// reinterpreting them.
+    PacketDataLoad8Ind(::polyasm_format::operands::PacketDataLoad8Ind),
+    /// The complete operands of `PacketDataLoad16BeInd`, retained without
+    /// reinterpreting them.
+    PacketDataLoad16BeInd(::polyasm_format::operands::PacketDataLoad16BeInd),
+    /// The complete operands of `PacketDataLoad32BeInd`, retained without
+    /// reinterpreting them.
+    PacketDataLoad32BeInd(::polyasm_format::operands::PacketDataLoad32BeInd),
+    /// The complete operands of `PacketMacLoad8Abs`, retained without
+    /// reinterpreting them.
+    PacketMacLoad8Abs(::polyasm_format::operands::PacketMacLoad8Abs),
+    /// The complete operands of `PacketMacLoad16BeAbs`, retained without
+    /// reinterpreting them.
+    PacketMacLoad16BeAbs(::polyasm_format::operands::PacketMacLoad16BeAbs),
+    /// The complete operands of `PacketMacLoad32BeAbs`, retained without
+    /// reinterpreting them.
+    PacketMacLoad32BeAbs(::polyasm_format::operands::PacketMacLoad32BeAbs),
+    /// The complete operands of `PacketMacLoad8Ind`, retained without
+    /// reinterpreting them.
+    PacketMacLoad8Ind(::polyasm_format::operands::PacketMacLoad8Ind),
+    /// The complete operands of `PacketMacLoad16BeInd`, retained without
+    /// reinterpreting them.
+    PacketMacLoad16BeInd(::polyasm_format::operands::PacketMacLoad16BeInd),
+    /// The complete operands of `PacketMacLoad32BeInd`, retained without
+    /// reinterpreting them.
+    PacketMacLoad32BeInd(::polyasm_format::operands::PacketMacLoad32BeInd),
+    /// The complete operands of `PacketNetworkLoad8Abs`, retained without
+    /// reinterpreting them.
+    PacketNetworkLoad8Abs(::polyasm_format::operands::PacketNetworkLoad8Abs),
+    /// The complete operands of `PacketNetworkLoad16BeAbs`, retained without
+    /// reinterpreting them.
+    PacketNetworkLoad16BeAbs(
+        ::polyasm_format::operands::PacketNetworkLoad16BeAbs,
+    ),
+    /// The complete operands of `PacketNetworkLoad32BeAbs`, retained without
+    /// reinterpreting them.
+    PacketNetworkLoad32BeAbs(
+        ::polyasm_format::operands::PacketNetworkLoad32BeAbs,
+    ),
+    /// The complete operands of `PacketNetworkLoad8Ind`, retained without
+    /// reinterpreting them.
+    PacketNetworkLoad8Ind(::polyasm_format::operands::PacketNetworkLoad8Ind),
+    /// The complete operands of `PacketNetworkLoad16BeInd`, retained without
+    /// reinterpreting them.
+    PacketNetworkLoad16BeInd(
+        ::polyasm_format::operands::PacketNetworkLoad16BeInd,
+    ),
+    /// The complete operands of `PacketNetworkLoad32BeInd`, retained without
+    /// reinterpreting them.
+    PacketNetworkLoad32BeInd(
+        ::polyasm_format::operands::PacketNetworkLoad32BeInd,
+    ),
+    /// The complete operands of `PacketDataStart`, retained without
+    /// reinterpreting them.
+    PacketDataStart(::polyasm_format::operands::PacketDataStart),
+    /// The complete operands of `PacketDataEnd`, retained without
+    /// reinterpreting them.
+    PacketDataEnd(::polyasm_format::operands::PacketDataEnd),
+
     /// One registry row is directed.
     ///
     /// The row and not a family with a tag beside it. `Fadd32` and `Xadd32`
@@ -100,9 +169,29 @@ impl Directive {
             Self::Directed { opcode, .. } => {
                 transfer::branches(*opcode) || self.unconditional()
             }
-            Self::Label { .. } | Self::Foreign { .. } | Self::Trap { .. } => {
-                false
-            }
+            Self::Label { .. }
+            | Self::Foreign { .. }
+            | Self::Trap { .. }
+            | Self::PacketDataLoad8Abs(..)
+            | Self::PacketDataLoad16BeAbs(..)
+            | Self::PacketDataLoad32BeAbs(..)
+            | Self::PacketDataLoad8Ind(..)
+            | Self::PacketDataLoad16BeInd(..)
+            | Self::PacketDataLoad32BeInd(..)
+            | Self::PacketMacLoad8Abs(..)
+            | Self::PacketMacLoad16BeAbs(..)
+            | Self::PacketMacLoad32BeAbs(..)
+            | Self::PacketMacLoad8Ind(..)
+            | Self::PacketMacLoad16BeInd(..)
+            | Self::PacketMacLoad32BeInd(..)
+            | Self::PacketNetworkLoad8Abs(..)
+            | Self::PacketNetworkLoad16BeAbs(..)
+            | Self::PacketNetworkLoad32BeAbs(..)
+            | Self::PacketNetworkLoad8Ind(..)
+            | Self::PacketNetworkLoad16BeInd(..)
+            | Self::PacketNetworkLoad32BeInd(..)
+            | Self::PacketDataStart(..)
+            | Self::PacketDataEnd(..) => false,
         }
     }
 
@@ -138,9 +227,29 @@ impl Directive {
         }
         match self {
             Self::Directed { reached, .. } => *reached,
-            Self::Label { .. } | Self::Foreign { .. } | Self::Trap { .. } => {
-                None
-            }
+            Self::Label { .. }
+            | Self::Foreign { .. }
+            | Self::Trap { .. }
+            | Self::PacketDataLoad8Abs(..)
+            | Self::PacketDataLoad16BeAbs(..)
+            | Self::PacketDataLoad32BeAbs(..)
+            | Self::PacketDataLoad8Ind(..)
+            | Self::PacketDataLoad16BeInd(..)
+            | Self::PacketDataLoad32BeInd(..)
+            | Self::PacketMacLoad8Abs(..)
+            | Self::PacketMacLoad16BeAbs(..)
+            | Self::PacketMacLoad32BeAbs(..)
+            | Self::PacketMacLoad8Ind(..)
+            | Self::PacketMacLoad16BeInd(..)
+            | Self::PacketMacLoad32BeInd(..)
+            | Self::PacketNetworkLoad8Abs(..)
+            | Self::PacketNetworkLoad16BeAbs(..)
+            | Self::PacketNetworkLoad32BeAbs(..)
+            | Self::PacketNetworkLoad8Ind(..)
+            | Self::PacketNetworkLoad16BeInd(..)
+            | Self::PacketNetworkLoad32BeInd(..)
+            | Self::PacketDataStart(..)
+            | Self::PacketDataEnd(..) => None,
         }
     }
 }
@@ -10528,6 +10637,344 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
             opcode: Opcode::FunctionAddress,
             reached: None,
         });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketDataLoad8Abs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketDataLoad16BeAbs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketDataLoad32BeAbs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketDataLoad8Ind(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketDataLoad16BeInd(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketDataLoad32BeInd(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketMacLoad8Abs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketMacLoad16BeAbs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketMacLoad32BeAbs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketMacLoad8Ind(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketMacLoad16BeInd(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketMacLoad32BeInd(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketNetworkLoad8Abs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketNetworkLoad16BeAbs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketNetworkLoad32BeAbs(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketNetworkLoad8Ind(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketNetworkLoad16BeInd(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives
+            .push(Directive::PacketNetworkLoad32BeInd(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::PacketDataStart(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::PacketDataEnd(*operands));
         Ok(())
     }
 

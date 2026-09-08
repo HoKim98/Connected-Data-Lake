@@ -1,0 +1,26 @@
+[package]
+name = "polytime-machine-device"
+
+authors = { workspace = true }
+description = "Fail-closed device artifact runners for Polytime machines"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+std = []
+tracing = ["dep:tracing", "std"]
+
+[dependencies]
+tracing = { workspace = true, features = ["attributes"], optional = true }

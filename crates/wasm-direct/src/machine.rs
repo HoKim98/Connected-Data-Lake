@@ -188,11 +188,14 @@ impl Selection {
             bail!(InvalidInput, "--machine-board requires verilog")
         }
         if !self.machine_register.is_empty()
-            && !matches!(target, Target::Ubpf | Target::Shader)
+            && !matches!(
+                target,
+                Target::Ubpf | Target::Verilog | Target::Shader
+            )
         {
             bail!(
                 InvalidInput,
-                "initial register values require ubpf or shader"
+                "initial register values require ubpf, verilog or shader"
             )
         }
         if (self.machine_memory.is_some()
@@ -223,10 +226,13 @@ impl Selection {
                 "P4 source has no PolyASM record or register-result ABI"
             )
         }
-        if self.device.external(target) && !self.machine_expect.is_empty() {
+        if self.device.external(target)
+            && (!self.machine_register.is_empty()
+                || !self.machine_expect.is_empty())
+        {
             bail!(
                 InvalidInput,
-                "external devices validate their result through --machine-device-expect-exit"
+                "external devices receive inputs through their runner arguments and validate results through --machine-device-expect-exit"
             )
         }
         #[cfg(feature = "polyverse")]
@@ -508,8 +514,6 @@ impl Selection {
                         &mut object,
                         self.verilog_options(),
                     )?;
-                program.emit(&mut machine)?;
-                machine.emit_top()?;
                 let measured = self.measure(Measuring {
                     machine: &mut machine,
                     program,

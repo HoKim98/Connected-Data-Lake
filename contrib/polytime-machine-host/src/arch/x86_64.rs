@@ -52,9 +52,10 @@
 //! second architecture inherits rather than restates.
 
 mod emitter;
+mod executable;
 mod stub;
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 mod emission_tests;
 
 pub(crate) type Emitter<'lent> = emitter::Emission<'lent>;

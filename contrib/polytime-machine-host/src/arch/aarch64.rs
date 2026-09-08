@@ -6,9 +6,10 @@
 //! required by the architecture.
 
 mod emitter;
+mod executable;
 mod stub;
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "aarch64"))]
 mod emission_tests;
 
 pub(crate) type Emitter<'lent> = emitter::Emission<'lent>;

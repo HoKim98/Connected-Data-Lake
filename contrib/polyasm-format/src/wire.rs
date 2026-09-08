@@ -518,6 +518,20 @@ pub const fn fields(layout: OperandLayout) -> &'static [WireField] {
             WireOperand::Register(SchemaSlot::First) => Once(One),
         },
         OperandLayout::RuntimeWorkWakeCurrent => &[],
+        OperandLayout::PacketAbsolute => wire_fields! {
+            WireOperand::Register(SchemaSlot::First) => Once(One),
+            WireOperand::Register(SchemaSlot::Second) => Once(One),
+            WireOperand::Signed => Once(Four),
+        },
+        OperandLayout::PacketIndirect => wire_fields! {
+            WireOperand::Register(SchemaSlot::First) => Once(One),
+            WireOperand::Register(SchemaSlot::Second) => Once(One),
+            WireOperand::Register(SchemaSlot::Third) => Once(One),
+        },
+        OperandLayout::PacketBoundary => wire_fields! {
+            WireOperand::Register(SchemaSlot::First) => Once(One),
+            WireOperand::Register(SchemaSlot::Second) => Once(One),
+        },
         OperandLayout::AccumulateU32 => wire_fields! {
             WireOperand::Register(SchemaSlot::First) => Once(One),
             WireOperand::Unsigned => Once(Four),
@@ -753,7 +767,7 @@ mod tests {
 
         assert_eq!(
             (mapped, agreeing + packed, agreeing, packed),
-            (every_opcode().len(), mapped, 460, 123),
+            (every_opcode().len(), mapped, 480, 123),
             "the map does not cover every row the registry names",
         );
     }
@@ -894,7 +908,7 @@ mod tests {
 
         assert_eq!(
             (schemas.len(), placed + counted, counted, carries_wide),
-            (59, 149, 1, 2),
+            (62, 157, 1, 2),
             "the maps do not place their fields where they are written",
         );
         assert_eq!(
@@ -967,7 +981,7 @@ mod tests {
                 neither,
                 branching + calling + unconditional + stray + neither,
             ),
-            (62, 5, 3, 0, 513, every_opcode().len()),
+            (62, 5, 3, 0, 533, every_opcode().len()),
             "the transfer readings do not agree with the maps' tails",
         );
     }

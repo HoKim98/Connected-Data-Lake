@@ -2,7 +2,7 @@
 
 use super::*;
 use polytime_machine_shader::{
-    Compute, Invocation, NativeMachine,
+    Compute, ExecutionStatus, Invocation, LinearMemory, NativeMachine,
     engine::{Dispatch, Download, Engine, Request, Upload},
 };
 #[cfg(feature = "polyverse")]
@@ -109,6 +109,11 @@ impl Options {
             )
         }
         let mut machine = NativeMachine::default();
+        machine.memory(LinearMemory {
+            bytes: u32::try_from(program.memory.len())
+                .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?,
+            initial: &program.memory,
+        })?;
         program.emit(&mut machine)?;
         Ok(machine
             .compute(Compute {
@@ -127,6 +132,11 @@ impl Options {
             expected,
         } = execution;
         let mut machine = NativeMachine::default();
+        machine.memory(LinearMemory {
+            bytes: u32::try_from(program.memory.len())
+                .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?,
+            initial: &program.memory,
+        })?;
         program.emit(&mut machine)?;
         let artifact = machine.compute(Compute {
             record: program.entry,
@@ -273,6 +283,13 @@ impl Options {
                 bail!(InvalidData, "wgpu returned the wrong invocation count")
             }
             for output in &outputs {
+                if output.status != ExecutionStatus::Returned {
+                    bail!(
+                        InvalidData,
+                        "shader invocation failed: {:?}",
+                        output.status
+                    )
+                }
                 for &RegisterValue { register, value } in expected {
                     let actual = u64::from(output.integer[register]);
                     if actual != value {
@@ -330,10 +347,18 @@ enum GuiColor {
 #[derive(Debug, Args)]
 #[group(skip)]
 pub(super) struct Gui {
-    /// Fragment return ABI: scalar f32 luminance or four floating RGBA
-    /// registers.
+    /// Fragment return ABI: scalar f32 or a repr(C) structure of four f32
+    /// fields.
     #[arg(long, value_enum, default_value = "luminance")]
     gui_color: GuiColor,
+    /// Floating register receiving the horizontal coordinate for an RGBA
+    /// function.
+    #[arg(long, default_value = "r0", value_parser = gui_register)]
+    gui_horizontal_register: Register,
+    /// Floating register receiving the vertical coordinate for an RGBA
+    /// function.
+    #[arg(long, default_value = "r1", value_parser = gui_register)]
+    gui_vertical_register: Register,
     /// Present the guest fragment shader with Polyverse.
     #[arg(long)]
     gui: bool,
@@ -378,24 +403,49 @@ impl Gui {
     }
 
     pub(super) fn artifact(&self, program: &Program) -> Result<Vec<u8>> {
-        let mut machine = NativeMachine::default();
-        program.emit(&mut machine)?;
-        Ok(machine
-            .fragment(Fragment {
-                color: self.color(),
-                record: program.entry,
-            })?
-            .wgsl
-            .into_bytes())
+        Ok(self.fragment(program)?.wgsl.into_bytes())
     }
 
     pub(super) fn run(&self, program: &Program) -> Result<()> {
+        self.present(self.fragment(program)?)
+    }
+
+    fn fragment(&self, program: &Program) -> Result<FragmentShader> {
+        use polytime_machine_shader::{FragmentColor, RgbaReturn};
+
+        let memory_bytes = u32::try_from(program.memory.len())
+            .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
+        let (color, bytes) = match self.gui_color {
+            GuiColor::Luminance => (FragmentColor::Luminance, memory_bytes),
+            GuiColor::Rgba => {
+                let offset = memory_bytes
+                    .checked_add(3)
+                    .map(|offset| offset & !3)
+                    .ok_or_else(|| Error::from_kind(ErrorKind::OutOfMemory))?;
+                let bytes = offset
+                    .checked_add(16)
+                    .ok_or_else(|| Error::from_kind(ErrorKind::OutOfMemory))?;
+                (
+                    FragmentColor::Rgba(RgbaReturn {
+                        address: Register::R0,
+                        horizontal: self.gui_horizontal_register,
+                        offset,
+                        vertical: self.gui_vertical_register,
+                    }),
+                    bytes,
+                )
+            }
+        };
         let mut machine = NativeMachine::default();
+        machine.memory(LinearMemory {
+            bytes,
+            initial: &program.memory,
+        })?;
         program.emit(&mut machine)?;
-        self.present(machine.fragment(Fragment {
-            color: self.color(),
+        machine.fragment(Fragment {
+            color,
             record: program.entry,
-        })?)
+        })
     }
 
     pub(super) fn present(&self, shader: FragmentShader) -> Result<()> {
@@ -424,13 +474,12 @@ impl Gui {
             ),
         }
     }
+}
 
-    fn color(&self) -> polytime_machine_shader::FragmentColor {
-        match self.gui_color {
-            GuiColor::Luminance => {
-                polytime_machine_shader::FragmentColor::Luminance
-            }
-            GuiColor::Rgba => polytime_machine_shader::FragmentColor::Rgba,
-        }
-    }
+#[cfg(feature = "polyverse")]
+fn gui_register(name: &str) -> Result<Register> {
+    Register::EVERY
+        .into_iter()
+        .find(|register| format!("{register:?}").eq_ignore_ascii_case(name))
+        .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))
 }

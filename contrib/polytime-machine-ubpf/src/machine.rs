@@ -308,6 +308,7 @@ pub struct UbpfMachine<
     relocations: [Relocation; STEPS],
     opened: [Opened; STEPS],
     helper: Option<Helper>,
+    unwind_helper: Option<u32>,
     linear: &'a mut [u8],
     options: UbpfMachineOptions,
     pointer: u64,
@@ -340,6 +341,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             relocations: [Relocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
             helper: None,
+            unwind_helper: None,
             linear,
             options,
             pointer,
@@ -394,6 +396,13 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     /// [`Machine::enter`]: ::polytime_core::machine::Machine::enter
     #[inline]
     pub fn adopt(&mut self, record: u32, words: &[Insn]) -> Result<()> {
+        if !self.options.frame_bytes.is_multiple_of(16) {
+            bail!(
+                InvalidInput,
+                "local function stack use ({}) is not aligned to sixteen bytes",
+                self.options.frame_bytes
+            )
+        }
         if self.open.is_some() {
             bail!(InvalidInput, "words arrived while a record stands open")
         }
@@ -401,6 +410,13 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             bail!(InvalidInput, "record {record} has already been adopted")
         }
         let first = self.written;
+        if words.len() > STEPS.saturating_sub(first) {
+            bail!(
+                OutOfMemory,
+                "the adopted program exceeds the instruction arena"
+            )
+        }
+        Self::validate(words)?;
         let Some(slots) = self
             .code
             .get_mut(first..)
@@ -448,6 +464,189 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     #[inline]
     pub fn serve_helpers(&mut self, helper: Helper) {
         self.helper = Some(helper);
+    }
+
+    /// Selects the eBPF helper whose zero answer unwinds the whole program.
+    ///
+    /// This is uBPF's optional helper extension. It applies only to an
+    /// explicitly installed eBPF dispatcher and never to PolyASM syscalls.
+    #[inline]
+    pub fn unwind_on_zero(&mut self, ordinal: u32) -> Result<()> {
+        if self.unwind_helper.is_some() {
+            bail!(InvalidInput, "an unwind helper has already been selected")
+        }
+        self.unwind_helper = Some(ordinal);
+        Ok(())
+    }
+
+    /// Checks outside instruction boundaries before publishing an adoption.
+    ///
+    /// These checks describe the bytecode format and local-call boundaries;
+    /// plugin proofs and execution budgets remain owned by their callers.
+    fn validate(words: &[Insn]) -> Result<()> {
+        if words.is_empty() {
+            bail!(InvalidData, "an adopted program contains no instructions")
+        }
+        let mut continuations = [false; STEPS];
+        let mut entries = [false; STEPS];
+        entries[0] = true;
+        let mut slot = 0;
+        while let Some(insn) = words.get(slot).copied() {
+            let destination = BpfRegister::decode(insn.destination())?;
+            BpfRegister::decode(insn.source())?;
+            let instruction = shape(insn)?;
+            if destination == BpfRegister::FramePointer
+                && matches!(
+                    instruction,
+                    Shape::Extend { .. }
+                        | Shape::Load { .. }
+                        | Shape::Operate { .. }
+                        | Shape::Swap { .. }
+                        | Shape::Wide
+                )
+            {
+                bail!(
+                    InvalidData,
+                    "an adopted instruction writes the frame pointer"
+                )
+            }
+            match instruction {
+                Shape::Atomic { .. } => {
+                    atomic(insn.immediate)?;
+                }
+                Shape::Continuation => {
+                    bail!(
+                        InvalidData,
+                        "a wide continuation has no first instruction"
+                    )
+                }
+                Shape::Operate {
+                    operation,
+                    wide,
+                    signed,
+                    ..
+                } => {
+                    operate(operation, wide, signed, 0, 0)?;
+                }
+                Shape::Swap { bits, order } => {
+                    swapped(0, bits, order)?;
+                }
+                Shape::Wide => {
+                    let upper =
+                        words.get(slot + 1).copied().ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "a wide constant lost its upper half"
+                            )
+                        })?;
+                    if shape(upper)? != Shape::Continuation {
+                        bail!(
+                            InvalidData,
+                            "a wide constant has an invalid upper half"
+                        )
+                    }
+                    continuations[slot + 1] = true;
+                    slot += 1;
+                }
+                Shape::Call => {
+                    let target = i64::try_from_usize(slot)
+                        .and_then(|at| {
+                            at.checked_add(i64::from(insn.immediate))
+                        })
+                        .and_then(|at| at.checked_add(1))
+                        .and_then(|at| usize::try_from(at).ok())
+                        .filter(|at| *at < words.len())
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "a local call leaves the adopted program"
+                            )
+                        })?;
+                    entries[target] = true;
+                }
+                _ => {}
+            }
+            slot += 1;
+        }
+        let mut entry = 0;
+        for (slot, insn) in words.iter().copied().enumerate() {
+            if entries[slot] {
+                if continuations[slot] {
+                    bail!(
+                        InvalidData,
+                        "a local call targets a wide continuation"
+                    )
+                }
+                if slot > 0 {
+                    let terminal = shape(words[slot - 1])?;
+                    if !matches!(
+                        terminal,
+                        Shape::Leave
+                            | Shape::Transfer {
+                                operation: OP_JA,
+                                ..
+                            }
+                    ) {
+                        bail!(
+                            InvalidData,
+                            "a subprogram falls through into another subprogram"
+                        )
+                    }
+                }
+                entry = slot;
+            }
+            if continuations[slot] {
+                continue;
+            }
+            if let Shape::Transfer {
+                distance,
+                operation,
+                ..
+            } = shape(insn)?
+            {
+                let displacement = match distance {
+                    TransferDistance::Offset => i64::from(insn.offset),
+                    TransferDistance::Immediate => i64::from(insn.immediate),
+                };
+                let target = i64::try_from_usize(slot)
+                    .and_then(|at| at.checked_add(displacement))
+                    .and_then(|at| at.checked_add(1))
+                    .and_then(|at| usize::try_from(at).ok())
+                    .filter(|at| *at < words.len())
+                    .ok_or_else(|| {
+                        error!(InvalidData, "a jump leaves the adopted program")
+                    })?;
+                if continuations[target] {
+                    bail!(InvalidData, "a jump targets a wide continuation")
+                }
+                if operation == OP_JA && target == slot {
+                    bail!(InvalidData, "an unconditional jump targets itself")
+                }
+                if target < entry
+                    || (target > slot
+                        && entries[slot + 1..=target].contains(&true))
+                {
+                    bail!(InvalidData, "a jump leaves its local subprogram")
+                }
+            }
+        }
+        let terminal = shape(*words.last().ok_or_else(|| {
+            error!(InvalidData, "an adopted program is empty")
+        })?)?;
+        if !matches!(
+            terminal,
+            Shape::Leave
+                | Shape::Transfer {
+                    operation: OP_JA,
+                    ..
+                }
+        ) {
+            bail!(
+                InvalidData,
+                "the last subprogram has no exit or unconditional jump"
+            )
+        }
+        Ok(())
     }
 
     /// Answers how many instructions the last run retired.
@@ -1046,6 +1245,12 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         })?,
                     };
                     self.handshake(ordinal)?;
+                    if self.helper.is_some()
+                        && self.unwind_helper == Some(ordinal)
+                        && self.read(BpfRegister::R0)? == 0
+                    {
+                        return Ok(0);
+                    }
                 }
                 Shape::Continuation => bail!(
                     InvalidData,
@@ -10005,6 +10210,146 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 bail!(
                     Unsupported,
                     "eBPF has no current runtime work-wake instruction"
+                )
+            }
+            OpCode::PacketDataLoad8Abs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketDataLoad16BeAbs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketDataLoad32BeAbs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketDataLoad8Ind(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketDataLoad16BeInd(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketDataLoad32BeInd(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketMacLoad8Abs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketMacLoad16BeAbs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketMacLoad32BeAbs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketMacLoad8Ind(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketMacLoad16BeInd(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketMacLoad32BeInd(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketNetworkLoad8Abs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketNetworkLoad16BeAbs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketNetworkLoad32BeAbs(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketNetworkLoad8Ind(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketNetworkLoad16BeInd(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketNetworkLoad32BeInd(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketDataStart(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
+                )
+            }
+            OpCode::PacketDataEnd(operands) => {
+                let _ = operands;
+                bail!(
+                    Unsupported,
+                    "userspace BPF has no packet-context execution ABI"
                 )
             }
         };
@@ -24278,6 +24623,246 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     }
 
     #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(
+            Unsupported,
+            "userspace BPF has no packet-context execution ABI"
+        )
+    }
+
+    #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opens while another stands open")
@@ -24926,9 +25511,9 @@ mod tests {
             walked += 1;
         }
 
-        assert_eq!(walked, 583, "the registry walk omitted a typed row");
+        assert_eq!(walked, 603, "the registry walk omitted a typed row");
         assert!(
-            executions > 583 * option_sets.len() * register_sets.len(),
+            executions > 603 * option_sets.len() * register_sets.len(),
             "the policy/register/immediate matrix omitted its wide operands"
         );
     }

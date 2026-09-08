@@ -26,6 +26,7 @@
 
 extern crate alloc;
 
+pub(crate) mod executable;
 pub mod syscall;
 pub mod virtual_memory;
 

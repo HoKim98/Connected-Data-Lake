@@ -187,21 +187,27 @@ impl Step {
     /// Dedicated ePipe and runtime lifecycle rows enter host code and return
     /// to the next guest step. They therefore split a straight run like the
     /// generic host call, but [`Self::reads_target`] records independently
-    /// that none of them carries a guest landing.
+    /// that none of them carries a guest landing. Packet observations also
+    /// split straight runs: an invalid load can end the entire program, and
+    /// boundaries must retain their context identity across mutations. None
+    /// has a local landing; valid observations continue at the next step.
     pub const fn transfers(&self) -> bool {
-        matches!(
-            self.opcode,
-            Opcode::Jump
-                | Opcode::BrTable32
-                | Opcode::EpipeRunHost
-                | Opcode::RuntimeWorkRead
-                | Opcode::RuntimeWorkAbort
-                | Opcode::RuntimeWorkWake
-                | Opcode::RuntimeWorkWakeCurrent
-        ) || matches!(
-            self.opcode.operand_layout(),
-            ::polyasm_format::executable::OperandLayout::SteppedTarget
-        ) || ::polyasm_format::transfer::branches(self.opcode)
+        ::polyasm_format::packet::effects(self.opcode).is_some()
+            || matches!(
+                self.opcode,
+                Opcode::Jump
+                    | Opcode::BrTable32
+                    | Opcode::EpipeRunHost
+                    | Opcode::RuntimeWorkRead
+                    | Opcode::RuntimeWorkAbort
+                    | Opcode::RuntimeWorkWake
+                    | Opcode::RuntimeWorkWakeCurrent
+            )
+            || matches!(
+                self.opcode.operand_layout(),
+                ::polyasm_format::executable::OperandLayout::SteppedTarget
+            )
+            || ::polyasm_format::transfer::branches(self.opcode)
             || ::polyasm_format::transfer::calls(self.opcode)
     }
 
@@ -288,7 +294,8 @@ impl Step {
 
     /// Answers whether this step's transfer reads a relative target.
     pub const fn reads_target(&self) -> bool {
-        self.transfers()
+        ::polyasm_format::packet::effects(self.opcode).is_none()
+            && self.transfers()
             && !matches!(
                 self.opcode,
                 Opcode::CallIndirect

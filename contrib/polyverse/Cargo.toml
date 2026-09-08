@@ -1,0 +1,22 @@
+[package]
+name = "polyverse"
+description = "PolyASM GUI facade for native and browser wgpu applications"
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+render = ["dep:polyverse-render"]
+std = ["polytime-machine-shader/std", "polyverse-render?/std", "polyverse-window?/std"]
+tracing = ["polytime-machine-shader/tracing", "polyverse-render?/tracing", "polyverse-window?/tracing"]
+window = ["dep:polyverse-window", "render"]
+
+[dependencies]
+polytime-machine-shader = { workspace = true }
+polyverse-render = { path = "../polyverse-render", optional = true }
+polyverse-window = { path = "../polyverse-window", optional = true }

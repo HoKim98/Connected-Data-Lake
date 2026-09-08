@@ -241,7 +241,10 @@ pub const fn written(opcode: Opcode) -> Written {
             Written::One(Field::Lhs)
         }
 
-        OperandLayout::CountedCompare
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary
+        | OperandLayout::CountedCompare
         | OperandLayout::EpipeRunHost
         | OperandLayout::RuntimeWorkRead => Written::One(Field::Answer),
 
@@ -356,7 +359,7 @@ mod tests {
         assert_eq!(into, 344, "the rows that write `into` are not the count");
         assert_eq!(value, 81, "the loads that write `value` are eighty-one");
         assert_eq!(lhs, 6, "the rows that write their own operand are six");
-        assert_eq!(answer, 3, "three rows leave an answer in a register");
+        assert_eq!(answer, 23, "packet and runtime rows write named answers");
         assert_eq!(halves, 4, "the rows that write two registers are four");
         assert_eq!(unnamed, 6, "the frame directives are six");
         assert_eq!(called, 7, "the rows that enter another body are seven");

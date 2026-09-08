@@ -267,6 +267,9 @@ pub const fn schema(opcode: Opcode) -> Schema {
             ..NOTHING
         },
         OperandLayout::EpipeRunHost => NOTHING,
+        OperandLayout::PacketAbsolute
+        | OperandLayout::PacketIndirect
+        | OperandLayout::PacketBoundary => NOTHING,
         OperandLayout::RuntimeWorkRead => NOTHING,
         OperandLayout::RuntimeWorkAbort => NOTHING,
         OperandLayout::RuntimeWorkWake => NOTHING,

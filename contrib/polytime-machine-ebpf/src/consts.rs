@@ -371,11 +371,11 @@ pub const STX: u8 = 0x03;
 /// this is the class it reads them out of.
 pub const ST: u8 = 0x02;
 
-/// Whether a comparison is materialised as a three-instruction run.
+/// Whether a comparison is materialised as a branch-and-move run.
 ///
 /// True. eBPF has no instruction that writes a comparison into a register, so
-/// a directive asking for one becomes a move of one, a conditional skip and a
-/// move of zero. It is the default of
+/// a directive asking for one becomes a conditional branch between moves of
+/// zero and one. It is the default of
 /// [`crate::options::BpfMachineOptions::synthesise_compares`], which a caller
 /// turns off to see exactly which of them a body contains.
 pub const SYNTHESISE_COMPARES: bool = true;
@@ -396,12 +396,10 @@ pub const WIDE_INSTRUCTION_BYTES: usize = 16;
 /// exactly this much.
 pub const NO_FRAME_BYTES: u32 = 0;
 
-/// The displacement a conditional skip over one instruction carries.
+/// The displacement a transfer skipping one instruction carries.
 ///
 /// One, because an eBPF transfer displaces from the slot *after* itself, so
-/// reaching past exactly one instruction is one slot. It is what a
-/// synthesised comparison writes: a move of one, this skip, and a move of
-/// zero.
+/// reaching past exactly one instruction is one slot.
 pub const SKIPS_ONE: i16 = 1;
 
 /// How many bits one half of a register holds.

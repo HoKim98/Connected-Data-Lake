@@ -2231,6 +2231,86 @@ impl<
             OpCode::RuntimeWorkWakeCurrent(operands) => {
                 Selected::RuntimeWorkWakeCurrent(*operands)
             }
+            OpCode::PacketDataLoad8Abs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketDataLoad16BeAbs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketDataLoad32BeAbs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketDataLoad8Ind(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketDataLoad16BeInd(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketDataLoad32BeInd(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketMacLoad8Abs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketMacLoad16BeAbs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketMacLoad32BeAbs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketMacLoad8Ind(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketMacLoad16BeInd(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketMacLoad32BeInd(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketNetworkLoad8Abs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketNetworkLoad16BeAbs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketNetworkLoad32BeAbs(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketNetworkLoad8Ind(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketNetworkLoad16BeInd(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketNetworkLoad32BeInd(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketDataStart(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
+            OpCode::PacketDataEnd(operands) => {
+                let _ = operands;
+                bail!(Unsupported, "WebAssembly has no packet-context ABI")
+            }
         };
         Ok(1)
     }
@@ -16030,6 +16110,186 @@ impl<
         self.assemble(|assembler| {
             assembler.put_indexed(OP_CALL, FUNCTION_RUNTIME_WORK_WAKE_CURRENT)
         })
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        bail!(Unsupported, "WebAssembly has no packet-context ABI")
     }
 }
 

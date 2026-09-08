@@ -38,7 +38,7 @@ use ::polyasm_format::{
     access::{AddressFamily, Direction, RunExtent},
     bank::{Bank, Banks, SCHEMA_SLOTS},
     compose::{self, Fused},
-    executable::{Opcode, OperandLayout, REGISTER_SET_WIDTH},
+    executable::{Opcode, OperandLayout, REGISTER_SET_WIDTH, STACK_POINTER},
     fault::Fault,
     frame::{self, Frame},
     immediate::{self, Immediate},
@@ -176,6 +176,8 @@ pub enum Shape {
     /// touch without a liveness of its own, so a step that reads the register
     /// it writes cannot be spelled this way at all.
     BinaryMaterialised(Opcode),
+    /// Packet storage is observed with its distinct context and exit effects.
+    Packet(::polyasm_format::packet::Effects),
     /// The linear memory is read.
     Load,
     /// The linear memory is written.
@@ -344,6 +346,7 @@ impl Shape {
             | Self::FramePointer
             | Self::HostCall
             | Self::EpipeRunHost
+            | Self::Packet(_)
             | Self::RuntimeWorkRead
             | Self::RuntimeWorkAbort
             | Self::RuntimeWorkWake
@@ -574,6 +577,9 @@ fn constant_of(step: &Step) -> Option<u64> {
             | OperandLayout::TwoU16
             | OperandLayout::SyscallId
             | OperandLayout::EpipeRunHost
+            | OperandLayout::PacketAbsolute
+            | OperandLayout::PacketIndirect
+            | OperandLayout::PacketBoundary
             | OperandLayout::RuntimeWorkRead
             | OperandLayout::RuntimeWorkAbort
             | OperandLayout::RuntimeWorkWake
@@ -1029,18 +1035,17 @@ struct Neighbours<'a> {
 /// the read permission at the source base — and each half hands over the one
 /// direction it is.
 ///
-/// The permission is asked off the registry's **own** memory column and not
-/// off [`passes::access`]. Those two answers are not the same question.
-/// `passes::access` is a *placement* filter — it says whether this pass's cell
-/// model can fold the row — and it drops every atomic, every address this
-/// model cannot form, and every big-endian row. Asking the guard through it
-/// made a row's bound depend on whether a constant-folding pass understood the
-/// row, so a row the pass declined to fold reached the tail as a plain shape
-/// and was bounded by nothing. On this guest that was seven live steps — four
-/// atomic read-modify-writes, one atomic load and two atomic stores — every
-/// one of which names a [`Span`] the guard was declared to take and none of
-/// which was ever handed one. The gate is now the registry's column, and the
-/// placement filters below decide only the shape.
+/// The permission and the directed memory shape are read from the registry's
+/// **own** memory column and not from [`passes::access`]. Those two answers are
+/// not the same question. `passes::access` is an optimisation filter — it says
+/// whether the cell model can fold the row — and it drops every atomic, every
+/// address that model cannot form, and every big-endian row. Asking either the
+/// guard or the directing walk through it makes emission depend on whether a
+/// constant-folding pass understood the row: an O64 load is a complete linear
+/// access even though the four-byte cell model deliberately leaves it alone.
+/// The registry therefore bounds and directs every access here; only the
+/// optimisation passes use their narrower filter. Atomic accesses retain their
+/// separate [`Shape::Atomic`] below.
 ///
 /// The registry's memory column has two shapes and **both** are bounded here.
 /// A fixed-width access states its own byte count; a counted run states none,
@@ -1082,6 +1087,9 @@ where
         })?;
         return Ok(Shape::Refused);
     }
+    if let Some(effects) = ::polyasm_format::packet::effects(step.opcode) {
+        return Ok(Shape::Packet(effects));
+    }
     if let Some(bounded) = ::polyasm_format::access::access(step.opcode) {
         if let Some(refusal) = admitted(Admitting {
             guard: plugin,
@@ -1101,18 +1109,12 @@ where
             })?;
             return Ok(Shape::Refused);
         }
-    }
-    if let Some(access) = passes::access(step.opcode) {
-        return Ok(match access.direction {
-            Direction::Read => Shape::Load,
-            Direction::Write | Direction::ReadModifyWrite => Shape::Store,
-        });
-    }
-    if let Some(access) = passes::vector_access(step.opcode) {
-        return Ok(match access.direction {
-            Direction::Read => Shape::Load,
-            Direction::Write | Direction::ReadModifyWrite => Shape::Store,
-        });
+        if bounded.atomic.is_none() {
+            return Ok(match bounded.direction {
+                Direction::Read => Shape::Load,
+                Direction::Write | Direction::ReadModifyWrite => Shape::Store,
+            });
+        }
     }
     if let Some(run) = ::polyasm_format::access::run(step.opcode) {
         if let RunExtent::Fixed(width) = run.extent {
@@ -1797,6 +1799,10 @@ where
                 machine,
                 issued: &spelled,
             })?,
+            Shape::Packet(_) => rows::issue(rows::Directing {
+                machine,
+                issued: &spelled,
+            })?,
             Shape::RuntimeWorkRead => rows::issue(rows::Directing {
                 machine,
                 issued: &spelled,
@@ -2003,6 +2009,7 @@ const fn surrenders(shape: &Shape) -> bool {
         | Shape::Table(_)
         | Shape::Trap => true,
         Shape::EpipeRunHost => false,
+        Shape::Packet(_) => false,
         Shape::RuntimeWorkRead => false,
         Shape::RuntimeWorkAbort => false,
         Shape::RuntimeWorkWake => false,
@@ -2082,6 +2089,7 @@ const fn hands_over(shape: &Shape) -> bool {
         | Shape::Table(_)
         | Shape::Trap => true,
         Shape::EpipeRunHost => true,
+        Shape::Packet(_) => true,
         Shape::RuntimeWorkRead => true,
         Shape::RuntimeWorkAbort => true,
         Shape::RuntimeWorkWake => true,
@@ -2133,6 +2141,7 @@ const fn ends_a_body(shape: &Shape) -> bool {
     match shape {
         Shape::Refused | Shape::Return | Shape::Trap => true,
         Shape::EpipeRunHost => false,
+        Shape::Packet(_) => false,
         Shape::RuntimeWorkRead => false,
         Shape::RuntimeWorkAbort => false,
         Shape::RuntimeWorkWake => false,
@@ -2729,6 +2738,15 @@ fn traffic(named: &Moving<'_>) -> Traffic {
         },
         Shape::EpipeRunHost => Traffic {
             reads: bit(1) | bit(2) | bit(3),
+            writes: bit(0),
+        },
+        Shape::Packet(effects) => Traffic {
+            reads: match effects.reads {
+                ::polyasm_format::packet::Reads::Context => bit(1),
+                ::polyasm_format::packet::Reads::ContextAndOffset => {
+                    bit(1) | bit(2)
+                }
+            },
             writes: bit(0),
         },
         Shape::RuntimeWorkRead => Traffic {
@@ -3734,6 +3752,7 @@ fn running(named: Running<'_>) -> Result<bool> {
             | Shape::FramePointer
             | Shape::HostCall
             | Shape::EpipeRunHost
+            | Shape::Packet(_)
             | Shape::RuntimeWorkRead
             | Shape::RuntimeWorkAbort
             | Shape::RuntimeWorkWake
@@ -3965,10 +3984,13 @@ where
 
 /// Refuses a step naming a register the machine's file does not carry.
 ///
-/// PolyASM names thirty-two registers and a machine says how many it holds,
-/// and nothing before this compared the two. A machine with a narrower file
-/// handed a step that names past its end reaches off the end of an array
-/// whose length is the whole point of `REGISTERS` being on the trait.
+/// PolyASM names thirty-two registers and a machine says how many ordinary
+/// cells it holds, and nothing before this compared the two. A machine with a
+/// narrower file handed a step that names past its end reaches off the end of
+/// an array whose length is the whole point of `REGISTERS` being on the trait.
+/// The distinguished integer [`STACK_POINTER`] is not an ordinary cell: an
+/// emitter maps it to its machine's frame state, so a narrow file must still
+/// admit it as an address base.
 ///
 /// Which slots hold a register is [`Banks`]'s answer and not a count. A
 /// `PackedU6` shift keeps its amount in the third slot as a number up to
@@ -3993,9 +4015,11 @@ where
         .iter()
         .zip(step.regs.iter())
         .filter(|(bank, _)| bank.is_some())
-        .any(|(_, register)| {
+        .any(|(bank, register)| {
             register.is_some_and(|register| {
                 usize::from(register.number()) >= registers
+                    && !(*bank == Some(Bank::Integer)
+                        && register == STACK_POINTER)
             })
         })
     {
@@ -10780,6 +10804,226 @@ impl Emitter for Counting {
         Ok(self.opened.to_usize())
     }
 
+    #[inline]
+    fn emit_PacketDataLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketMacLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Abs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeAbs(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad8Ind(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
+            '_,
+        >,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad16BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketNetworkLoad32BeInd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataStart(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_PacketDataEnd(
+        &mut self,
+        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
+    ) -> Result<()> {
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
     /// Refuses, because a counter selects no instruction.
     ///
     /// The walk this counts issues directives and never asks for a selection,
@@ -10856,6 +11100,7 @@ const fn foreign(shape: &Shape) -> bool {
         | Shape::Fence
         | Shape::HostCall => true,
         Shape::EpipeRunHost => true,
+        Shape::Packet(_) => false,
         Shape::RuntimeWorkRead => false,
         Shape::RuntimeWorkAbort => false,
         Shape::RuntimeWorkWake => false,
@@ -11011,6 +11256,7 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
             named
         }
         Shape::EpipeRunHost => bit(1) | bit(2),
+        Shape::Packet(_) => 0,
         Shape::RuntimeWorkRead => 0,
         Shape::RuntimeWorkAbort => 0,
         Shape::RuntimeWorkWake => 0,
@@ -11113,6 +11359,7 @@ fn hands_an_address(named: &Moving<'_>) -> u32 {
         Shape::CallIndirect => window | bit(0),
         Shape::HostCall => window,
         Shape::EpipeRunHost => bit(1) | bit(2),
+        Shape::Packet(_) => 0,
         Shape::RuntimeWorkRead => 0,
         Shape::RuntimeWorkAbort => 0,
         Shape::RuntimeWorkWake => 0,
@@ -11179,6 +11426,7 @@ fn writes_of(named: &Moving<'_>) -> u32 {
         | Shape::CallIndirect
         | Shape::HostCall => 0,
         Shape::EpipeRunHost => bit(0),
+        Shape::Packet(_) => bit(0),
         Shape::RuntimeWorkRead => bit(0),
         Shape::RuntimeWorkAbort => 0,
         Shape::RuntimeWorkWake => 0,
@@ -11299,6 +11547,7 @@ fn successors(named: Successors<'_, '_>) -> Result<()> {
         | Shape::FramePointer
         | Shape::HostCall
         | Shape::EpipeRunHost
+        | Shape::Packet(_)
         | Shape::RuntimeWorkRead
         | Shape::RuntimeWorkAbort
         | Shape::RuntimeWorkWake
@@ -11749,6 +11998,7 @@ fn carries(named: &Carrying<'_>) -> Known {
         | Shape::CallIndirect
         | Shape::HostCall
         | Shape::EpipeRunHost
+        | Shape::Packet(_)
         | Shape::RuntimeWorkRead
         | Shape::RuntimeWorkAbort
         | Shape::RuntimeWorkWake
@@ -12083,6 +12333,7 @@ fn issues_a_narrow_write(named: &Directed<'_>) -> bool {
         | Shape::FramePointer
         | Shape::HostCall
         | Shape::EpipeRunHost
+        | Shape::Packet(_)
         | Shape::RuntimeWorkRead
         | Shape::RuntimeWorkAbort
         | Shape::RuntimeWorkWake
@@ -12910,3 +13161,7 @@ impl<P: Program + ?Sized> Machine<P> for Counting {
         0
     }
 }
+
+#[cfg(test)]
+#[path = "walk/packet.rs"]
+mod packet_tests;

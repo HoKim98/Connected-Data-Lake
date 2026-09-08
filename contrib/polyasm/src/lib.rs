@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub extern crate polyasm_format;
 
+pub mod abi;
 mod block;
 mod consts;
 mod decode;
@@ -32,6 +33,14 @@ pub mod result {
 }
 
 pub use polyasm_format::{POLY_MAGIC, Section, SectionKind, executable};
+
+/// Runtime-lent packet contexts and their dedicated intrinsic
+/// instructions.
+///
+/// The API retains the executing machine's full pointer width. It has no
+/// host emulation, 32-bit truncation or public context constructor.
+#[cfg(all(target_abi = "polyasm", target_pointer_width = "64"))]
+pub use core::polyasm::{PacketContext, packet};
 
 pub use self::{
     block::always_block_starts,
