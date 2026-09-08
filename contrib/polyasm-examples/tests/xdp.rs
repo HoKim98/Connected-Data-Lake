@@ -67,20 +67,6 @@ fn build(root: &Path) -> PathBuf {
     assert!(status.success(), "the XDP example must compile to PolyASM");
     let image = target
         .join("polyasm64-unknown-unknown/release/polyasm_xdp_example.poly");
-    let opened = fs::read(&image).expect("the compiled PolyASM image reads");
-    let bodies = polytime_backend_jit::analysis::Bodies::open(&opened)
-        .expect("the compiled PolyASM image opens");
-    let opcodes: Vec<_> = bodies
-        .bodies()
-        .iter()
-        .flat_map(|body| {
-            bodies
-                .window(body)
-                .iter()
-                .map(move |step| (body.record, step.pc, step.opcode, step.regs))
-        })
-        .collect();
-    panic!("compiled XDP opcodes: {opcodes:?}");
     let status = Command::new("cargo")
         .current_dir(root)
         .args([

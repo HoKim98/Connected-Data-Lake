@@ -133,6 +133,9 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
             exiting.insert(name);
         }
     }
+    if exiting.is_empty() {
+        return Ok(());
+    }
     loop {
         let mut changed = false;
         for function in module.get_functions() {

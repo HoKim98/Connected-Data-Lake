@@ -623,11 +623,10 @@ fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
         let fields = fields(frame, pc).expect("the operands read");
         let [first, second, _, _] = fields.regs;
         let first = integer(
-            Register::named(first).expect("the first operand names a register"),
+            first,
         );
         let second = integer(
-            Register::named(second)
-                .expect("the second operand names a register"),
+            second,
         );
         match frame.opcode() {
             Opcode::Xzero => Emitter::emit_Xzero(

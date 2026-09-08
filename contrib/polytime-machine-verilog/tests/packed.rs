@@ -108,10 +108,11 @@ fn a_packed_shift_amount_is_read_six_bits_wide() {
     let read = fields(frame, 0).expect("the operands read");
 
     assert_eq!(
-        read.regs,
-        [LOW_REGISTER, HIGH_REGISTER, AMOUNT, 0],
+        read.regs.map(|register| register.number()),
+        [LOW_REGISTER, HIGH_REGISTER, 0, 0],
         "a packed operand word read against the wrong field widths",
     );
+    assert_eq!(read.aux, u32::from(AMOUNT));
 }
 
 /// The lowest register of the upper half of the file.
@@ -164,7 +165,7 @@ fn a_packed_operand_names_a_register_from_the_upper_half_of_the_file() {
     let read = fields(frame, 0).expect("the operands read");
 
     assert_eq!(
-        read.regs,
+        read.regs.map(|register| register.number()),
         [
             UPPER_REGISTERS[0],
             UPPER_REGISTERS[1],
