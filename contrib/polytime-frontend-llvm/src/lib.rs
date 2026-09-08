@@ -134,6 +134,7 @@ impl LlvmFrontend {
             module
                 .set_data_layout(&machine.get_target_data().get_data_layout());
         }
+        lower::packet::validate(&module, &machine.get_target_data())?;
         self.optimize(&module, &machine)?;
         self.assemble(&module, &machine)
     }
@@ -1062,6 +1063,9 @@ fn dedicated_callee(name: &str) -> Option<Callee> {
 /// the same list `Lowering::intrinsic` selects from; anything absent here
 /// falls through to ordinary callee resolution and is refused by name.
 pub fn is_open_coded(name: &str) -> bool {
+    if lower::packet::recognizes(name) {
+        return true;
+    }
     let Some(head) = name.strip_prefix("llvm.") else {
         return false;
     };

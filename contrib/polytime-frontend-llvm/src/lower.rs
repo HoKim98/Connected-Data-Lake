@@ -1,3 +1,5 @@
+pub(crate) mod packet;
+
 use std::collections::{HashMap, HashSet};
 
 use ::inkwell::{
@@ -6356,7 +6358,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return false;
         };
         let name = pointer.get_name().to_string_lossy().into_owned();
-        if self.environment.callees.contains_key(&name) {
+        if packet::recognizes(&name) || self.environment.callees.contains_key(&name) {
             return true;
         }
         name.starts_with(crate::consts::INTRINSIC_PREFIX)
@@ -27180,6 +27182,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(());
         }
         let name = pointer.get_name().to_string_lossy().into_owned();
+        if packet::recognizes(name.as_str()) {
+            return self.packet(packet::Call { instruction, order, name: &name });
+        }
         if crate::is_transparent(name.as_str()) {
             self.expire(instruction, order);
             return Ok(());
@@ -42334,7 +42339,8 @@ fn answered_by_rows(instruction: InstructionValue<'_>) -> bool {
         return false;
     };
     let name = pointer.get_name().to_string_lossy().into_owned();
-    crate::names_memory_copy(name.as_str())
+    packet::recognizes(&name)
+        || crate::names_memory_copy(name.as_str())
         || crate::names_memory_move(name.as_str())
         || crate::names_memory_set(name.as_str())
         || crate::names_memory_compare(name.as_str())
