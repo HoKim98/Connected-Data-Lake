@@ -28,6 +28,10 @@ pub(super) struct Program {
     pub memory: Vec<u8>,
     pub records: Vec<polytime_machine_verilog::machine::Body>,
 }
+pub(super) struct Emission<'a, M: Machine> {
+    pub bodies: &'a Bodies,
+    pub machine: &'a mut M,
+}
 struct Required<'a> {
     bodies: &'a Bodies,
 }
@@ -210,7 +214,10 @@ impl Program {
 
     #[inline]
     pub(super) fn emit(&self, machine: &mut impl Machine) -> Result<()> {
-        self.emit_bodies(&self.bodies, machine)
+        self.emit_bodies(Emission {
+            bodies: &self.bodies,
+            machine,
+        })
     }
 
     #[inline]
@@ -221,9 +228,9 @@ impl Program {
     #[inline]
     pub(super) fn emit_bodies(
         &self,
-        bodies: &Bodies,
-        machine: &mut impl Machine,
+        emission: Emission<'_, impl Machine>,
     ) -> Result<()> {
+        let Emission { bodies, machine } = emission;
         let mut scratch = Vec::new();
         let mut reachable = vec![self.entry];
         let mut next = 0;

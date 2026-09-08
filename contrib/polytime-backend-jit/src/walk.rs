@@ -92,6 +92,10 @@ use crate::{
 /// What one surviving step is directed as.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
+    /// A complete integer value is copied into invocation-private storage.
+    IntegerSpill,
+    /// A complete integer value is copied out of invocation-private storage.
+    IntegerRestore,
     /// Nothing: the step is folded into the one beside it.
     Folded,
     /// The frame opens by this many bytes, preserving this register set.
@@ -346,6 +350,8 @@ impl Shape {
             | Self::FramePointer
             | Self::HostCall
             | Self::EpipeRunHost
+            | Self::IntegerSpill
+            | Self::IntegerRestore
             | Self::Packet(_)
             | Self::RuntimeWorkRead
             | Self::RuntimeWorkAbort
@@ -579,6 +585,8 @@ fn constant_of(step: &Step) -> Option<u64> {
             | OperandLayout::EpipeRunHost
             | OperandLayout::PacketAbsolute
             | OperandLayout::PacketIndirect
+            | OperandLayout::IntegerSpill
+            | OperandLayout::IntegerRestore
             | OperandLayout::PacketRange
             | OperandLayout::PacketBoundary
             | OperandLayout::RuntimeWorkRead
@@ -1232,6 +1240,8 @@ where
         return Ok(Shape::MemoryRun);
     }
     Ok(match step.opcode {
+        Opcode::XSpill64 => Shape::IntegerSpill,
+        Opcode::XRestore64 => Shape::IntegerRestore,
         Opcode::Nop => Shape::Folded,
         Opcode::PushFrame => {
             if next.is_some_and(|next| next.opcode == Opcode::StackAlloc32) {
@@ -1800,10 +1810,12 @@ where
                 machine,
                 issued: &spelled,
             })?,
-            Shape::Packet(_) => rows::issue(rows::Directing {
-                machine,
-                issued: &spelled,
-            })?,
+            Shape::IntegerSpill | Shape::IntegerRestore | Shape::Packet(_) => {
+                rows::issue(rows::Directing {
+                    machine,
+                    issued: &spelled,
+                })?
+            }
             Shape::RuntimeWorkRead => rows::issue(rows::Directing {
                 machine,
                 issued: &spelled,
@@ -2010,7 +2022,7 @@ const fn surrenders(shape: &Shape) -> bool {
         | Shape::Table(_)
         | Shape::Trap => true,
         Shape::EpipeRunHost => false,
-        Shape::Packet(_) => false,
+        Shape::IntegerSpill | Shape::IntegerRestore | Shape::Packet(_) => false,
         Shape::RuntimeWorkRead => false,
         Shape::RuntimeWorkAbort => false,
         Shape::RuntimeWorkWake => false,
@@ -2090,7 +2102,7 @@ const fn hands_over(shape: &Shape) -> bool {
         | Shape::Table(_)
         | Shape::Trap => true,
         Shape::EpipeRunHost => true,
-        Shape::Packet(_) => true,
+        Shape::IntegerSpill | Shape::IntegerRestore | Shape::Packet(_) => true,
         Shape::RuntimeWorkRead => true,
         Shape::RuntimeWorkAbort => true,
         Shape::RuntimeWorkWake => true,
@@ -2142,7 +2154,7 @@ const fn ends_a_body(shape: &Shape) -> bool {
     match shape {
         Shape::Refused | Shape::Return | Shape::Trap => true,
         Shape::EpipeRunHost => false,
-        Shape::Packet(_) => false,
+        Shape::IntegerSpill | Shape::IntegerRestore | Shape::Packet(_) => false,
         Shape::RuntimeWorkRead => false,
         Shape::RuntimeWorkAbort => false,
         Shape::RuntimeWorkWake => false,
@@ -2739,6 +2751,14 @@ fn traffic(named: &Moving<'_>) -> Traffic {
         },
         Shape::EpipeRunHost => Traffic {
             reads: bit(1) | bit(2) | bit(3),
+            writes: bit(0),
+        },
+        Shape::IntegerSpill => Traffic {
+            reads: bit(0),
+            writes: 0,
+        },
+        Shape::IntegerRestore => Traffic {
+            reads: 0,
             writes: bit(0),
         },
         Shape::Packet(effects) => Traffic {
@@ -3754,6 +3774,8 @@ fn running(named: Running<'_>) -> Result<bool> {
             | Shape::FramePointer
             | Shape::HostCall
             | Shape::EpipeRunHost
+            | Shape::IntegerSpill
+            | Shape::IntegerRestore
             | Shape::Packet(_)
             | Shape::RuntimeWorkRead
             | Shape::RuntimeWorkAbort
@@ -5049,6 +5071,28 @@ impl Emitter for Counting {
     fn emit_BrTable32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrTable32<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let _ = operands;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
     ) -> Result<()> {
         let _ = operands;
         self.directives = self.directives.saturating_add(1);
@@ -11112,7 +11156,7 @@ const fn foreign(shape: &Shape) -> bool {
         | Shape::Fence
         | Shape::HostCall => true,
         Shape::EpipeRunHost => true,
-        Shape::Packet(_) => false,
+        Shape::IntegerSpill | Shape::IntegerRestore | Shape::Packet(_) => false,
         Shape::RuntimeWorkRead => false,
         Shape::RuntimeWorkAbort => false,
         Shape::RuntimeWorkWake => false,
@@ -11268,7 +11312,7 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
             named
         }
         Shape::EpipeRunHost => bit(1) | bit(2),
-        Shape::Packet(_) => 0,
+        Shape::IntegerSpill | Shape::IntegerRestore | Shape::Packet(_) => 0,
         Shape::RuntimeWorkRead => 0,
         Shape::RuntimeWorkAbort => 0,
         Shape::RuntimeWorkWake => 0,
@@ -11371,7 +11415,7 @@ fn hands_an_address(named: &Moving<'_>) -> u32 {
         Shape::CallIndirect => window | bit(0),
         Shape::HostCall => window,
         Shape::EpipeRunHost => bit(1) | bit(2),
-        Shape::Packet(_) => 0,
+        Shape::IntegerSpill | Shape::IntegerRestore | Shape::Packet(_) => 0,
         Shape::RuntimeWorkRead => 0,
         Shape::RuntimeWorkAbort => 0,
         Shape::RuntimeWorkWake => 0,
@@ -11438,7 +11482,8 @@ fn writes_of(named: &Moving<'_>) -> u32 {
         | Shape::CallIndirect
         | Shape::HostCall => 0,
         Shape::EpipeRunHost => bit(0),
-        Shape::Packet(_) => bit(0),
+        Shape::IntegerSpill => 0,
+        Shape::IntegerRestore | Shape::Packet(_) => bit(0),
         Shape::RuntimeWorkRead => bit(0),
         Shape::RuntimeWorkAbort => 0,
         Shape::RuntimeWorkWake => 0,
@@ -11559,6 +11604,8 @@ fn successors(named: Successors<'_, '_>) -> Result<()> {
         | Shape::FramePointer
         | Shape::HostCall
         | Shape::EpipeRunHost
+        | Shape::IntegerSpill
+        | Shape::IntegerRestore
         | Shape::Packet(_)
         | Shape::RuntimeWorkRead
         | Shape::RuntimeWorkAbort
@@ -12010,6 +12057,8 @@ fn carries(named: &Carrying<'_>) -> Known {
         | Shape::CallIndirect
         | Shape::HostCall
         | Shape::EpipeRunHost
+        | Shape::IntegerSpill
+        | Shape::IntegerRestore
         | Shape::Packet(_)
         | Shape::RuntimeWorkRead
         | Shape::RuntimeWorkAbort
@@ -12345,6 +12394,8 @@ fn issues_a_narrow_write(named: &Directed<'_>) -> bool {
         | Shape::FramePointer
         | Shape::HostCall
         | Shape::EpipeRunHost
+        | Shape::IntegerSpill
+        | Shape::IntegerRestore
         | Shape::Packet(_)
         | Shape::RuntimeWorkRead
         | Shape::RuntimeWorkAbort

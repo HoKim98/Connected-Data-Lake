@@ -146,6 +146,9 @@ pub enum Written {
     /// memory copies that carry a two-register schema.
     Memory,
 
+    /// The row writes only an invocation-private integer slot.
+    Spill,
+
     /// The row writes the one register the named field holds.
     One(Field),
 
@@ -221,6 +224,9 @@ pub const fn written(opcode: Opcode) -> Written {
 
         OperandLayout::U32 | OperandLayout::TwoU16 => Written::Unnamed,
 
+        OperandLayout::IntegerSpill => Written::Spill,
+        OperandLayout::IntegerRestore => Written::One(Field::Answer),
+
         OperandLayout::AddressOffsetStore
         | OperandLayout::AddressGuardedStore
         | OperandLayout::AddressIndexedStore
@@ -293,7 +299,7 @@ pub const fn written(opcode: Opcode) -> Written {
 #[must_use]
 pub const fn writes_a_register(opcode: Opcode) -> bool {
     match self::written(opcode) {
-        Written::Nothing | Written::Memory => false,
+        Written::Nothing | Written::Memory | Written::Spill => false,
         Written::One(_)
         | Written::Halves { .. }
         | Written::Unnamed
@@ -325,6 +331,7 @@ mod tests {
     fn every_row_states_what_it_writes_and_the_arms_sum_to_the_registry() {
         let mut nothing = 0_usize;
         let mut memory = 0_usize;
+        let mut spill = 0_usize;
         let mut into = 0_usize;
         let mut value = 0_usize;
         let mut lhs = 0_usize;
@@ -338,6 +345,7 @@ mod tests {
             match written(opcode) {
                 Written::Nothing => nothing += 1,
                 Written::Memory => memory += 1,
+                Written::Spill => spill += 1,
                 Written::One(Field::Into) => into += 1,
                 Written::One(Field::Value) => value += 1,
                 Written::One(Field::Lhs) => lhs += 1,
@@ -360,13 +368,18 @@ mod tests {
         assert_eq!(into, 344, "the rows that write `into` are not the count");
         assert_eq!(value, 81, "the loads that write `value` are eighty-one");
         assert_eq!(lhs, 6, "the rows that write their own operand are six");
-        assert_eq!(answer, 24, "packet and runtime rows write named answers");
+        assert_eq!(
+            answer, 25,
+            "packet, runtime and restore rows write answers"
+        );
+        assert_eq!(spill, 1, "one row writes invocation-private storage");
         assert_eq!(halves, 4, "the rows that write two registers are four");
         assert_eq!(unnamed, 6, "the frame directives are six");
         assert_eq!(called, 7, "the rows that enter another body are seven");
 
         assert_eq!(
             nothing
+                + spill
                 + memory
                 + into
                 + value

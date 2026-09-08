@@ -5600,6 +5600,18 @@ pub trait Emitter: Environment {
         operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()>;
 
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()>;
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()>;
+
     /// Directs whichever row this instruction is.
     ///
     /// The one call a backend outside an implementation makes. It holds a row
@@ -6777,6 +6789,8 @@ pub trait Emitter: Environment {
             OpCode::PacketDataRange(operands) => {
                 self.emit_PacketDataRange(operands)
             }
+            OpCode::XSpill64(operands) => self.emit_XSpill64(operands),
+            OpCode::XRestore64(operands) => self.emit_XRestore64(operands),
         }
     }
 }
@@ -11785,6 +11799,22 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
         (**self).emit_PacketDataRange(operands)
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        (**self).emit_XSpill64(operands)
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        (**self).emit_XRestore64(operands)
     }
 
     /// Forwards to the value borrowed.
@@ -16897,6 +16927,22 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
         (**self).emit_PacketDataRange(operands)
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        (**self).emit_XSpill64(operands)
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        (**self).emit_XRestore64(operands)
     }
 
     /// Forwards to the value held.
@@ -24603,6 +24649,30 @@ mod tests {
         }
 
         #[inline]
+        fn emit_XSpill64(
+            &mut self,
+            operands: &carried::XSpill64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::XSpill64,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_XRestore64(
+            &mut self,
+            operands: &carried::XRestore64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: format!("{operands:?}"),
+                row: Opcode::XRestore64,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -31829,6 +31899,30 @@ mod tests {
         }
 
         #[inline]
+        fn emit_XSpill64(
+            &mut self,
+            _operands: &carried::XSpill64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
+        fn emit_XRestore64(
+            &mut self,
+            _operands: &carried::XRestore64<'_>,
+        ) -> Result<()> {
+            self.reached.push(Reached {
+                operands: String::new(),
+                row: Opcode::Nop,
+            });
+            Ok(())
+        }
+
+        #[inline]
         fn select(
             &self,
             _selecting: Selecting<'_, '_, Self::Emit>,
@@ -36634,6 +36728,22 @@ mod tests {
         fn emit_PacketDataRange(
             &mut self,
             _operands: &carried::PacketDataRange<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_XSpill64(
+            &mut self,
+            _operands: &carried::XSpill64<'_>,
+        ) -> Result<()> {
+            bail!(Unsupported, "this machine has answered no row")
+        }
+
+        #[inline]
+        fn emit_XRestore64(
+            &mut self,
+            _operands: &carried::XRestore64<'_>,
         ) -> Result<()> {
             bail!(Unsupported, "this machine has answered no row")
         }

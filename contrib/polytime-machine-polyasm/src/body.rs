@@ -12127,6 +12127,40 @@ impl Emitter for Body {
     }
 
     #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(3);
+        operands.push(row.value.register.number());
+        operands.extend_from_slice(&row.slot.index.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::XSpill64,
+            operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let mut operands = Vec::with_capacity(3);
+        operands.push(row.answer.register.number());
+        operands.extend_from_slice(&row.slot.index.to_le_bytes());
+        self.pending.push(Pending {
+            opcode: Opcode::XRestore64,
+            operands,
+            patches: Vec::new(),
+            retracted: false,
+        });
+        Ok(())
+    }
+
+    #[inline]
     fn emit_MemoryCopy(
         &mut self,
         row: &::polyasm_format::operands::carried::MemoryCopy<'_>,

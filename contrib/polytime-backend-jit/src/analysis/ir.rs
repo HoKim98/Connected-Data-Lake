@@ -671,6 +671,9 @@ struct Writing<'a, 'writer> {
 /// transfer to somewhere or refused outright, depending only on how far away
 /// the linker had put it.
 macro_rules! read_operand {
+    ($held:ident $carried:ident $window:ident $c:ident $p:ident (spill_slot)) => {
+        $held.aux = u32::from($c.$p.index);
+    };
     ($held:ident $carried:ident $window:ident $c:ident $p:ident
         (register $slot:literal)) => {
         $held.regs[$slot] = Some($c.$p.register);
@@ -795,6 +798,10 @@ macro_rules! reading {
 /// returning writes back exactly what returning wrote back and refuses on
 /// exactly the same rows.
 macro_rules! written_operand {
+    ($held:ident $window:ident $c:ident $p:ident (spill_slot)) => {{
+        $held.aux = u32::from($c.$p.index);
+        Ok(())
+    }};
     ($held:ident $window:ident $c:ident $p:ident (register $slot:literal)) => {{
         $held.regs[$slot] = Some($c.$p.register);
         Ok(())
@@ -1349,6 +1356,8 @@ mod tests {
                     | Directive::PacketNetworkLoad32BeInd(..)
                     | Directive::PacketDataStart(..)
                     | Directive::PacketDataEnd(..)
+                    | Directive::XSpill64(..)
+                    | Directive::XRestore64(..)
                     | Directive::PacketDataRange(..) => None,
                 })
                 .collect::<Vec<_>>(),

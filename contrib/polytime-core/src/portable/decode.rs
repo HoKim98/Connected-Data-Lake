@@ -238,6 +238,8 @@ impl Program {
                 | OperandLayout::RuntimeWorkWake
                 | OperandLayout::PacketAbsolute
                 | OperandLayout::PacketIndirect
+                | OperandLayout::IntegerSpill
+                | OperandLayout::IntegerRestore
                 | OperandLayout::PacketRange
                 | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
@@ -793,6 +795,10 @@ fn decode_instruction(decoding: Decoding<'_, '_>) -> Result<Instruction> {
                 *register = Some(cursor.reg()?);
             }
         }
+        OperandLayout::IntegerSpill | OperandLayout::IntegerRestore => {
+            instruction.regs[0] = Some(cursor.reg()?);
+            instruction.aux = u32::from(cursor.u16()?);
+        }
         OperandLayout::PacketRange => {
             instruction.regs[0] = Some(cursor.reg()?);
             instruction.regs[1] = Some(cursor.reg()?);
@@ -1077,6 +1083,8 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 | OperandLayout::RuntimeWorkWake
                 | OperandLayout::PacketAbsolute
                 | OperandLayout::PacketIndirect
+                | OperandLayout::IntegerSpill
+                | OperandLayout::IntegerRestore
                 | OperandLayout::PacketRange
                 | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent
@@ -1722,6 +1730,58 @@ mod tests {
     /// The immediate half the guarded fixture word carries.
     const G32_IMMEDIATE: u16 = 8;
 
+    #[test]
+    fn private_slot_rows_decode_full_indices_without_guest_addresses() {
+        for opcode in [Opcode::XSpill64, Opcode::XRestore64] {
+            for slot in [0_u16, 255, 256, 0x1234, 0xffff] {
+                let mut operands = vec![Register::R31.number()];
+                operands.extend_from_slice(&slot.to_le_bytes());
+                let stream =
+                    InstructionStream::try_encoded(&[InstructionRecord {
+                        advance: 5,
+                        opcode,
+                        operand_offset: 2,
+                        operands,
+                    }])
+                    .unwrap();
+                let raw = RawFunction {
+                    code: stream.bytes().to_vec(),
+                    code_size: stream.code_size(),
+                    name: ::alloc::string::String::new(),
+                    params: Vec::new(),
+                    record: 7,
+                    returns: Vec::new(),
+                    start: 16,
+                };
+                let program = decode(&[raw]).unwrap();
+                let instruction = &program.body(7)[0];
+                assert_eq!(instruction.opcode, opcode);
+                assert_eq!(
+                    instruction.regs,
+                    [Some(Register::R31), None, None, None, None, None]
+                );
+                assert_eq!(instruction.aux, u32::from(slot));
+                assert_eq!(instruction.immediate, 0);
+                assert_eq!(instruction.address, 0);
+                let fields = program.fields(instruction).unwrap();
+                let decoded = polyasm_format::decode::decoded(&fields).unwrap();
+                let carried_slot = match decoded {
+                    polyasm_format::operands::OpCode::XSpill64(operands) => {
+                        operands.slot
+                    }
+                    polyasm_format::operands::OpCode::XRestore64(operands) => {
+                        operands.slot
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    carried_slot,
+                    polyasm_format::spill::Slot { index: slot }
+                );
+            }
+        }
+    }
+
     fn function(code: &[u8]) -> RawFunction {
         let stream = executable_records(code)
             .and_then(|records| InstructionStream::try_encoded(&records).ok());
@@ -1933,6 +1993,8 @@ mod tests {
             | OperandLayout::RuntimeWorkWake
             | OperandLayout::PacketAbsolute
             | OperandLayout::PacketIndirect
+            | OperandLayout::IntegerSpill
+            | OperandLayout::IntegerRestore
             | OperandLayout::PacketRange
             | OperandLayout::PacketBoundary
             | OperandLayout::RuntimeWorkWakeCurrent
@@ -2236,6 +2298,8 @@ mod tests {
                 | OperandLayout::RuntimeWorkWake
                 | OperandLayout::PacketAbsolute
                 | OperandLayout::PacketIndirect
+                | OperandLayout::IntegerSpill
+                | OperandLayout::IntegerRestore
                 | OperandLayout::PacketRange
                 | OperandLayout::PacketBoundary
                 | OperandLayout::RuntimeWorkWakeCurrent

@@ -12,6 +12,7 @@ use ::wasm_direct_core::error::error;
 pub struct Selected {
     pub(crate) opcode: Option<Opcode>,
     pub(crate) registers: [Option<Register>; ::polyasm_format::SCHEMA_SLOTS],
+    pub(crate) private_slot: Option<::polyasm_format::spill::Slot>,
     pub(crate) immediate: i64,
     pub(crate) auxiliary: u32,
     pub(crate) target: Option<u32>,
@@ -38,6 +39,7 @@ impl Selected {
         Ok(::polytime_machine_ebpf::Selected {
             operation: u32::from(self.opcode()?.tag()),
             registers,
+            private_slot: self.private_slot,
             immediate: self.immediate,
             auxiliary: self.auxiliary,
             target: self.target,

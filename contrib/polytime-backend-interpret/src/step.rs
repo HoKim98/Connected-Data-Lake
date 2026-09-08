@@ -32,7 +32,7 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 
 use core::cmp::Ordering;
 
@@ -47,6 +47,7 @@ use ::polyasm_format::{
     immediate::Immediate,
     register::{Register, RegisterSet},
     saved,
+    spill::Slot,
     transfer::branches,
     width::{Width, condition as condition_width, precision, width},
 };
@@ -78,7 +79,7 @@ use crate::{
 };
 
 /// Where one run is when it entered a body.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Frame {
     /// The body it will come back to.
     record: u32,
@@ -86,6 +87,15 @@ struct Frame {
     index: u32,
     /// The stack pointer it will come back with.
     stack: u64,
+    /// Complete values private to the suspended invocation.
+    slots: BTreeMap<Slot, Stored>,
+}
+
+/// A slot preserves the value and its proof without a guest address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stored {
+    bits: u64,
+    provenance: packet::provenance::Snapshot,
 }
 
 /// What one run answered.
@@ -129,6 +139,7 @@ where
     )?;
     let mut frames: Vec<Frame> = Vec::new();
     let mut packets = packet::provenance::State::default();
+    let mut slots = BTreeMap::new();
     let mut answer = Ran::default();
     let mut here = entered(bodies, record)?;
     let mut index = 0_u32;
@@ -173,6 +184,7 @@ where
             environment,
             options,
             packets: &mut packets,
+            slots: &mut slots,
         })? {
             Next::PacketRejected => {
                 write(environment, Some(Register::R0), 0)?;
@@ -185,6 +197,7 @@ where
                     record: body.record,
                     index: index + 1,
                     stack: read(environment, pointer)?,
+                    slots: core::mem::take(&mut slots),
                 });
                 let reached = u32::from_usize_or_max(frames.len());
                 if !plugin.admits_depth(reached) {
@@ -212,6 +225,7 @@ where
                 };
                 here = entered(bodies, frame.record)?;
                 index = frame.index;
+                slots = frame.slots;
                 write(environment, pointer, frame.stack)?;
             }
         }
@@ -279,6 +293,7 @@ struct Taking<'a, E: ?Sized> {
     environment: &'a mut E,
     options: &'a InterpretOptions,
     packets: &'a mut packet::provenance::State,
+    slots: &'a mut BTreeMap<Slot, Stored>,
 }
 
 /// Performs one step and answers where the run goes next.
@@ -293,9 +308,10 @@ where
         environment,
         options,
         packets,
+        slots,
     } = taking;
     held(step, environment.registers().len())?;
-    let pointers =
+    let captured =
         packets.prepare(packet::provenance::Preparing { step, environment })?;
     if let Some(shape) = vector::named(step.opcode) {
         vector::performed::<E>(shape, bodies, step, environment)?;
@@ -314,8 +330,9 @@ where
         let base = read_slot::<E>(environment, step, ADDRESS_SLOT)?;
         let at = base.wrapping_add(unsigned(step.immediate));
         if matches!(access.direction, Direction::Read) {
-            let pointer = step.regs[ADDRESS_SLOT]
-                .and_then(|register| pointers[usize::from(register.number())]);
+            let pointer = step.regs[ADDRESS_SLOT].and_then(|register| {
+                captured[usize::from(register.number())].pointer
+            });
             let value = match packets.read(packet::provenance::Reading {
                 pointer,
                 address: at,
@@ -348,6 +365,44 @@ where
     Ok(match step.opcode {
         Opcode::Nop => Next::Onward,
         Opcode::Ret => Next::Leave,
+        Opcode::XSpill64 => {
+            let register = step.regs[0].ok_or_else(|| {
+                error!(InvalidData, "XSpill64 has no value register")
+            })?;
+            let slot = Slot {
+                index: u16::try_from(step.aux).map_err(|_| {
+                    error!(InvalidData, "XSpill64 slot identity exceeds u16")
+                })?,
+            };
+            slots.insert(
+                slot,
+                Stored {
+                    bits: read(environment, Some(register))?,
+                    provenance: captured[usize::from(register.number())],
+                },
+            );
+            Next::Onward
+        }
+        Opcode::XRestore64 => {
+            let register = step.regs[0].ok_or_else(|| {
+                error!(InvalidData, "XRestore64 has no answer register")
+            })?;
+            let slot = Slot {
+                index: u16::try_from(step.aux).map_err(|_| {
+                    error!(InvalidData, "XRestore64 slot identity exceeds u16")
+                })?,
+            };
+            let stored = slots.get(&slot).copied().ok_or_else(|| {
+                error!(
+                    InvalidData,
+                    "XRestore64 reads undefined private slot {}", slot.index
+                )
+            })?;
+            write(environment, Some(register), stored.bits)?;
+            packets.registers[usize::from(register.number())] =
+                stored.provenance;
+            Next::Onward
+        }
         Opcode::Jump => Next::At(transfer(step)?),
         Opcode::BrTable32 => Next::At(armed(Arming {
             bodies,
@@ -1579,11 +1634,17 @@ where
             let start_address = read(environment, step.regs[1])?;
             let end_address = read(environment, step.regs[2])?;
             let answer = packets.check(packet::provenance::Checking {
+                answer: step.regs[0].ok_or_else(|| {
+                    error!(
+                        InvalidData,
+                        "PacketDataRange has no answer register"
+                    )
+                })?,
                 start: step.regs[1].and_then(|register| {
-                    pointers[usize::from(register.number())]
+                    captured[usize::from(register.number())].pointer
                 }),
                 end: step.regs[2].and_then(|register| {
-                    pointers[usize::from(register.number())]
+                    captured[usize::from(register.number())].pointer
                 }),
                 start_address,
                 end_address,
@@ -1781,7 +1842,9 @@ where
         OperandLayout::RuntimeWorkAbort => return Ok(()),
         OperandLayout::RuntimeWorkWake => return Ok(()),
         OperandLayout::RuntimeWorkWakeCurrent => return Ok(()),
-        OperandLayout::PacketAbsolute
+        OperandLayout::IntegerSpill
+        | OperandLayout::IntegerRestore
+        | OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
         | OperandLayout::PacketRange
@@ -1925,7 +1988,9 @@ const fn atomic(layout: OperandLayout) -> bool {
         OperandLayout::RuntimeWorkAbort => false,
         OperandLayout::RuntimeWorkWake => false,
         OperandLayout::RuntimeWorkWakeCurrent => false,
-        OperandLayout::PacketAbsolute
+        OperandLayout::IntegerSpill
+        | OperandLayout::IntegerRestore
+        | OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
         | OperandLayout::PacketRange
@@ -2012,7 +2077,9 @@ where
         OperandLayout::RuntimeWorkAbort => None,
         OperandLayout::RuntimeWorkWake => None,
         OperandLayout::RuntimeWorkWakeCurrent => None,
-        OperandLayout::PacketAbsolute
+        OperandLayout::IntegerSpill
+        | OperandLayout::IntegerRestore
+        | OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
         | OperandLayout::PacketRange
@@ -2268,7 +2335,9 @@ fn immediate(step: &Step) -> i64 {
         OperandLayout::RuntimeWorkAbort => 0,
         OperandLayout::RuntimeWorkWake => 0,
         OperandLayout::RuntimeWorkWakeCurrent => 0,
-        OperandLayout::PacketAbsolute
+        OperandLayout::IntegerSpill
+        | OperandLayout::IntegerRestore
+        | OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
         | OperandLayout::PacketRange
@@ -2422,7 +2491,9 @@ where
             "`RuntimeWorkWakeCurrent` cannot borrow the interpreter's \
              arithmetic path"
         ),
-        OperandLayout::PacketAbsolute
+        OperandLayout::IntegerSpill
+        | OperandLayout::IntegerRestore
+        | OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect
         | OperandLayout::PacketBoundary
         | OperandLayout::PacketRange

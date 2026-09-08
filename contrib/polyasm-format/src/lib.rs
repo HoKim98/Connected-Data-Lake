@@ -338,6 +338,7 @@ pub mod register;
 pub mod saved;
 mod section;
 pub mod signature;
+pub mod spill;
 pub mod syscall;
 pub mod transfer;
 pub mod width;

@@ -195,6 +195,7 @@ impl Step {
     /// a local landing; valid observations continue at the next step.
     pub const fn transfers(&self) -> bool {
         ::polyasm_format::packet::effects(self.opcode).is_some()
+            || ::polyasm_format::spill::effect(self.opcode).is_some()
             || matches!(
                 self.opcode,
                 Opcode::Jump
@@ -297,6 +298,7 @@ impl Step {
     /// Answers whether this step's transfer reads a relative target.
     pub const fn reads_target(&self) -> bool {
         ::polyasm_format::packet::effects(self.opcode).is_none()
+            && ::polyasm_format::spill::effect(self.opcode).is_none()
             && self.transfers()
             && !matches!(
                 self.opcode,

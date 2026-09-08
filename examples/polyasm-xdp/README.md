@@ -55,10 +55,11 @@ pub fn polyasm_entry(context: &polyasm::PacketContext) -> u32 {
 
 ## 5. 컴파일 시점 증명
 
-이식 가능한 `filter` 함수 자체를 컴파일러가 `Always<XDP, arch::Xdp>`로 증명합니다.
+이식 가능한 `filter`와 실제 진입점 모두에 컴파일러 증명을 요구합니다.
 
 ```rust
 require_always::<XDP, arch::Xdp, _>(filter);
+require_always::<XDP, arch::Xdp, _>(polyasm_entry);
 ```
 
 XDP가 지원하지 않는 연산이 함수에 들어오면 `.poly` 빌드가 실패합니다. 실제 패킷 주소와 모든 실행 경로의 범위는 이어지는 Linux verifier가 다시 거부 또는 승인합니다.
@@ -106,6 +107,6 @@ cargo test --locked --offline \
 
 이 최소 시험은 예제 컴파일을 제외하고 eBPF machine의 적재·실행·부착 경계만 빠르게 검사합니다.
 
-실제 `filter`의 LLVM·Cranelift 컴파일은 통과했습니다. 공개 XDP 실행 경로는
-Rust 산출물의 레지스터 배치와 함수 호출을 eBPF machine에 연결하는 검증이
-남아 있어, 위 통합 시험의 성공은 아직 확인되지 않았습니다.
+실제 `filter`와 진입점의 `Always` 증명은 LLVM·Cranelift의 O0/O3에서
+확인했습니다. Cranelift 산출물의 해석기 실행도 통과했습니다.
+위 Linux 통합 시험은 native 레지스터 배치와 명령 선택을 연결해 검증 중입니다.

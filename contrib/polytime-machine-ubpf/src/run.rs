@@ -301,6 +301,12 @@ pub enum Shape {
     /// The adopted Linux `LinuxLoad32BeInd` packet instruction.
     LinuxLoad32BeInd,
 
+    /// A complete register snapshot into invocation-private storage.
+    XSpill64,
+
+    /// A complete invocation-private snapshot into one register.
+    XRestore64,
+
     /// A load of the whole constant this word and the next one carry.
     Wide,
 }
@@ -311,6 +317,14 @@ pub enum Shape {
 /// for a program this tree emitted means the emitter and the runtime have
 /// drifted, so it is refused loudly rather than skipped.
 pub fn shape(insn: Insn) -> Result<Shape> {
+    if insn.opcode == crate::private::SPILL {
+        defined(insn, Shape::XSpill64)?;
+        return Ok(Shape::XSpill64);
+    }
+    if insn.opcode == crate::private::RESTORE {
+        defined(insn, Shape::XRestore64)?;
+        return Ok(Shape::XRestore64);
+    }
     if insn.opcode == crate::packet::NATIVE_PACKET_RANGE {
         defined(insn, Shape::PacketDataRange)?;
         return Ok(Shape::PacketDataRange);
@@ -498,6 +512,22 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
     let destination = insn.destination();
     let source = insn.source();
     let valid = match named {
+        Shape::XSpill64 => {
+            destination == 0
+                && source < 10
+                && insn.offset
+                    == ::polyasm_format::executable::Opcode::XSpill64.tag()
+                        as i16
+                && u16::try_from(insn.immediate).is_ok()
+        }
+        Shape::XRestore64 => {
+            destination < 10
+                && source == 0
+                && insn.offset
+                    == ::polyasm_format::executable::Opcode::XRestore64.tag()
+                        as i16
+                && u16::try_from(insn.immediate).is_ok()
+        }
         Shape::PacketDataRange => {
             destination < 10
                 && source < 10

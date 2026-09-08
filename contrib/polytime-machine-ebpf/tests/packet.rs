@@ -74,6 +74,19 @@ struct Loading<'a> {
 }
 
 fn load(loading: Loading<'_>) -> Result<OwnedFd, String> {
+    // These machine fixtures lend the context in guest X1. The kernel
+    // supplies native R1 (guest X0), so initialize that named input first.
+    let mut words = vec![Insn {
+        opcode: 0xbf,
+        registers: 0x12,
+        offset: 0,
+        immediate: 0,
+    }];
+    words.extend_from_slice(loading.words);
+    let loading = Loading {
+        words: &words,
+        program_type: loading.program_type,
+    };
     let code: Vec<_> = loading.words.iter().flat_map(Insn::bytes).collect();
     let mut attribute = [0_u8; 160];
     let mut log = vec![0_u8; 1 << 20];
@@ -911,8 +924,8 @@ fn packet_preservation_counts_its_frame_and_refuses_overlapping_reservations() {
         .unwrap();
     machine.emit(&OpCode::Ret(operands::Ret {})).unwrap();
     machine.close().unwrap();
-    // X0 occupies native R5, whose typed preservation slot is at -472.
-    assert_eq!(machine.opened()[0].frame_bytes, 472);
+    // X0 occupies native R1, whose typed preservation slot is at -504.
+    assert_eq!(machine.opened()[0].frame_bytes, 504);
 
     let mut machine = Machine::default();
     machine.open(0).unwrap();

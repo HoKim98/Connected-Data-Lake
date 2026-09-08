@@ -240,6 +240,8 @@ fn runs(insn: Insn) -> bool {
         | Shape::PacketDataStart
         | Shape::PacketDataEnd
         | Shape::PacketDataRange
+        | Shape::XSpill64
+        | Shape::XRestore64
         | Shape::LinuxLoad8Abs
         | Shape::LinuxLoad16BeAbs
         | Shape::LinuxLoad32BeAbs

@@ -55,7 +55,7 @@ pub(crate) struct Holding {
 
 pub(crate) fn held(holding: Holding) -> Result<Register> {
     if usize::from(holding.register.number()) >= holding.registers
-        || holding.register >= Register::R10
+        || holding.register >= Register::R9
     {
         bail!(
             InvalidInput,

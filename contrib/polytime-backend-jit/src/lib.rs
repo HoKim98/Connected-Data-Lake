@@ -24,6 +24,7 @@
 
 extern crate alloc;
 
+pub mod allocation;
 pub mod analysis;
 mod consts;
 mod global;

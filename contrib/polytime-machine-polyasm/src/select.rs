@@ -27,6 +27,7 @@ use ::polyasm_format::{
     },
     operands::{self, OpCode},
     register::{Banked, Register},
+    spill,
     transfer::trailing_landing_bytes,
 };
 use ::polytime_core::machine::Emitter;
@@ -76,6 +77,9 @@ pub struct Selected {
 
     /// The unsigned immediate the step's schema named.
     pub auxiliary: u32,
+
+    /// The invocation-private slot, separate from arithmetic immediates.
+    pub spill_slot: Option<spill::Slot>,
 
     /// The amount a stepped transfer adds to the register it tests.
     ///
@@ -164,6 +168,7 @@ impl Default for Selected {
             registers: [None; SCHEMA_SLOTS],
             immediate: 0,
             auxiliary: 0,
+            spill_slot: None,
             step: None,
             extent: None,
             mask: 0,
@@ -199,6 +204,8 @@ pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
         OperandLayout::PacketIndirect => 3,
         OperandLayout::PacketRange => 7,
         OperandLayout::PacketBoundary => 2,
+        OperandLayout::IntegerSpill => 3,
+        OperandLayout::IntegerRestore => 3,
         OperandLayout::Register => 1,
         OperandLayout::PackedU6 => 2,
         OperandLayout::PackedRegisters => 2,
@@ -897,6 +904,28 @@ pub fn encode(
     let mut at = 0_usize;
     match opcode.operand_layout() {
         OperandLayout::None | OperandLayout::Site | OperandLayout::Target => {}
+        OperandLayout::IntegerSpill => {
+            let value = registers[0].ok_or_else(|| {
+                error!(InvalidData, "XSpill64 has no value register")
+            })?;
+            let slot = selected.spill_slot.ok_or_else(|| {
+                error!(InvalidData, "XSpill64 has no private slot")
+            })?;
+            let [low, high] = slot.index.to_le_bytes();
+            into[..3].copy_from_slice(&[value.number(), low, high]);
+            at = 3;
+        }
+        OperandLayout::IntegerRestore => {
+            let answer = registers[0].ok_or_else(|| {
+                error!(InvalidData, "XRestore64 has no answer register")
+            })?;
+            let slot = selected.spill_slot.ok_or_else(|| {
+                error!(InvalidData, "XRestore64 has no private slot")
+            })?;
+            let [low, high] = slot.index.to_le_bytes();
+            into[..3].copy_from_slice(&[answer.number(), low, high]);
+            at = 3;
+        }
         OperandLayout::SyscallId => {
             let Some(narrow) =
                 u8::try_from_usize(selected.auxiliary.to_usize_or_max())

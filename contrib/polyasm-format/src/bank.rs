@@ -528,7 +528,9 @@ mod tests {
             | OperandLayout::OneRegisterRecord
             | OperandLayout::RuntimeWorkRead
             | OperandLayout::RuntimeWorkAbort
-            | OperandLayout::RuntimeWorkWake => 1,
+            | OperandLayout::RuntimeWorkWake
+            | OperandLayout::IntegerSpill
+            | OperandLayout::IntegerRestore => 1,
             OperandLayout::PacketAbsolute
             | OperandLayout::PacketBoundary
             | OperandLayout::TwoRegisters
@@ -609,7 +611,7 @@ mod tests {
             );
         }
 
-        assert_eq!(covered, 513);
+        assert_eq!(covered, 515);
         assert_eq!(guarded, 39);
     }
 
@@ -933,12 +935,12 @@ mod tests {
             .count();
         assert_eq!(
             (rows, addressing, atomics),
-            (604, 228, 98),
+            (606, 228, 98),
             "the registry is not the shape this module's prose states",
         );
         assert_eq!(
             atomics - 7,
-            rows - 513,
+            rows - 515,
             "the rows outside what the schema walk covers are not the \
              atomic stores and the read-modify-writes",
         );

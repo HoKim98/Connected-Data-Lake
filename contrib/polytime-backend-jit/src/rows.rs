@@ -323,6 +323,15 @@ pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
 /// caller's own `?`, so which operands are fallible is the source's answer and
 /// not a list.
 macro_rules! operand {
+    ($issued:ident [$kind:ty] (spill_slot)) => {
+        ::polyasm_format::spill::Slot {
+            index: u16::try_from($issued.aux).map_err(|_| {
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::InvalidData,
+                )
+            })?,
+        }
+    };
     ($issued:ident [$kind:ty] (register $slot:literal)) => {
         $crate::rows::register(&Slotted {
             issue: $issued,

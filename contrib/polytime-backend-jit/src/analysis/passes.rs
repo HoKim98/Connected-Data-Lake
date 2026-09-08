@@ -221,6 +221,7 @@ fn names_written(step: &Step) -> Option<Filed> {
     match written(step.opcode) {
         Written::One(_) => self::names_first(step),
         Written::Nothing
+        | Written::Spill
         | Written::Memory
         | Written::Halves { .. }
         | Written::Unnamed
@@ -1771,6 +1772,7 @@ fn walked(bodies: &Bodies, body: &Body) -> Option<Walked> {
         if !step.transfers()
             || calls
             || ::polyasm_format::packet::effects(step.opcode).is_some()
+            || ::polyasm_format::spill::effect(step.opcode).is_some()
         {
             continue;
         }
@@ -2076,7 +2078,9 @@ pub fn drop_dead_definitions(named: Passing<'_>) {
 /// the difference between a guard and a list somebody wrote once.
 fn spare(step: &Step) -> Option<Register> {
     let register = self::writes_integer(step)?;
-    if ::polyasm_format::packet::effects(step.opcode).is_some() {
+    if ::polyasm_format::packet::effects(step.opcode).is_some()
+        || ::polyasm_format::spill::effect(step.opcode).is_some()
+    {
         return None;
     }
     if ::polyasm_format::fault::fault(step.opcode).is_some() {
@@ -2704,6 +2708,7 @@ pub fn forward_memory(named: Passing<'_>) {
                     None => match written(step.opcode) {
                         Written::Nothing => {}
                         Written::Memory
+                        | Written::Spill
                         | Written::One(_)
                         | Written::Halves { .. }
                         | Written::Unnamed

@@ -41,6 +41,10 @@ use ::wasm_direct_core::{
 /// One directive a backend issued.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Directive {
+    /// One complete private integer value snapshot.
+    XSpill64(::polyasm_format::operands::XSpill64),
+    /// One complete private integer value restoration.
+    XRestore64(::polyasm_format::operands::XRestore64),
     /// The complete operands of `PacketDataLoad8Abs`, retained without
     /// reinterpreting them.
     PacketDataLoad8Abs(::polyasm_format::operands::PacketDataLoad8Abs),
@@ -195,6 +199,8 @@ impl Directive {
             | Self::PacketNetworkLoad32BeInd(..)
             | Self::PacketDataStart(..)
             | Self::PacketDataEnd(..)
+            | Self::XSpill64(..)
+            | Self::XRestore64(..)
             | Self::PacketDataRange(..) => false,
         }
     }
@@ -254,6 +260,8 @@ impl Directive {
             | Self::PacketNetworkLoad32BeInd(..)
             | Self::PacketDataStart(..)
             | Self::PacketDataEnd(..)
+            | Self::XSpill64(..)
+            | Self::XRestore64(..)
             | Self::PacketDataRange(..) => None,
         }
     }
@@ -1781,6 +1789,36 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
             opcode: Opcode::BrTable32,
             reached: None,
         });
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::XSpill64(*operands));
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        self.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+        self.steps += 1;
+        self.directives.push(Directive::XRestore64(*operands));
         Ok(())
     }
 

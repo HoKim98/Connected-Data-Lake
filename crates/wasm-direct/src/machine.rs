@@ -15,6 +15,7 @@ use wasm_direct_core::{
 mod bpf;
 mod cpu;
 mod device;
+mod packet;
 mod program;
 mod shader;
 mod ubpf;
@@ -129,6 +130,8 @@ pub(super) struct Selection {
     vm: vm::Options,
     #[command(flatten)]
     linux: bpf::Linux,
+    #[command(flatten)]
+    packet: packet::Options,
     /// Exact FPGA board target from the PolyASM board ABI.
     #[arg(long, requires = "machine")]
     machine_board: Option<String>,
@@ -181,7 +184,8 @@ impl Selection {
         }
         if files.len() != 1
             && (self.machine_output.is_some()
-                || self.machine_memory_output.is_some())
+                || self.machine_memory_output.is_some()
+                || self.packet.output_selected())
         {
             bail!(InvalidInput, "an explicit output path requires one input")
         }
@@ -208,7 +212,9 @@ impl Selection {
                 "linear memory input/output requires ubpf or verilog"
             )
         }
-        if target.cpu() && !self.machine_expect.is_empty() {
+        if (target.cpu() || target == Target::Dpu)
+            && !self.machine_expect.is_empty()
+        {
             bail!(
                 InvalidInput,
                 "CPU executables return integer R0 through --machine-expect-exit"
@@ -216,8 +222,24 @@ impl Selection {
         }
         self.shader.validate(target)?;
         self.device.validate(target)?;
-        self.vm.validate(target)?;
+        self.vm.validate(vm::Validation {
+            target,
+            external_runner: self.device.runner_selected(),
+        })?;
         self.linux.validate(target)?;
+        self.packet.validate(target)?;
+        if target == Target::Ubpf
+            && self.packet.input_selected()
+            && self
+                .machine_register
+                .iter()
+                .any(|value| value.register == Register::R0)
+        {
+            bail!(
+                InvalidInput,
+                "uBPF packet execution supplies its context in R0"
+            )
+        }
         if target == Target::P4
             && (self.machine_record.is_some()
                 || !self.machine_expect.is_empty())
@@ -277,6 +299,7 @@ impl Selection {
         let target = self.validate(files)?;
         if !self.machine_expect.is_empty()
             || self.machine_memory_output.is_some()
+            || self.packet.output_selected()
         {
             bail!(
                 InvalidInput,
@@ -458,6 +481,7 @@ impl Selection {
                     )
                 }
                 self.linux.execute(bpf::Execution {
+                    packet: &self.packet,
                     bytes: &std::fs::read(source)?,
                     target,
                     samples: 1,
@@ -519,22 +543,40 @@ impl Selection {
                 record: program.entry,
                 samples,
                 target,
+                vm: &self.vm,
             });
         }
         match target {
             Target::Ubpf => {
+                let packet = self.packet.read()?;
+                let contexts: Vec<_> = packet
+                    .as_deref()
+                    .map(|bytes| self.packet.context(bytes))
+                    .into_iter()
+                    .collect();
                 let mut machine =
                     polytime_machine_ubpf::UbpfMachine::<8, 4096, 64>::new(
                         &mut memory,
                         polytime_machine_ubpf::UbpfMachineOptions::default(),
                     );
                 program.emit(&mut machine)?;
-                self.measure(Measuring {
+                machine.bind_packets(polytime_machine_ubpf::Packets {
+                    contexts: &contexts,
+                })?;
+                let timings = self.measure(Measuring {
                     machine: &mut machine,
                     entry: program.entry,
+                    initial: contexts.first().map(|context| RegisterValue {
+                        register: Register::R0,
+                        value: context.address.value,
+                    }),
                     memory: &program.memory,
                     samples,
-                })
+                })?;
+                if let Some(packet) = packet.as_deref() {
+                    self.packet.save(packet)?;
+                }
+                Ok(timings)
             }
             Target::Verilog => {
                 let mut object = vec![0; 16 * 1024 * 1024];
@@ -549,6 +591,7 @@ impl Selection {
                 let measured = self.measure(Measuring {
                     machine: &mut machine,
                     entry: program.entry,
+                    initial: None,
                     memory: &program.memory,
                     samples,
                 })?;
@@ -568,6 +611,7 @@ impl Selection {
                 expected: &self.machine_expect,
             }),
             Target::Ebpf | Target::Xdp => self.linux.execute(bpf::Execution {
+                packet: &self.packet,
                 bytes: &bpf::artifact(program)?,
                 target,
                 samples,
@@ -594,6 +638,7 @@ impl Selection {
         let Measuring {
             machine,
             entry,
+            initial,
             memory,
             samples,
         } = measuring;
@@ -601,7 +646,10 @@ impl Selection {
         for _ in 0..samples {
             machine.linear().copy_from_slice(memory);
             machine.registers().fill(0);
-            for &RegisterValue { register, value } in &self.machine_register {
+            for RegisterValue { register, value } in initial
+                .into_iter()
+                .chain(self.machine_register.iter().copied())
+            {
                 let Some(slot) =
                     machine.registers().get_mut(usize::from(register.number()))
                 else {
@@ -658,6 +706,7 @@ struct Execution<'a> {
 struct Measuring<'a, M> {
     machine: &'a mut M,
     entry: u32,
+    initial: Option<RegisterValue>,
     memory: &'a [u8],
     samples: usize,
 }
@@ -767,6 +816,7 @@ impl Selection {
                 }
                 (
                     self.linux.execute(bpf::Execution {
+                        packet: &self.packet,
                         bytes: &std::fs::read(source)?,
                         target,
                         samples,

@@ -80,9 +80,12 @@ read-only bytecode toggling, and the four safe-profile scenarios remain absent.
 
 Linux case 443, `ld_abs: check calling conv, r7`, executes with explicitly
 lent packet storage and skb header origins. The independent runtime now
-matches all 127 accepted corpus cases. Its full tracing test run passes
-52 tests with zero failures or skips; the log is
-`/mnt/build/connected-data-lake/target/root-ubpf-packet-range-tests.log`.
+matches all 127 accepted corpus cases. Its full default and tracing test runs each pass
+62 tests with zero failures or skips. The independent native range encoding
+preserves unsigned bounds and packet pointer proofs; actual Rust O0
+predicates execute 504 times per configuration. Wide-register filter and
+O3 bodies remain refused and are not counted as executions. Evidence is in
+`/mnt/build/connected-data-lake/ubpf-packet-range/validation-summary.json`.
 
 `errors/err-unknown-opcode.data` expects rejection of byte `0x06`. That encoding
 is the Linux ISA v4 `JA32` instruction. This runtime implements it, including
@@ -178,6 +181,18 @@ at boot, AF_XDP reports 64 passes, one failure and seven capability skips in
 each of its SOFTIRQ and BUSY-POLL modes. The remaining failure is
 `DRV XDP_ADJUST_TAIL_GROW`; exact packet diagnostics remain in the same
 results directory.
+
+A subsequent complete `test_xsk.sh` run passes 65 cases in each mode with
+zero failures and seven skips. It uses two local fixture corrections: the
+appended payload word retains its packet number, and the unchanged four-byte
+growth request starts with a 124-byte packet so veth's aligned skb allocation
+has four bytes available. All traffic assertions and the case inventory are
+retained. This is a corrected-fixture result, not an unmodified upstream pass.
+The kernel is unchanged. Exact commands, source hashes and results are in
+`root-xsk-range-fixture/validation-summary.json`; the corrected sources are
+also in `root-reg-bounds-source`. The earlier complete `test_progs` runner
+binaries retain their recorded inputs and have not been rebuilt for this
+standalone fixture correction.
 
 Generated register-bounds tests require the upstream `SLOW_TESTS=1`
 environment setting. Enabling them reproduces the official test-model bug

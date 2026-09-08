@@ -39,7 +39,7 @@ const XDP_PASS: i32 = 2;
 const ATTRIBUTE_BYTES: usize = 160;
 const LOG_BYTES: usize = 64 * 1024;
 
-type CanaryMachine = BpfMachine<10, 8>;
+type CanaryMachine = BpfMachine<9, 8>;
 
 #[inline]
 const fn integer(register: Register) -> Banked<IntegerFile> {
@@ -56,14 +56,14 @@ fn xdp_pass_canary() -> Vec<Insn> {
         .emit(&operands::OpCode::PacketDataStart(
             operands::PacketDataStart {
                 answer: integer(Register::R2),
-                context: integer(Register::R1),
+                context: integer(Register::R0),
             },
         ))
         .expect("the XDP canary obtains the full packet start pointer");
     machine
         .emit(&operands::OpCode::PacketDataEnd(operands::PacketDataEnd {
             answer: integer(Register::R3),
-            context: integer(Register::R1),
+            context: integer(Register::R0),
         }))
         .expect("the XDP canary obtains the matching packet end pointer");
     machine

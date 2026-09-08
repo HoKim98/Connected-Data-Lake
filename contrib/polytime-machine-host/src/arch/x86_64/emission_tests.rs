@@ -38,7 +38,7 @@ use crate::{
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::fault::Refusal;
 use ::polyasm_format::{
-    bank::{IntegerFile, VectorFile},
+    bank::{FloatFile, IntegerFile, VectorFile},
     executable::REGISTER_SET_WIDTH,
     operands::carried,
     register::{Banked, Register as Guest},
@@ -307,6 +307,94 @@ fn ran(bytes: &[u8], file: &mut [u64], linear: &mut [u8]) -> u32 {
         // two host argument registers and ending in a return.
         unsafe { transmute(executable.as_ptr()) };
     entered(file.as_mut_ptr(), linear.as_mut_ptr())
+}
+
+/// Result transport must preserve every SSE result bit and destination alias.
+#[test]
+fn scalar_double_results_preserve_bits_aliases_and_other_banks() {
+    let values = [
+        0_u64,
+        0x8000_0000_0000_0000,
+        1,
+        0x0010_0000_0000_0000,
+        1.0_f64.to_bits(),
+        (-1.0_f64).to_bits(),
+        f64::MAX.to_bits(),
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x7ff8_1234_5678_abcd,
+        0x7ff0_0000_0000_0042,
+    ];
+    let floating = |register| Banked { register, file: FloatFile };
+    let base = crate::file::Region::Floating.slot() as usize;
+    for multiply in [false, true] {
+        for destination in [Guest::R0, Guest::R1, Guest::R2, Guest::R31] {
+            let bytes = spelled(|emission| {
+                if multiply {
+                    emission.emit_Fmul64(&carried::Fmul64 {
+                        into: floating(destination),
+                        lhs: floating(Guest::R0),
+                        rhs: floating(Guest::R1),
+                    })?;
+                } else {
+                    emission.emit_Fadd64(&carried::Fadd64 {
+                        into: floating(destination),
+                        lhs: floating(Guest::R0),
+                        rhs: floating(Guest::R1),
+                    })?;
+                }
+                // A dependent read also checks the emitter's remembered bank.
+                emission.emit_Fadd64(&carried::Fadd64 {
+                    into: floating(Guest::R30),
+                    lhs: floating(destination),
+                    rhs: floating(Guest::R29),
+                })?;
+                emission.emit_Ret(&carried::Ret {})
+            }).expect("scalar arithmetic followed by a dependent read");
+            for lhs in values {
+                for rhs in values {
+                    let mut expected = f64::from_bits(lhs);
+                    let right = f64::from_bits(rhs);
+                    // SAFETY: SSE2 is required on x86_64. Exact instruction
+                    // order gives an independent oracle even for NaN payloads.
+                    unsafe {
+                        if multiply {
+                            ::core::arch::asm!("mulsd {left}, {right}",
+                                left = inout(xmm_reg) expected,
+                                right = in(xmm_reg) right,
+                                options(nostack, nomem));
+                        } else {
+                            ::core::arch::asm!("addsd {left}, {right}",
+                                left = inout(xmm_reg) expected,
+                                right = in(xmm_reg) right,
+                                options(nostack, nomem));
+                        }
+                    }
+                    let first_bits = expected.to_bits();
+                    // Match the dependent add without Rust NaN canonicalization.
+                    unsafe {
+                        ::core::arch::asm!("addsd {left}, {right}",
+                            left = inout(xmm_reg) expected,
+                            right = in(xmm_reg) 0.0_f64,
+                            options(nostack, nomem));
+                    }
+                    let mut file = vec![0xfeed_1234_dead_beef_u64;
+                        crate::file::register_file_bytes() / 8];
+                    file[base] = lhs;
+                    file[base + 1] = rhs;
+                    file[base + 29] = 0;
+                    let mut expected_file = file.clone();
+                    expected_file[base + usize::from(destination.number())] = first_bits;
+                    expected_file[base + 30] = expected.to_bits();
+                    let mut linear = [0xa5_u8; 64];
+                    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+                    assert_eq!(file, expected_file,
+                        "multiply={multiply}, destination={destination:?}, lhs={lhs:x}, rhs={rhs:x}");
+                    assert_eq!(linear, [0xa5_u8; 64]);
+                }
+            }
+        }
+    }
 }
 
 /// The narrow low-bits row is a load, a conjunction and a store.

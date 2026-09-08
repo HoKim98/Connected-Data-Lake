@@ -200,6 +200,12 @@ macro_rules! read {
         <$kind>::try_from($fields.auxiliary)
             .map_err(|_| Error::module(ErrorKind::InvalidSection))?
     };
+    ($fields:ident, $kind:ty, (spill_slot)) => {
+        $crate::spill::Slot {
+            index: u16::try_from($fields.auxiliary)
+                .map_err(|_| Error::module(ErrorKind::InvalidSection))?,
+        }
+    };
     ($fields:ident, $kind:ty, (step)) => {
         $fields.step
     };
@@ -407,7 +413,7 @@ mod tests {
             );
         }
 
-        assert_eq!(walked, 604, "the walk did not reach every row");
+        assert_eq!(walked, 606, "the walk did not reach every row");
     }
 
     #[test]
@@ -493,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             refused.len() + built.len(),
-            604,
+            606,
             "the walk did not reach every row of the registry",
         );
     }
@@ -658,7 +664,7 @@ mod tests {
         );
         assert_eq!(
             (refused.len(), built.len(), refused.len() + built.len()),
-            (70, 534, 604),
+            (70, 536, 606),
             "the walk did not reach every row of the registry",
         );
     }

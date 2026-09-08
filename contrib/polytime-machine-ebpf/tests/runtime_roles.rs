@@ -162,7 +162,7 @@ fn unrelated_indirect_host_call_remains_an_ebpf_helper_call() {
     .expect("an unrelated eBPF helper call is emitted");
     Emitter::close(&mut machine).expect("the record closes");
 
-    assert_eq!(machine.instructions().len(), 1);
+    assert_eq!(machine.instructions().len(), 2);
     assert_eq!(machine.instructions()[0].opcode, JMP | OP_CALL);
     assert_eq!(machine.instructions()[0].immediate, i32::from(HELPER));
 
@@ -177,7 +177,7 @@ fn unrelated_indirect_host_call_remains_an_ebpf_helper_call() {
         },
     )
     .expect("the unrelated helper call is selected");
-    let mut bytes = [0_u8; INSTRUCTION_BYTES];
+    let mut bytes = [0_u8; 2 * INSTRUCTION_BYTES];
     let written = Emitter::finish(
         &machine,
         Finishing {
@@ -186,8 +186,12 @@ fn unrelated_indirect_host_call_remains_an_ebpf_helper_call() {
         },
     )
     .expect("the unrelated helper selection is written");
-    assert_eq!(written, INSTRUCTION_BYTES);
-    assert_eq!(Insn::from_bytes(bytes).immediate, i32::from(HELPER));
+    assert_eq!(written, 2 * INSTRUCTION_BYTES);
+    assert_eq!(
+        Insn::from_bytes(bytes[..INSTRUCTION_BYTES].try_into().unwrap())
+            .immediate,
+        i32::from(HELPER)
+    );
 }
 
 #[test]

@@ -160,7 +160,8 @@ pub const fn trailing_landing_bytes(opcode: Opcode) -> Option<usize> {
         | WireOperand::PackedRegisterWord
         | WireOperand::PackedShiftWord
         | WireOperand::GuardedAddressWord
-        | WireOperand::FrameSaveWord => None,
+        | WireOperand::FrameSaveWord
+        | WireOperand::SpillSlot => None,
     }
 }
 

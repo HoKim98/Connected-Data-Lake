@@ -266,6 +266,7 @@ pub const fn schema(opcode: Opcode) -> Schema {
             wide_multiply: true,
             ..NOTHING
         },
+        OperandLayout::IntegerSpill | OperandLayout::IntegerRestore => NOTHING,
         OperandLayout::EpipeRunHost => NOTHING,
         OperandLayout::PacketAbsolute
         | OperandLayout::PacketIndirect

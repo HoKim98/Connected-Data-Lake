@@ -71,6 +71,19 @@ struct Loading<'a> {
 }
 
 fn load(loading: Loading<'_>) -> Result<OwnedFd, String> {
+    // These machine fixtures lend the context in guest X1. The kernel
+    // supplies native R1 (guest X0), so initialize that named input first.
+    let mut words = vec![Insn {
+        opcode: 0xbf,
+        registers: 0x12,
+        offset: 0,
+        immediate: 0,
+    }];
+    words.extend_from_slice(loading.words);
+    let loading = Loading {
+        words: &words,
+        program_type: loading.program_type,
+    };
     let code: Vec<_> = loading.words.iter().flat_map(Insn::bytes).collect();
     let mut attribute = [0_u8; 160];
     let mut log = vec![0_u8; 1 << 20];
@@ -462,7 +475,7 @@ fn unsigned_prefix_limits_are_refused_before_instruction_mutation() {
         assert!(bytes.iter().all(|byte| *byte == 0));
     }
     let mut machine = BpfMachine::<10, 32>::default();
-    machine.open(0).unwrap();
+    assert!(machine.open(0).is_err());
     assert!(
         machine
             .emit(&OpCode::PacketDataRange(operands::PacketDataRange {
@@ -806,163 +819,345 @@ fn called(arguments: Arguments<'_>) -> OpCode<'static> {
     let Arguments { sources, record } = arguments;
     match sources {
         [argument0] => OpCode::Call1(operands::Call1 {
-            argument0: integer(*argument0), record,
+            argument0: integer(*argument0),
+            record,
         }),
         [argument0, argument1] => OpCode::Call2(operands::Call2 {
-            argument0: integer(*argument0), argument1: integer(*argument1), record,
+            argument0: integer(*argument0),
+            argument1: integer(*argument1),
+            record,
         }),
         [argument0, argument1, argument2] => OpCode::Call3(operands::Call3 {
-            argument0: integer(*argument0), argument1: integer(*argument1),
-            argument2: integer(*argument2), record,
+            argument0: integer(*argument0),
+            argument1: integer(*argument1),
+            argument2: integer(*argument2),
+            record,
         }),
-        [argument0, argument1, argument2, argument3] => OpCode::Call4(operands::Call4 {
-            argument0: integer(*argument0), argument1: integer(*argument1),
-            argument2: integer(*argument2), argument3: integer(*argument3), record,
-        }),
+        [argument0, argument1, argument2, argument3] => {
+            OpCode::Call4(operands::Call4 {
+                argument0: integer(*argument0),
+                argument1: integer(*argument1),
+                argument2: integer(*argument2),
+                argument3: integer(*argument3),
+                record,
+            })
+        }
         _ => panic!("a placed local call has one through four arguments"),
     }
 }
 
 #[test]
 fn every_call_argument_alias_preserves_order_and_callee_saved_registers() {
-    if !privileged("every_call_argument_alias_preserves_order_and_callee_saved_registers") {
+    if !privileged(
+        "every_call_argument_alias_preserves_order_and_callee_saved_registers",
+    ) {
         return;
     }
     for arity in 1..=4 {
         for combination in 0..9_usize.pow(arity) {
             let mut remainder = combination;
-            let sources: Vec<_> = (0..arity).map(|_| {
-                let register = Register::EVERY[remainder % 9];
-                remainder /= 9;
-                register
-            }).collect();
+            let sources: Vec<_> = (0..arity)
+                .map(|_| {
+                    let register = Register::EVERY[remainder % 9];
+                    remainder /= 9;
+                    register
+                })
+                .collect();
             let expected = sources.iter().fold(0_u32, |sum, register| {
                 sum * 10 + u32::from(register.number()) + 17
             });
-            let mut caller: Vec<_> = Register::EVERY[..9].iter().map(|register| {
-                OpCode::Xconst64(operands::Xconst64 {
-                    into: integer(*register), immediate: i64::from(register.number()) + 17,
+            let mut caller: Vec<_> = Register::EVERY[..9]
+                .iter()
+                .map(|register| {
+                    OpCode::Xconst64(operands::Xconst64 {
+                        into: integer(*register),
+                        immediate: i64::from(register.number()) + 17,
+                    })
                 })
-            }).collect();
-            caller.push(called(Arguments { sources: &sources, record: 1 }));
+                .collect();
+            caller.push(called(Arguments {
+                sources: &sources,
+                record: 1,
+            }));
             for register in [Register::R6, Register::R7, Register::R8] {
                 caller.push(OpCode::BrIfXneq64I8(operands::BrIfXneq64I8 {
-                    lhs: integer(register), rhs: register.number() + 17, target: 14,
+                    lhs: integer(register),
+                    rhs: register.number() + 17,
+                    target: 14,
                 }));
             }
             caller.extend([
                 OpCode::Ret(operands::Ret {}),
-                OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R0), immediate: 0 }),
+                OpCode::Xconst64(operands::Xconst64 {
+                    into: integer(Register::R0),
+                    immediate: 0,
+                }),
                 OpCode::Ret(operands::Ret {}),
             ]);
             let mut callee = vec![
-                OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R6), immediate: -1 }),
-                OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R7), immediate: -1 }),
-                OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R8), immediate: 10 }),
+                OpCode::Xconst64(operands::Xconst64 {
+                    into: integer(Register::R6),
+                    immediate: -1,
+                }),
+                OpCode::Xconst64(operands::Xconst64 {
+                    into: integer(Register::R7),
+                    immediate: -1,
+                }),
+                OpCode::Xconst64(operands::Xconst64 {
+                    into: integer(Register::R8),
+                    immediate: 10,
+                }),
             ];
             for argument in 1..arity {
                 callee.extend([
                     OpCode::XMul64(operands::XMul64 {
-                        into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R8),
+                        into: integer(Register::R0),
+                        lhs: integer(Register::R0),
+                        rhs: integer(Register::R8),
                     }),
                     OpCode::Xadd64(operands::Xadd64 {
-                        into: integer(Register::R0), lhs: integer(Register::R0),
+                        into: integer(Register::R0),
+                        lhs: integer(Register::R0),
                         rhs: integer(Register::EVERY[argument as usize]),
                     }),
                 ]);
             }
             callee.push(OpCode::Ret(operands::Ret {}));
-            let words = linked(Records { bodies: &[caller, callee] });
-            let program = load(Loading { words: &words, program_type: ProgramType::Xdp })
-                .unwrap_or_else(|log| panic!("{sources:?}: {log}"));
-            assert_eq!(run(Running { program: &program, packet: &[0; 64], linear_bytes: None }), expected, "{sources:?}");
+            let words = linked(Records {
+                bodies: &[caller, callee],
+            });
+            let program = load(Loading {
+                words: &words,
+                program_type: ProgramType::Xdp,
+            })
+            .unwrap_or_else(|log| panic!("{sources:?}: {log}"));
+            assert_eq!(
+                run(Running {
+                    program: &program,
+                    packet: &[0; 64],
+                    linear_bytes: None
+                }),
+                expected,
+                "{sources:?}"
+            );
         }
     }
 }
 
 #[test]
 fn nested_placed_calls_retain_the_original_packet_range_proof() {
-    if !privileged("nested_placed_calls_retain_the_original_packet_range_proof") {
+    if !privileged("nested_placed_calls_retain_the_original_packet_range_proof")
+    {
         return;
     }
     let caller = vec![
-        called(Arguments { sources: &[Register::R1], record: 1 }),
+        called(Arguments {
+            sources: &[Register::R1],
+            record: 1,
+        }),
         OpCode::Ret(operands::Ret {}),
     ];
     let window = vec![
-        OpCode::PacketDataStart(operands::PacketDataStart { answer: integer(Register::R1), context: integer(Register::R0) }),
-        OpCode::PacketDataEnd(operands::PacketDataEnd { answer: integer(Register::R0), context: integer(Register::R0) }),
-        called(Arguments { sources: &[Register::R1, Register::R0], record: 2 }),
+        OpCode::PacketDataStart(operands::PacketDataStart {
+            answer: integer(Register::R1),
+            context: integer(Register::R0),
+        }),
+        OpCode::PacketDataEnd(operands::PacketDataEnd {
+            answer: integer(Register::R0),
+            context: integer(Register::R0),
+        }),
+        called(Arguments {
+            sources: &[Register::R1, Register::R0],
+            record: 2,
+        }),
         OpCode::Ret(operands::Ret {}),
     ];
     let checked = vec![
         OpCode::PacketDataRange(operands::PacketDataRange {
-            answer: integer(Register::R2), start: integer(Register::R0), end: integer(Register::R1), length: 16,
+            answer: integer(Register::R2),
+            start: integer(Register::R0),
+            end: integer(Register::R1),
+            length: 16,
         }),
-        called(Arguments { sources: &[Register::R0, Register::R1, Register::R2], record: 3 }),
+        called(Arguments {
+            sources: &[Register::R0, Register::R1, Register::R2],
+            record: 3,
+        }),
         OpCode::Ret(operands::Ret {}),
     ];
     let forwarded = vec![
-        OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R3), immediate: 41 }),
-        called(Arguments { sources: &[Register::R0, Register::R1, Register::R2, Register::R3], record: 4 }),
+        OpCode::Xconst64(operands::Xconst64 {
+            into: integer(Register::R3),
+            immediate: 41,
+        }),
+        called(Arguments {
+            sources: &[Register::R0, Register::R1, Register::R2, Register::R3],
+            record: 4,
+        }),
         OpCode::Ret(operands::Ret {}),
     ];
     let read = vec![
-        OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 { lhs: integer(Register::R2), rhs: 0, target: 3 }),
-        OpCode::XLoad8U32O64(operands::XLoad8U32O64 { value: integer(Register::R0), base: integer(Register::R0), displacement: 15 }),
+        OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 {
+            lhs: integer(Register::R2),
+            rhs: 0,
+            target: 3,
+        }),
+        OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+            value: integer(Register::R0),
+            base: integer(Register::R0),
+            displacement: 15,
+        }),
         OpCode::Ret(operands::Ret {}),
-        OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R0), immediate: 1 }),
+        OpCode::Xconst64(operands::Xconst64 {
+            into: integer(Register::R0),
+            immediate: 1,
+        }),
         OpCode::Ret(operands::Ret {}),
     ];
-    let words = linked(Records { bodies: &[caller, window, checked, forwarded, read] });
-    let program = load(Loading { words: &words, program_type: ProgramType::Xdp }).unwrap();
+    let words = linked(Records {
+        bodies: &[caller, window, checked, forwarded, read],
+    });
+    let program = load(Loading {
+        words: &words,
+        program_type: ProgramType::Xdp,
+    })
+    .unwrap();
     for length in [14, 15, 16, 64] {
-        assert_eq!(run(Running { program: &program, packet: &vec![2; length], linear_bytes: None }), if length < 16 { 1 } else { 2 });
+        assert_eq!(
+            run(Running {
+                program: &program,
+                packet: &vec![2; length],
+                linear_bytes: None
+            }),
+            if length < 16 { 1 } else { 2 }
+        );
     }
 }
 
 #[test]
 fn placed_call_returns_a_window_in_the_callers_allocated_frame() {
-    if !privileged("placed_call_returns_a_window_in_the_callers_allocated_frame") {
+    if !privileged(
+        "placed_call_returns_a_window_in_the_callers_allocated_frame",
+    ) {
         return;
     }
     let caller = vec![
-        OpCode::PushFrameSave(operands::PushFrameSave { extent: core::num::NonZeroU32::new(16), preserved: 0 }),
-        OpCode::XmovFp(operands::XmovFp { into: integer(Register::R8) }),
-        called(Arguments { sources: &[Register::R8, Register::R1], record: 1 }),
-        OpCode::XLoad64LeO64(operands::XLoad64LeO64 { value: integer(Register::R2), base: integer(Register::R8), displacement: 0 }),
-        OpCode::XLoad64LeO64(operands::XLoad64LeO64 { value: integer(Register::R3), base: integer(Register::R8), displacement: 8 }),
-        OpCode::PacketDataRange(operands::PacketDataRange { answer: integer(Register::R0), start: integer(Register::R2), end: integer(Register::R3), length: 16 }),
-        OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 { lhs: integer(Register::R0), rhs: 0, target: 10 }),
-        OpCode::XLoad8U32O64(operands::XLoad8U32O64 { value: integer(Register::R0), base: integer(Register::R2), displacement: 15 }),
-        OpCode::PopFrameRestore(operands::PopFrameRestore { extent: core::num::NonZeroU32::new(16), preserved: 0 }),
+        OpCode::PushFrameSave(operands::PushFrameSave {
+            extent: core::num::NonZeroU32::new(16),
+            preserved: 0,
+        }),
+        OpCode::XmovFp(operands::XmovFp {
+            into: integer(Register::R8),
+        }),
+        called(Arguments {
+            sources: &[Register::R8, Register::R1],
+            record: 1,
+        }),
+        OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+            value: integer(Register::R2),
+            base: integer(Register::R8),
+            displacement: 0,
+        }),
+        OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+            value: integer(Register::R3),
+            base: integer(Register::R8),
+            displacement: 8,
+        }),
+        OpCode::PacketDataRange(operands::PacketDataRange {
+            answer: integer(Register::R0),
+            start: integer(Register::R2),
+            end: integer(Register::R3),
+            length: 16,
+        }),
+        OpCode::BrIfXeq64I8(operands::BrIfXeq64I8 {
+            lhs: integer(Register::R0),
+            rhs: 0,
+            target: 10,
+        }),
+        OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+            value: integer(Register::R0),
+            base: integer(Register::R2),
+            displacement: 15,
+        }),
+        OpCode::PopFrameRestore(operands::PopFrameRestore {
+            extent: core::num::NonZeroU32::new(16),
+            preserved: 0,
+        }),
         OpCode::Ret(operands::Ret {}),
-        OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R0), immediate: 1 }),
-        OpCode::PopFrameRestore(operands::PopFrameRestore { extent: core::num::NonZeroU32::new(16), preserved: 0 }),
+        OpCode::Xconst64(operands::Xconst64 {
+            into: integer(Register::R0),
+            immediate: 1,
+        }),
+        OpCode::PopFrameRestore(operands::PopFrameRestore {
+            extent: core::num::NonZeroU32::new(16),
+            preserved: 0,
+        }),
         OpCode::Ret(operands::Ret {}),
     ];
     let callee = vec![
-        OpCode::PacketDataStart(operands::PacketDataStart { answer: integer(Register::R2), context: integer(Register::R1) }),
-        OpCode::PacketDataEnd(operands::PacketDataEnd { answer: integer(Register::R3), context: integer(Register::R1) }),
-        OpCode::XStore64LeO64(operands::XStore64LeO64 { value: integer(Register::R2), base: integer(Register::R0), displacement: 0 }),
-        OpCode::XStore64LeO64(operands::XStore64LeO64 { value: integer(Register::R3), base: integer(Register::R0), displacement: 8 }),
-        OpCode::Xconst64(operands::Xconst64 { into: integer(Register::R0), immediate: 0 }),
+        OpCode::PacketDataStart(operands::PacketDataStart {
+            answer: integer(Register::R2),
+            context: integer(Register::R1),
+        }),
+        OpCode::PacketDataEnd(operands::PacketDataEnd {
+            answer: integer(Register::R3),
+            context: integer(Register::R1),
+        }),
+        OpCode::XStore64LeO64(operands::XStore64LeO64 {
+            value: integer(Register::R2),
+            base: integer(Register::R0),
+            displacement: 0,
+        }),
+        OpCode::XStore64LeO64(operands::XStore64LeO64 {
+            value: integer(Register::R3),
+            base: integer(Register::R0),
+            displacement: 8,
+        }),
+        OpCode::Xconst64(operands::Xconst64 {
+            into: integer(Register::R0),
+            immediate: 0,
+        }),
         OpCode::Ret(operands::Ret {}),
     ];
-    let words = linked(Records { bodies: &[caller, callee] });
-    let program = load(Loading { words: &words, program_type: ProgramType::Xdp }).unwrap();
+    let words = linked(Records {
+        bodies: &[caller, callee],
+    });
+    let program = load(Loading {
+        words: &words,
+        program_type: ProgramType::Xdp,
+    })
+    .unwrap();
     for length in [14, 15, 16, 64] {
-        assert_eq!(run(Running { program: &program, packet: &vec![2; length], linear_bytes: None }), if length < 16 { 1 } else { 2 });
+        assert_eq!(
+            run(Running {
+                program: &program,
+                packet: &vec![2; length],
+                linear_bytes: None
+            }),
+            if length < 16 { 1 } else { 2 }
+        );
     }
 }
 
 #[test]
 fn invalid_call_placements_are_refused_before_instruction_mutation() {
     for opcode in [
-        called(Arguments { sources: &[Register::R9], record: 1 }),
-        called(Arguments { sources: &[Register::R0, Register::R9], record: 1 }),
-        called(Arguments { sources: &[Register::R0, Register::R1, Register::R9], record: 1 }),
-        called(Arguments { sources: &[Register::R0, Register::R1, Register::R2, Register::R9], record: 1 }),
+        called(Arguments {
+            sources: &[Register::R9],
+            record: 1,
+        }),
+        called(Arguments {
+            sources: &[Register::R0, Register::R9],
+            record: 1,
+        }),
+        called(Arguments {
+            sources: &[Register::R0, Register::R1, Register::R9],
+            record: 1,
+        }),
+        called(Arguments {
+            sources: &[Register::R0, Register::R1, Register::R2, Register::R9],
+            record: 1,
+        }),
     ] {
         let mut machine = Machine::default();
         machine.open(0).unwrap();
@@ -971,17 +1166,169 @@ fn invalid_call_placements_are_refused_before_instruction_mutation() {
         assert!(machine.relocations().is_empty());
     }
     for arity in 1..=4 {
-        let opcode = called(Arguments { sources: &Register::EVERY[..arity], record: 1 });
+        let opcode = called(Arguments {
+            sources: &Register::EVERY[..arity],
+            record: 1,
+        });
         let mut machine = Machine::default();
         machine.open(0).unwrap();
-        machine.emit(&OpCode::StackAlloc32(operands::StackAlloc32 { word: 448 })).unwrap();
+        machine
+            .emit(&OpCode::StackAlloc32(operands::StackAlloc32 { word: 448 }))
+            .unwrap();
         assert!(machine.emit(&opcode).is_err());
         assert!(machine.instructions().is_empty());
         assert!(machine.relocations().is_empty());
     }
     let mut machine = BpfMachine::<9, 3>::default();
     machine.open(0).unwrap();
-    assert!(machine.emit(&called(Arguments { sources: &[Register::R1], record: 1 })).is_err());
+    assert!(
+        machine
+            .emit(&called(Arguments {
+                sources: &[Register::R1],
+                record: 1
+            }))
+            .is_err()
+    );
     assert!(machine.instructions().is_empty());
     assert!(machine.relocations().is_empty());
+}
+
+#[test]
+fn private_native_return_register_preserves_atomic_named_operands() {
+    if !privileged(
+        "private_native_return_register_preserves_atomic_named_operands",
+    ) {
+        return;
+    }
+    for width in [32, 64] {
+        for into in Register::EVERY[..8].iter().copied() {
+            for operand in Register::EVERY[..8].iter().copied() {
+                for expected in [17, 18] {
+                    let rows = [
+                        OpCode::PushFrameSave(operands::PushFrameSave {
+                            extent: core::num::NonZeroU32::new(16),
+                            preserved: 0,
+                        }),
+                        OpCode::XmovFp(operands::XmovFp {
+                            into: integer(Register::R8),
+                        }),
+                        OpCode::Xconst64(operands::Xconst64 {
+                            into: integer(Register::R7),
+                            immediate: 17,
+                        }),
+                        OpCode::XStore64LeO64(operands::XStore64LeO64 {
+                            value: integer(Register::R7),
+                            base: integer(Register::R8),
+                            displacement: 0,
+                        }),
+                        OpCode::Xconst64(operands::Xconst64 {
+                            into: integer(into),
+                            immediate: expected,
+                        }),
+                        OpCode::Xconst64(operands::Xconst64 {
+                            into: integer(operand),
+                            immediate: 23,
+                        }),
+                        if width == 32 {
+                            OpCode::AtomicCompareAndSwapI32Little(
+                                operands::AtomicCompareAndSwapI32Little {
+                                    into: integer(into),
+                                    base: integer(Register::R8),
+                                    operand: integer(operand),
+                                    displacement: 0,
+                                },
+                            )
+                        } else {
+                            OpCode::AtomicCompareAndSwapI64Little(
+                                operands::AtomicCompareAndSwapI64Little {
+                                    into: integer(into),
+                                    base: integer(Register::R8),
+                                    operand: integer(operand),
+                                    displacement: 0,
+                                },
+                            )
+                        },
+                        OpCode::BrIfXneq64I8(operands::BrIfXneq64I8 {
+                            lhs: integer(into),
+                            rhs: 17,
+                            target: 10,
+                        }),
+                        OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
+                            value: integer(Register::R0),
+                            base: integer(Register::R8),
+                            displacement: 0,
+                        }),
+                        OpCode::Ret(operands::Ret {}),
+                        OpCode::Xconst64(operands::Xconst64 {
+                            into: integer(Register::R0),
+                            immediate: 0,
+                        }),
+                        OpCode::Ret(operands::Ret {}),
+                    ];
+                    let words = emitted(&rows);
+                    assert_eq!(selected(&rows), words);
+                    let program = load(Loading {
+                        words: &words,
+                        program_type: ProgramType::Xdp,
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        run(Running {
+                            program: &program,
+                            packet: &[0; 64],
+                            linear_bytes: None
+                        }),
+                        if expected == 17 && into != operand {
+                            23
+                        } else {
+                            17
+                        },
+                        "{width}, {into:?}, {operand:?}, {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn native_kernel_helper_returns_through_the_polyasm_answer_register() {
+    if !privileged(
+        "native_kernel_helper_returns_through_the_polyasm_answer_register",
+    ) {
+        return;
+    }
+    let rows = [
+        OpCode::CallIndirectHost(operands::CallIndirectHost { syscall: 5 }),
+        OpCode::BrIfXugt64U8(operands::BrIfXugt64U8 {
+            lhs: integer(Register::R0),
+            rhs: 0,
+            target: 4,
+        }),
+        OpCode::Xconst64(operands::Xconst64 {
+            into: integer(Register::R0),
+            immediate: 1,
+        }),
+        OpCode::Ret(operands::Ret {}),
+        OpCode::Xconst64(operands::Xconst64 {
+            into: integer(Register::R0),
+            immediate: 2,
+        }),
+        OpCode::Ret(operands::Ret {}),
+    ];
+    let words = emitted(&rows);
+    assert_eq!(selected(&rows), words);
+    let program = load(Loading {
+        words: &words,
+        program_type: ProgramType::Xdp,
+    })
+    .unwrap();
+    assert_eq!(
+        run(Running {
+            program: &program,
+            packet: &[0; 64],
+            linear_bytes: None
+        }),
+        2
+    );
 }

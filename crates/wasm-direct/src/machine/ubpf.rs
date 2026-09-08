@@ -42,17 +42,34 @@ impl Selection {
             .transpose()?
             .unwrap_or_default();
         let mut memory = initial.clone();
+        let packet = self.packet.read()?;
+        let contexts: Vec<_> = packet
+            .as_deref()
+            .map(|bytes| self.packet.context(bytes))
+            .into_iter()
+            .collect();
         let mut machine =
             polytime_machine_ubpf::UbpfMachine::<10, 4096, 64>::new(
                 &mut memory,
                 polytime_machine_ubpf::UbpfMachineOptions::default(),
             );
         machine.adopt(0, &instructions)?;
-        self.measure(Measuring {
+        machine.bind_packets(polytime_machine_ubpf::Packets {
+            contexts: &contexts,
+        })?;
+        let timings = self.measure(Measuring {
             machine: &mut machine,
             entry: 0,
+            initial: contexts.first().map(|context| RegisterValue {
+                register: Register::R0,
+                value: context.address.value,
+            }),
             memory: &initial,
             samples,
-        })
+        })?;
+        if let Some(packet) = packet.as_deref() {
+            self.packet.save(packet)?;
+        }
+        Ok(timings)
     }
 }

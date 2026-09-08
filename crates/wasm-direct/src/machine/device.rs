@@ -116,6 +116,7 @@ pub(super) struct Execution<'a> {
     pub record: u32,
     pub samples: usize,
     pub target: Target,
+    pub vm: &'a vm::Options,
 }
 
 impl Options {
@@ -193,7 +194,23 @@ impl Options {
         if self.machine_yosys.is_some() && target != Target::Verilog {
             bail!(InvalidInput, "Yosys selection requires the verilog target")
         }
+        if target == Target::Dpu && self.machine_device_runner.is_none() {
+            if !self.machine_device_runner_arg.is_empty()
+                || !self.machine_device_arg.is_empty()
+                || self.machine_device_place.is_some()
+                || self.machine_device_expect_exit != 0
+            {
+                bail!(
+                    InvalidInput,
+                    "DPU CPU execution uses --machine-executor, --machine-arg and --machine-expect-exit; device options require an explicit runner"
+                )
+            }
+        }
         Ok(())
+    }
+
+    pub(super) fn runner_selected(&self) -> bool {
+        self.machine_device_runner.is_some()
     }
 
     #[inline]
@@ -284,7 +301,7 @@ impl Options {
                 architecture,
             }
         };
-        let runner = self.runner(None)?;
+        let runner = self.runner()?;
         self.measure(samples, || {
             run_custom(RunP4Custom {
                 runner: &runner,
@@ -354,7 +371,7 @@ impl Options {
         let entry =
             Identifier::checked(&format!("{}_entry", options.module_prefix))
                 .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
-        let runner = self.runner(None)?;
+        let runner = self.runner()?;
         self.measure(execution.samples, || {
             run_cuda(CudaRun {
                 launcher: &runner,
@@ -415,7 +432,7 @@ impl Options {
             ".text\n.globl _start\n.type _start, %function\n_start:\n    \
              adrp x19, polytime_memory\n    add x19, x19, \
              :lo12:polytime_memory\n    bl {}_r{}\n    mov x8, #93\n    \
-             svc #0\n.size _start, . - _start\n.bss\n.balign 16\n\
+             svc #0\n.size _start, . - _start\n.data\n.balign 16\n\
              polytime_memory:\n    .incbin \"{memory}\"\n",
             options.module_prefix, execution.record,
         )
@@ -445,9 +462,14 @@ impl Options {
             })
             .map(|built| built.artifact)
             .map_err(device_error)?;
-        let default = (self.place() == Place::VirtualMachine)
-            .then(|| PathBuf::from("qemu-aarch64"));
-        let runner = self.runner(default.as_deref())?;
+        if self.machine_device_runner.is_none() {
+            return execution.vm.execute(vm::Execution {
+                source: executable.path(),
+                target: Target::Aarch64,
+                samples: execution.samples,
+            });
+        }
+        let runner = self.runner()?;
         self.measure(execution.samples, || {
             run_dpu(RunDpu {
                 runner: &runner,
@@ -469,7 +491,7 @@ impl Options {
             directory.path(),
             None,
         )?;
-        let runner = self.runner(None)?;
+        let runner = self.runner()?;
         if !self.machine_device_arg.is_empty() {
             bail!(
                 InvalidInput,
@@ -550,11 +572,10 @@ impl Options {
         Ok(timings)
     }
 
-    fn runner(&self, default: Option<&Path>) -> Result<ExternalCommand> {
+    fn runner(&self) -> Result<ExternalCommand> {
         let executable = self
             .machine_device_runner
             .as_deref()
-            .or(default)
             .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
         Ok(ExternalCommand {
             executable: executable.into(),

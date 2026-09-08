@@ -37,4 +37,5 @@ pub fn polyasm_entry(context: &polyasm::PacketContext) -> u32 {
 pub fn prove_filter() {
     use polyasm::property::{XDP, arch, require_always};
     require_always::<XDP, arch::Xdp, _>(filter);
+    require_always::<XDP, arch::Xdp, _>(polyasm_entry);
 }

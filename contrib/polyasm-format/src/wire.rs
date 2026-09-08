@@ -247,6 +247,9 @@ pub enum WireOperand {
     /// [`crate::saved`] is what halves it, and is the one statement of which
     /// half is which.
     FrameSaveWord,
+
+    /// An invocation-private slot identity, never a guest byte address.
+    SpillSlot,
 }
 
 /// How many times one field's bytes appear.
@@ -528,6 +531,12 @@ pub const fn fields(layout: OperandLayout) -> &'static [WireField] {
             WireOperand::Register(SchemaSlot::Second) => Once(One),
             WireOperand::Register(SchemaSlot::Third) => Once(One),
         },
+        OperandLayout::IntegerSpill | OperandLayout::IntegerRestore => {
+            wire_fields! {
+                WireOperand::Register(SchemaSlot::First) => Once(One),
+                WireOperand::SpillSlot => Once(Two),
+            }
+        }
         OperandLayout::PacketRange => wire_fields! {
             WireOperand::Register(SchemaSlot::First) => Once(One),
             WireOperand::Register(SchemaSlot::Second) => Once(One),
@@ -773,7 +782,7 @@ mod tests {
 
         assert_eq!(
             (mapped, agreeing + packed, agreeing, packed),
-            (every_opcode().len(), mapped, 481, 123),
+            (every_opcode().len(), mapped, 483, 123),
             "the map does not cover every row the registry names",
         );
     }
@@ -914,7 +923,7 @@ mod tests {
 
         assert_eq!(
             (schemas.len(), placed + counted, counted, carries_wide),
-            (63, 161, 1, 2),
+            (65, 165, 1, 2),
             "the maps do not place their fields where they are written",
         );
         assert_eq!(
@@ -987,7 +996,7 @@ mod tests {
                 neither,
                 branching + calling + unconditional + stray + neither,
             ),
-            (62, 5, 3, 0, 534, every_opcode().len()),
+            (62, 5, 3, 0, 536, every_opcode().len()),
             "the transfer readings do not agree with the maps' tails",
         );
     }

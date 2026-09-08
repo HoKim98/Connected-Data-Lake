@@ -121,6 +121,109 @@ fn ubpf_and_verilog_execute_and_check_actual_register_results() {
 }
 
 #[test]
+fn independent_bpf_packet_context_survives_artifact_and_sample_boundaries() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "ubpf-packet",
+        rows: &[
+            OpCode::PacketDataStart(operands::PacketDataStart {
+                answer: integer(Register::R1),
+                context: integer(Register::R0),
+            }),
+            OpCode::PacketDataEnd(operands::PacketDataEnd {
+                answer: integer(Register::R2),
+                context: integer(Register::R0),
+            }),
+            OpCode::PacketDataRange(operands::PacketDataRange {
+                answer: integer(Register::R3),
+                start: integer(Register::R1),
+                end: integer(Register::R2),
+                length: 14,
+            }),
+            OpCode::Xconst32(operands::Xconst32 {
+                into: integer(Register::R0),
+                immediate: 1,
+            }),
+            OpCode::BrIfNot(operands::BrIfNot {
+                condition: integer(Register::R3),
+                target: 6,
+            }),
+            OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 13,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "ubpf"],
+    }));
+    let artifact = source.with_extension("bpf");
+    let packet = directory.path().join("packet.bin");
+    let output = directory.path().join("returned.bin");
+    for source in [&source, &artifact] {
+        assert!(
+            !run(Run {
+                source,
+                arguments: &["run", "--machine", "ubpf"],
+            })
+            .status
+            .success()
+        );
+        for length in [0, 13, 14] {
+            let bytes = vec![42; length];
+            std::fs::write(&packet, &bytes).unwrap();
+            let expected = if length == 14 { "r0=42" } else { "r0=1" };
+            let mut arguments = vec![
+                "run",
+                "--machine",
+                "ubpf",
+                "--machine-packet",
+                packet.to_str().unwrap(),
+                "--machine-packet-output",
+                output.to_str().unwrap(),
+                "--machine-expect",
+                expected,
+            ];
+            success(run(Run {
+                source,
+                arguments: &arguments,
+            }));
+            assert_eq!(std::fs::read(&output).unwrap(), bytes);
+            #[cfg(feature = "bench")]
+            {
+                let csv = directory.path().join("PERF.csv");
+                let mut benchmark = arguments.clone();
+                benchmark[0] = "bench";
+                benchmark.extend_from_slice(&[
+                    "--sample-size",
+                    "3",
+                    "--machine-perf",
+                    csv.to_str().unwrap(),
+                ]);
+                success(run(Run {
+                    source,
+                    arguments: &benchmark,
+                }));
+                assert_eq!(std::fs::read(&output).unwrap(), bytes);
+            }
+            arguments.extend_from_slice(&["--machine-register", "r0=0"]);
+            assert!(
+                !run(Run {
+                    source,
+                    arguments: &arguments
+                })
+                .status
+                .success()
+            );
+        }
+    }
+}
+
+#[test]
 fn independent_bpf_artifacts_preserve_inputs_memory_and_sample_resets() {
     let directory = tempfile::tempdir().unwrap();
     let source = fixture(Fixture {
@@ -308,13 +411,7 @@ fn dpu_runs_real_aarch64_code_in_qemu_and_benchmarks_the_runner() {
     });
     success(run(Run {
         source: &source,
-        arguments: &[
-            "run",
-            "--machine",
-            "dpu",
-            "--machine-device-expect-exit",
-            "42",
-        ],
+        arguments: &["run", "--machine", "dpu", "--machine-expect-exit", "42"],
     }));
     #[cfg(feature = "bench")]
     {
@@ -325,7 +422,7 @@ fn dpu_runs_real_aarch64_code_in_qemu_and_benchmarks_the_runner() {
                 "bench",
                 "--machine",
                 "dpa",
-                "--machine-device-expect-exit",
+                "--machine-expect-exit",
                 "42",
                 "--sample-size",
                 "2",
@@ -336,6 +433,66 @@ fn dpu_runs_real_aarch64_code_in_qemu_and_benchmarks_the_runner() {
         let recorded = std::fs::read_to_string(csv).unwrap();
         assert!(recorded.contains("polytime-machine-dpu"));
         assert!(recorded.contains(",2,"));
+    }
+}
+
+#[test]
+fn dpu_qemu_owns_deadlines_and_refuses_conflicting_runner_options() {
+    assert!(
+        [
+            "aarch64-linux-gnu-as",
+            "aarch64-linux-gnu-ld",
+            "qemu-aarch64",
+        ]
+        .into_iter()
+        .all(available),
+        "DPU execution requires the AArch64 assembler, linker and QEMU"
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "dpu-infinite-loop",
+        rows: &[
+            OpCode::Br(operands::Br { target: 0 }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    let started = std::time::Instant::now();
+    let output = run(Run {
+        source: &source,
+        arguments: &["run", "--machine", "dpu", "--machine-timeout-ms", "100"],
+    });
+    assert!(!output.status.success());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    #[cfg(feature = "tracing")]
+    assert!(String::from_utf8_lossy(&output.stderr).contains("TimedOut"));
+
+    for arguments in [
+        &[
+            "run",
+            "--machine",
+            "dpu",
+            "--machine-device-runner",
+            "/usr/bin/true",
+            "--machine-expect-exit",
+            "42",
+        ][..],
+        &[
+            "run",
+            "--machine",
+            "dpu",
+            "--machine-executor",
+            "qemu-system",
+        ],
+    ] {
+        assert!(
+            !run(Run {
+                source: &source,
+                arguments,
+            })
+            .status
+            .success()
+        );
     }
 }
 
@@ -841,6 +998,84 @@ fn benchmarks_write_only_csv_after_verification_succeeds() {
         .success()
     );
     assert_eq!(std::fs::read_to_string(csv).unwrap(), recorded);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_bpf_allocates_full_width_values_before_native_emission() {
+    let directory = tempfile::tempdir().unwrap();
+    let registers = [
+        Register::R12,
+        Register::R13,
+        Register::R14,
+        Register::R15,
+        Register::R16,
+        Register::R17,
+        Register::R18,
+        Register::R19,
+        Register::R20,
+        Register::R21,
+        Register::R22,
+        Register::R23,
+    ];
+    let mut rows = Vec::new();
+    for (index, register) in registers.into_iter().enumerate() {
+        rows.push(OpCode::Xconst64(operands::Xconst64 {
+            into: integer(register),
+            immediate: (1_i64 << 32) | (index as i64 + 1),
+        }));
+    }
+    rows.push(OpCode::Xconst64(operands::Xconst64 {
+        into: integer(Register::R0),
+        immediate: 0,
+    }));
+    for register in registers {
+        rows.push(OpCode::Xadd64(operands::Xadd64 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R0),
+            rhs: integer(register),
+        }));
+    }
+    rows.extend([
+        OpCode::Xshr64UU6(operands::Xshr64UU6 {
+            into: integer(Register::R1),
+            from: integer(Register::R0),
+            by: 32,
+        }),
+        OpCode::Xadd32(operands::Xadd32 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R0),
+            rhs: integer(Register::R1),
+        }),
+        OpCode::Ret(operands::Ret {}),
+    ]);
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "native-pressure",
+        rows: &rows,
+    });
+    success(run(Run {
+        source: &source,
+        arguments: &["build", "--machine", "linux-ebpf"],
+    }));
+    let artifact = source.with_extension("bpf");
+    for input in [&source, &artifact] {
+        success(
+            Command::new("sudo")
+                .args([
+                    "-n",
+                    env!("CARGO_BIN_EXE_wasm-direct"),
+                    "run",
+                    "--machine",
+                    "linux-ebpf",
+                    "--machine-expect",
+                    "r0=90",
+                ])
+                .arg(input)
+                .output()
+                .unwrap(),
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

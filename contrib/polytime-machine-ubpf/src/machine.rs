@@ -136,7 +136,7 @@ struct ImmediateHalves {
 
 /// One original packet boundary and its full-width derived address.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct PacketPointer {
+pub(crate) struct PacketPointer {
     identity: Identity,
     origin: u64,
     address: u64,
@@ -334,6 +334,7 @@ pub struct UbpfMachine<
     provenance: [Option<PacketPointer>; MACHINE_REGISTERS],
     boundary_origin: u64,
     stored_pointers: [Option<StoredPointer>; STEPS],
+    private_slots: [Option<crate::private::Stored>; STEPS],
     options: UbpfMachineOptions,
     pointer: u64,
     registers: [u64; MACHINE_REGISTERS],
@@ -371,6 +372,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             provenance: [None; MACHINE_REGISTERS],
             boundary_origin: 0,
             stored_pointers: [None; STEPS],
+            private_slots: [None; STEPS],
             options,
             pointer,
             registers: [0; MACHINE_REGISTERS],
@@ -411,6 +413,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         self.packets = binding.contexts;
         self.provenance = [None; MACHINE_REGISTERS];
         self.stored_pointers = [None; STEPS];
+        self.private_slots = [None; STEPS];
         Ok(())
     }
 
@@ -721,6 +724,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         self.registers = [0; MACHINE_REGISTERS];
         self.provenance = [None; MACHINE_REGISTERS];
         self.stored_pointers = [None; STEPS];
+        self.private_slots = [None; STEPS];
         self.retired = 0;
     }
 
@@ -733,7 +737,9 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             Assembler::new(&self.emission, REGISTERS, Counted, 0);
         for selected in before {
             match selected.opcode()?.operand_layout() {
-                ::polyasm_format::executable::OperandLayout::PacketAbsolute
+                ::polyasm_format::executable::OperandLayout::IntegerSpill
+                | ::polyasm_format::executable::OperandLayout::IntegerRestore
+                | ::polyasm_format::executable::OperandLayout::PacketAbsolute
                 | ::polyasm_format::executable::OperandLayout::PacketIndirect
                 | ::polyasm_format::executable::OperandLayout::PacketBoundary
                 | ::polyasm_format::executable::OperandLayout::PacketRange => {
@@ -1270,11 +1276,21 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
     ))]
     fn enter(&mut self, record: u32) -> Result<u32> {
         let mut slot = self.entry(record)?.to_usize();
+        crate::private::admit::<STEPS>(crate::private::Planning {
+            instructions: self.instructions(),
+            records: self.opened(),
+            relocations: self.relocations(),
+            entry: slot,
+            call_depth: DEPTH,
+            frame_bytes: self.options.frame_bytes,
+            guest_bytes: self.linear.len(),
+        })?;
         let mut depth = 0_usize;
         self.pointer = u64::from_usize(self.linear.len());
         self.retired = 0;
         self.provenance = [None; MACHINE_REGISTERS];
         self.stored_pointers = [None; STEPS];
+        self.private_slots = [None; STEPS];
         self.boundary_origin = 0;
         loop {
             self.retired += 1;
@@ -1285,6 +1301,49 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             let source = BpfRegister::decode(insn.source())?;
             let immediate = i64::from(insn.immediate).to_unsigned();
             match shape(insn)? {
+                Shape::XSpill64 => {
+                    let private_slot = ::polyasm_format::spill::Slot {
+                        index: u16::try_from(insn.immediate).map_err(|_| {
+                            error!(InvalidData, "a private slot exceeds u16")
+                        })?,
+                    };
+                    let stored = crate::private::Stored {
+                        slot: private_slot,
+                        invocation: depth,
+                        value: self.read(source)?,
+                        provenance: self.provenance[source.index()],
+                    };
+                    let position = self
+                        .private_slots
+                        .iter()
+                        .position(|cell| {
+                            cell.is_some_and(|cell| {
+                                cell.slot == private_slot
+                                    && cell.invocation == depth
+                            })
+                        })
+                        .or_else(|| {
+                            self.private_slots.iter().position(Option::is_none)
+                        })
+                        .ok_or_else(|| {
+                            error!(
+                                OutOfMemory,
+                                "the invocation-private storage arena is full"
+                            )
+                        })?;
+                    self.private_slots[position] = Some(stored);
+                }
+                Shape::XRestore64 => {
+                    let private_slot = ::polyasm_format::spill::Slot {
+                        index: u16::try_from(insn.immediate).map_err(|_| {
+                            error!(InvalidData, "a private slot exceeds u16")
+                        })?,
+                    };
+                    let stored = self.private_slots.iter().flatten().find(|cell| cell.slot == private_slot && cell.invocation == depth).copied()
+                        .ok_or_else(|| error!(InvalidData, "a private restore reads an undefined invocation slot"))?;
+                    self.write(destination, stored.value)?;
+                    self.provenance[destination.index()] = stored.provenance;
+                }
                 Shape::PacketDataLoad8Abs => {
                     let offset = i64::from(insn.immediate);
                     let context = Environment::packet(
@@ -2675,6 +2734,18 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                                 );
                             }
                         }
+                        for stored in self.private_slots.iter_mut().flatten() {
+                            if let Some(pointer) = &mut stored.provenance {
+                                if pointer.origin == start.origin {
+                                    pointer.limit = Some(
+                                        pointer
+                                            .limit
+                                            .unwrap_or(start_address)
+                                            .max(limit),
+                                    );
+                                }
+                            }
+                        }
                         for frame in &mut self.returns[..depth] {
                             for pointer in frame.provenance.iter_mut().flatten()
                             {
@@ -3176,6 +3247,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     "a run reached the upper half of a wide constant"
                 ),
                 Shape::Leave => {
+                    for stored in &mut self.private_slots {
+                        if stored
+                            .is_some_and(|stored| stored.invocation == depth)
+                        {
+                            *stored = None;
+                        }
+                    }
                     if depth == 0 {
                         return Ok(low(self.read(BpfRegister::R0)?));
                     }
@@ -3429,6 +3507,32 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             )
         };
         *slot = match opcode {
+            OpCode::XSpill64(operands) => Selected {
+                opcode: Some(Opcode::XSpill64),
+                registers: [
+                    Some(operands.value.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                private_slot: Some(operands.slot),
+                ..Selected::default()
+            },
+            OpCode::XRestore64(operands) => Selected {
+                opcode: Some(Opcode::XRestore64),
+                registers: [
+                    Some(operands.answer.register),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                private_slot: Some(operands.slot),
+                ..Selected::default()
+            },
             OpCode::Nop(_operands) => Selected {
                 opcode: Some(Opcode::Nop),
                 registers: [None, None, None, None, None, None],
@@ -3437,6 +3541,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Ret(_operands) => Selected {
@@ -3447,6 +3552,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Call(operands) => Selected {
@@ -3457,6 +3563,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: Some(operands.record),
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Call1(operands) => Selected {
@@ -3474,6 +3581,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: Some(operands.record),
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Call2(operands) => Selected {
@@ -3491,6 +3599,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: Some(operands.record),
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Call3(operands) => Selected {
@@ -3508,6 +3617,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: Some(operands.record),
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Call4(operands) => Selected {
@@ -3525,6 +3635,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: Some(operands.record),
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::CallIndirect(operands) => Selected {
@@ -3542,6 +3653,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Jump(operands) => Selected {
@@ -3552,6 +3664,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIf(operands) => Selected {
@@ -3569,6 +3682,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfNot(operands) => Selected {
@@ -3586,6 +3700,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXeq32(operands) => Selected {
@@ -3603,6 +3718,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXneq32(operands) => Selected {
@@ -3620,6 +3736,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslt32(operands) => Selected {
@@ -3637,6 +3754,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq32(operands) => Selected {
@@ -3654,6 +3772,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXult32(operands) => Selected {
@@ -3671,6 +3790,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq32(operands) => Selected {
@@ -3688,6 +3808,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXeq64(operands) => Selected {
@@ -3705,6 +3826,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXneq64(operands) => Selected {
@@ -3722,6 +3844,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslt64(operands) => Selected {
@@ -3739,6 +3862,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq64(operands) => Selected {
@@ -3756,6 +3880,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXult64(operands) => Selected {
@@ -3773,6 +3898,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq64(operands) => Selected {
@@ -3790,6 +3916,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXeq32I8(operands) => Selected {
@@ -3807,6 +3934,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXeq32I32(operands) => Selected {
@@ -3826,6 +3954,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXneq32I8(operands) => Selected {
@@ -3843,6 +3972,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXneq32I32(operands) => Selected {
@@ -3862,6 +3992,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslt32I8(operands) => Selected {
@@ -3879,6 +4010,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslt32I32(operands) => Selected {
@@ -3898,6 +4030,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt32I8(operands) => Selected {
@@ -3915,6 +4048,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt32I32(operands) => Selected {
@@ -3934,6 +4068,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq32I8(operands) => Selected {
@@ -3951,6 +4086,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq32I32(operands) => Selected {
@@ -3970,6 +4106,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq32I8(operands) => Selected {
@@ -3987,6 +4124,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq32I32(operands) => Selected {
@@ -4006,6 +4144,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXult32U8(operands) => Selected {
@@ -4023,6 +4162,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXult32U32(operands) => Selected {
@@ -4040,6 +4180,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq32U8(operands) => Selected {
@@ -4057,6 +4198,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq32U32(operands) => Selected {
@@ -4074,6 +4216,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugt32U8(operands) => Selected {
@@ -4091,6 +4234,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugt32U32(operands) => Selected {
@@ -4108,6 +4252,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq32U8(operands) => Selected {
@@ -4125,6 +4270,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq32U32(operands) => Selected {
@@ -4142,6 +4288,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXeq64I8(operands) => Selected {
@@ -4159,6 +4306,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXeq64I32(operands) => Selected {
@@ -4178,6 +4326,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXneq64I8(operands) => Selected {
@@ -4195,6 +4344,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXneq64I32(operands) => Selected {
@@ -4214,6 +4364,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslt64I8(operands) => Selected {
@@ -4231,6 +4382,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslt64I32(operands) => Selected {
@@ -4250,6 +4402,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt64I8(operands) => Selected {
@@ -4267,6 +4420,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt64I32(operands) => Selected {
@@ -4286,6 +4440,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq64I8(operands) => Selected {
@@ -4303,6 +4458,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXslteq64I32(operands) => Selected {
@@ -4322,6 +4478,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq64I8(operands) => Selected {
@@ -4339,6 +4496,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq64I32(operands) => Selected {
@@ -4358,6 +4516,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXult64U8(operands) => Selected {
@@ -4375,6 +4534,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXult64U32(operands) => Selected {
@@ -4392,6 +4552,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq64U8(operands) => Selected {
@@ -4409,6 +4570,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXulteq64U32(operands) => Selected {
@@ -4426,6 +4588,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugt64U8(operands) => Selected {
@@ -4443,6 +4606,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugt64U32(operands) => Selected {
@@ -4460,6 +4624,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq64U8(operands) => Selected {
@@ -4477,6 +4642,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq64U32(operands) => Selected {
@@ -4494,6 +4660,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrTable32(operands) => Selected {
@@ -4511,6 +4678,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmov(operands) => Selected {
@@ -4528,6 +4696,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xzero(operands) => Selected {
@@ -4545,6 +4714,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xone(operands) => Selected {
@@ -4562,6 +4732,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xconst8(operands) => Selected {
@@ -4579,6 +4750,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xconst16(operands) => Selected {
@@ -4596,6 +4768,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xconst32(operands) => Selected {
@@ -4613,6 +4786,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xconst64(operands) => Selected {
@@ -4630,6 +4804,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd32(operands) => Selected {
@@ -4647,6 +4822,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd32U8(operands) => Selected {
@@ -4664,6 +4840,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd32U32(operands) => Selected {
@@ -4681,6 +4858,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd64(operands) => Selected {
@@ -4698,6 +4876,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd64U8(operands) => Selected {
@@ -4715,6 +4894,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd64U32(operands) => Selected {
@@ -4732,6 +4912,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmadd32(operands) => Selected {
@@ -4749,6 +4930,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmadd64(operands) => Selected {
@@ -4766,6 +4948,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsub32(operands) => Selected {
@@ -4783,6 +4966,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsub32U8(operands) => Selected {
@@ -4800,6 +4984,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsub32U32(operands) => Selected {
@@ -4817,6 +5002,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsub64(operands) => Selected {
@@ -4834,6 +5020,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsub64U8(operands) => Selected {
@@ -4851,6 +5038,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsub64U32(operands) => Selected {
@@ -4868,6 +5056,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XMul32(operands) => Selected {
@@ -4885,6 +5074,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmul32S8(operands) => Selected {
@@ -4902,6 +5092,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmul32S32(operands) => Selected {
@@ -4919,6 +5110,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XMul64(operands) => Selected {
@@ -4936,6 +5128,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmul64S8(operands) => Selected {
@@ -4953,6 +5146,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmul64S32(operands) => Selected {
@@ -4970,6 +5164,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xctz32(operands) => Selected {
@@ -4987,6 +5182,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xctz64(operands) => Selected {
@@ -5004,6 +5200,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xclz32(operands) => Selected {
@@ -5021,6 +5218,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xclz64(operands) => Selected {
@@ -5038,6 +5236,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xpopcnt32(operands) => Selected {
@@ -5055,6 +5254,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xpopcnt64(operands) => Selected {
@@ -5072,6 +5272,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xrotl32(operands) => Selected {
@@ -5089,6 +5290,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xrotl64(operands) => Selected {
@@ -5106,6 +5308,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xrotr32(operands) => Selected {
@@ -5123,6 +5326,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xrotr64(operands) => Selected {
@@ -5140,6 +5344,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshl32(operands) => Selected {
@@ -5157,6 +5362,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr32S(operands) => Selected {
@@ -5174,6 +5380,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr32U(operands) => Selected {
@@ -5191,6 +5398,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshl64(operands) => Selected {
@@ -5208,6 +5416,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr64S(operands) => Selected {
@@ -5225,6 +5434,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr64U(operands) => Selected {
@@ -5242,6 +5452,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshl32U6(operands) => Selected {
@@ -5259,6 +5470,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr32SU6(operands) => Selected {
@@ -5276,6 +5488,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr32UU6(operands) => Selected {
@@ -5293,6 +5506,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshl64U6(operands) => Selected {
@@ -5310,6 +5524,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr64SU6(operands) => Selected {
@@ -5327,6 +5542,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xshr64UU6(operands) => Selected {
@@ -5344,6 +5560,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xneg32(operands) => Selected {
@@ -5361,6 +5578,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xneg64(operands) => Selected {
@@ -5378,6 +5596,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xeq64(operands) => Selected {
@@ -5395,6 +5614,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xneq64(operands) => Selected {
@@ -5412,6 +5632,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xslt64(operands) => Selected {
@@ -5429,6 +5650,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xslteq64(operands) => Selected {
@@ -5446,6 +5668,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xult64(operands) => Selected {
@@ -5463,6 +5686,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xulteq64(operands) => Selected {
@@ -5480,6 +5704,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xeq32(operands) => Selected {
@@ -5497,6 +5722,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xneq32(operands) => Selected {
@@ -5514,6 +5740,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xslt32(operands) => Selected {
@@ -5531,6 +5758,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xslteq32(operands) => Selected {
@@ -5548,6 +5776,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xult32(operands) => Selected {
@@ -5565,6 +5794,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xulteq32(operands) => Selected {
@@ -5582,6 +5812,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32O32(operands) => Selected {
@@ -5599,6 +5830,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32O32(operands) => Selected {
@@ -5616,6 +5848,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32O32(operands) => Selected {
@@ -5633,6 +5866,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32O32(operands) => Selected {
@@ -5650,6 +5884,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeO32(operands) => Selected {
@@ -5667,6 +5902,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeO32(operands) => Selected {
@@ -5684,6 +5920,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8O32(operands) => Selected {
@@ -5701,6 +5938,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeO32(operands) => Selected {
@@ -5718,6 +5956,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeO32(operands) => Selected {
@@ -5735,6 +5974,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeO32(operands) => Selected {
@@ -5752,6 +5992,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32Z(operands) => Selected {
@@ -5769,6 +6010,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32Z(operands) => Selected {
@@ -5786,6 +6028,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32Z(operands) => Selected {
@@ -5803,6 +6046,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32Z(operands) => Selected {
@@ -5820,6 +6064,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeZ(operands) => Selected {
@@ -5837,6 +6082,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeZ(operands) => Selected {
@@ -5854,6 +6100,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8Z(operands) => Selected {
@@ -5871,6 +6118,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeZ(operands) => Selected {
@@ -5888,6 +6136,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeZ(operands) => Selected {
@@ -5905,6 +6154,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeZ(operands) => Selected {
@@ -5922,6 +6172,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32G32(operands) => Selected {
@@ -5939,6 +6190,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32G32(operands) => Selected {
@@ -5956,6 +6208,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32G32(operands) => Selected {
@@ -5973,6 +6226,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32G32(operands) => Selected {
@@ -5990,6 +6244,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeG32(operands) => Selected {
@@ -6007,6 +6262,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeG32(operands) => Selected {
@@ -6024,6 +6280,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8G32(operands) => Selected {
@@ -6041,6 +6298,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeG32(operands) => Selected {
@@ -6058,6 +6316,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeG32(operands) => Selected {
@@ -6075,6 +6334,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeG32(operands) => Selected {
@@ -6092,6 +6352,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32G32Bne(operands) => Selected {
@@ -6109,6 +6370,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32G32Bne(operands) => Selected {
@@ -6126,6 +6388,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32G32Bne(operands) => Selected {
@@ -6143,6 +6406,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32G32Bne(operands) => Selected {
@@ -6160,6 +6424,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeG32Bne(operands) => Selected {
@@ -6177,6 +6442,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeG32Bne(operands) => Selected {
@@ -6194,6 +6460,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8G32Bne(operands) => Selected {
@@ -6211,6 +6478,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeG32Bne(operands) => Selected {
@@ -6228,6 +6496,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeG32Bne(operands) => Selected {
@@ -6245,6 +6514,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeG32Bne(operands) => Selected {
@@ -6262,6 +6532,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PushFrame(_operands) => Selected {
@@ -6272,6 +6543,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PopFrame(_operands) => Selected {
@@ -6282,6 +6554,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PushFrameSave(operands) => Selected {
@@ -6295,6 +6568,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PopFrameRestore(operands) => Selected {
@@ -6308,6 +6582,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::StackAlloc32(operands) => Selected {
@@ -6318,6 +6593,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::StackFree32(operands) => Selected {
@@ -6328,6 +6604,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Zext8(operands) => Selected {
@@ -6345,6 +6622,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Zext16(operands) => Selected {
@@ -6362,6 +6640,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Zext32(operands) => Selected {
@@ -6379,6 +6658,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Sext8(operands) => Selected {
@@ -6396,6 +6676,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Sext16(operands) => Selected {
@@ -6413,6 +6694,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Sext32(operands) => Selected {
@@ -6430,6 +6712,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XAbs32(operands) => Selected {
@@ -6447,6 +6730,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XAbs64(operands) => Selected {
@@ -6464,6 +6748,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XDiv32S(operands) => Selected {
@@ -6481,6 +6766,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XDiv64S(operands) => Selected {
@@ -6498,6 +6784,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XDiv32U(operands) => Selected {
@@ -6515,6 +6802,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XDiv64U(operands) => Selected {
@@ -6532,6 +6820,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XRem32S(operands) => Selected {
@@ -6549,6 +6838,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XRem64S(operands) => Selected {
@@ -6566,6 +6856,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XRem32U(operands) => Selected {
@@ -6583,6 +6874,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XRem64U(operands) => Selected {
@@ -6600,6 +6892,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBand32(operands) => Selected {
@@ -6617,6 +6910,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xband32S8(operands) => Selected {
@@ -6634,6 +6928,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xband32S32(operands) => Selected {
@@ -6651,6 +6946,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBand64(operands) => Selected {
@@ -6668,6 +6964,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xband64S8(operands) => Selected {
@@ -6685,6 +6982,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xband64S32(operands) => Selected {
@@ -6702,6 +7000,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBor32(operands) => Selected {
@@ -6719,6 +7018,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbor32S8(operands) => Selected {
@@ -6736,6 +7036,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbor32S32(operands) => Selected {
@@ -6753,6 +7054,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBor64(operands) => Selected {
@@ -6770,6 +7072,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbor64S8(operands) => Selected {
@@ -6787,6 +7090,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbor64S32(operands) => Selected {
@@ -6804,6 +7108,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBxor32(operands) => Selected {
@@ -6821,6 +7126,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbxor32S8(operands) => Selected {
@@ -6838,6 +7144,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbxor32S32(operands) => Selected {
@@ -6855,6 +7162,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBxor64(operands) => Selected {
@@ -6872,6 +7180,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbxor64S8(operands) => Selected {
@@ -6889,6 +7198,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbxor64S32(operands) => Selected {
@@ -6906,6 +7216,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBnot32(operands) => Selected {
@@ -6923,6 +7234,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XBnot64(operands) => Selected {
@@ -6940,6 +7252,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmin32U(operands) => Selected {
@@ -6957,6 +7270,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmin32S(operands) => Selected {
@@ -6974,6 +7288,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmax32U(operands) => Selected {
@@ -6991,6 +7306,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmax32S(operands) => Selected {
@@ -7008,6 +7324,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmin64U(operands) => Selected {
@@ -7025,6 +7342,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmin64S(operands) => Selected {
@@ -7042,6 +7360,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmax64U(operands) => Selected {
@@ -7059,6 +7378,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xmax64S(operands) => Selected {
@@ -7076,6 +7396,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XSelect32(operands) => Selected {
@@ -7093,6 +7414,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XSelect64(operands) => Selected {
@@ -7110,9 +7432,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Trap(operands) => Selected {
+                private_slot: None,
                 opcode: Some(Opcode::Trap),
                 registers: [None, None, None, None, None, None],
                 immediate: 0,
@@ -7130,6 +7454,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xpcadd(operands) => Selected {
@@ -7147,6 +7472,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XmovFp(operands) => Selected {
@@ -7164,6 +7490,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XmovLr(operands) => Selected {
@@ -7181,6 +7508,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Bswap32(operands) => Selected {
@@ -7198,6 +7526,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Bswap64(operands) => Selected {
@@ -7215,6 +7544,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd32UoverflowTrap(operands) => Selected {
@@ -7232,6 +7562,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd64UoverflowTrap(operands) => Selected {
@@ -7249,6 +7580,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XMulHi64S(operands) => Selected {
@@ -7266,6 +7598,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XMulHi64U(operands) => Selected {
@@ -7283,6 +7616,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbmask32(operands) => Selected {
@@ -7300,6 +7634,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xbmask64(operands) => Selected {
@@ -7317,6 +7652,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16BeU32O32(operands) => Selected {
@@ -7334,6 +7670,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16BeS32O32(operands) => Selected {
@@ -7351,6 +7688,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32BeO32(operands) => Selected {
@@ -7368,6 +7706,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64BeO32(operands) => Selected {
@@ -7385,6 +7724,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16BeO32(operands) => Selected {
@@ -7402,6 +7742,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32BeO32(operands) => Selected {
@@ -7419,6 +7760,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64BeO32(operands) => Selected {
@@ -7436,6 +7778,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload32BeO32(operands) => Selected {
@@ -7453,6 +7796,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload64BeO32(operands) => Selected {
@@ -7470,6 +7814,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore32BeO32(operands) => Selected {
@@ -7487,6 +7832,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore64BeO32(operands) => Selected {
@@ -7504,6 +7850,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload32LeO32(operands) => Selected {
@@ -7521,6 +7868,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload64LeO32(operands) => Selected {
@@ -7538,6 +7886,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore32LeO32(operands) => Selected {
@@ -7555,6 +7904,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore64LeO32(operands) => Selected {
@@ -7572,6 +7922,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload32LeZ(operands) => Selected {
@@ -7589,6 +7940,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload64LeZ(operands) => Selected {
@@ -7606,6 +7958,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore32LeZ(operands) => Selected {
@@ -7623,6 +7976,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore64LeZ(operands) => Selected {
@@ -7640,6 +7994,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload32LeG32(operands) => Selected {
@@ -7657,6 +8012,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fload64LeG32(operands) => Selected {
@@ -7674,6 +8030,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore32LeG32(operands) => Selected {
@@ -7691,6 +8048,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fstore64LeG32(operands) => Selected {
@@ -7708,6 +8066,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad128O32(operands) => Selected {
@@ -7725,6 +8084,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Vstore128LeO32(operands) => Selected {
@@ -7742,6 +8102,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad128Z(operands) => Selected {
@@ -7759,6 +8120,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Vstore128LeZ(operands) => Selected {
@@ -7776,6 +8138,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad128G32(operands) => Selected {
@@ -7793,6 +8156,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Vstore128LeG32(operands) => Selected {
@@ -7810,6 +8174,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fmov(operands) => Selected {
@@ -7827,6 +8192,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Vmov(operands) => Selected {
@@ -7844,6 +8210,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BitcastIntFromFloat32(operands) => Selected {
@@ -7861,6 +8228,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BitcastIntFromFloat64(operands) => Selected {
@@ -7878,6 +8246,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BitcastFloatFromInt32(operands) => Selected {
@@ -7895,6 +8264,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BitcastFloatFromInt64(operands) => Selected {
@@ -7912,6 +8282,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FConst32(operands) => Selected {
@@ -7929,6 +8300,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FConst64(operands) => Selected {
@@ -7946,6 +8318,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Feq32(operands) => Selected {
@@ -7963,6 +8336,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fneq32(operands) => Selected {
@@ -7980,6 +8354,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Flt32(operands) => Selected {
@@ -7997,6 +8372,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Flteq32(operands) => Selected {
@@ -8014,6 +8390,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Feq64(operands) => Selected {
@@ -8031,6 +8408,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fneq64(operands) => Selected {
@@ -8048,6 +8426,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Flt64(operands) => Selected {
@@ -8065,6 +8444,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Flteq64(operands) => Selected {
@@ -8082,6 +8462,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FSelect32(operands) => Selected {
@@ -8099,6 +8480,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FSelect64(operands) => Selected {
@@ -8116,6 +8498,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F32FromF64(operands) => Selected {
@@ -8133,6 +8516,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F64FromF32(operands) => Selected {
@@ -8150,6 +8534,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F32FromX32S(operands) => Selected {
@@ -8167,6 +8552,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F32FromX32U(operands) => Selected {
@@ -8184,6 +8570,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F32FromX64S(operands) => Selected {
@@ -8201,6 +8588,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F32FromX64U(operands) => Selected {
@@ -8218,6 +8606,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F64FromX32S(operands) => Selected {
@@ -8235,6 +8624,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F64FromX32U(operands) => Selected {
@@ -8252,6 +8642,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F64FromX64S(operands) => Selected {
@@ -8269,6 +8660,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::F64FromX64U(operands) => Selected {
@@ -8286,6 +8678,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF32S(operands) => Selected {
@@ -8303,6 +8696,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF32U(operands) => Selected {
@@ -8320,6 +8714,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF64S(operands) => Selected {
@@ -8337,6 +8732,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF64U(operands) => Selected {
@@ -8354,6 +8750,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF32S(operands) => Selected {
@@ -8371,6 +8768,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF32U(operands) => Selected {
@@ -8388,6 +8786,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF64S(operands) => Selected {
@@ -8405,6 +8804,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF64U(operands) => Selected {
@@ -8422,6 +8822,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF32SSat(operands) => Selected {
@@ -8439,6 +8840,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF32USat(operands) => Selected {
@@ -8456,6 +8858,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF64SSat(operands) => Selected {
@@ -8473,6 +8876,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X32FromF64USat(operands) => Selected {
@@ -8490,6 +8894,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF32SSat(operands) => Selected {
@@ -8507,6 +8912,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF32USat(operands) => Selected {
@@ -8524,6 +8930,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF64SSat(operands) => Selected {
@@ -8541,6 +8948,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::X64FromF64USat(operands) => Selected {
@@ -8558,6 +8966,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FCopySign32(operands) => Selected {
@@ -8575,6 +8984,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FCopySign64(operands) => Selected {
@@ -8592,6 +9002,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fadd32(operands) => Selected {
@@ -8609,6 +9020,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fsub32(operands) => Selected {
@@ -8626,6 +9038,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fmul32(operands) => Selected {
@@ -8643,6 +9056,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fdiv32(operands) => Selected {
@@ -8660,6 +9074,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fmaximum32(operands) => Selected {
@@ -8677,6 +9092,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fminimum32(operands) => Selected {
@@ -8694,6 +9110,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Ftrunc32(operands) => Selected {
@@ -8711,6 +9128,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Ffloor32(operands) => Selected {
@@ -8728,6 +9146,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fceil32(operands) => Selected {
@@ -8745,6 +9164,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fnearest32(operands) => Selected {
@@ -8762,6 +9182,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fsqrt32(operands) => Selected {
@@ -8779,6 +9200,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fneg32(operands) => Selected {
@@ -8796,6 +9218,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fabs32(operands) => Selected {
@@ -8813,6 +9236,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fadd64(operands) => Selected {
@@ -8830,6 +9254,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fsub64(operands) => Selected {
@@ -8847,6 +9272,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fmul64(operands) => Selected {
@@ -8864,6 +9290,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fdiv64(operands) => Selected {
@@ -8881,6 +9308,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fmaximum64(operands) => Selected {
@@ -8898,6 +9326,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fminimum64(operands) => Selected {
@@ -8915,6 +9344,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Ftrunc64(operands) => Selected {
@@ -8932,6 +9362,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Ffloor64(operands) => Selected {
@@ -8949,6 +9380,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fceil64(operands) => Selected {
@@ -8966,6 +9398,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fnearest64(operands) => Selected {
@@ -8983,6 +9416,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fsqrt64(operands) => Selected {
@@ -9000,6 +9434,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fneg64(operands) => Selected {
@@ -9017,6 +9452,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Fabs64(operands) => Selected {
@@ -9034,6 +9470,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Vconst128(operands) => Selected {
@@ -9051,6 +9488,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad8x8SZ(operands) => Selected {
@@ -9068,6 +9506,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad8x8UZ(operands) => Selected {
@@ -9085,6 +9524,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad16x4LeSZ(operands) => Selected {
@@ -9102,6 +9542,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad16x4LeUZ(operands) => Selected {
@@ -9119,6 +9560,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad32x2LeSZ(operands) => Selected {
@@ -9136,6 +9578,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VLoad32x2LeUZ(operands) => Selected {
@@ -9153,6 +9596,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XExtractV8x16(operands) => Selected {
@@ -9170,6 +9614,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XExtractV16x8(operands) => Selected {
@@ -9187,6 +9632,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XExtractV32x4(operands) => Selected {
@@ -9204,6 +9650,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XExtractV64x2(operands) => Selected {
@@ -9221,6 +9668,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FExtractV32x4(operands) => Selected {
@@ -9238,6 +9686,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FExtractV64x2(operands) => Selected {
@@ -9255,6 +9704,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VInsertX8(operands) => Selected {
@@ -9272,6 +9722,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VInsertX16(operands) => Selected {
@@ -9289,6 +9740,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VInsertX32(operands) => Selected {
@@ -9306,6 +9758,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VInsertX64(operands) => Selected {
@@ -9323,6 +9776,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VInsertF32(operands) => Selected {
@@ -9340,6 +9794,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VInsertF64(operands) => Selected {
@@ -9357,6 +9812,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VShuffle(operands) => Selected {
@@ -9374,6 +9830,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xadd128(operands) => Selected {
@@ -9391,6 +9848,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsub128(operands) => Selected {
@@ -9408,6 +9866,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xwidemul64S(operands) => Selected {
@@ -9425,6 +9884,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xwidemul64U(operands) => Selected {
@@ -9442,6 +9902,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI8(operands) => Selected {
@@ -9459,6 +9920,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI16Little(operands) => Selected {
@@ -9476,6 +9938,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI16Big(operands) => Selected {
@@ -9493,6 +9956,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI32Little(operands) => Selected {
@@ -9510,6 +9974,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI32Big(operands) => Selected {
@@ -9527,6 +9992,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI64Little(operands) => Selected {
@@ -9544,6 +10010,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicLoadI64Big(operands) => Selected {
@@ -9561,6 +10028,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI8(operands) => Selected {
@@ -9578,6 +10046,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI16Little(operands) => Selected {
@@ -9595,6 +10064,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI16Big(operands) => Selected {
@@ -9612,6 +10082,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI32Little(operands) => Selected {
@@ -9629,6 +10100,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI32Big(operands) => Selected {
@@ -9646,6 +10118,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI64Little(operands) => Selected {
@@ -9663,6 +10136,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicStoreI64Big(operands) => Selected {
@@ -9680,6 +10154,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI8(operands) => Selected {
@@ -9697,6 +10172,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI16Little(operands) => Selected {
@@ -9714,6 +10190,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI16Big(operands) => Selected {
@@ -9731,6 +10208,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI32Little(operands) => Selected {
@@ -9748,6 +10226,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI32Big(operands) => Selected {
@@ -9765,6 +10244,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI64Little(operands) => Selected {
@@ -9782,6 +10262,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicCompareAndSwapI64Big(operands) => Selected {
@@ -9799,6 +10280,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAddI8(operands) => Selected {
@@ -9816,6 +10298,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAddI16Little(operands) => Selected {
@@ -9833,6 +10316,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAddI16Big(operands) => Selected {
@@ -9850,6 +10334,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAddI32Little(operands) => Selected {
@@ -9867,6 +10352,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAddI32Big(operands) => Selected {
@@ -9884,6 +10370,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAddI64Little(operands) => Selected {
@@ -9901,6 +10388,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAddI64Big(operands) => Selected {
@@ -9918,6 +10406,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSubI8(operands) => Selected {
@@ -9935,6 +10424,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSubI16Little(operands) => Selected {
@@ -9952,6 +10442,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSubI16Big(operands) => Selected {
@@ -9969,6 +10460,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSubI32Little(operands) => Selected {
@@ -9986,6 +10478,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSubI32Big(operands) => Selected {
@@ -10003,6 +10496,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSubI64Little(operands) => Selected {
@@ -10020,6 +10514,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSubI64Big(operands) => Selected {
@@ -10037,6 +10532,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAndI8(operands) => Selected {
@@ -10054,6 +10550,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAndI16Little(operands) => Selected {
@@ -10071,6 +10568,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAndI16Big(operands) => Selected {
@@ -10088,6 +10586,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAndI32Little(operands) => Selected {
@@ -10105,6 +10604,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAndI32Big(operands) => Selected {
@@ -10122,6 +10622,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAndI64Little(operands) => Selected {
@@ -10139,6 +10640,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicAndI64Big(operands) => Selected {
@@ -10156,6 +10658,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicNandI8(operands) => Selected {
@@ -10173,6 +10676,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicNandI16Little(operands) => Selected {
@@ -10190,6 +10694,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicNandI16Big(operands) => Selected {
@@ -10207,6 +10712,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicNandI32Little(operands) => Selected {
@@ -10224,6 +10730,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicNandI32Big(operands) => Selected {
@@ -10241,6 +10748,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicNandI64Little(operands) => Selected {
@@ -10258,6 +10766,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicNandI64Big(operands) => Selected {
@@ -10275,6 +10784,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicOrI8(operands) => Selected {
@@ -10292,6 +10802,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicOrI16Little(operands) => Selected {
@@ -10309,6 +10820,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicOrI16Big(operands) => Selected {
@@ -10326,6 +10838,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicOrI32Little(operands) => Selected {
@@ -10343,6 +10856,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicOrI32Big(operands) => Selected {
@@ -10360,6 +10874,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicOrI64Little(operands) => Selected {
@@ -10377,6 +10892,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicOrI64Big(operands) => Selected {
@@ -10394,6 +10910,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicXorI8(operands) => Selected {
@@ -10411,6 +10928,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicXorI16Little(operands) => Selected {
@@ -10428,6 +10946,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicXorI16Big(operands) => Selected {
@@ -10445,6 +10964,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicXorI32Little(operands) => Selected {
@@ -10462,6 +10982,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicXorI32Big(operands) => Selected {
@@ -10479,6 +11000,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicXorI64Little(operands) => Selected {
@@ -10496,6 +11018,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicXorI64Big(operands) => Selected {
@@ -10513,6 +11036,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI8(operands) => Selected {
@@ -10530,6 +11054,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI16Little(operands) => Selected {
@@ -10547,6 +11072,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI16Big(operands) => Selected {
@@ -10564,6 +11090,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI32Little(operands) => Selected {
@@ -10581,6 +11108,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI32Big(operands) => Selected {
@@ -10598,6 +11126,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI64Little(operands) => Selected {
@@ -10615,6 +11144,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicExchangeI64Big(operands) => Selected {
@@ -10632,6 +11162,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI8(operands) => Selected {
@@ -10649,6 +11180,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI16Little(operands) => Selected {
@@ -10666,6 +11198,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI16Big(operands) => Selected {
@@ -10683,6 +11216,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI32Little(operands) => Selected {
@@ -10700,6 +11234,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI32Big(operands) => Selected {
@@ -10717,6 +11252,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI64Little(operands) => Selected {
@@ -10734,6 +11270,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMinI64Big(operands) => Selected {
@@ -10751,6 +11288,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI8(operands) => Selected {
@@ -10768,6 +11306,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI16Little(operands) => Selected {
@@ -10785,6 +11324,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI16Big(operands) => Selected {
@@ -10802,6 +11342,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI32Little(operands) => Selected {
@@ -10819,6 +11360,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI32Big(operands) => Selected {
@@ -10836,6 +11378,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI64Little(operands) => Selected {
@@ -10853,6 +11396,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicSignedMaxI64Big(operands) => Selected {
@@ -10870,6 +11414,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI8(operands) => Selected {
@@ -10887,6 +11432,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI16Little(operands) => Selected {
@@ -10904,6 +11450,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI16Big(operands) => Selected {
@@ -10921,6 +11468,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI32Little(operands) => Selected {
@@ -10938,6 +11486,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI32Big(operands) => Selected {
@@ -10955,6 +11504,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI64Little(operands) => Selected {
@@ -10972,6 +11522,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMinI64Big(operands) => Selected {
@@ -10989,6 +11540,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI8(operands) => Selected {
@@ -11006,6 +11558,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI16Little(operands) => Selected {
@@ -11023,6 +11576,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI16Big(operands) => Selected {
@@ -11040,6 +11594,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI32Little(operands) => Selected {
@@ -11057,6 +11612,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI32Big(operands) => Selected {
@@ -11074,6 +11630,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI64Little(operands) => Selected {
@@ -11091,6 +11648,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicUnsignedMaxI64Big(operands) => Selected {
@@ -11108,6 +11666,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::AtomicFence(_operands) => Selected {
@@ -11118,6 +11677,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorSplat8X128(operands) => Selected {
@@ -11135,6 +11695,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorLoadX128(operands) => Selected {
@@ -11152,6 +11713,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorStoreX128(operands) => Selected {
@@ -11169,6 +11731,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorCompareEq8X128(operands) => Selected {
@@ -11186,6 +11749,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorAndX128(operands) => Selected {
@@ -11203,6 +11767,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorOrX128(operands) => Selected {
@@ -11220,6 +11785,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorBitmask8X128(operands) => Selected {
@@ -11237,6 +11803,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorSwizzle8X128(operands) => Selected {
@@ -11254,6 +11821,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X128(operands) => Selected {
@@ -11271,6 +11839,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X128(operands) => Selected {
@@ -11288,6 +11857,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X128(operands) => Selected {
@@ -11305,6 +11875,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShuffle8X128(operands) => Selected {
@@ -11322,6 +11893,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorCompareSlt8X128(operands) => Selected {
@@ -11339,6 +11911,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorCompareSlteq8X128(operands) => Selected {
@@ -11356,6 +11929,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorCompareUlt8X128(operands) => Selected {
@@ -11373,6 +11947,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorCompareUlteq8X128(operands) => Selected {
@@ -11390,6 +11965,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorSplat8X256(operands) => Selected {
@@ -11407,6 +11983,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorLoadX256(operands) => Selected {
@@ -11424,6 +12001,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorStoreX256(operands) => Selected {
@@ -11441,6 +12019,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorCompareEq8X256(operands) => Selected {
@@ -11458,6 +12037,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorAndX256(operands) => Selected {
@@ -11475,6 +12055,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorOrX256(operands) => Selected {
@@ -11492,6 +12073,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorBitmask8X256(operands) => Selected {
@@ -11509,6 +12091,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorSwizzle8X256(operands) => Selected {
@@ -11526,6 +12109,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X256(operands) => Selected {
@@ -11543,6 +12127,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X256(operands) => Selected {
@@ -11560,6 +12145,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X256(operands) => Selected {
@@ -11577,6 +12163,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShuffle8X256(operands) => Selected {
@@ -11594,6 +12181,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorSplat8X512(operands) => Selected {
@@ -11611,6 +12199,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorLoadX512(operands) => Selected {
@@ -11628,6 +12217,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorStoreX512(operands) => Selected {
@@ -11645,6 +12235,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorCompareEq8X512(operands) => Selected {
@@ -11662,6 +12253,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorAndX512(operands) => Selected {
@@ -11679,6 +12271,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorOrX512(operands) => Selected {
@@ -11696,6 +12289,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorBitmask8X512(operands) => Selected {
@@ -11713,6 +12307,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorSwizzle8X512(operands) => Selected {
@@ -11730,6 +12325,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftLeft8X512(operands) => Selected {
@@ -11747,6 +12343,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightUnsigned8X512(operands) => Selected {
@@ -11764,6 +12361,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShiftRightSigned8X512(operands) => Selected {
@@ -11781,6 +12379,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorShuffle8X512(operands) => Selected {
@@ -11798,6 +12397,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32O64(operands) => Selected {
@@ -11815,6 +12415,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32O64(operands) => Selected {
@@ -11832,6 +12433,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32O64(operands) => Selected {
@@ -11849,6 +12451,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32O64(operands) => Selected {
@@ -11866,6 +12469,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeO64(operands) => Selected {
@@ -11883,6 +12487,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeO64(operands) => Selected {
@@ -11900,6 +12505,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8O64(operands) => Selected {
@@ -11917,6 +12523,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeO64(operands) => Selected {
@@ -11934,6 +12541,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeO64(operands) => Selected {
@@ -11951,6 +12559,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeO64(operands) => Selected {
@@ -11968,6 +12577,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32G64(operands) => Selected {
@@ -11985,6 +12595,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32G64(operands) => Selected {
@@ -12002,6 +12613,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32G64(operands) => Selected {
@@ -12019,6 +12631,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32G64(operands) => Selected {
@@ -12036,6 +12649,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeG64(operands) => Selected {
@@ -12053,6 +12667,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeG64(operands) => Selected {
@@ -12070,6 +12685,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8G64(operands) => Selected {
@@ -12087,6 +12703,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeG64(operands) => Selected {
@@ -12104,6 +12721,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeG64(operands) => Selected {
@@ -12121,6 +12739,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeG64(operands) => Selected {
@@ -12138,6 +12757,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64O32(operands) => Selected {
@@ -12155,6 +12775,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64Z(operands) => Selected {
@@ -12172,6 +12793,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64G32(operands) => Selected {
@@ -12189,6 +12811,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64G32Bne(operands) => Selected {
@@ -12206,6 +12829,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64O64(operands) => Selected {
@@ -12223,6 +12847,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64G64(operands) => Selected {
@@ -12240,6 +12865,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32BeS64O32(operands) => Selected {
@@ -12257,6 +12883,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::VectorXorX128(operands) => Selected {
@@ -12274,6 +12901,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32X32(operands) => Selected {
@@ -12291,6 +12919,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32X32(operands) => Selected {
@@ -12308,6 +12937,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32X32(operands) => Selected {
@@ -12325,6 +12955,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32X32(operands) => Selected {
@@ -12342,6 +12973,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeX32(operands) => Selected {
@@ -12359,6 +12991,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeX32(operands) => Selected {
@@ -12376,6 +13009,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64X32(operands) => Selected {
@@ -12393,6 +13027,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8X32(operands) => Selected {
@@ -12410,6 +13045,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeX32(operands) => Selected {
@@ -12427,6 +13063,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeX32(operands) => Selected {
@@ -12444,6 +13081,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeX32(operands) => Selected {
@@ -12461,6 +13099,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8U32X64(operands) => Selected {
@@ -12478,6 +13117,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad8S32X64(operands) => Selected {
@@ -12495,6 +13135,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeU32X64(operands) => Selected {
@@ -12512,6 +13153,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad16LeS32X64(operands) => Selected {
@@ -12529,6 +13171,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeX64(operands) => Selected {
@@ -12546,6 +13189,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad64LeX64(operands) => Selected {
@@ -12563,6 +13207,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XLoad32LeS64X64(operands) => Selected {
@@ -12580,6 +13225,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore8X64(operands) => Selected {
@@ -12597,6 +13243,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore16LeX64(operands) => Selected {
@@ -12614,6 +13261,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore32LeX64(operands) => Selected {
@@ -12631,6 +13279,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XStore64LeX64(operands) => Selected {
@@ -12648,6 +13297,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsgt32(operands) => Selected {
@@ -12665,6 +13315,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsgteq32(operands) => Selected {
@@ -12682,6 +13333,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xugt32(operands) => Selected {
@@ -12699,6 +13351,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xugteq32(operands) => Selected {
@@ -12716,6 +13369,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsgt64(operands) => Selected {
@@ -12733,6 +13387,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xsgteq64(operands) => Selected {
@@ -12750,6 +13405,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xugt64(operands) => Selected {
@@ -12767,6 +13423,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xugteq64(operands) => Selected {
@@ -12784,6 +13441,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt32(operands) => Selected {
@@ -12801,6 +13459,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq32(operands) => Selected {
@@ -12818,6 +13477,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugt32(operands) => Selected {
@@ -12835,6 +13495,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq32(operands) => Selected {
@@ -12852,6 +13513,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgt64(operands) => Selected {
@@ -12869,6 +13531,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXsgteq64(operands) => Selected {
@@ -12886,6 +13549,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugt64(operands) => Selected {
@@ -12903,6 +13567,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::BrIfXugteq64(operands) => Selected {
@@ -12920,6 +13585,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.target),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::MemoryCopy(operands) => Selected {
@@ -12937,6 +13603,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::MemoryMove(operands) => Selected {
@@ -12954,6 +13621,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::MemorySet(operands) => Selected {
@@ -12971,6 +13639,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::MemoryCompare(operands) => Selected {
@@ -12988,6 +13657,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::MemoryCopy8(operands) => Selected {
@@ -13005,6 +13675,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::MemoryCopy64(operands) => Selected {
@@ -13022,6 +13693,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::DataAddress(operands) => Selected {
@@ -13039,6 +13711,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::FunctionAddress(operands) => Selected {
@@ -13056,6 +13729,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xlowbits32U6(operands) => Selected {
@@ -13073,6 +13747,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xlowbits64U6(operands) => Selected {
@@ -13090,6 +13765,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: Some(operands.by),
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XaddBrIfXneq32I32(operands) => Selected {
@@ -13107,6 +13783,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.landing),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::XaddBrIfXneq64I32(operands) => Selected {
@@ -13124,6 +13801,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: Some(operands.landing),
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xacc32U32(operands) => Selected {
@@ -13141,6 +13819,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xacc64U32(operands) => Selected {
@@ -13158,6 +13837,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xand32U32(operands) => Selected {
@@ -13175,6 +13855,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::Xand64U32(operands) => Selected {
@@ -13192,6 +13873,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::EpipeRunHost(operands) => {
@@ -13235,6 +13917,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad16BeAbs(operands) => Selected {
@@ -13252,6 +13935,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad32BeAbs(operands) => Selected {
@@ -13269,6 +13953,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad8Ind(operands) => Selected {
@@ -13286,6 +13971,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad16BeInd(operands) => Selected {
@@ -13303,6 +13989,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataLoad32BeInd(operands) => Selected {
@@ -13320,6 +14007,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad8Abs(operands) => Selected {
@@ -13337,6 +14025,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad16BeAbs(operands) => Selected {
@@ -13354,6 +14043,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad32BeAbs(operands) => Selected {
@@ -13371,6 +14061,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad8Ind(operands) => Selected {
@@ -13388,6 +14079,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad16BeInd(operands) => Selected {
@@ -13405,6 +14097,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketMacLoad32BeInd(operands) => Selected {
@@ -13422,6 +14115,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad8Abs(operands) => Selected {
@@ -13439,6 +14133,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad16BeAbs(operands) => Selected {
@@ -13456,6 +14151,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad32BeAbs(operands) => Selected {
@@ -13473,6 +14169,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad8Ind(operands) => Selected {
@@ -13490,6 +14187,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad16BeInd(operands) => Selected {
@@ -13507,6 +14205,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketNetworkLoad32BeInd(operands) => Selected {
@@ -13524,6 +14223,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataStart(operands) => Selected {
@@ -13541,6 +14241,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataEnd(operands) => Selected {
@@ -13558,6 +14259,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
             OpCode::PacketDataRange(operands) => Selected {
@@ -13575,6 +14277,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 target: None,
                 callee: None,
                 shift: None,
+                private_slot: None,
                 pc: 0,
             },
         };
@@ -13610,6 +14313,28 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 None => None,
             };
             match emit.opcode()? {
+                Opcode::XSpill64 => {
+                    assembler.put(Insn {
+                        opcode: crate::private::SPILL,
+                        registers: RegisterPair {
+                            destination: BpfRegister::R0,
+                            source: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "a private spill lost its value register"))?)?,
+                        }.byte(),
+                        offset: Opcode::XSpill64.tag() as i16,
+                        immediate: i32::from(emit.private_slot.ok_or_else(|| error!(InvalidData, "a private spill lost its slot"))?.index),
+                    })?;
+                }
+                Opcode::XRestore64 => {
+                    assembler.put(Insn {
+                        opcode: crate::private::RESTORE,
+                        registers: RegisterPair {
+                            destination: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "a private restore lost its answer register"))?)?,
+                            source: BpfRegister::R0,
+                        }.byte(),
+                        offset: Opcode::XRestore64.tag() as i16,
+                        immediate: i32::from(emit.private_slot.ok_or_else(|| error!(InvalidData, "a private restore lost its slot"))?.index),
+                    })?;
+                }
                 Opcode::PacketDataLoad8Abs => {
                     assembler.put(Insn {
                         opcode: NATIVE_PACKET,
@@ -14334,6 +15059,50 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             .written()
             .to_usize()
             .saturating_mul(INSTRUCTION_BYTES))
+    }
+
+    #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::XSpill64 { slot, value } = *operands;
+        self.encode(Insn {
+            opcode: crate::private::SPILL,
+            registers: RegisterPair {
+                destination: BpfRegister::R0,
+                source: self.guest(value.register)?,
+            }
+            .byte(),
+            offset: Opcode::XSpill64.tag() as i16,
+            immediate: i32::from(slot.index),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let ::polyasm_format::operands::XRestore64 { answer, slot } = *operands;
+        self.encode(Insn {
+            opcode: crate::private::RESTORE,
+            registers: RegisterPair {
+                destination: self.guest(answer.register)?,
+                source: BpfRegister::R0,
+            }
+            .byte(),
+            offset: Opcode::XRestore64.tag() as i16,
+            immediate: i32::from(slot.index),
+        })?;
+        self.steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        Ok(())
     }
 
     #[inline]
@@ -30109,9 +30878,9 @@ mod tests {
             walked += 1;
         }
 
-        assert_eq!(walked, 604, "the registry walk omitted a typed row");
+        assert_eq!(walked, 606, "the registry walk omitted a typed row");
         assert!(
-            executions > 604 * option_sets.len() * register_sets.len(),
+            executions > 606 * option_sets.len() * register_sets.len(),
             "the policy/register/immediate matrix omitted its wide operands"
         );
     }

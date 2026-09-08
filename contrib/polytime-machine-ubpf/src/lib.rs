@@ -36,6 +36,7 @@ mod global;
 pub mod machine;
 pub mod options;
 mod packet;
+mod private;
 pub mod run;
 mod selection;
 

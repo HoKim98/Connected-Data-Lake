@@ -1,12 +1,8 @@
 //! Raw eBPF relocation and real Linux verifier/test-run execution.
 
 use super::*;
-use polyasm_format::{
-    bank::Bank,
-    executable::{Opcode, STACK_POINTER, STACK_SLOT_BYTES},
-    register::Register,
-};
-use polytime_backend_jit::analysis::Bodies;
+use polyasm_format::register::Register;
+use polytime_backend_jit::allocation::{self, Allocating};
 
 pub(super) struct Relocating<'a> {
     pub instructions: &'a [polytime_machine_ebpf::Insn],
@@ -18,134 +14,23 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
     let mut machine = polytime_machine_ebpf::BpfMachine::<9, 4096>::new(
         polytime_machine_ebpf::BpfMachineOptions::default(),
     );
-    let bodies = narrow_entry_registers(program.bodies(), program.entry)?;
-    program.emit_bodies(&bodies, &mut machine)?;
-    let image = relocate(Relocating {
+    let allocated = allocation::allocate(Allocating {
+        program: program.bodies(),
+        target: allocation::Target::LinuxEbpf,
+        entry: program.entry,
+    })?;
+    program.emit_bodies(program::Emission {
+        bodies: &allocated.program,
+        machine: &mut machine,
+    })?;
+    relocate(Relocating {
         instructions: machine.instructions(),
         opened: machine.opened(),
         relocations: machine.relocations(),
         entry: program.entry,
-    })?;
-    let entry_context = polytime_machine_ebpf::Insn {
-        opcode: 0xbf,
-        registers: Register::R0.number() | (Register::R1.number() << 4),
-        offset: 0,
-        immediate: 0,
-    };
-    let mut adapted = Vec::with_capacity(
-        image
-            .len()
-            .saturating_add(polytime_machine_ebpf::INSTRUCTION_BYTES),
-    );
-    adapted.extend_from_slice(&entry_context.bytes());
-    adapted.extend_from_slice(&image);
-    Ok(adapted)
+    })
 }
 
-fn narrow_entry_registers(bodies: &Bodies, entry: u32) -> Result<Bodies> {
-    const MACHINE_REGISTERS: usize = 9;
-
-    let mut narrowed = bodies.clone();
-    let Some(body) = narrowed
-        .bodies()
-        .iter()
-        .find(|body| body.record == entry)
-        .cloned()
-    else {
-        bail!(InvalidData, "the eBPF entry has no decoded body")
-    };
-    let range = Bodies::range(&body);
-    let Some(steps) = narrowed.steps_mut().get_mut(range) else {
-        bail!(InvalidData, "the eBPF entry exceeds its step arena")
-    };
-    let mut occupied = [false; MACHINE_REGISTERS];
-    let mut wanted = [false; Register::WIDTH];
-    for step in &*steps {
-        for (bank, register) in
-            step.opcode.banks().slots().iter().zip(step.regs)
-        {
-            if *bank != Some(Bank::Integer) {
-                continue;
-            }
-            let Some(register) = register else {
-                continue;
-            };
-            let index = usize::from(register.number());
-            wanted[index] = true;
-            if index < MACHINE_REGISTERS {
-                occupied[index] = true;
-            }
-        }
-    }
-    if !wanted[MACHINE_REGISTERS..].iter().any(|wanted| *wanted) {
-        return Ok(narrowed);
-    }
-    if steps
-        .iter()
-        .any(|step| polyasm_format::transfer::calls(step.opcode))
-    {
-        bail!(
-            Unsupported,
-            "an eBPF entry using the wide PolyASM register bank cannot contain calls"
-        )
-    }
-    let mut renamed = [None; Register::WIDTH];
-    for source in Register::EVERY {
-        let source_index = usize::from(source.number());
-        if !wanted[source_index]
-            || source_index < MACHINE_REGISTERS
-            || source == STACK_POINTER
-        {
-            continue;
-        }
-        let Some((destination_index, destination)) = Register::EVERY
-            [..MACHINE_REGISTERS]
-            .iter()
-            .copied()
-            .enumerate()
-            .find(|(index, _)| !occupied[*index])
-        else {
-            bail!(
-                Unsupported,
-                "the eBPF entry needs more than ten simultaneous PolyASM register names"
-            )
-        };
-        occupied[destination_index] = true;
-        renamed[source_index] = Some(destination);
-    }
-    for step in steps {
-        for (bank, register) in
-            step.opcode.banks().slots().iter().zip(&mut step.regs)
-        {
-            if *bank != Some(Bank::Integer) {
-                continue;
-            }
-            let Some(source) = *register else {
-                continue;
-            };
-            if let Some(destination) = renamed[usize::from(source.number())] {
-                *register = Some(destination);
-            }
-        }
-        if matches!(
-            step.opcode,
-            Opcode::PushFrameSave | Opcode::PopFrameRestore
-        ) {
-            let slot_bytes = u32::try_from(STACK_SLOT_BYTES)
-                .map_err(|_| Error::from_kind(ErrorKind::InvalidData))?;
-            let saved_bytes = polyasm_format::saved::counted(step.aux)
-                .checked_mul(slot_bytes)
-                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
-            let extent = u32::try_from(step.immediate)
-                .ok()
-                .and_then(|extent| extent.checked_sub(saved_bytes))
-                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))?;
-            step.immediate = i64::from(extent);
-            step.aux = 0;
-        }
-    }
-    Ok(narrowed)
-}
 pub(super) fn relocate(relocating: Relocating<'_>) -> Result<Vec<u8>> {
     let Relocating {
         instructions,
@@ -189,12 +74,6 @@ pub(super) fn relocate(relocating: Relocating<'_>) -> Result<Vec<u8>> {
 #[derive(Debug, Args)]
 #[group(skip)]
 pub(super) struct Linux {
-    /// Packet supplied to the Linux eBPF/XDP test-run syscall.
-    #[arg(long, value_name = "FILE")]
-    machine_packet: Option<PathBuf>,
-    /// Save packet bytes returned by the Linux test-run syscall.
-    #[arg(long, value_name = "FILE")]
-    machine_packet_output: Option<PathBuf>,
     /// Attach XDP to this interface for --machine-hold-ms.
     #[arg(long, value_name = "INTERFACE")]
     machine_interface: Option<String>,
@@ -203,6 +82,7 @@ pub(super) struct Linux {
     machine_hold_ms: u64,
 }
 pub(super) struct Execution<'a> {
+    pub packet: &'a packet::Options,
     pub bytes: &'a [u8],
     pub target: Target,
     pub samples: usize,
@@ -210,15 +90,6 @@ pub(super) struct Execution<'a> {
 }
 impl Linux {
     pub(super) fn validate(&self, target: Target) -> Result<()> {
-        if (self.machine_packet.is_some()
-            || self.machine_packet_output.is_some())
-            && !matches!(target, Target::Ebpf | Target::Xdp)
-        {
-            bail!(
-                InvalidInput,
-                "packet input/output requires Linux ebpf or xdp"
-            )
-        }
         if self.machine_interface.is_some()
             && (target != Target::Xdp || self.machine_hold_ms == 0)
         {
@@ -240,6 +111,7 @@ impl Linux {
             XdpMode,
         };
         let Execution {
+            packet,
             bytes,
             target,
             samples,
@@ -271,16 +143,11 @@ impl Linux {
                 })
             })
             .transpose()?;
-        let packet = self
-            .machine_packet
-            .as_deref()
-            .map(std::fs::read)
-            .transpose()?
-            .unwrap_or_else(|| vec![0; 64]);
+        let input = packet.read()?.unwrap_or_else(|| vec![0; 64]);
         let mut timings = Vec::with_capacity(samples);
         for _ in 0..samples {
             let result = loaded.test_run(TestRun {
-                input: &packet,
+                input: &input,
                 repeat: 1,
             })?;
             for expected in expected {
@@ -294,9 +161,7 @@ impl Linux {
                 }
             }
             timings.push(f64::from(result.duration_ns));
-            if let Some(output) = &self.machine_packet_output {
-                std::fs::write(output, &result.bytes)?;
-            }
+            packet.save(&result.bytes)?;
             #[cfg(feature = "tracing")]
             tracing::info!(
                 r0 = result.return_value,

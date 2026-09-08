@@ -63580,6 +63580,106 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     }
 
     #[inline]
+    fn emit_XSpill64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XSpill64<'_>,
+    ) -> Result<()> {
+        let [low, high] = row.slot.index.to_le_bytes();
+        let operand_bytes = [row.value.register.number(), low, high];
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "a directive arrived with no record open")
+        })?;
+        let start = self.written;
+        let end = start.checked_add(operand_bytes.len()).ok_or_else(|| {
+            error!(OutOfMemory, "this machine holds no further operand byte")
+        })?;
+        let operands = u32::try_from(start).map_err(|_| {
+            error!(OutOfMemory, "this machine outgrew what an index can name")
+        })?;
+        let next_pc = self.pc.checked_add(5).ok_or_else(|| {
+            error!(OutOfMemory, "a record outgrew its program counter")
+        })?;
+        let steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        let frame = self.frames.get_mut(self.frame_count).ok_or_else(|| {
+            error!(OutOfMemory, "this machine holds no further instruction")
+        })?;
+        self.code
+            .get_mut(start..end)
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?
+            .copy_from_slice(&operand_bytes);
+        *frame = Frame {
+            opcode: Opcode::XSpill64,
+            advance: OPCODE_TAG_BYTES + 3,
+            operand_offset: OPCODE_TAG_BYTES,
+            operands,
+            operand_len: 3,
+            pc: self.pc,
+        };
+        self.frame_count += 1;
+        self.written = end;
+        self.pc = next_pc;
+        self.steps = steps;
+        Ok(())
+    }
+
+    #[inline]
+    fn emit_XRestore64(
+        &mut self,
+        row: &::polyasm_format::operands::carried::XRestore64<'_>,
+    ) -> Result<()> {
+        let [low, high] = row.slot.index.to_le_bytes();
+        let operand_bytes = [row.answer.register.number(), low, high];
+        self.open.ok_or_else(|| {
+            error!(InvalidInput, "a directive arrived with no record open")
+        })?;
+        let start = self.written;
+        let end = start.checked_add(operand_bytes.len()).ok_or_else(|| {
+            error!(OutOfMemory, "this machine holds no further operand byte")
+        })?;
+        let operands = u32::try_from(start).map_err(|_| {
+            error!(OutOfMemory, "this machine outgrew what an index can name")
+        })?;
+        let next_pc = self.pc.checked_add(5).ok_or_else(|| {
+            error!(OutOfMemory, "a record outgrew its program counter")
+        })?;
+        let steps = self.steps.checked_add(1).ok_or_else(|| {
+            error!(OutOfMemory, "a record carries more steps than an ordinal")
+        })?;
+        let frame = self.frames.get_mut(self.frame_count).ok_or_else(|| {
+            error!(OutOfMemory, "this machine holds no further instruction")
+        })?;
+        self.code
+            .get_mut(start..end)
+            .ok_or_else(|| {
+                error!(
+                    OutOfMemory,
+                    "this machine holds no further operand byte"
+                )
+            })?
+            .copy_from_slice(&operand_bytes);
+        *frame = Frame {
+            opcode: Opcode::XRestore64,
+            advance: OPCODE_TAG_BYTES + 3,
+            operand_offset: OPCODE_TAG_BYTES,
+            operands,
+            operand_len: 3,
+            pc: self.pc,
+        };
+        self.frame_count += 1;
+        self.written = end;
+        self.pc = next_pc;
+        self.steps = steps;
+        Ok(())
+    }
+
+    #[inline]
     fn emit_PacketDataStart(
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataStart<'_>,

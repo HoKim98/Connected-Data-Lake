@@ -82,6 +82,7 @@ mod abi;
 pub mod consts;
 mod global;
 mod packet;
+mod spill;
 
 pub mod emit;
 pub mod options;

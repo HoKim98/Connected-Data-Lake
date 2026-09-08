@@ -112,6 +112,9 @@ pub struct Selected {
     /// Carried so a refusal can name where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
+
+    /// Invocation-private storage identity, never an arithmetic immediate.
+    pub private_slot: Option<::polyasm_format::spill::Slot>,
 }
 
 impl Selected {
@@ -1869,7 +1872,9 @@ impl<'a, S: Sink> Assembler<'a, S> {
             0,
             0,
         ))?;
-        if self.register_assignment == crate::abi::REGISTERS && self.frame_bytes != 0 {
+        if self.register_assignment == crate::abi::REGISTERS
+            && self.frame_bytes != 0
+        {
             self.put(Insn {
                 opcode: ALU64 | OP_ADD | SOURCE_IMMEDIATE,
                 registers: into,
@@ -1901,6 +1906,14 @@ impl<'a, S: Sink> Assembler<'a, S> {
             )
         };
         self.put(Insn::new(JMP | OP_CALL, 0, 0, 0, ordinal))?;
+        if self.register_assignment == crate::abi::REGISTERS {
+            self.put(Insn {
+                opcode: 0xbf,
+                registers: self.register_assignment[0].number(),
+                offset: 0,
+                immediate: 0,
+            })?;
+        }
         Ok(())
     }
 
@@ -2098,6 +2111,17 @@ impl<'a, S: Sink> Assembler<'a, S> {
                 "an eBPF atomic carries a sixteen-bit displacement and is                  given {offset}"
             )
         };
+        let answer = self.holds(into)?;
+        if atomic == AtomicOperation::CompareAndSwap
+            && self.register_assignment == crate::abi::REGISTERS
+        {
+            self.put(Insn {
+                opcode: 0xbf,
+                registers: answer << 4,
+                offset: 0,
+                immediate: 0,
+            })?;
+        }
         self.put(Insn::new(
             STX | MODE_ATOMIC | size,
             base,
@@ -2105,6 +2129,16 @@ impl<'a, S: Sink> Assembler<'a, S> {
             displacement,
             immediate,
         ))?;
+        if atomic == AtomicOperation::CompareAndSwap
+            && self.register_assignment == crate::abi::REGISTERS
+        {
+            self.put(Insn {
+                opcode: 0xbf,
+                registers: answer,
+                offset: 0,
+                immediate: 0,
+            })?;
+        }
         Ok(())
     }
 
@@ -2215,6 +2249,275 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     *third,
                 ),
             };
+        }
+        match opcode {
+            Opcode::BrIfXult64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let lhs = self.holds(*first)?;
+                let distance = distance.ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidData,
+                        "unsigned branch has no destination"
+                    )
+                })?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: u32::try_from(selected.immediate)
+                        .map_err(|_| {
+                            ::wasm_direct_core::error::error!(
+                                InvalidInput,
+                                "unsigned branch immediate exceeds u32"
+                            )
+                        })?
+                        .cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0xad,
+                    registers: lhs | (scratch.number() << 4),
+                    offset: distance,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            Opcode::BrIfXulteq64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let lhs = self.holds(*first)?;
+                let distance = distance.ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidData,
+                        "unsigned branch has no destination"
+                    )
+                })?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: u32::try_from(selected.immediate)
+                        .map_err(|_| {
+                            ::wasm_direct_core::error::error!(
+                                InvalidInput,
+                                "unsigned branch immediate exceeds u32"
+                            )
+                        })?
+                        .cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0xbd,
+                    registers: lhs | (scratch.number() << 4),
+                    offset: distance,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            Opcode::BrIfXugt64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let lhs = self.holds(*first)?;
+                let distance = distance.ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidData,
+                        "unsigned branch has no destination"
+                    )
+                })?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: u32::try_from(selected.immediate)
+                        .map_err(|_| {
+                            ::wasm_direct_core::error::error!(
+                                InvalidInput,
+                                "unsigned branch immediate exceeds u32"
+                            )
+                        })?
+                        .cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0x2d,
+                    registers: lhs | (scratch.number() << 4),
+                    offset: distance,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            Opcode::BrIfXugteq64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let lhs = self.holds(*first)?;
+                let distance = distance.ok_or_else(|| {
+                    ::wasm_direct_core::error::error!(
+                        InvalidData,
+                        "unsigned branch has no destination"
+                    )
+                })?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: u32::try_from(selected.immediate)
+                        .map_err(|_| {
+                            ::wasm_direct_core::error::error!(
+                                InvalidInput,
+                                "unsigned branch immediate exceeds u32"
+                            )
+                        })?
+                        .cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0x3d,
+                    registers: lhs | (scratch.number() << 4),
+                    offset: distance,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            Opcode::Xadd64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let into = self.holds(*first)?;
+                let from = self.holds(*second)?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: selected.auxiliary.cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0xbf,
+                    registers: into | (from << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0x0f,
+                    registers: into | (scratch.number() << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            Opcode::Xsub64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let into = self.holds(*first)?;
+                let from = self.holds(*second)?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: selected.auxiliary.cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0xbf,
+                    registers: into | (from << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0x1f,
+                    registers: into | (scratch.number() << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            Opcode::Xacc64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let into = self.holds(*first)?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: selected.auxiliary.cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0x0f,
+                    registers: into | (scratch.number() << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            Opcode::Xand64U32 => {
+                let scratch = self.register_assignment.get(self.registers).copied()
+                    .filter(|register| *register < ::polyasm_format::register::Register::R10)
+                    .ok_or_else(|| ::wasm_direct_core::error::error!(Unsupported, "unsigned immediate requires one private native register"))?;
+                let into = self.holds(*first)?;
+                self.put(Insn {
+                    opcode: 0x18,
+                    registers: scratch.number(),
+                    offset: 0,
+                    immediate: selected.auxiliary.cast_signed(),
+                })?;
+                self.put(Insn {
+                    opcode: 0x00,
+                    registers: 0,
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                self.put(Insn {
+                    opcode: 0x5f,
+                    registers: into | (scratch.number() << 4),
+                    offset: 0,
+                    immediate: 0,
+                })?;
+                return Ok(());
+            }
+            _ => {}
         }
         if branches(opcode) {
             let Some(distance) = distance else {
@@ -2394,6 +2697,18 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     "packet range checks require the complete record for verifier proof preservation"
                 )
             }
+            Opcode::XSpill64 => {
+                bail!(
+                    Unsupported,
+                    "private spills require complete-record storage admission"
+                )
+            }
+            Opcode::XRestore64 => {
+                bail!(
+                    Unsupported,
+                    "private restores require complete-record storage admission"
+                )
+            }
             Opcode::Nop => Ok(()),
             Opcode::Jump => {
                 let Some(distance) = distance else {
@@ -2535,6 +2850,15 @@ pub fn slot_of(
                         )
                     })?;
             }
+            OperandLayout::IntegerSpill | OperandLayout::IntegerRestore => {
+                counting.written =
+                    counting.written.checked_add(1).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "private storage instruction count overflow"
+                        )
+                    })?;
+            }
             OperandLayout::PacketRange => {
                 let slots = u32::try_from(crate::packet::RANGE_SLOTS).map_err(
                     |_| {
@@ -2571,9 +2895,25 @@ pub fn distance(
 ) -> Result<i16> {
     let here = slot_of(options, registers, emits, from)?;
     let there = slot_of(options, registers, emits, target.to_usize())?;
+    let branch_slots = match emits
+        .get(from)
+        .ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "branch source exceeds the record"
+            )
+        })?
+        .opcode()?
+    {
+        Opcode::BrIfXult64U32
+        | Opcode::BrIfXulteq64U32
+        | Opcode::BrIfXugt64U32
+        | Opcode::BrIfXugteq64U32 => 3,
+        _ => 1,
+    };
     let reach = i64::from(there)
         .saturating_sub(i64::from(here))
-        .saturating_sub(1);
+        .saturating_sub(branch_slots);
     let Ok(distance) = i16::try_from(reach) else {
         bail!(
             InvalidData,
@@ -2610,6 +2950,15 @@ pub(crate) fn polyasm_slot_of(
                         )
                     })?;
             }
+            OperandLayout::IntegerSpill | OperandLayout::IntegerRestore => {
+                counting.written =
+                    counting.written.checked_add(1).ok_or_else(|| {
+                        ::wasm_direct_core::error::error!(
+                            OutOfMemory,
+                            "private storage instruction count overflow"
+                        )
+                    })?;
+            }
             OperandLayout::PacketRange => {
                 let slots = u32::try_from(crate::packet::RANGE_SLOTS).map_err(
                     |_| {
@@ -2642,9 +2991,25 @@ pub(crate) fn polyasm_distance(
 ) -> Result<i16> {
     let here = polyasm_slot_of(options, registers, emits, from)?;
     let there = polyasm_slot_of(options, registers, emits, target.to_usize())?;
+    let branch_slots = match emits
+        .get(from)
+        .ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "branch source exceeds the record"
+            )
+        })?
+        .opcode()?
+    {
+        Opcode::BrIfXult64U32
+        | Opcode::BrIfXulteq64U32
+        | Opcode::BrIfXugt64U32
+        | Opcode::BrIfXugteq64U32 => 3,
+        _ => 1,
+    };
     let reach = i64::from(there)
         .saturating_sub(i64::from(here))
-        .saturating_sub(1);
+        .saturating_sub(branch_slots);
     let Ok(distance) = i16::try_from(reach) else {
         bail!(
             InvalidData,

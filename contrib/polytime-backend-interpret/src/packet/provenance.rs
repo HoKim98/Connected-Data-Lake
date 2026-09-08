@@ -53,10 +53,27 @@ pub(crate) struct Pointer {
     origin: usize,
 }
 
+/// A complete provenance snapshot, independent of its register location.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub(crate) pointer: Option<Pointer>,
+    predicate: Option<Predicate>,
+}
+
+/// The exact boundary check that produced one canonical boolean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Predicate {
+    start: Pointer,
+    end: Pointer,
+    length: u32,
+    valid: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
-    registers: [Option<Pointer>; Register::WIDTH],
-    spills: BTreeMap<u64, Pointer>,
+    pub(crate) registers: [Snapshot; Register::WIDTH],
+    /// Provenance of addressable guest values, separate from private slots.
+    memory_values: BTreeMap<u64, Snapshot>,
     /// Each boundary production owns its proof, including equal addresses.
     proofs: Vec<Option<u64>>,
 }
@@ -73,6 +90,7 @@ pub(crate) struct Boundary {
 }
 
 pub(crate) struct Checking<'a, E: ?Sized> {
+    pub(crate) answer: Register,
     pub(crate) start: Option<Pointer>,
     pub(crate) end: Option<Pointer>,
     pub(crate) start_address: u64,
@@ -92,19 +110,21 @@ impl State {
     pub(crate) fn boundary(&mut self, boundary: Boundary) {
         let origin = self.proofs.len();
         self.proofs.push(None);
-        self.registers[usize::from(boundary.register.number())] =
-            Some(Pointer {
+        self.registers[usize::from(boundary.register.number())] = Snapshot {
+            pointer: Some(Pointer {
                 window: boundary.window,
                 address: boundary.address,
                 origin,
-            });
+            }),
+            predicate: None,
+        };
     }
 
     /// Captures aliased operands before clearing or moving any destination.
     pub(crate) fn prepare<E: Environment + ?Sized>(
         &mut self,
         preparing: Preparing<'_, E>,
-    ) -> Result<[Option<Pointer>; Register::WIDTH]> {
+    ) -> Result<[Snapshot; Register::WIDTH]> {
         let Preparing { step, environment } = preparing;
         let before = self.registers;
         let values = environment.registers();
@@ -119,26 +139,31 @@ impl State {
                     )
                 })
         };
-        let held = |register: Option<Register>| -> Option<Pointer> {
-            register.and_then(|register| before[usize::from(register.number())])
+        let held = |register: Option<Register>| -> Snapshot {
+            register
+                .map(|register| before[usize::from(register.number())])
+                .unwrap_or_default()
         };
         match written(step.opcode) {
             Written::One(_) => {
                 if step.opcode.banks().slots()[0] == Some(Bank::Integer) {
                     if let Some(register) = step.regs[0] {
-                        self.registers[usize::from(register.number())] = None;
+                        self.registers[usize::from(register.number())] =
+                            Snapshot::default();
                     }
                 }
             }
             Written::Halves { .. } => {
                 for register in step.regs[..2].iter().flatten() {
-                    self.registers[usize::from(register.number())] = None;
+                    self.registers[usize::from(register.number())] =
+                        Snapshot::default();
                 }
             }
             Written::Nothing
             | Written::Memory
             | Written::Unnamed
-            | Written::Called => {}
+            | Written::Called
+            | Written::Spill => {}
         }
         if let Some(access) = step.opcode.access().filter(|access| {
             access.atomic.is_none()
@@ -158,7 +183,10 @@ impl State {
                     {
                         if let Some(register) = step.regs[0] {
                             self.registers[usize::from(register.number())] =
-                                self.spills.get(&address).copied();
+                                self.memory_values
+                                    .get(&address)
+                                    .copied()
+                                    .unwrap_or_default();
                         }
                     }
                 }
@@ -170,8 +198,9 @@ impl State {
                     if access.width == Span::Eight
                         && step.opcode.banks().slots()[0] == Some(Bank::Integer)
                     {
-                        if let Some(pointer) = held(step.regs[0]) {
-                            self.spills.insert(address, pointer);
+                        let snapshot = held(step.regs[0]);
+                        if snapshot != Snapshot::default() {
+                            self.memory_values.insert(address, snapshot);
                         }
                     }
                 }
@@ -194,7 +223,7 @@ impl State {
                 let mut moved = Vec::new();
                 if run.source == Some(Direction::Read) {
                     let source = value(step.regs[1])?;
-                    for (&spill, &pointer) in &self.spills {
+                    for (&spill, &pointer) in &self.memory_values {
                         if let Some(offset) = spill.checked_sub(source) {
                             if offset
                                 .checked_add(8)
@@ -210,7 +239,7 @@ impl State {
                     }
                 }
                 self.invalidate(Range { address, length });
-                self.spills.extend(moved);
+                self.memory_values.extend(moved);
             }
         }
         if let Some(access) = step.opcode.access() {
@@ -227,7 +256,7 @@ impl State {
                 // These accesses form guarded, indexed, vector or
                 // endian-specific addresses outside this
                 // interpreter's plain scalar path.
-                self.spills.clear();
+                self.memory_values.clear();
             }
         }
         if let Some(movement) = ::polytime_backend_jit::walk::framed(step)? {
@@ -255,20 +284,25 @@ impl State {
                     Frame::Reserve => {
                         let address = stack.wrapping_add(displacement as u64);
                         self.invalidate(Range { address, length: 8 });
-                        if let Some(pointer) = held(Some(register)) {
-                            self.spills.insert(address, pointer);
+                        let snapshot = held(Some(register));
+                        if snapshot != Snapshot::default() {
+                            self.memory_values.insert(address, snapshot);
                         }
                     }
                     Frame::Release => {
                         let address = stack
                             .wrapping_add(u64::from(movement.framed.bytes))
                             .wrapping_add(displacement as u64);
-                        self.registers[usize::from(register.number())] =
-                            self.spills.get(&address).copied();
+                        self.registers[usize::from(register.number())] = self
+                            .memory_values
+                            .get(&address)
+                            .copied()
+                            .unwrap_or_default();
                     }
                 }
             }
-            self.registers[usize::from(STACK_POINTER.number())] = None;
+            self.registers[usize::from(STACK_POINTER.number())] =
+                Snapshot::default();
         }
         match step.opcode {
             Opcode::Xmov => {
@@ -295,7 +329,7 @@ impl State {
                     ::polytime_backend_jit::walk::immediate_of(step) as u64
                 };
                 if let (Some(register), Some(mut pointer)) =
-                    (step.regs[0], held(step.regs[1]))
+                    (step.regs[0], held(step.regs[1]).pointer)
                 {
                     let address = pointer.address.wrapping_add(offset);
                     if address >= pointer.window.start
@@ -303,7 +337,10 @@ impl State {
                     {
                         pointer.address = address;
                         self.registers[usize::from(register.number())] =
-                            Some(pointer);
+                            Snapshot {
+                                pointer: Some(pointer),
+                                predicate: None,
+                            };
                     }
                 }
             }
@@ -312,9 +349,9 @@ impl State {
                 // Only the addend may carry the original packet pointer.
                 if let (Some(register), None, None, Some(mut pointer)) = (
                     step.regs[0],
-                    held(step.regs[1]),
-                    held(step.regs[2]),
-                    held(step.regs[3]),
+                    held(step.regs[1]).pointer,
+                    held(step.regs[2]).pointer,
+                    held(step.regs[3]).pointer,
                 ) {
                     if let Some(address) = value(step.regs[1])?
                         .checked_mul(value(step.regs[2])?)
@@ -326,7 +363,10 @@ impl State {
                     {
                         pointer.address = address;
                         self.registers[usize::from(register.number())] =
-                            Some(pointer);
+                            Snapshot {
+                                pointer: Some(pointer),
+                                predicate: None,
+                            };
                     }
                 }
             }
@@ -341,8 +381,8 @@ impl State {
                 }
             }
             Opcode::CallIndirectHost => {
-                self.registers.fill(None);
-                self.spills.clear();
+                self.registers.fill(Snapshot::default());
+                self.memory_values.clear();
                 self.proofs.fill(None);
             }
             _ => {}
@@ -355,6 +395,7 @@ impl State {
         checking: Checking<'_, E>,
     ) -> Result<u64> {
         let Checking {
+            answer,
             start,
             end,
             start_address,
@@ -403,6 +444,15 @@ impl State {
                     .max(limit.unwrap()),
             );
         }
+        self.registers[usize::from(answer.number())] = Snapshot {
+            pointer: None,
+            predicate: Some(Predicate {
+                start,
+                end,
+                length,
+                valid,
+            }),
+        };
         Ok(u64::from(valid))
     }
 
@@ -456,7 +506,7 @@ impl State {
     }
 
     fn invalidate(&mut self, range: Range) {
-        self.spills.retain(|address, _| {
+        self.memory_values.retain(|address, _| {
             *address >= range.address.saturating_add(range.length)
                 || address.saturating_add(8) <= range.address
         });

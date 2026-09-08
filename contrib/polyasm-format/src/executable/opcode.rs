@@ -100,6 +100,10 @@ pub enum OperandLayout {
     RuntimeWorkAbort,
     RuntimeWorkWake,
     RuntimeWorkWakeCurrent,
+    /// One full integer value written to an invocation-private slot.
+    IntegerSpill,
+    /// One full integer value read from an invocation-private slot.
+    IntegerRestore,
     /// Packet context, answer register, and signed constant displacement.
     PacketAbsolute,
     /// Packet context, answer register, and precomputed offset register.
@@ -2457,6 +2461,8 @@ macro_rules! opcode_registry {
                     => None;
                 RuntimeWorkWakeCurrent = 5150 => RuntimeWorkWakeCurrent => []
                     => None;
+                XSpill64 = 5151 => IntegerSpill => [Integer] => None;
+                XRestore64 = 5152 => IntegerRestore => [Integer] => None;
                 PacketDataLoad8Abs = 5376 => PacketAbsolute
                     => [Integer Integer] => Some(Signed);
                 PacketDataLoad16BeAbs = 5377 => PacketAbsolute

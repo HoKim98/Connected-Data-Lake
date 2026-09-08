@@ -89,8 +89,16 @@ pub(super) struct Execution<'a> {
     pub target: Target,
     pub samples: usize,
 }
+pub(super) struct Validation {
+    pub target: Target,
+    pub external_runner: bool,
+}
 impl Options {
-    pub(super) fn validate(&self, target: Target) -> Result<()> {
+    pub(super) fn validate(&self, validation: Validation) -> Result<()> {
+        let Validation {
+            target,
+            external_runner,
+        } = validation;
         let configured = self.machine_executor.is_some()
             || self.machine_runner.is_some()
             || self.machine_sysroot.is_some()
@@ -110,10 +118,24 @@ impl Options {
             || self.machine_stdout.is_some()
             || self.machine_expect_exit != 0
             || self.machine_timeout_ms != 30_000;
-        if configured && !target.cpu() {
+        if configured && !target.cpu() && target != Target::Dpu {
             bail!(
                 InvalidInput,
-                "VM and CPU execution options require x86_64, aarch64 or rv64"
+                "VM and CPU execution options require x86_64, aarch64, rv64 or dpu"
+            )
+        }
+        if configured && external_runner {
+            bail!(
+                InvalidInput,
+                "VM options cannot accompany an external device runner"
+            )
+        }
+        if target == Target::Dpu
+            && self.machine_executor == Some(Executor::QemuSystem)
+        {
+            bail!(
+                InvalidInput,
+                "the DPU entry image uses Linux syscalls; select qemu-user or native"
             )
         }
         if self.machine_timeout_ms == 0 {
