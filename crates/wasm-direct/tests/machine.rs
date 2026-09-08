@@ -175,28 +175,6 @@ fn ubpf_frames_use_a_disjoint_stack_in_polyasm_and_raw_artifacts() {
             arguments: &arguments,
         }));
         assert_eq!(std::fs::read(&output).unwrap(), initial);
-        #[cfg(feature = "bench")]
-        {
-            let csv = directory.path().join("PERF.csv");
-            let mut arguments = arguments;
-            arguments[0] = "bench";
-            arguments.extend_from_slice(&[
-                "--sample-size",
-                "3",
-                "--machine-perf",
-                csv.to_str().unwrap(),
-            ]);
-            success(run(Run {
-                source: input,
-                arguments: &arguments,
-            }));
-            assert_eq!(std::fs::read(&output).unwrap(), initial);
-            assert!(
-                std::fs::read_to_string(csv)
-                    .unwrap()
-                    .contains("polytime-machine-ubpf")
-            );
-        }
     }
 }
 
@@ -244,7 +222,7 @@ fn ubpf_and_verilog_execute_and_check_actual_register_results() {
 }
 
 #[test]
-fn independent_bpf_packet_context_survives_artifact_and_sample_boundaries() {
+fn independent_bpf_packet_context_survives_artifact_roundtrips() {
     let directory = tempfile::tempdir().unwrap();
     let source = fixture(Fixture {
         directory: directory.path(),
@@ -317,23 +295,6 @@ fn independent_bpf_packet_context_survives_artifact_and_sample_boundaries() {
                 arguments: &arguments,
             }));
             assert_eq!(std::fs::read(&output).unwrap(), bytes);
-            #[cfg(feature = "bench")]
-            {
-                let csv = directory.path().join("PERF.csv");
-                let mut benchmark = arguments.clone();
-                benchmark[0] = "bench";
-                benchmark.extend_from_slice(&[
-                    "--sample-size",
-                    "3",
-                    "--machine-perf",
-                    csv.to_str().unwrap(),
-                ]);
-                success(run(Run {
-                    source,
-                    arguments: &benchmark,
-                }));
-                assert_eq!(std::fs::read(&output).unwrap(), bytes);
-            }
             arguments.extend_from_slice(&["--machine-register", "r0=0"]);
             assert!(
                 !run(Run {
@@ -348,7 +309,7 @@ fn independent_bpf_packet_context_survives_artifact_and_sample_boundaries() {
 }
 
 #[test]
-fn independent_bpf_artifacts_preserve_inputs_memory_and_sample_resets() {
+fn independent_bpf_artifacts_preserve_inputs_and_memory() {
     let directory = tempfile::tempdir().unwrap();
     let source = fixture(Fixture {
         directory: directory.path(),
@@ -404,25 +365,6 @@ fn independent_bpf_artifacts_preserve_inputs_memory_and_sample_resets() {
     }));
     bytes[8..].copy_from_slice(&42_u64.to_le_bytes());
     assert_eq!(std::fs::read(&output).unwrap(), bytes);
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        let mut arguments = arguments;
-        arguments[0] = "bench";
-        arguments.extend_from_slice(&[
-            "--sample-size",
-            "3",
-            "--machine-perf",
-            csv.to_str().unwrap(),
-        ]);
-        success(run(Run {
-            source: &artifact,
-            arguments: &arguments,
-        }));
-        assert_eq!(std::fs::read(&output).unwrap(), bytes);
-        let report = std::fs::read_to_string(csv).unwrap();
-        assert!(report.contains("bpf-independent-runtime"));
-    }
     let malformed = directory.path().join("incomplete.bpf");
     let mut raw = std::fs::read(&artifact).unwrap();
     raw.pop();
@@ -533,29 +475,6 @@ fn ubpf_binds_virtual_inputs_before_native_register_placement() {
         .status
         .success()
     );
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        success(run(Run {
-            source: &source,
-            arguments: &[
-                "bench",
-                "--machine",
-                "ubpf",
-                "--machine-register",
-                "r12=40",
-                "--machine-register",
-                "r31=2",
-                "--machine-expect",
-                "r0=42",
-                "--sample-size",
-                "3",
-                "--machine-perf",
-                csv.to_str().unwrap(),
-            ],
-        }));
-        assert!(std::fs::read_to_string(csv).unwrap().contains(",3,"));
-    }
 }
 
 #[test]
@@ -602,7 +521,141 @@ fn machine_builds_write_real_artifacts() {
 }
 
 #[test]
-fn dpu_runs_real_aarch64_code_in_qemu_and_benchmarks_the_runner() {
+fn linux_artifacts_preserve_linked_data_and_typed_address_sites() {
+    use polyasm_format::executable::{self, Data, Linkage};
+    use polytime_core::portable::{container, link};
+
+    let directory = tempfile::tempdir().unwrap();
+    for referenced in [false, true] {
+        let mut rows = Vec::new();
+        if referenced {
+            rows.push(OpCode::Xpcadd(operands::Xpcadd {
+                into: integer(Register::R1),
+                address: 8,
+            }));
+            rows.push(OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 0,
+            }));
+            rows.push(OpCode::Xadd32U8(operands::Xadd32U8 {
+                into: integer(Register::R0),
+                from: integer(Register::R0),
+                immediate: 1,
+            }));
+            rows.push(OpCode::XStore32LeO64(operands::XStore32LeO64 {
+                value: integer(Register::R0),
+                base: integer(Register::R1),
+                displacement: 0,
+            }));
+            rows.push(OpCode::Xpcadd(operands::Xpcadd {
+                into: integer(Register::R2),
+                address: 8,
+            }));
+            rows.push(OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                value: integer(Register::R0),
+                base: integer(Register::R2),
+                displacement: 0,
+            }));
+        } else {
+            rows.push(OpCode::Xconst32(operands::Xconst32 {
+                into: integer(Register::R0),
+                immediate: 42,
+            }));
+        }
+        rows.push(OpCode::Ret(operands::Ret {}));
+        let source = fixture(Fixture {
+            directory: directory.path(),
+            name: if referenced {
+                "data-address"
+            } else {
+                "unreferenced-data"
+            },
+            returns: &[ScalarType::I64],
+            rows: &rows,
+        });
+        if referenced {
+            assert!(
+                !run(Run {
+                    source: &source,
+                    arguments: &["build", "--machine", "linux-ebpf"],
+                })
+                .status
+                .success()
+            );
+            assert!(!source.with_extension("bpf").exists());
+        }
+        let bytes = std::fs::read(&source).unwrap();
+        let opened = container::decode(&bytes).unwrap();
+        let mut declared = executable::decode(&opened.sections[0]).unwrap();
+        declared.push_data(Data {
+            alignment: Some(8),
+            bytes: 42_u64.to_le_bytes().to_vec(),
+            linkage: Linkage::Local,
+            name: "answer".to_owned(),
+            relocations: Vec::new(),
+            tls: false,
+            writable: true,
+        });
+        let bytes = image::envelope(&declared, 65536).unwrap();
+        let opened = container::decode(&bytes).unwrap();
+        let linked = link::link(link::Linkable {
+            sections: &opened.sections,
+            header: opened.header,
+            heap_end: polytime_core::geometry::stack_base(),
+        })
+        .unwrap();
+        assert_eq!(&linked.data[8..16], &42_u64.to_le_bytes());
+        std::fs::write(&source, &bytes).unwrap();
+        for target in ["linux-ebpf", "xdp"] {
+            success(run(Run {
+                source: &source,
+                arguments: &["build", "--machine", target],
+            }));
+            let artifact = std::fs::read(source.with_extension("bpf")).unwrap();
+            assert!(artifact.starts_with(b"\x7fELF"));
+            let decoded =
+                polytime_machine_linux::Program::decode(&artifact).unwrap();
+            let data = decoded.linked_data().unwrap();
+            assert_eq!(data.bytes, linked.data);
+            assert_eq!(data.relocations.len(), 2 * usize::from(referenced));
+            for relocation in &data.relocations {
+                assert_eq!(relocation.data_offset, 8);
+                let pair =
+                    &decoded.instructions()[relocation.instruction..][..2];
+                assert_eq!(pair[0].opcode, 0x18);
+                assert_eq!(pair[0].source(), 0);
+                assert_eq!(pair[0].immediate, 0);
+                assert_eq!(pair[1], polytime_machine_ebpf::Insn::EMPTY);
+            }
+            assert_eq!(decoded.encode(), artifact);
+            // Both address sites must refer to the same initialized allocation.
+            // Each CLI invocation owns a fresh load; no sample reset is
+            // implied.
+            #[cfg(target_os = "linux")]
+            for input in [&source, &source.with_extension("bpf")] {
+                success(
+                    Command::new("sudo")
+                        .args([
+                            "-n",
+                            env!("CARGO_BIN_EXE_wasm-direct"),
+                            "run",
+                            "--machine",
+                            target,
+                            "--machine-expect",
+                            if referenced { "r0=43" } else { "r0=42" },
+                        ])
+                        .arg(input)
+                        .output()
+                        .unwrap(),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dpu_runs_real_aarch64_code_in_qemu() {
     if ![
         "aarch64-linux-gnu-as",
         "aarch64-linux-gnu-ld",
@@ -630,27 +683,6 @@ fn dpu_runs_real_aarch64_code_in_qemu_and_benchmarks_the_runner() {
         source: &source,
         arguments: &["run", "--machine", "dpu", "--machine-expect-exit", "42"],
     }));
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        success(run(Run {
-            source: &source,
-            arguments: &[
-                "bench",
-                "--machine",
-                "dpa",
-                "--machine-expect-exit",
-                "42",
-                "--sample-size",
-                "2",
-                "--machine-perf",
-                csv.to_str().unwrap(),
-            ],
-        }));
-        let recorded = std::fs::read_to_string(csv).unwrap();
-        assert!(recorded.contains("polytime-machine-dpu"));
-        assert!(recorded.contains(",2,"));
-    }
 }
 
 #[test]
@@ -719,7 +751,7 @@ fn dpu_qemu_owns_deadlines_and_refuses_conflicting_runner_options() {
 }
 
 #[test]
-fn p4_build_run_and_bench_cross_explicit_compiler_and_switch_boundaries() {
+fn p4_build_and_run_cross_explicit_compiler_and_switch_boundaries() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("filter.p4");
     std::fs::write(&source, "// vendor compiler fixture\n").unwrap();
@@ -751,32 +783,6 @@ fn p4_build_run_and_bench_cross_explicit_compiler_and_switch_boundaries() {
             "bare-metal",
         ],
     }));
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        success(run(Run {
-            source: &source,
-            arguments: &[
-                "bench",
-                "--machine",
-                "p4",
-                "--machine-device-compiler",
-                "/bin/cp",
-                "--machine-device-runner",
-                "/usr/bin/test",
-                "--machine-device-runner-arg=-s",
-                "--sample-size",
-                "2",
-                "--machine-perf",
-                csv.to_str().unwrap(),
-            ],
-        }));
-        assert!(
-            std::fs::read_to_string(csv)
-                .unwrap()
-                .contains("polytime-machine-p4")
-        );
-    }
 }
 
 #[cfg(unix)]
@@ -830,31 +836,6 @@ fn ptx_is_assembled_and_crosses_an_inventory_checked_cuda_launcher() {
                 "/bin/true",
             ],
         }));
-    }
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        for machine in ["ptx", "cuda"] {
-            success(run(Run {
-                source: &source,
-                arguments: &[
-                    "bench",
-                    "--machine",
-                    machine,
-                    "--machine-nvidia-smi",
-                    inventory.to_str().unwrap(),
-                    "--machine-device-runner",
-                    "/bin/true",
-                    "--sample-size",
-                    "2",
-                    "--machine-perf",
-                    csv.to_str().unwrap(),
-                ],
-            }));
-        }
-        let report = std::fs::read_to_string(csv).unwrap();
-        assert!(report.contains("polytime-machine-ptx"));
-        assert!(report.contains("polytime-machine-cuda"));
     }
     assert!(
         !run(Run {
@@ -914,34 +895,6 @@ fn fpga_build_and_run_reach_synthesis_bitstream_and_programmer_boundaries() {
             "bare-metal",
         ],
     }));
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        success(run(Run {
-            source: &source,
-            arguments: &[
-                "bench",
-                "--machine",
-                "fpga",
-                "--machine-device-compiler",
-                "/bin/cp",
-                "--machine-device-runner",
-                "/usr/bin/test",
-                "--machine-device-runner-arg=-s",
-                "--machine-device-place",
-                "bare-metal",
-                "--sample-size",
-                "2",
-                "--machine-perf",
-                csv.to_str().unwrap(),
-            ],
-        }));
-        assert!(
-            std::fs::read_to_string(csv)
-                .unwrap()
-                .contains("polytime-machine-verilog")
-        );
-    }
 }
 
 #[test]
@@ -1004,36 +957,6 @@ fn shader_dispatch_checks_the_values_returned_from_wgpu() {
             "r0=42",
         ],
     }));
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        success(run(Run {
-            source: &source,
-            arguments: &[
-                "bench",
-                "--machine",
-                "shader",
-                "--shader-fallback-adapter",
-                "--shader-invocations",
-                "257",
-                "--machine-register",
-                "r0=4294967295",
-                "--machine-register",
-                "r1=43",
-                "--machine-expect",
-                "r0=42",
-                "--sample-size",
-                "2",
-                "--machine-perf",
-                csv.to_str().unwrap(),
-            ],
-        }));
-        assert!(
-            std::fs::read_to_string(csv)
-                .unwrap()
-                .contains("polytime-machine-shader")
-        );
-    }
     assert!(
         !run(Run {
             source: &source,
@@ -1125,38 +1048,6 @@ fn shader_artifacts_preserve_full_width_inputs_and_private_slots() {
             .status
             .success()
         );
-        #[cfg(feature = "bench")]
-        {
-            let csv = directory.path().join("PERF.csv");
-            success(run(Run {
-                source: input,
-                arguments: &[
-                    "bench",
-                    "--machine",
-                    "shader",
-                    "--shader-fallback-adapter",
-                    "--shader-invocations",
-                    "257",
-                    "--machine-register",
-                    &initial,
-                    "--machine-expect",
-                    "r0=10752",
-                    "--machine-expect",
-                    &restored,
-                    "--machine-expect",
-                    &reversed,
-                    "--sample-size",
-                    "2",
-                    "--machine-perf",
-                    csv.to_str().unwrap(),
-                ],
-            }));
-            assert!(
-                std::fs::read_to_string(csv)
-                    .unwrap()
-                    .contains("polytime-machine-shader")
-            );
-        }
     }
 }
 
@@ -1265,9 +1156,8 @@ fn atomic_execution_changes_the_memory_that_the_cli_saves() {
     }
 }
 
-#[cfg(feature = "bench")]
 #[test]
-fn benchmarks_write_only_csv_after_verification_succeeds() {
+fn run_rejects_an_incorrect_expected_result() {
     let directory = tempfile::tempdir().unwrap();
     let source = fixture(Fixture {
         directory: directory.path(),
@@ -1281,60 +1171,34 @@ fn benchmarks_write_only_csv_after_verification_succeeds() {
             OpCode::Ret(operands::Ret {}),
         ],
     });
-    let csv = directory.path().join("PERF.csv");
-    success(run(Run {
-        source: &source,
-        arguments: &[
-            "bench",
-            "--machine",
-            "ubpf",
-            "--machine-expect",
-            "r0=42",
-            "--sample-size",
-            "3",
-            "--machine-perf",
-            csv.to_str().unwrap(),
-        ],
-    }));
-    success(run(Run {
-        source: &source,
-        arguments: &[
-            "bench",
-            "--machine",
-            "verilog",
-            "--machine-expect",
-            "r0=42",
-            "--sample-size",
-            "3",
-            "--machine-perf",
-            csv.to_str().unwrap(),
-        ],
-    }));
-    let recorded = std::fs::read_to_string(&csv).unwrap();
-    assert_eq!(recorded.lines().count(), 3);
-    assert!(recorded.contains("polytime-machine-ubpf"));
-    assert!(recorded.contains("polytime-machine-verilog"));
-    assert!(recorded.contains(",3,"));
-    assert!(!directory.path().join("criterion").exists());
-    assert!(
-        !run(Run {
+    for machine in ["ubpf", "verilog"] {
+        success(run(Run {
             source: &source,
             arguments: &[
-                "bench",
+                "run",
                 "--machine",
-                "ubpf",
+                machine,
                 "--machine-expect",
-                "r0=41",
-                "--sample-size",
-                "3",
-                "--machine-perf",
-                csv.to_str().unwrap(),
-            ]
-        })
-        .status
-        .success()
-    );
-    assert_eq!(std::fs::read_to_string(csv).unwrap(), recorded);
+                "r0=42",
+            ],
+        }));
+        assert!(
+            !run(Run {
+                source: &source,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    machine,
+                    "--machine-expect",
+                    "r0=41"
+                ],
+            })
+            .status
+            .success()
+        );
+    }
+    assert!(!directory.path().join("PERF.csv").exists());
+    assert!(!directory.path().join("criterion").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -1466,38 +1330,6 @@ fn linux_xdp_loads_the_emitted_program_and_checks_the_kernel_result() {
         .status
         .success()
     );
-    #[cfg(feature = "bench")]
-    {
-        let csv = directory.path().join("PERF.csv");
-        std::fs::write(&csv, []).unwrap();
-        for input in [&source, &artifact] {
-            for machine in ["xdp", "linux-ebpf"] {
-                success(
-                    Command::new("sudo")
-                        .args([
-                            "-n",
-                            env!("CARGO_BIN_EXE_wasm-direct"),
-                            "bench",
-                            "--machine",
-                            machine,
-                            "--machine-expect",
-                            "r0=2",
-                            "--sample-size",
-                            "2",
-                            "--machine-perf",
-                            csv.to_str().unwrap(),
-                        ])
-                        .arg(input)
-                        .output()
-                        .unwrap(),
-                );
-            }
-        }
-        let report = std::fs::read_to_string(csv).unwrap();
-        assert!(report.contains("polytime-machine-xdp"));
-        assert!(report.contains("polytime-machine-ebpf"));
-        assert_eq!(report.matches("bpf-kernel-test-run").count(), 2);
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1596,29 +1428,6 @@ fn cpu_polyasm_and_elf_preserve_full_width_byte_reversal_and_private_slots() {
                 .status
                 .success()
             );
-            #[cfg(feature = "bench")]
-            {
-                let csv = directory.path().join("PERF.csv");
-                success(run(Run {
-                    source: input,
-                    arguments: &[
-                        "bench",
-                        "--machine",
-                        machine,
-                        "--machine-expect-exit",
-                        "42",
-                        "--sample-size",
-                        "3",
-                        "--machine-perf",
-                        csv.to_str().unwrap(),
-                    ],
-                }));
-                assert!(
-                    std::fs::read_to_string(csv)
-                        .unwrap()
-                        .contains(&format!("polytime-machine-{machine}"))
-                );
-            }
         }
     }
 }

@@ -148,6 +148,18 @@ fn kernel_linked_data_initialization_mutation_isolation_and_cleanup() {
     assert_eq!(bpf_descriptors().len(), before.len() + 4);
     assert_eq!(first.read_data().unwrap(), 42_u64.to_le_bytes());
     assert_eq!(run(&first), 43);
+    // A refused test-run must leave the already loaded program and its data
+    // usable, with no additional descriptor ownership.
+    assert!(
+        first
+            .test_run(TestRun {
+                input: &[],
+                repeat: 1,
+            })
+            .is_err()
+    );
+    assert_eq!(first.read_data().unwrap(), 43_u64.to_le_bytes());
+    assert_eq!(bpf_descriptors().len(), before.len() + 4);
     assert_eq!(run(&first), 44);
     assert_eq!(first.read_data().unwrap(), 44_u64.to_le_bytes());
     assert_eq!(

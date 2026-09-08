@@ -1,4 +1,4 @@
-//! Raw eBPF relocation and real Linux verifier/test-run execution.
+//! eBPF call/data relocation and real Linux verifier/test-run execution.
 
 use super::*;
 use polyasm_format::register::Register;
@@ -23,12 +23,43 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
         bodies: &allocated.program,
         machine: &mut machine,
     })?;
-    relocate(Relocating {
+    let bytes = relocate(Relocating {
         instructions: machine.instructions(),
         opened: machine.opened(),
         relocations: machine.relocations(),
         entry: program.entry,
-    })
+    })?;
+    let instructions = polytime_machine_linux::Program::decode(&bytes)?;
+    if program.linked_data_bytes == 0 {
+        if !machine.data_relocations().is_empty() {
+            bail!(
+                InvalidData,
+                "eBPF data references have no linked allocation"
+            )
+        }
+        return Ok(instructions.encode());
+    }
+    let relocations = machine
+        .data_relocations()
+        .iter()
+        .map(|relocation| {
+            Ok(polytime_machine_linux::MapValueRelocation {
+                instruction: usize::try_from(relocation.at)
+                    .map_err(|_| Error::from_kind(ErrorKind::InvalidData))?,
+                data_offset: relocation.data_offset,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(polytime_machine_linux::Program::linked(
+        polytime_machine_linux::LinkedProgram {
+            instructions: instructions.instructions().to_vec(),
+            data: polytime_machine_linux::LinkedData {
+                bytes: program.memory[..program.linked_data_bytes].to_vec(),
+                relocations,
+            },
+        },
+    )?
+    .encode())
 }
 
 pub(super) fn relocate(relocating: Relocating<'_>) -> Result<Vec<u8>> {

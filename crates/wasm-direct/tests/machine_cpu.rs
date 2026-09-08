@@ -1,5 +1,6 @@
-//! Both rustc backends produce the same runnable CPU images; benches use
-//! Cranelift.
+//! Both rustc backends produce the same runnable CPU images.
+//! Performance runs use `wasm-direct bench` with registered `examples/<name>`
+//! inputs, independently of these temporary correctness fixtures.
 #![cfg(all(feature = "machine-targets", target_os = "linux"))]
 
 use std::{
@@ -206,27 +207,6 @@ fn rust_polyasm_builds_and_executes_on_all_cpu_instruction_sets() {
                 .status
                 .success()
             );
-            #[cfg(feature = "bench")]
-            if backend == Backend::Cranelift {
-                let csv = backend_directory.join("PERF.csv");
-                success(invoke(Invocation {
-                    source: &source,
-                    arguments: &[
-                        "bench",
-                        "--machine",
-                        machine,
-                        "--machine-expect-exit",
-                        "42",
-                        "--oneshot",
-                        "--machine-perf",
-                        csv.to_str().unwrap(),
-                    ],
-                }));
-                let report = std::fs::read_to_string(csv).unwrap();
-                assert!(report.contains(machine));
-                assert!(report.contains("process-including-startup"));
-                assert!(!report.contains("/llvm/"));
-            }
         }
     }
 }

@@ -25,6 +25,7 @@ pub(super) struct Program {
     bodies: Bodies,
     pub code: Vec<u8>,
     pub entry: u32,
+    pub linked_data_bytes: usize,
     pub memory: Vec<u8>,
     pub records: Vec<polytime_machine_verilog::machine::Body>,
 }
@@ -207,6 +208,7 @@ impl Program {
             bodies,
             code,
             entry,
+            linked_data_bytes: linked.data.len(),
             memory: linear,
             records,
         })

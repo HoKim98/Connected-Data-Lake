@@ -198,6 +198,30 @@ impl Relocation {
     };
 }
 
+/// One address of the linked allocation whose pointer a loader still owes.
+///
+/// Not a [`Relocation`], and the two must never share a list. A call names a
+/// record inside this program and its answer is a displacement any consumer
+/// of the arena computes itself. A linked-data address names a byte outside
+/// every record and its answer is a map value only the loading kernel owns,
+/// so a consumer patches calls and hands these on untouched — one list
+/// holding both would make every reader restate which kind each entry is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DataRelocation {
+    /// The slot the first wide-constant word occupies.
+    pub at: u32,
+    /// The byte of the linked allocation the address names.
+    pub data_offset: u32,
+}
+
+impl DataRelocation {
+    /// The note naming nothing.
+    pub const EMPTY: Self = Self {
+        at: 0,
+        data_offset: 0,
+    };
+}
+
 /// Where one record's instructions sit in the arena.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
@@ -243,6 +267,7 @@ pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     falls_through: bool,
     fixups: [Fixup; STEPS],
     relocations: [Relocation; STEPS],
+    data_relocations: [DataRelocation; STEPS],
     opened: [Opened; STEPS],
     packet_records: [Option<crate::packet::Record>; STEPS],
     packet_count: usize,
@@ -253,6 +278,7 @@ pub struct BpfMachine<const REGISTERS: usize, const STEPS: usize> {
     written: usize,
     fixup_count: usize,
     relocation_count: usize,
+    data_relocation_count: usize,
     opened_count: usize,
     steps: u32,
     open: Option<u32>,
@@ -282,6 +308,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             falls_through: true,
             fixups: [Fixup::EMPTY; STEPS],
             relocations: [Relocation::EMPTY; STEPS],
+            data_relocations: [DataRelocation::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
             packet_records: [None; STEPS],
             packet_count: 0,
@@ -292,6 +319,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             written: 0,
             fixup_count: 0,
             relocation_count: 0,
+            data_relocation_count: 0,
             opened_count: 0,
             steps: 0,
             open: None,
@@ -312,6 +340,17 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     pub fn relocations(&self) -> &[Relocation] {
         self.relocations
             .get(..self.relocation_count)
+            .unwrap_or_default()
+    }
+
+    /// Answers every linked-data address whose map value a loader still owes.
+    ///
+    /// Sites appear in emission order, so they are already sorted by slot
+    /// and no two overlap: each owns the two slots its wide constant takes.
+    #[inline]
+    pub fn data_relocations(&self) -> &[DataRelocation] {
+        self.data_relocations
+            .get(..self.data_relocation_count)
             .unwrap_or_default()
     }
 
@@ -416,6 +455,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         self.private_restores = [None; STEPS];
         self.fixup_count = 0;
         self.relocation_count = 0;
+        self.data_relocation_count = 0;
         self.opened_count = 0;
         self.steps = 0;
         self.open = None;
@@ -16828,11 +16868,81 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(
-            Unsupported,
-            "Xpcadd needs linked-data map ownership and relocation from the Linux loader"
-        )
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a linked-data address needs an open record"
+            )
+        })?;
+        let into = crate::abi::REGISTERS
+            .get(..REGISTERS)
+            .and_then(|registers| {
+                registers.get(usize::from(operands.into.register.number()))
+            })
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the linked-data address destination has no native \
+                     register"
+                )
+            })?;
+        let next = self.written.checked_add(2).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "linked-data address instruction count overflow"
+            )
+        })?;
+        let step = self.steps.checked_add(1).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "linked-data address step count overflow"
+            )
+        })?;
+        let at = u32::try_from(self.written).map_err(|_| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "linked-data address location exceeds u32"
+            )
+        })?;
+        let relocation = self
+            .data_relocations
+            .get_mut(self.data_relocation_count)
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    OutOfMemory,
+                    "the eBPF linked-data relocation arena is full"
+                )
+            })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                OutOfMemory,
+                "the eBPF linked-data address exceeds its instruction arena"
+            )
+        })?;
+        // The pair stays a zeroed scalar wide constant: opcode 0x18 with the
+        // source nibble zero, offset zero, both immediates zero, and the
+        // continuation empty. The address is not in the words at all because
+        // the value the kernel patches in is a map-value pointer only the
+        // loader owns; the byte it names travels in the relocation beside
+        // this arena, and a nonzero field here is what the loader's
+        // canonical-pair check refuses.
+        room.copy_from_slice(&[
+            Insn {
+                opcode: 0x18,
+                registers: into.number(),
+                offset: 0,
+                immediate: 0,
+            },
+            Insn::EMPTY,
+        ]);
+        *relocation = DataRelocation {
+            at,
+            data_offset: operands.address,
+        };
+        self.data_relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        Ok(())
     }
 
     #[inline]
