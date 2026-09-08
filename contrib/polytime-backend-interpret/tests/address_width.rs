@@ -1237,11 +1237,13 @@ fn scalar_float_and_vector_packet_loads_check_the_same_original_window() {
 }
 
 #[test]
-fn atomic_addresses_retain_full_width_signed_displacement_and_byte_order() {
+fn atomic_addresses_use_the_declared_width_displacement_and_byte_order() {
     let mut executions = 0;
     for (base, displacement) in [
         (HIGH + 64, -3),
         (HIGH + 64, 3),
+        (HIGH + 0x8000_0040, i32::MIN),
+        (HIGH + u64::from(u32::MAX), 65),
         (0, -1),
         (u64::MAX, 1),
         (u64::MAX - 2, 0),
@@ -1269,7 +1271,10 @@ fn atomic_addresses_retain_full_width_signed_displacement_and_byte_order() {
                 observe: Some(Register::R0),
                 shape: ShapeOptions::inert(),
             });
-            let target = base.checked_add_signed(i64::from(displacement));
+            // The registry declares four-byte atomic addresses. Widen the
+            // narrowed base for the signed displacement, as O32 does.
+            let target = (base & u64::from(u32::MAX))
+                .checked_add_signed(i64::from(displacement));
             let valid =
                 target.and_then(|target| target.checked_add(4)).is_some();
             let mut lent = Lent::default();
@@ -1279,6 +1284,16 @@ fn atomic_addresses_retain_full_width_signed_displacement_and_byte_order() {
                 bytes: vec![0x12, 0x34, 0x56, 0x78],
                 writable: false,
             });
+            if let Some(wide) = base.checked_add_signed(i64::from(displacement))
+            {
+                if Some(wide) != target {
+                    lent.windows.push(Window {
+                        base: wide,
+                        bytes: vec![0x37; 4],
+                        writable: false,
+                    });
+                }
+            }
             let result = execute(Execution {
                 program: &bodies,
                 environment: &mut lent,
@@ -1298,7 +1313,7 @@ fn atomic_addresses_retain_full_width_signed_displacement_and_byte_order() {
             executions += 1;
         }
     }
-    assert_eq!(executions, 10);
+    assert_eq!(executions, 14);
 }
 
 #[test]
@@ -1412,13 +1427,19 @@ fn packet_atomic_reads_require_the_prefix_and_no_store_can_borrow_a_memory_twin(
                     program: &bodies,
                     environment: &mut lent,
                 });
-                assert_eq!(result.is_ok(), load && length >= 4);
-                if load && length >= 4 {
+                let readable = load && length >= 4 && packet_address == 64;
+                assert_eq!(result.is_ok(), readable);
+                if readable {
                     assert_eq!(lent.registers[0], 0x9696_9696);
                 } else if !load {
                     assert_eq!(
                         *result.unwrap_err().kind(),
                         ErrorKind::PermissionDenied
+                    );
+                } else {
+                    assert_eq!(
+                        *result.unwrap_err().kind(),
+                        ErrorKind::InvalidInput
                     );
                 }
                 assert!(lent.reads.is_empty());

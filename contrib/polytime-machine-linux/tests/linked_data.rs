@@ -336,4 +336,61 @@ fn kernel_linked_data_initialization_mutation_isolation_and_cleanup() {
     assert_eq!(run(&raw), 42);
     drop(raw);
     assert_eq!(bpf_descriptors(), before);
+
+    // A socket filter uses the same owned data contract without an XDP link.
+    // An allocation remains available even when no instruction references it.
+    let socket_artifact = image(DataProgram {
+        initial: 42_u64.to_le_bytes().to_vec(),
+        offset: 0,
+        destination: Register::Argument,
+        increment: true,
+        load_byte: false,
+    });
+    let mut program = LinuxProgram::load(Load {
+        program: &socket_artifact,
+        program_type: ProgramType::SocketFilter,
+    })
+    .expect("Linux verifies linked data in the socket-filter context");
+    assert_eq!(run(&program), 43);
+    program
+        .update_data(DataUpdate {
+            bytes: &100_u64.to_le_bytes(),
+        })
+        .unwrap();
+    assert_eq!(run(&program), 101);
+    program.reset_data().unwrap();
+    assert_eq!(run(&program), 43);
+    drop(program);
+    assert_eq!(bpf_descriptors(), before);
+
+    let unreferenced_artifact = Program::linked(LinkedProgram {
+        instructions: vec![
+            Insn {
+                opcode: 0xb7,
+                immediate: 42,
+                ..Insn::EMPTY
+            },
+            Insn {
+                opcode: 0x95,
+                ..Insn::EMPTY
+            },
+        ],
+        data: LinkedData {
+            bytes: vec![0xa5; 17],
+            relocations: vec![],
+        },
+    })
+    .unwrap();
+    let mut program =
+        load(&Program::decode(&unreferenced_artifact.encode()).unwrap());
+    assert_eq!(program.read_data().unwrap(), vec![0xa5; 17]);
+    program
+        .update_data(DataUpdate { bytes: &[0x5a; 17] })
+        .unwrap();
+    assert_eq!(run(&program), 42);
+    assert_eq!(program.read_data().unwrap(), vec![0x5a; 17]);
+    program.reset_data().unwrap();
+    assert_eq!(program.read_data().unwrap(), vec![0xa5; 17]);
+    drop(program);
+    assert_eq!(bpf_descriptors(), before);
 }
