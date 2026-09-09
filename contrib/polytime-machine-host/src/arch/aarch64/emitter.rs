@@ -9380,7 +9380,7 @@ impl Emitter for Emission<'_> {
         self.assembler.load_guest(GuestLoad {
             destination: second_scratch(),
             source: from.register,
-            width: Width::Doubleword,
+            width: Width::Word,
         })?;
         let offset = super::floating_offset(into.register)?;
         self.assembler.immediate(Immediate {
@@ -9388,7 +9388,8 @@ impl Emitter for Emission<'_> {
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
-        self.assembler.word(0xb900_012a)
+        // The float cell owns 64 bits even for a 32-bit bitcast.
+        self.assembler.word(0xf900_012a)
     }
 
     #[inline]

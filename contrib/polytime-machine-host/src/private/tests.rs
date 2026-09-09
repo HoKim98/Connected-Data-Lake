@@ -22,6 +22,8 @@ use std::{
 
 mod bswap;
 mod function_address;
+mod loop_residence;
+mod indexed_float;
 
 const VALUE: u64 = 0xfedc_ba98_7654_322a;
 const SLOT: Slot = Slot { index: 0xffff };

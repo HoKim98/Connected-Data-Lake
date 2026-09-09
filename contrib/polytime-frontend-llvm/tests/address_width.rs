@@ -12,12 +12,20 @@ use polytime_core::{
 };
 use polytime_frontend_llvm::{LlvmFrontend, options::LlvmFrontendOptions};
 
+#[path = "address_width/constant_gep.rs"]
+mod constant_gep;
+#[path = "address_width/dot_short.rs"]
+mod dot_short;
+#[path = "address_width/indexed_float.rs"]
+mod indexed_float;
+
 const HIGH: u64 = 0x1234_5678_0000_0000;
 const STACK: u64 = HIGH + 8192;
 const PAGE: usize = 4096;
 
 struct Lent {
     registers: [u64; executable::REGISTER_SET_WIDTH],
+    floats: [u64; executable::REGISTER_SET_WIDTH],
     low: [u8; PAGE],
     high: [u8; PAGE],
     stack: [u8; PAGE],
@@ -70,6 +78,10 @@ impl Environment for Lent {
 
     fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
+    }
+
+    fn floats(&mut self) -> Option<&mut [u64]> {
+        Some(&mut self.floats)
     }
 
     fn call(&mut self, _: Calling<'_>) -> Result<usize> {
@@ -147,6 +159,7 @@ fn each_integer_width_uses_its_pointer_address_space() {
                         0xfedc_ba98_7654_3210,
                     ] {
                         let mut lent = Lent {
+                            floats: [0; executable::REGISTER_SET_WIDTH],
                             registers: [0xa5a5_a5a5_a5a5_a5a5;
                                 executable::REGISTER_SET_WIDTH],
                             low: [0x5a; PAGE],
@@ -272,6 +285,7 @@ fn recursive_frames_keep_full_width_addresses_and_values() {
             for depth in [0_u64, 1, 2, 8, 16] {
                 for input in [42_u64, u64::MAX, 0xfedc_ba98_7654_3210] {
                     let mut lent = Lent {
+                        floats: [0; executable::REGISTER_SET_WIDTH],
                         registers: [0xa5a5_a5a5_a5a5_a5a5;
                             executable::REGISTER_SET_WIDTH],
                         low: [0x5a; PAGE],
@@ -306,4 +320,265 @@ fn recursive_frames_keep_full_width_addresses_and_values() {
         }
     }
     assert_eq!(executions, 60);
+}
+
+#[test]
+fn indexed_gep_loads_preserve_width_and_operands_until_the_load() {
+    for pointer_bits in [32, 64] {
+        for width in [8, 16, 32, 64] {
+            let widened = if width == 64 {
+                String::from("%wide = add i64 %loaded, 0")
+            } else {
+                format!("%wide = zext i{width} %loaded to i64")
+            };
+            let source = format!(
+                "target datalayout = \"e-p:{pointer_bits}:{pointer_bits}-i64:64-n32:64-S128\"\n\
+                 define i64 @indexed(ptr %base, i8 %raw, i64 %salt) {{\n\
+                 %index = zext i8 %raw to i{pointer_bits}\n\
+                 %at = getelementptr inbounds i{width}, ptr %base, i{pointer_bits} %index\n\
+                 %mixed = xor i64 %salt, 73\n\
+                 %loaded = load volatile i{width}, ptr %at, align 1\n\
+                 {widened}\n\
+                 %result = xor i64 %wide, %mixed\n\
+                 ret i64 %result\n}}\n"
+            );
+            for folded in [false, true] {
+                let bytes = LlvmFrontend::new(LlvmFrontendOptions {
+                    entry: String::new(),
+                    opt_level: 0,
+                    fold_addresses: folded,
+                    stub_unlowerable: false,
+                    ..Default::default()
+                })
+                .image(source.as_bytes())
+                .expect("indexed load fixture lowers");
+                let bodies = Bodies::open(&bytes).unwrap();
+                for options in [ShapeOptions::inert(), ShapeOptions::default()]
+                {
+                    let shaped =
+                        shape_ir(&bodies, &options, &mut Metrics::default())
+                            .unwrap();
+                    let body = shaped
+                        .bodies()
+                        .iter()
+                        .find(|body| shaped.name(body) == b"indexed")
+                        .unwrap();
+                    let indexed_count = shaped
+                        .window(body)
+                        .iter()
+                        .filter_map(|step| access(step.opcode))
+                        .filter(|access| {
+                            matches!(
+                                access.family,
+                                polyasm_format::access::AddressFamily::Indexed
+                            )
+                        })
+                        .count();
+                    assert_eq!(indexed_count, usize::from(folded));
+                    for raw in [0_u64, 1, 127, 255] {
+                        let mut lent = Lent {
+                            floats: [0; executable::REGISTER_SET_WIDTH],
+                            registers: [0xa5a5_a5a5_a5a5_a5a5;
+                                executable::REGISTER_SET_WIDTH],
+                            low: [0; PAGE],
+                            high: [0; PAGE],
+                            stack: [0; PAGE],
+                            accessed: Vec::new(),
+                        };
+                        for (offset, byte) in lent.low.iter_mut().enumerate() {
+                            *byte = (offset as u8)
+                                .wrapping_mul(73)
+                                .wrapping_add(19);
+                        }
+                        lent.high.copy_from_slice(&lent.low);
+                        lent.registers[0] = HIGH + 64;
+                        lent.registers[1] = raw;
+                        lent.registers[2] = 0x1234_5678_89ab_cdef;
+                        let offset = 64 + raw as usize * width / 8;
+                        let mut value = [0_u8; 8];
+                        value[..width / 8].copy_from_slice(
+                            &lent.low[offset..offset + width / 8],
+                        );
+                        let expected = u64::from_le_bytes(value)
+                            ^ (lent.registers[2] ^ 73);
+                        polytime_backend_interpret::run(
+                            &shaped,
+                            body.record,
+                            &mut lent,
+                            &InterpretOptions::default(),
+                            &(),
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            lent.registers[0], expected,
+                            "pointer={pointer_bits}, width={width}, raw={raw}, folded={folded}"
+                        );
+                        let address = offset as u64
+                            + if pointer_bits == 64 { HIGH } else { 0 };
+                        assert!(lent.accessed.contains(&address));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn indexed_gep_folding_preserves_wrapping_and_negative_addresses() {
+    for (pointer_bits, extension, base, raw, expected_at) in [
+        (32, "zext", 0xffff_fffc_u64, 1_u64, 0_usize),
+        (64, "sext", 128, 255, 124),
+    ] {
+        let source = format!(
+            "target datalayout = \"e-p:{pointer_bits}:{pointer_bits}-i64:64-n32:64-S128\"\n\
+             define i64 @address(ptr %base, i8 %raw) {{\n\
+             %index = {extension} i8 %raw to i{pointer_bits}\n\
+             %at = getelementptr i32, ptr %base, i{pointer_bits} %index\n\
+             %value = load volatile i32, ptr %at, align 1\n\
+             %wide = zext i32 %value to i64\n\
+             ret i64 %wide\n}}\n"
+        );
+        let bytes = LlvmFrontend::new(LlvmFrontendOptions {
+            entry: String::new(),
+            opt_level: 0,
+            stub_unlowerable: false,
+            ..Default::default()
+        })
+        .image(source.as_bytes())
+        .unwrap();
+        let bodies = Bodies::open(&bytes).unwrap();
+        for options in [ShapeOptions::inert(), ShapeOptions::default()] {
+            let shaped =
+                shape_ir(&bodies, &options, &mut Metrics::default()).unwrap();
+            let body = shaped
+                .bodies()
+                .iter()
+                .find(|body| shaped.name(body) == b"address")
+                .unwrap();
+            assert!(
+                !shaped
+                    .window(body)
+                    .iter()
+                    .filter_map(|step| access(step.opcode))
+                    .any(|access| matches!(
+                        access.family,
+                        polyasm_format::access::AddressFamily::Indexed
+                    ))
+            );
+            let mut lent = Lent {
+                floats: [0; executable::REGISTER_SET_WIDTH],
+                registers: [0; executable::REGISTER_SET_WIDTH],
+                low: [0; PAGE],
+                high: [0; PAGE],
+                stack: [0; PAGE],
+                accessed: Vec::new(),
+            };
+            lent.low[expected_at..expected_at + 4]
+                .copy_from_slice(&0x91ab_cdef_u32.to_le_bytes());
+            lent.registers[0] = base;
+            lent.registers[1] = raw;
+            polytime_backend_interpret::run(
+                &shaped,
+                body.record,
+                &mut lent,
+                &InterpretOptions::default(),
+                &(),
+            )
+            .unwrap();
+            assert_eq!(lent.registers[0], 0x91ab_cdef);
+            assert!(lent.accessed.contains(&(expected_at as u64)));
+        }
+    }
+}
+
+#[test]
+fn successive_indexed_loads_release_their_hidden_indices() {
+    for pointer_bits in [32, 64] {
+        let mut source = format!(
+            "target datalayout = \"e-p:{pointer_bits}:{pointer_bits}-i64:64-n32:64-S128\"\n\
+             define i64 @successive(ptr %base, i64 %raw) {{\n"
+        );
+        for turn in 0..64 {
+            let previous = if turn == 0 {
+                String::from("0")
+            } else {
+                format!("%sum{}", turn - 1)
+            };
+            source.push_str(&format!(
+                "%adjusted{turn} = add i64 %raw, {turn}\n\
+                 %narrow{turn} = trunc i64 %adjusted{turn} to i8\n\
+                 %index{turn} = zext i8 %narrow{turn} to i{pointer_bits}\n\
+                 %at{turn} = getelementptr inbounds i32, ptr %base, i{pointer_bits} %index{turn}\n\
+                 %loaded{turn} = load volatile i32, ptr %at{turn}, align 1\n\
+                 %wide{turn} = zext i32 %loaded{turn} to i64\n\
+                 %sum{turn} = add i64 {previous}, %wide{turn}\n"
+            ));
+        }
+        source.push_str("ret i64 %sum63\n}\n");
+        let bytes = LlvmFrontend::new(LlvmFrontendOptions {
+            entry: String::new(),
+            opt_level: 0,
+            stub_unlowerable: false,
+            ..Default::default()
+        })
+        .image(source.as_bytes())
+        .unwrap();
+        let bodies = Bodies::open(&bytes).unwrap();
+        for options in [ShapeOptions::inert(), ShapeOptions::default()] {
+            let shaped =
+                shape_ir(&bodies, &options, &mut Metrics::default()).unwrap();
+            let body = shaped
+                .bodies()
+                .iter()
+                .find(|body| shaped.name(body) == b"successive")
+                .unwrap();
+            assert_eq!(
+                shaped
+                    .window(body)
+                    .iter()
+                    .filter_map(|step| access(step.opcode))
+                    .filter(|access| matches!(
+                        access.family,
+                        polyasm_format::access::AddressFamily::Indexed
+                    ))
+                    .count(),
+                64
+            );
+            for raw in [0_u64, 127, 255] {
+                let mut lent = Lent {
+                    floats: [0; executable::REGISTER_SET_WIDTH],
+                    registers: [0xa5a5_a5a5_a5a5_a5a5;
+                        executable::REGISTER_SET_WIDTH],
+                    low: [0; PAGE],
+                    high: [0; PAGE],
+                    stack: [0; PAGE],
+                    accessed: Vec::new(),
+                };
+                let mut expected = 0_u64;
+                for index in 0..256 {
+                    let value = (index as u32).wrapping_mul(0x1234_5679);
+                    lent.low[128 + index * 4..132 + index * 4]
+                        .copy_from_slice(&value.to_le_bytes());
+                }
+                for turn in 0..64 {
+                    expected += u64::from(
+                        ((raw + turn) as u8 as u32).wrapping_mul(0x1234_5679),
+                    );
+                }
+                lent.high.copy_from_slice(&lent.low);
+                lent.registers[0] = HIGH + 128;
+                lent.registers[1] = raw;
+                polytime_backend_interpret::run(
+                    &shaped,
+                    body.record,
+                    &mut lent,
+                    &InterpretOptions::default(),
+                    &(),
+                )
+                .unwrap();
+                assert_eq!(lent.registers[0], expected);
+                assert!(lent.accessed.iter().all(|at| *at < STACK));
+            }
+        }
+    }
 }

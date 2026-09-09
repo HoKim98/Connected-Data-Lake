@@ -19,7 +19,7 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::{bail, error};
 
-use crate::address::Offset;
+use crate::address::{Indexed, Offset};
 
 /// One live contiguous allocation; fragments do not participate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,18 +172,32 @@ impl State {
             access.atomic.is_none()
                 && matches!(
                     access.family,
-                    AddressFamily::Offset | AddressFamily::Zero
+                    AddressFamily::Offset
+                        | AddressFamily::Zero
+                        | AddressFamily::Indexed
                 )
                 && matches!(access.value, Value::Integer { .. } | Value::Float)
                 && !matches!(access.order, Some(ByteOrder::Big))
         }) {
-            let address = Offset {
-                access,
-                base: value(step.regs[1])?,
-                displacement: step.immediate,
-            }
-            .resolve()?
-            .address;
+            let base = value(step.regs[1])?;
+            let resolved = if matches!(access.family, AddressFamily::Indexed) {
+                Indexed {
+                    access,
+                    base,
+                    index: value(step.regs[2])?,
+                    scale: step.aux,
+                    displacement: step.immediate,
+                }
+                .resolve()?
+            } else {
+                Offset {
+                    access,
+                    base,
+                    displacement: step.immediate,
+                }
+                .resolve()?
+            };
+            let address = resolved.address;
             match access.direction {
                 Direction::Read => {
                     if access.width == Span::Eight
@@ -266,7 +280,7 @@ impl State {
                     length: u64::from(access.width.bytes()),
                 });
             } else if access.direction == Direction::Write {
-                // These accesses form guarded, indexed, vector or
+                // These accesses form guarded, vector or
                 // endian-specific addresses outside this
                 // interpreter's plain scalar path.
                 self.memory_values.clear();

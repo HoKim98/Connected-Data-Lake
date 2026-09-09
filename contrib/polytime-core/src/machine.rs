@@ -35,6 +35,22 @@ use ::polyasm_format::ir::{Program, Site as IrSite};
 use ::polyasm_format::operands::OpCode;
 use ::polyasm_format::register::{Register, RegisterSet};
 
+/// A little-endian indexed read directly into the floating register bank.
+///
+/// The backend offers this only when an integer load is immediately
+/// bitcast and its integer result is dead after that bitcast. All integer
+/// registers keep their original values when the machine accepts the pair.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FloatingIndexedLoad {
+    pub into: Register,
+    pub base: Register,
+    pub index: Register,
+    pub address_width: ::polyasm_format::width::Width,
+    pub value_width: ::polyasm_format::width::Width,
+    pub scale: u8,
+    pub displacement: i32,
+}
+
 /// What a machine writes where a guard closed a site.
 ///
 /// One argument and not two numbers. The reason and the counter were both
@@ -1506,6 +1522,33 @@ pub trait Emitter: Environment {
     #[inline]
     fn resident(&mut self, _named: Residence<'_>) -> Result<()> {
         Ok(())
+    }
+
+    /// States whether the opened record contains invocation-private spills.
+    /// Called before residence; absence of this directive requires a machine
+    /// to reserve its private-storage base conservatively.
+    #[inline]
+    fn private_storage(&mut self, _required: bool) {}
+
+    /// Offers floating-bank registers for a fixed assignment across a record.
+    ///
+    /// This has the same lifetime as `resident`, but names the floating bank.
+    /// A machine taking a seat must preserve all 64 cell bits, synchronize it
+    /// before external readers, and reload it after calls that can write it.
+    /// The default leaves every floating cell in the register file.
+    #[inline]
+    fn floating_resident(&mut self, _named: Residence<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    /// Optionally emits an indexed load/bitcast pair as one memory read.
+    /// False leaves emission and register state untouched; the caller then
+    /// emits the two original rows. True replaces both rows and preserves
+    /// every floating cell except the named destination, including all 64
+    /// destination bits (a 32-bit read clears the upper half).
+    #[inline]
+    fn floating_indexed_load(&mut self, _load: FloatingIndexedLoad) -> Result<bool> {
+        Ok(false)
     }
 
     /// Names the one cell of this record's own frame a host register may
@@ -11896,6 +11939,22 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         (**self).resident(named)
     }
 
+    /// Forwards the floating-bank offer to the borrowed machine.
+    #[inline]
+    fn floating_resident(&mut self, named: Residence<'_>) -> Result<()> {
+        (**self).floating_resident(named)
+    }
+
+    #[inline]
+    fn floating_indexed_load(&mut self, load: FloatingIndexedLoad) -> Result<bool> {
+        (**self).floating_indexed_load(load)
+    }
+
+    #[inline]
+    fn private_storage(&mut self, required: bool) {
+        (**self).private_storage(required)
+    }
+
     /// Forwards to the value borrowed.
     #[inline]
     fn promote(&mut self, cell: Option<Promoted>) {
@@ -17030,6 +17089,22 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     #[inline]
     fn resident(&mut self, named: Residence<'_>) -> Result<()> {
         (**self).resident(named)
+    }
+
+    /// Forwards the floating-bank offer to the borrowed machine.
+    #[inline]
+    fn floating_resident(&mut self, named: Residence<'_>) -> Result<()> {
+        (**self).floating_resident(named)
+    }
+
+    #[inline]
+    fn floating_indexed_load(&mut self, load: FloatingIndexedLoad) -> Result<bool> {
+        (**self).floating_indexed_load(load)
+    }
+
+    #[inline]
+    fn private_storage(&mut self, required: bool) {
+        (**self).private_storage(required)
     }
 
     /// Forwards to the value borrowed.

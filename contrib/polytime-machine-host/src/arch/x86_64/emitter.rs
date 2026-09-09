@@ -239,6 +239,7 @@ impl<'lent> Emission<'lent> {
                 prefixed: None,
                 held: None,
                 loaded: None,
+                data_literal: None,
                 forwarded: None,
                 stepped: usize::default(),
                 vouching: match options.vouch_by_reading_back {
@@ -288,6 +289,8 @@ impl<'lent> Emission<'lent> {
                 },
                 settling: None,
                 housed: [None; residence()],
+                private_required: true,
+                floating: [None; super::float::CAPACITY],
             },
             options,
             capabilities,
@@ -663,6 +666,7 @@ impl Emitter for Emission<'_> {
         });
         self.assembler.vacate();
         self.private = crate::private::Layout::default();
+        self.assembler.private_required = true;
         self.opened = Some(Opened {
             record,
             code: self.assembler.written,
@@ -695,6 +699,27 @@ impl Emitter for Emission<'_> {
         named: ::polytime_core::machine::Residence<'_>,
     ) -> Result<()> {
         self.assembler.house(named)
+    }
+
+    #[inline]
+    fn private_storage(&mut self, required: bool) {
+        self.assembler.private_required = required;
+    }
+
+    #[inline]
+    fn floating_resident(
+        &mut self,
+        named: ::polytime_core::machine::Residence<'_>,
+    ) -> Result<()> {
+        self.assembler.floating_house(named)
+    }
+
+    #[inline]
+    fn floating_indexed_load(
+        &mut self,
+        load: ::polytime_core::machine::FloatingIndexedLoad,
+    ) -> Result<bool> {
+        self.assembler.floating_indexed_load(load)
     }
 
     /// Closes the open record, fills in every jump inside it, and answers how
@@ -776,6 +801,7 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
         let Labeled { step } = labeled;
+        self.assembler.floating_repair()?;
         self.assembler.land(Ended {
             ending: Ending::Landing,
         });
@@ -1528,7 +1554,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: Register::R8.extended(),
+            register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
@@ -1536,7 +1562,7 @@ impl Emitter for Emission<'_> {
             value: Primary::Load.byte(),
         })?;
         self.assembler.address(Address {
-            register: Register::R8.field(),
+            register: address_scratch().field(),
             memory: slot(Slot {
                 guest: argument3.register,
             })?,
@@ -1588,7 +1614,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: Register::R8.extended(),
+            register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
@@ -1596,7 +1622,7 @@ impl Emitter for Emission<'_> {
             value: Primary::Store.byte(),
         })?;
         self.assembler.address(Address {
-            register: Register::R8.field(),
+            register: address_scratch().field(),
             memory: slot(Slot {
                 guest: GuestRegister::R3,
             })?,
@@ -1700,7 +1726,7 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: Register::R8.extended(),
+            register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
@@ -1709,12 +1735,12 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: Register::R8.field(),
+            register: address_scratch().field(),
             memory: register_file().field(),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: Register::R9.extended(),
+            register: second_scratch().extended(),
             index: Extended::Low,
             base: linear_memory().extended(),
         })?;
@@ -1723,7 +1749,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: Register::R9.field(),
+            register: second_scratch().field(),
             memory: linear_memory().field(),
         })?;
         self.assembler.rex(Rex {
@@ -1760,7 +1786,7 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: string_source().extended(),
             index: Extended::Low,
-            base: Register::R9.extended(),
+            base: second_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::AddIntoRegister.byte(),
@@ -1768,7 +1794,7 @@ impl Emitter for Emission<'_> {
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
             register: string_source().field(),
-            memory: Register::R9.field(),
+            memory: second_scratch().field(),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -1789,7 +1815,7 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: string_destination().extended(),
             index: Extended::Low,
-            base: Register::R9.extended(),
+            base: second_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::AddIntoRegister.byte(),
@@ -1797,7 +1823,7 @@ impl Emitter for Emission<'_> {
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
             register: string_destination().field(),
-            memory: Register::R9.field(),
+            memory: second_scratch().field(),
         })?;
         self.assembler.byte(Byte { value: repeat() })?;
         self.assembler.byte(Byte {
@@ -1807,7 +1833,7 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: string_source().extended(),
             index: Extended::Low,
-            base: Register::R9.extended(),
+            base: second_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::Load.byte(),
@@ -1815,13 +1841,13 @@ impl Emitter for Emission<'_> {
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
             register: string_source().field(),
-            memory: Register::R9.field(),
+            memory: second_scratch().field(),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: string_destination().extended(),
             index: Extended::Low,
-            base: Register::R8.extended(),
+            base: address_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::Load.byte(),
@@ -1829,7 +1855,7 @@ impl Emitter for Emission<'_> {
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
             register: string_destination().field(),
-            memory: Register::R8.field(),
+            memory: address_scratch().field(),
         })
     }
 
@@ -2431,7 +2457,7 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: Register::R8.extended(),
+            register: second_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
@@ -2440,7 +2466,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: Register::R8.field(),
+            register: second_scratch().field(),
             memory: register_file().field(),
         })?;
         self.assembler.rex(Rex {
@@ -2460,7 +2486,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: Register::R9.extended(),
+            register: address_scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
@@ -2468,14 +2494,14 @@ impl Emitter for Emission<'_> {
             value: Primary::Load.byte(),
         })?;
         self.assembler.address(Address {
-            register: Register::R9.field(),
+            register: address_scratch().field(),
             memory: slot(Slot {
                 guest: destination.register,
             })?,
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: Register::R9.extended(),
+            register: address_scratch().extended(),
             index: Extended::Low,
             base: linear_memory().extended(),
         })?;
@@ -2484,7 +2510,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: Register::R9.field(),
+            register: address_scratch().field(),
             memory: linear_memory().field(),
         })?;
         self.assembler.rex(Rex {
@@ -2506,7 +2532,7 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: string_destination().extended(),
             index: Extended::Low,
-            base: Register::R9.extended(),
+            base: address_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::Load.byte(),
@@ -2514,7 +2540,7 @@ impl Emitter for Emission<'_> {
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
             register: string_destination().field(),
-            memory: Register::R9.field(),
+            memory: address_scratch().field(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::ClearDirection.byte(),
@@ -2527,7 +2553,7 @@ impl Emitter for Emission<'_> {
             size: OperandSize::Quadword,
             register: register_file().extended(),
             index: Extended::Low,
-            base: Register::R8.extended(),
+            base: second_scratch().extended(),
         })?;
         self.assembler.byte(Byte {
             value: Primary::Load.byte(),
@@ -2535,7 +2561,7 @@ impl Emitter for Emission<'_> {
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
             register: register_file().field(),
-            memory: Register::R8.field(),
+            memory: second_scratch().field(),
         })?;
         Ok(())
     }
@@ -3116,36 +3142,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3181,36 +3213,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3246,36 +3284,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3311,36 +3355,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3376,36 +3426,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3441,36 +3497,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3511,36 +3573,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3578,36 +3646,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3645,36 +3719,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3712,36 +3792,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Doubleword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Doubleword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3779,36 +3865,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3846,36 +3938,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3913,36 +4011,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -3980,36 +4084,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -4048,36 +4158,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -4112,36 +4228,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -4177,36 +4299,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -4242,36 +4370,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -4307,36 +4441,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -4372,36 +4512,42 @@ impl Emitter for Emission<'_> {
             leaving: Leaving::Landing,
             reader: Reader::Whole,
         })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: lhs.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::CompareWithRegister.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: slot(Slot {
-                guest: rhs.register,
-            })?,
-        })?;
+        if !self.assembler.integer_compare(
+            Slot { guest: lhs.register },
+            Slot { guest: rhs.register },
+            OperandSize::Quadword,
+        )? {
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::Load.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: lhs.register,
+                })?,
+            })?;
+            self.assembler.rex(Rex {
+                size: OperandSize::Quadword,
+                register: scratch().extended(),
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            self.assembler.byte(Byte {
+                value: Primary::CompareWithRegister.byte(),
+            })?;
+            self.assembler.address(Address {
+                register: scratch().field(),
+                memory: slot(Slot {
+                    guest: rhs.register,
+                })?,
+            })?;
+        }
         self.assembler.escape()?;
         self.assembler.byte(Byte {
             value: Escaped::JumpOnCondition.conditioned(Conditioned {
@@ -6930,6 +7076,9 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Xmov(&mut self, operands: &carried::Xmov<'_>) -> Result<()> {
         let carried::Xmov { into, from } = *operands;
+        if self.assembler.integer_move(Slot { guest: into.register }, Slot { guest: from.register })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -7083,6 +7232,9 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xconst32<'_>,
     ) -> Result<()> {
         let carried::Xconst32 { into, immediate } = *operands;
+        if self.assembler.integer_constant(Slot { guest: into.register }, i64::from(immediate))? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -7115,6 +7267,9 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xconst64<'_>,
     ) -> Result<()> {
         let carried::Xconst64 { into, immediate } = *operands;
+        if self.assembler.integer_constant(Slot { guest: into.register }, immediate)? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -7157,6 +7312,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Xadd32(&mut self, operands: &carried::Xadd32<'_>) -> Result<()> {
         let carried::Xadd32 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Doubleword,
+            Primary::AddIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -7221,6 +7381,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::Add,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -7281,6 +7446,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::Add,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -7361,6 +7531,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xacc32U32<'_>,
     ) -> Result<()> {
         let carried::Xacc32U32 { lhs, rhs } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: lhs.register }, Slot { guest: lhs.register },
+            OperandSize::Doubleword, ArithmeticExtension::Add,
+            i64::from(rhs),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -7404,6 +7579,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xacc64U32<'_>,
     ) -> Result<()> {
         let carried::Xacc64U32 { lhs, rhs } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: lhs.register }, Slot { guest: lhs.register },
+            OperandSize::Quadword, ArithmeticExtension::Add,
+            i64::from(rhs),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -7458,6 +7638,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xand32U32<'_>,
     ) -> Result<()> {
         let carried::Xand32U32 { lhs, rhs } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: lhs.register }, Slot { guest: lhs.register },
+            OperandSize::Doubleword, ArithmeticExtension::And,
+            i64::from(rhs),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -7500,6 +7685,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xand64U32<'_>,
     ) -> Result<()> {
         let carried::Xand64U32 { lhs, rhs } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: lhs.register }, Slot { guest: lhs.register },
+            OperandSize::Quadword, ArithmeticExtension::And,
+            i64::from(rhs),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -7538,6 +7728,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Xadd64(&mut self, operands: &carried::Xadd64<'_>) -> Result<()> {
         let carried::Xadd64 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Quadword,
+            Primary::AddIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -7596,6 +7791,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::Add,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -7666,6 +7866,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::Add,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -7924,6 +8129,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::Subtract,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -7984,6 +8194,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::Subtract,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -8095,6 +8310,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::Subtract,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -8166,6 +8386,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::Subtract,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: Extended::Low,
@@ -9640,6 +9865,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xshl32U6<'_>,
     ) -> Result<()> {
         let carried::Xshl32U6 { into, from, by } = *operands;
+        if self.assembler.integer_shift(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ShiftExtension::ShiftLeft, by,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -9754,6 +9983,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xshr32UU6<'_>,
     ) -> Result<()> {
         let carried::Xshr32UU6 { into, from, by } = *operands;
+        if self.assembler.integer_shift(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ShiftExtension::ShiftRightLogical, by,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -9811,6 +10044,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xshl64U6<'_>,
     ) -> Result<()> {
         let carried::Xshl64U6 { into, from, by } = *operands;
+        if self.assembler.integer_shift(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ShiftExtension::ShiftLeft, by,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -9925,6 +10162,10 @@ impl Emitter for Emission<'_> {
         operands: &carried::Xshr64UU6<'_>,
     ) -> Result<()> {
         let carried::Xshr64UU6 { into, from, by } = *operands;
+        if self.assembler.integer_shift(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ShiftExtension::ShiftRightLogical, by,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -10391,6 +10632,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XBand32(&mut self, operands: &carried::XBand32<'_>) -> Result<()> {
         let carried::XBand32 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Doubleword,
+            Primary::AndIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -10462,6 +10708,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::And,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -10528,6 +10779,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::And,
+            i64::from(immediate as i32),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -10581,6 +10837,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XBand64(&mut self, operands: &carried::XBand64<'_>) -> Result<()> {
         let carried::XBand64 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Quadword,
+            Primary::AndIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -10644,6 +10905,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::And,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -10703,6 +10969,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::And,
+            i64::from(immediate as i32),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -10756,6 +11027,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XBor32(&mut self, operands: &carried::XBor32<'_>) -> Result<()> {
         let carried::XBor32 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Doubleword,
+            Primary::OrIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -10815,6 +11091,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::Or,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -10875,6 +11156,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::Or,
+            i64::from(immediate as i32),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -10928,6 +11214,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XBor64(&mut self, operands: &carried::XBor64<'_>) -> Result<()> {
         let carried::XBor64 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Quadword,
+            Primary::OrIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -10986,6 +11277,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::Or,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -11045,6 +11341,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::Or,
+            i64::from(immediate as i32),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -11098,6 +11399,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XBxor32(&mut self, operands: &carried::XBxor32<'_>) -> Result<()> {
         let carried::XBxor32 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Doubleword,
+            Primary::ExclusiveOrIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -11157,6 +11463,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::ExclusiveOr,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -11217,6 +11528,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ArithmeticExtension::ExclusiveOr,
+            i64::from(immediate as i32),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -11270,6 +11586,11 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_XBxor64(&mut self, operands: &carried::XBxor64<'_>) -> Result<()> {
         let carried::XBxor64 { into, lhs, rhs } = *operands;
+        if self.assembler.integer_binary(
+            Slot { guest: into.register }, Slot { guest: lhs.register },
+            Slot { guest: rhs.register }, OperandSize::Quadword,
+            Primary::ExclusiveOrIntoRegister,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -11329,6 +11650,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::ExclusiveOr,
+            i64::from(immediate),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -11389,6 +11715,11 @@ impl Emitter for Emission<'_> {
             from,
             immediate,
         } = *operands;
+        if self.assembler.integer_immediate(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Quadword, ArithmeticExtension::ExclusiveOr,
+            i64::from(immediate as i32),
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -16365,36 +16696,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Fmov(&mut self, operands: &carried::Fmov<'_>) -> Result<()> {
         let carried::Fmov { into, from } = *operands;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Load.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: floating_slot(FloatingSlot {
-                guest: from.register,
-            })?,
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
-            index: Extended::Low,
-            base: register_file().extended(),
-        })?;
-        self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
-        })?;
-        self.assembler.address(Address {
-            register: scratch().field(),
-            memory: floating_slot(FloatingSlot {
-                guest: into.register,
-            })?,
-        })
+        self.assembler.floating_move(
+            FloatingSlot { guest: into.register },
+            FloatingSlot { guest: from.register },
+        )
     }
 
     /// Copies one guest vector register into another.
@@ -16454,6 +16759,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::BitcastIntFromFloat32<'_>,
     ) -> Result<()> {
         let carried::BitcastIntFromFloat32 { into, from } = *operands;
+        if self.assembler.floating_bitcast(
+            Slot { guest: into.register },
+            FloatingSlot { guest: from.register },
+            OperandSize::Doubleword, false,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16494,6 +16804,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::BitcastIntFromFloat64<'_>,
     ) -> Result<()> {
         let carried::BitcastIntFromFloat64 { into, from } = *operands;
+        if self.assembler.floating_bitcast(
+            Slot { guest: into.register },
+            FloatingSlot { guest: from.register },
+            OperandSize::Quadword, false,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -16534,6 +16849,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::BitcastFloatFromInt32<'_>,
     ) -> Result<()> {
         let carried::BitcastFloatFromInt32 { into, from } = *operands;
+        if self.assembler.floating_bitcast(
+            Slot { guest: from.register },
+            FloatingSlot { guest: into.register },
+            OperandSize::Doubleword, true,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -16574,6 +16894,11 @@ impl Emitter for Emission<'_> {
         operands: &carried::BitcastFloatFromInt64<'_>,
     ) -> Result<()> {
         let carried::BitcastFloatFromInt64 { into, from } = *operands;
+        if self.assembler.floating_bitcast(
+            Slot { guest: from.register },
+            FloatingSlot { guest: into.register },
+            OperandSize::Quadword, true,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -23672,6 +23997,14 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Fadd64(&mut self, operands: &carried::Fadd64<'_>) -> Result<()> {
         let carried::Fadd64 { into, lhs, rhs } = *operands;
+        if self.assembler.floating_binary64(
+            FloatingSlot { guest: into.register },
+            FloatingSlot { guest: lhs.register },
+            FloatingSlot { guest: rhs.register },
+            Escaped::FloatAdd,
+        )? {
+            return Ok(());
+        }
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -23711,34 +24044,20 @@ impl Emitter for Emission<'_> {
             })?,
         })?;
         self.assembler.byte(Byte {
-            value: Selector::PackedDouble.byte(),
+            value: Selector::ScalarDouble.byte(),
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
+            size: OperandSize::Doubleword,
             register: vector_scratch().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.escape()?;
-        self.assembler.byte(Byte {
-            value: Escaped::VectorStoreDoubleword.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: vector_scratch().field(),
-            memory: scratch().field(),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
+        self.assembler.escape()?;
         self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
+            value: Escaped::VectorStoreUnaligned.byte(),
         })?;
         self.assembler.address(Address {
-            register: scratch().field(),
+            register: vector_scratch().field(),
             memory: floating_slot(FloatingSlot {
                 guest: into.register,
             })?,
@@ -23827,6 +24146,14 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Fmul64(&mut self, operands: &carried::Fmul64<'_>) -> Result<()> {
         let carried::Fmul64 { into, lhs, rhs } = *operands;
+        if self.assembler.floating_binary64(
+            FloatingSlot { guest: into.register },
+            FloatingSlot { guest: lhs.register },
+            FloatingSlot { guest: rhs.register },
+            Escaped::FloatMultiply,
+        )? {
+            return Ok(());
+        }
         self.assembler.byte(Byte {
             value: Selector::ScalarDouble.byte(),
         })?;
@@ -23866,34 +24193,20 @@ impl Emitter for Emission<'_> {
             })?,
         })?;
         self.assembler.byte(Byte {
-            value: Selector::PackedDouble.byte(),
+            value: Selector::ScalarDouble.byte(),
         })?;
         self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
+            size: OperandSize::Doubleword,
             register: vector_scratch().extended(),
-            index: Extended::Low,
-            base: scratch().extended(),
-        })?;
-        self.assembler.escape()?;
-        self.assembler.byte(Byte {
-            value: Escaped::VectorStoreDoubleword.byte(),
-        })?;
-        self.assembler.modrm(ModRm {
-            mode: Mode::Direct,
-            register: vector_scratch().field(),
-            memory: scratch().field(),
-        })?;
-        self.assembler.rex(Rex {
-            size: OperandSize::Quadword,
-            register: scratch().extended(),
             index: Extended::Low,
             base: register_file().extended(),
         })?;
+        self.assembler.escape()?;
         self.assembler.byte(Byte {
-            value: Primary::Store.byte(),
+            value: Escaped::VectorStoreUnaligned.byte(),
         })?;
         self.assembler.address(Address {
-            register: scratch().field(),
+            register: vector_scratch().field(),
             memory: floating_slot(FloatingSlot {
                 guest: into.register,
             })?,
@@ -26288,6 +26601,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Doubleword,
+            width: super::narrow::ZeroExtendedWidth::Byte,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -26439,6 +26761,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Doubleword,
+            width: super::narrow::ZeroExtendedWidth::Word,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -26590,6 +26921,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Doubleword,
+            value_size: OperandSize::Doubleword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -26647,6 +26987,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Doubleword,
+            value_size: OperandSize::Quadword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -26879,6 +27228,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_store(super::indexed::OffsetIntegerStore {
+            value: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Doubleword,
+            value_size: OperandSize::Doubleword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -26930,6 +27288,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_store(super::indexed::OffsetIntegerStore {
+            value: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Doubleword,
+            value_size: OperandSize::Quadword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -31980,6 +32347,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Zext8(&mut self, operands: &carried::Zext8<'_>) -> Result<()> {
         let carried::Zext8 { into, from } = *operands;
+        if self.assembler.integer_zero_extend(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            Escaped::LoadZeroExtendedByte,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -32018,6 +32389,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Zext16(&mut self, operands: &carried::Zext16<'_>) -> Result<()> {
         let carried::Zext16 { into, from } = *operands;
+        if self.assembler.integer_zero_extend(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            Escaped::LoadZeroExtendedWord,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -32060,6 +32435,10 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Zext32(&mut self, operands: &carried::Zext32<'_>) -> Result<()> {
         let carried::Zext32 { into, from } = *operands;
+        if self.assembler.integer_shift(
+            Slot { guest: into.register }, Slot { guest: from.register },
+            OperandSize::Doubleword, ShiftExtension::ShiftRightLogical, 0,
+        )? { return Ok(()); }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -55378,6 +55757,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Quadword,
+            width: super::narrow::ZeroExtendedWidth::Byte,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -55539,6 +55927,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_narrow_load(super::narrow::NarrowIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Quadword,
+            width: super::narrow::ZeroExtendedWidth::Word,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -55695,6 +56092,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Quadword,
+            value_size: OperandSize::Doubleword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -55773,6 +56179,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_load(super::indexed::OffsetIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Quadword,
+            value_size: OperandSize::Quadword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: scratch().extended(),
@@ -56014,6 +56429,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_store(super::indexed::OffsetIntegerStore {
+            value: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Quadword,
+            value_size: OperandSize::Doubleword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
@@ -56089,6 +56513,15 @@ impl Emitter for Emission<'_> {
             base,
             displacement,
         } = *operands;
+        if self.assembler.integer_offset_store(super::indexed::OffsetIntegerStore {
+            value: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            address_size: OperandSize::Quadword,
+            value_size: OperandSize::Quadword,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
@@ -58924,6 +59357,17 @@ impl Emitter for Emission<'_> {
                  further than this processor's scaled index reaches"
             )
         })?;
+        if self.assembler.integer_indexed_load(super::indexed::IndexedIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            index: Slot { guest: index.register },
+            address_size: OperandSize::Doubleword,
+            value_size: OperandSize::Doubleword,
+            scale,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -59023,6 +59467,17 @@ impl Emitter for Emission<'_> {
                  further than this processor's scaled index reaches"
             )
         })?;
+        if self.assembler.integer_indexed_load(super::indexed::IndexedIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            index: Slot { guest: index.register },
+            address_size: OperandSize::Doubleword,
+            value_size: OperandSize::Quadword,
+            scale,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: address_scratch().extended(),
@@ -60102,6 +60557,17 @@ impl Emitter for Emission<'_> {
                  further than this processor's scaled index reaches"
             )
         })?;
+        if self.assembler.integer_indexed_load(super::indexed::IndexedIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            index: Slot { guest: index.register },
+            address_size: OperandSize::Quadword,
+            value_size: OperandSize::Doubleword,
+            scale,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
@@ -60201,6 +60667,17 @@ impl Emitter for Emission<'_> {
                  further than this processor's scaled index reaches"
             )
         })?;
+        if self.assembler.integer_indexed_load(super::indexed::IndexedIntegerLoad {
+            into: Slot { guest: value.register },
+            base: Slot { guest: base.register },
+            index: Slot { guest: index.register },
+            address_size: OperandSize::Quadword,
+            value_size: OperandSize::Quadword,
+            scale,
+            displacement,
+        })? {
+            return Ok(());
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: address_scratch().extended(),
@@ -60863,6 +61340,9 @@ impl Emitter for Emission<'_> {
             .and_then(|placement| placement.start.address.checked_add(target_offset)
                 .filter(|address| *address <= placement.end.address))
             .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
+        if self.assembler.integer_constant(Slot { guest: into.register }, i64::from(address))? {
+            return self.assembler.remember_data_address(Slot { guest: into.register }, address);
+        }
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -60891,7 +61371,8 @@ impl Emitter for Emission<'_> {
             memory: slot(Slot {
                 guest: into.register,
             })?,
-        })
+        })?;
+        self.assembler.remember_data_address(Slot { guest: into.register }, address)
     }
 
     #[inline]

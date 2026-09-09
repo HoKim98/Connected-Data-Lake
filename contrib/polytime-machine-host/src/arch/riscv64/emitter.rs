@@ -13358,7 +13358,8 @@ impl Emitter for Emission<'_> {
             width: Width::Word,
         })?;
         let offset = floating_offset(into.register)?;
-        self.assembler.sw(IntegerStore {
+        // The zero-extended source replaces the complete float cell.
+        self.assembler.sd(IntegerStore {
             source: scratch(),
             base: register_file(),
             offset,

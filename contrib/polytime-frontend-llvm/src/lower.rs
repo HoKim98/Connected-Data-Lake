@@ -1,5 +1,13 @@
 mod address;
+mod constant_address;
+mod float_chain;
+mod float_destination;
+mod gep32;
+mod indexed_displacement;
+mod intrinsic_rows;
 pub(crate) mod packet;
+mod reclaimed_seats;
+mod small_memory_set;
 
 use std::collections::{HashMap, HashSet};
 
@@ -1257,6 +1265,18 @@ struct Addressing<'ctx> {
 
     /// The byte distance every reader carries in its own row.
     displacement: i32,
+
+    /// The moving index and its byte stride, before either is lowered.
+    index: Option<(BasicValueEnum<'ctx>, i64)>,
+}
+
+/// A scalar load that can carry its GEP's index in the memory instruction.
+#[derive(Copy, Clone, Debug)]
+struct IndexedLoad<'ctx> {
+    base: BasicValueEnum<'ctx>,
+    index: BasicValueEnum<'ctx>,
+    scale: u8,
+    displacement: i32,
 }
 
 /// What reads one address computation, counted by whether the reader could
@@ -1597,6 +1617,7 @@ pub struct Lowering<'a, 'ctx> {
     /// and the constant it would have added is recorded here for the access
     /// to spell instead.
     displaced: HashMap<usize, i32>,
+    indexed_loads: HashMap<usize, IndexedLoad<'ctx>>,
     branch_comparisons: HashSet<usize>,
 
     /// Additions a branch of the same block steps its counter by.
@@ -1700,6 +1721,9 @@ pub struct Lowering<'a, 'ctx> {
     ordinal: HashMap<usize, usize>,
     narrowing: usize,
     held: Vec<(usize, usize)>,
+
+    /// Sharing frozen before reclaimed seats are added to the plan.
+    sharing: HashMap<usize, usize>,
     labels: HashMap<usize, usize>,
     lanes: HashMap<usize, (BasicValueEnum<'ctx>, usize)>,
     compared: HashMap<usize, Compared<'ctx>>,
@@ -1894,6 +1918,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             aggregates_held: HashSet::new(),
             aliases: HashMap::new(),
             displaced: HashMap::new(),
+            indexed_loads: HashMap::new(),
             branch_comparisons: HashSet::new(),
             stepped_branches: HashSet::new(),
             stepped: HashMap::new(),
@@ -1910,6 +1935,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             function,
             guarded: Vec::new(),
             held: Vec::new(),
+            sharing: HashMap::new(),
             layout: Vec::new(),
             narrowing: 0,
             ordinal: HashMap::new(),
@@ -2479,6 +2505,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.number();
         for block in self.layout.clone() {
             for instruction in block.get_instructions() {
+                if let Some(source) = narrow_bitwise_source(instruction) {
+                    self.aliases.insert(key_value(instruction), source);
+                    continue;
+                }
                 if instruction.get_opcode() != InstructionOpcode::Call {
                     continue;
                 }
@@ -2822,6 +2852,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         if self.environment.options.fold_addresses {
             self.folding(&layout)?;
+            self.folding_indexed_loads(&layout)?;
         }
         for block in &layout {
             for instruction in block.get_instructions() {
@@ -2928,28 +2959,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         }
                     }
                 }
-                if let Some((table, indices)) =
-                    self.swizzles.get(&key_value(instruction)).copied()
+                let swizzle =
+                    self.swizzles.get(&key_value(instruction)).copied();
+                let indexed =
+                    self.indexed_loads.get(&key_value(instruction)).copied();
+                for named in swizzle
+                    .into_iter()
+                    .flat_map(|(table, indices)| [table, indices])
+                    .chain(indexed.into_iter().map(|load| load.index))
                 {
-                    for named in [table, indices] {
-                        let named = self.resolved(named);
-                        let key = key_basic(named);
-                        self.last_use.insert(key, order);
-                        let seen = reads.entry(key).or_insert((0_u32, 0_u32));
-                        seen.0 = seen.0.saturating_add(1);
-                        let outside =
-                            defined_in.get(&key).copied() != Some(index);
-                        if outside {
-                            self.escaping.insert(key);
-                        }
-                        let held =
-                            self.read_in.entry(key).or_insert_with(Vec::new);
-                        held.push((index, order));
-                        if outside
-                            && turning.get(index).copied().unwrap_or(false)
-                        {
-                            self.replayed.insert(key);
-                        }
+                    let named = self.resolved(named);
+                    let key = key_basic(named);
+                    self.last_use.insert(key, order);
+                    let seen = reads.entry(key).or_insert((0_u32, 0_u32));
+                    seen.0 = seen.0.saturating_add(1);
+                    let outside = defined_in.get(&key).copied() != Some(index);
+                    if outside {
+                        self.escaping.insert(key);
+                    }
+                    let held = self.read_in.entry(key).or_insert_with(Vec::new);
+                    held.push((index, order));
+                    if outside && turning.get(index).copied().unwrap_or(false) {
+                        self.replayed.insert(key);
                     }
                 }
                 order += 1;
@@ -3666,7 +3697,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .extend(wanted.into_iter().take(room).map(|wanted| wanted.value));
         left = left.saturating_sub(self.preload_plan.len());
 
-        for candidate in others {
+        for candidate in &others {
             if turned && self.held_through.contains(&candidate.key) {
                 crowded = true;
                 replayed += 1;
@@ -3701,6 +3732,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             );
         }
         self.priced.replayed = replayed;
+        self.sharing = self.reclaim_coalesced_seats(&others);
+
         if let Some(width) = self.widest_lane_register()
             && let Some(bits) = width.bits()
         {
@@ -5574,15 +5607,21 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// * The value is defined in the very block the edge leaves, so the whole
     ///   path from the writing to the edge is that block's own straight line
     ///   and no other block can stand in it.
-    /// * Every reading of the phi stands in the phi's own block, and where that
-    ///   block is the one the edge leaves, above the writing. The survey writes
-    ///   an edge's own reading down at the leaving block's terminator, which is
-    ///   below every instruction of it, so a phi some other phi's edge carries
-    ///   is refused by this and needs no rule of its own.
+    /// * Every reading of the phi stands in its own block, or in a two-block
+    ///   loop's body before the writing. That body has the header as its only
+    ///   predecessor, so another body execution must first refresh the phi. A
+    ///   scalar bitwise/add/sub update, scalar float arithmetic, or
+    ///   constant-offset GEP may read its operand in that same instruction
+    ///   because its row reads before it writes. The survey writes an edge's
+    ///   own reading down at the leaving block's terminator, which is below
+    ///   every instruction of it, so a phi some other phi's edge carries is
+    ///   refused by this and needs no rule of its own.
     /// * Every reading of the value stands in the block the edge leaves, so
     ///   nothing reads it once the edge has handed the register on.
-    /// * One phi edge names the value and no other, so one seat is promised
-    ///   once.
+    /// * One phi edge names the value, or the chosen phi is a local loop's
+    ///   carry. Other outgoing phi edges can read that same updated register
+    ///   after the old carry's last use, including LCSSA exit edges. The
+    ///   sharing map assigns the value to only one phi's seat.
     /// * Both are seats the plan handed out, of one register each, of the same
     ///   width and the same file.
     ///
@@ -5595,11 +5634,74 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         for (index, block) in self.layout.iter().enumerate() {
             blocks.insert(key_block(*block), index);
         }
+        let mut predecessors = vec![HashSet::new(); self.layout.len()];
+        for (from, block) in self.layout.iter().enumerate() {
+            let Some(terminator) = block.get_terminator() else {
+                continue;
+            };
+            for operand in 0..terminator.get_num_operands() {
+                let Some(into) = terminator
+                    .basic_operand(operand)
+                    .and_then(|operand| operand.block())
+                    .and_then(|block| blocks.get(&key_block(block)).copied())
+                else {
+                    continue;
+                };
+                predecessors[into].insert(from);
+            }
+        }
+        let mut paired_loops = HashSet::new();
+        for (body, incoming) in predecessors.iter().enumerate() {
+            if incoming.len() != 1 {
+                continue;
+            }
+            let Some(header) = incoming.iter().copied().next() else {
+                continue;
+            };
+            if header != body
+                && predecessors[header].contains(&body)
+                && self.dominates(Dominating {
+                    above: header,
+                    below: body,
+                })
+            {
+                paired_loops.insert((header, body));
+            }
+        }
         let mut defined = HashMap::new();
+        let mut reads_before_writing = HashSet::new();
         let mut position = 0_usize;
         for block in &self.layout {
             for instruction in block.get_instructions() {
                 defined.insert(key_value(instruction), position);
+                let scalar_update = matches!(
+                    instruction.get_opcode(),
+                    InstructionOpcode::Add
+                        | InstructionOpcode::Sub
+                        | InstructionOpcode::And
+                        | InstructionOpcode::Or
+                        | InstructionOpcode::Xor
+                ) && matches!(
+                    declared_bits(instruction.get_type().try_into().ok()),
+                    Some(32 | 64)
+                );
+                let pointer_update = self
+                    .addressing(instruction)
+                    .is_some_and(|address| address.index.is_none());
+                let float_update = matches!(
+                    instruction.get_opcode(),
+                    InstructionOpcode::FAdd
+                        | InstructionOpcode::FSub
+                        | InstructionOpcode::FMul
+                ) && matches!(
+                    BasicTypeEnum::try_from(instruction.get_type())
+                        .ok()
+                        .and_then(|ty| self.classed(ty)),
+                    Some((32 | 64, Bank::Float))
+                );
+                if scalar_update || pointer_update || float_update {
+                    reads_before_writing.insert(key_value(instruction));
+                }
                 position = position.saturating_add(1);
             }
         }
@@ -5635,10 +5737,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
             }
         }
+        // Prefer a loop's repeated update over its one-time entry copy.
+        // Both may fit the same phi, but only one may own that seat.
+        wanted.sort_by_key(|(_, _, leaving, entered)| {
+            leaving != entered && !paired_loops.contains(&(*entered, *leaving))
+        });
         let mut sharing = HashMap::new();
         let mut promised = HashSet::new();
         for (value, phi, leaving, entered) in wanted {
-            if named.get(&value).copied() != Some(1) {
+            let paired_loop = paired_loops.contains(&(entered, leaving));
+            if named.get(&value).copied() != Some(1)
+                && leaving != entered
+                && !paired_loop
+            {
                 continue;
             }
             if sharing.contains_key(&value) || promised.contains(&phi) {
@@ -5682,7 +5793,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             if joined.iter().any(|(block, at)| {
-                *block != entered || (*block == leaving && *at >= writing)
+                (*block != entered && !(paired_loop && *block == leaving))
+                    || (*block == leaving
+                        && (*at > writing
+                            || (*at == writing
+                                && !reads_before_writing.contains(&value))))
             }) {
                 continue;
             }
@@ -5694,7 +5809,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Selects every block, holding whatever outlives the block that made it.
     fn blocks(&mut self) -> Result<()> {
-        let sharing = self.coalescing();
+        let sharing = ::core::mem::take(&mut self.sharing);
         for (key, spread) in ::core::mem::take(&mut self.held) {
             if spread == 1 {
                 if let Some(phi) = sharing.get(&key).copied()
@@ -5720,6 +5835,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.aggregates.insert(key, fields);
             self.aggregates_held.insert(key);
         }
+        self.pin_float_chains(&sharing);
         let mut order = 0_usize;
         for (index, block) in self.layout.clone().into_iter().enumerate() {
             let Some(label) = self.labels.get(&key_block(block)).copied()
@@ -9364,6 +9480,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             instruction,
             index: 0,
         })?;
+        if let Some(indexed) =
+            self.indexed_loads.get(&key_value(instruction)).copied()
+        {
+            return self.load_indexed(
+                instruction,
+                order,
+                address_width,
+                indexed,
+            );
+        }
         let copy8_key = key_value(instruction);
         if let (Some(destination), Some(source)) = (
             self.copy8_destinations.get(&copy8_key).copied(),
@@ -10153,6 +10279,231 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             ),
         }?;
         self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    fn load_indexed(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        address_width: address::Width,
+        indexed: IndexedLoad<'ctx>,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let base = self.value(indexed.base, &mut temporary)?;
+        let guarded = self.holding(&[base]);
+        let index = self.value(indexed.index, &mut temporary)?;
+        let ty = BasicTypeEnum::try_from(instruction.get_type()).ok();
+        let width = ty.and_then(|ty| self.measure(ty));
+        let float = ty.is_some_and(is_float);
+        let destination = if float {
+            self.guard(&[index]);
+            let bits = self.take()?;
+            temporary.push(bits);
+            bits
+        } else {
+            self.unhold(guarded.clone());
+            self.define(instruction, order)?
+        };
+        match (width, address_width) {
+            (Some(8), address::Width::ThirtyTwo) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad8U32X32(operands::XLoad8U32X32 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            (Some(8), address::Width::SixtyFour) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad8U32X64(operands::XLoad8U32X64 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            (Some(16), address::Width::ThirtyTwo) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad16LeU32X32(operands::XLoad16LeU32X32 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            (Some(16), address::Width::SixtyFour) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad16LeU32X64(operands::XLoad16LeU32X64 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            (Some(32), address::Width::ThirtyTwo) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad32LeX32(operands::XLoad32LeX32 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            (Some(32), address::Width::SixtyFour) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad32LeX64(operands::XLoad32LeX64 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            (Some(64), address::Width::ThirtyTwo) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad64LeX32(operands::XLoad64LeX32 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            (Some(64), address::Width::SixtyFour) => Emitter::emit(
+                &mut self.body,
+                &OpCode::XLoad64LeX64(operands::XLoad64LeX64 {
+                    value: Banked {
+                        register: destination,
+                        file: IntegerFile,
+                    },
+                    base: Banked {
+                        register: base,
+                        file: IntegerFile,
+                    },
+                    index: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
+                    scale: indexed.scale,
+                    displacement: indexed.displacement,
+                }),
+            ),
+            _ => bail!(Unsupported, "an indexed load names no scalar width"),
+        }?;
+        if float {
+            self.guard(&[destination]);
+            let answered = self.define(instruction, order)?;
+            match width {
+                Some(32) => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BitcastFloatFromInt32(
+                        operands::BitcastFloatFromInt32 {
+                            into: Banked {
+                                register: answered,
+                                file: FloatFile,
+                            },
+                            from: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                        },
+                    ),
+                ),
+                Some(64) => Emitter::emit(
+                    &mut self.body,
+                    &OpCode::BitcastFloatFromInt64(
+                        operands::BitcastFloatFromInt64 {
+                            into: Banked {
+                                register: answered,
+                                file: FloatFile,
+                            },
+                            from: Banked {
+                                register: destination,
+                                file: IntegerFile,
+                            },
+                        },
+                    ),
+                ),
+                _ => bail!(
+                    Unsupported,
+                    "an indexed float load is not f32 or f64"
+                ),
+            }?;
+        }
+        self.unhold(guarded);
+        self.discard(temporary);
+        self.retire(self.resolved(indexed.index), order);
         self.expire(instruction, order);
         Ok(())
     }
@@ -11116,8 +11467,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut reading = instruction.get_first_use();
         while let Some(read) = reading {
             reading = read.get_next_use();
-            let ::inkwell::values::AnyValueEnum::InstructionValue(user) =
-                read.get_user()
+            let Some(user) = constant_address::instruction(read.get_user())
             else {
                 counted.others = counted.others.saturating_add(1);
                 continue;
@@ -11239,7 +11589,140 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Some(_) => None,
             },
             displacement,
+            index: moving,
         })
+    }
+
+    /// Inbounds GEPs with unsigned indices need no separate address value.
+    /// Zero extension excludes negative indices; alternatively, NUW scaling
+    /// by at least two excludes a set sign bit in a full-width index. The
+    /// inbounds promise excludes pointer wrap in either case. A pointer with
+    /// a narrower index type retains its original arithmetic.
+    fn folding_indexed_loads(
+        &mut self,
+        layout: &[BasicBlock<'ctx>],
+    ) -> Result<()> {
+        use ::inkwell::values::BasicValue as _;
+
+        let mut displaced = HashMap::new();
+        let mut covered = HashSet::new();
+        for block in layout {
+            for load in block.get_instructions() {
+                if load.get_opcode() != InstructionOpcode::Load
+                    || load.get_atomic_ordering()
+                        != Ok(AtomicOrdering::NotAtomic)
+                    || self.copy8_sources.contains_key(&key_value(load))
+                {
+                    continue;
+                }
+                let scalar = match BasicTypeEnum::try_from(load.get_type()) {
+                    Ok(BasicTypeEnum::IntType(integer)) => {
+                        matches!(integer.get_bit_width(), 8 | 16 | 32 | 64)
+                    }
+                    Ok(BasicTypeEnum::FloatType(float)) => {
+                        matches!(
+                            self.environment.layout.get_bit_size(&float),
+                            32 | 64
+                        )
+                    }
+                    _ => false,
+                };
+                if !scalar {
+                    continue;
+                }
+                let Some(pointer) =
+                    load.basic_operand(0).and_then(|operand| operand.value())
+                else {
+                    continue;
+                };
+                let Some(gep) = pointer.as_instruction_value() else {
+                    continue;
+                };
+                if gep.get_opcode() != InstructionOpcode::GetElementPtr
+                    || only_reader(pointer).map(key_value) != Some(key_value(load))
+                    // SAFETY: `gep` is a live GEP instruction in this module.
+                    || unsafe { ::llvm_sys::core::LLVMIsInBounds(gep.as_value_ref()) } == 0
+                {
+                    continue;
+                }
+                let Some(addressing) = self.addressing(gep) else {
+                    continue;
+                };
+                let Some((index, stride)) = addressing.index else {
+                    continue;
+                };
+                let Some(base) =
+                    gep.basic_operand(0).and_then(|operand| operand.value())
+                else {
+                    continue;
+                };
+                // A folded GEP base carries a displacement outside its alias.
+                // Leave such chains to the existing displacement pass.
+                if addressing.displacement != 0
+                    || base.as_instruction_value().is_some_and(|instruction| {
+                        instruction.get_opcode()
+                            == InstructionOpcode::GetElementPtr
+                    })
+                    || !matches!(stride, 1 | 2 | 4 | 8)
+                {
+                    continue;
+                }
+                let bits =
+                    match self.pointer_address_width(address::Operand {
+                        instruction: load,
+                        index: 0,
+                    })? {
+                        address::Width::ThirtyTwo => 32,
+                        address::Width::SixtyFour => 64,
+                    };
+                if pointer_index_bits(self.environment.layout, pointer)
+                    != Some(bits)
+                {
+                    continue;
+                }
+                // SAFETY: `gep` is a live GEP instruction in this module.
+                let flags = unsafe {
+                    ::llvm_sys::core::LLVMGEPGetNoWrapFlags(gep.as_value_ref())
+                };
+                let unsigned_scaled = stride > 1
+                    && declared_bits(Some(index.get_type())) == Some(bits)
+                    && flags & ::llvm_sys::LLVMGEPFlagNUW != 0;
+                if !zero_extended_index(index, bits) && !unsigned_scaled {
+                    continue;
+                }
+                let (index, displacement) = if unsigned_scaled {
+                    match indexed_displacement::disjoint(index, stride) {
+                        Some((common, displacement)) => {
+                            displaced.insert(key_basic(index), (index, common));
+                            covered.insert(key_value(gep));
+                            (common, displacement)
+                        }
+                        None => (index, 0),
+                    }
+                } else {
+                    (index, 0)
+                };
+                self.indexed_loads.insert(
+                    key_value(load),
+                    IndexedLoad {
+                        base,
+                        index,
+                        scale: stride.trailing_zeros() as u8,
+                        displacement,
+                    },
+                );
+                self.aliases.insert(key_value(gep), base);
+            }
+        }
+        // An OR with another reader must still compute its original value.
+        // Install only wholly covered aliases before surveying hidden load
+        // indices, so a later load keeps the common input alive past updates.
+        for (named, (original, common)) in displaced {
+            if indexed_displacement::covered_readers(original, &covered) {
+                self.aliases.insert(named, common);
+            }
+        }
+        Ok(())
     }
 
     /// Whether nothing reads one address computation but the rows that can
@@ -11265,10 +11748,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let named = key_value(instruction);
         let mut reading = instruction.get_first_use();
         while let Some(read) = reading {
-            let ::inkwell::values::AnyValueEnum::InstructionValue(user) =
-                read.get_user()
-            else {
-                return false;
+            let user = match read.get_user() {
+                ::inkwell::values::AnyValueEnum::InstructionValue(user) => user,
+                typed => {
+                    // Inkwell wraps non-void instructions by result type.
+                    // Newly admitted loads and GEPs fold only constant
+                    // addresses whose arithmetic has no modular boundary.
+                    if !self.constant_address(instruction) {
+                        return false;
+                    }
+                    let Some(user) = constant_address::instruction(typed)
+                    else {
+                        return false;
+                    };
+                    // A moving child must keep the parent's displacement
+                    // in its base before applying a possibly negative index.
+                    if user.get_opcode() == InstructionOpcode::GetElementPtr
+                        && !self.constant_address(user)
+                    {
+                        return false;
+                    }
+                    user
+                }
             };
             let opcode = user.get_opcode();
             if opcode == InstructionOpcode::Call && transparent(user) {
@@ -11480,6 +11981,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             Some((register, _, _)) => self.holding(&[base, register]),
         };
         let destination = self.define(instruction, order)?;
+        if self.element_pointer32(instruction, base, destination, held)? {
+            self.unhold(owed);
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
         match held {
             None => self.displace(Displacing {
                 destination,
@@ -11490,6 +11997,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let scaled = self.take()?;
                 self.grounded(&[base], &[scaled])?;
                 let widen = match self.width(Some(value.get_type()))? {
+                    bits if zero_extended_index(value, bits) => Opcode::Xmov,
                     8 => Opcode::Sext8,
                     16 => Opcode::Sext16,
                     32 => Opcode::Sext32,
@@ -11561,7 +12069,31 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         "no typed PolyASM emission row was selected for {other:?}"
                     ),
                 }?;
-                if stride != 1 {
+                // Scaling follows sign extension, so a left shift preserves
+                // the multiply's wrapping bits even for a negative index.
+                // A power-of-two stride needs no factor register.
+                let shift = u64::try_from(stride)
+                    .ok()
+                    .filter(|factor| *factor > 1 && factor.is_power_of_two())
+                    .and_then(|factor| {
+                        shl_wide_immediate(i64::from(factor.trailing_zeros()))
+                    });
+                if let Some(Immediate::Shift { amount, .. }) = shift {
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::Xshl64U6(operands::Xshl64U6 {
+                            into: Banked {
+                                register: scaled,
+                                file: IntegerFile,
+                            },
+                            from: Banked {
+                                register: scaled,
+                                file: IntegerFile,
+                            },
+                            by: amount,
+                        }),
+                    )?;
+                } else if stride != 1 {
                     let factor = self.take()?;
                     self.grounded(&[base, scaled], &[factor])?;
                     Emitter::emit(
@@ -12860,7 +13392,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 bail!(Unsupported, "LLVM {other:?} is not floating arithmetic")
             }
         };
-        let destination = self.define(instruction, order)?;
+        let destination =
+            self.define_preferring(instruction, order, Some(left))?;
         match opcode {
             Opcode::Fadd32 => Emitter::emit(
                 &mut self.body,
@@ -28909,6 +29442,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
+        if self.small_memory_set(instruction, order)? {
+            return Ok(());
+        }
         let mut temporary = Vec::new();
         let destination = self.operand(instruction, 0, &mut temporary)?;
         let fill = self.operand(instruction, 1, &mut temporary)?;
@@ -41217,12 +41753,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Answers the register one instruction's result is built in.
-    fn define(
+    fn define_preferring(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
+        preferred: Option<Register>,
     ) -> Result<Register> {
         self.expire(instruction, order);
+        self.registers.prefer_free(preferred);
         let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
         let class = held
             .and_then(|ty| self.classed(ty))
@@ -42548,10 +43086,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 }
                 let register = self.take()?;
                 temporary.push(register);
-                let Some((held, _)) = float.get_constant() else {
+                let width = self.width(Some(float.get_type().into()))?;
+                let Some(bits) = scalar_float_constant(float, width) else {
                     bail!(Unsupported, "a floating constant is not constant");
                 };
-                match self.width(Some(float.get_type().into()))? {
+                match width {
                     32 => Emitter::emit(
                         &mut self.body,
                         &OpCode::FConst32(operands::FConst32 {
@@ -42559,7 +43098,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: register,
                                 file: FloatFile,
                             },
-                            value: narrowed_to_single(held).to_bits(),
+                            value: bits as u32,
                         }),
                     )?,
                     _ => Emitter::emit(
@@ -42569,7 +43108,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: register,
                                 file: FloatFile,
                             },
-                            immediate: held.to_bits().cast_signed(),
+                            immediate: bits.cast_signed(),
                         }),
                     )?,
                 }
@@ -43007,6 +43546,125 @@ fn only_reader(value: BasicValueEnum<'_>) -> Option<InstructionValue<'_>> {
         .as_instruction_value()
 }
 
+/// A truncation whose high bits are discarded after one bitwise operation.
+///
+/// AND, OR and XOR compute every bit independently. Their byte or halfword
+/// result therefore needs only the zero extension at its sole reader, even
+/// when an input register still holds its original high bits. Both links
+/// must have exactly one use, and the complete chain stays in one block:
+/// another reader could observe a representation this substitution changes.
+/// The alias is installed before the liveness survey so the original input
+/// remains available until the bitwise operation actually reads it.
+fn narrow_bitwise_source(
+    truncation: InstructionValue<'_>,
+) -> Option<BasicValueEnum<'_>> {
+    if truncation.get_opcode() != InstructionOpcode::Trunc {
+        return None;
+    }
+    let truncated =
+        BasicValueEnum::try_from(truncation.as_any_value_enum()).ok()?;
+    let bits = declared_bits(Some(truncated.get_type()))?;
+    if !matches!(bits, 8 | 16) {
+        return None;
+    }
+    let source = truncation.basic_operand(0)?.value()?;
+    let source_bits = declared_bits(Some(source.get_type()))?;
+    if !matches!(source_bits, 16 | 32 | 64) || source_bits <= bits {
+        return None;
+    }
+    let bitwise = only_reader(truncated)?;
+    if !matches!(
+        bitwise.get_opcode(),
+        InstructionOpcode::And | InstructionOpcode::Or | InstructionOpcode::Xor
+    ) || bitwise.get_parent() != truncation.get_parent()
+    {
+        return None;
+    }
+    let result = BasicValueEnum::try_from(bitwise.as_any_value_enum()).ok()?;
+    if declared_bits(Some(result.get_type())) != Some(bits) {
+        return None;
+    }
+    let extension = only_reader(result)?;
+    if extension.get_opcode() != InstructionOpcode::ZExt
+        || extension.get_parent() != bitwise.get_parent()
+    {
+        return None;
+    }
+    let widened =
+        BasicValueEnum::try_from(extension.as_any_value_enum()).ok()?;
+    let widened_bits = declared_bits(Some(widened.get_type()))?;
+    (matches!(widened_bits, 16 | 32 | 64) && widened_bits > bits)
+        .then_some(source)
+}
+
+/// A canonical zero extension has already cleared the GEP index's sign and
+/// every bit above it. Moving its result therefore preserves signed scaling.
+fn zero_extended_index(at: BasicValueEnum<'_>, bits: u32) -> bool {
+    use ::inkwell::values::BasicValue as _;
+
+    let Some(instruction) = at.as_instruction_value() else {
+        return false;
+    };
+    if instruction.get_opcode() != InstructionOpcode::ZExt
+        || declared_bits(Some(at.get_type())) != Some(bits)
+    {
+        return false;
+    }
+    let Some(source) = instruction
+        .basic_operand(0)
+        .and_then(|operand| operand.value())
+        .and_then(|value| declared_bits(Some(value.get_type())))
+    else {
+        return false;
+    };
+    matches!(source, 8 | 16 | 32) && source < bits && bits <= 64
+}
+
+/// LLVM may give a pointer a narrower arithmetic index than its address.
+/// The C target-data API exposes only the address size, so consult the
+/// optional fifth field of its canonical pointer layout. Unlisted spaces
+/// inherit address space zero, and an omitted index size equals pointer size.
+fn pointer_index_bits(
+    layout: &TargetData,
+    pointer: BasicValueEnum<'_>,
+) -> Option<u32> {
+    let BasicTypeEnum::PointerType(pointer) = pointer.get_type() else {
+        return None;
+    };
+    // SAFETY: this is a live pointer type owned by the translated module.
+    let space = unsafe {
+        ::llvm_sys::core::LLVMGetPointerAddressSpace(pointer.as_type_ref())
+    };
+    let mut default = layout.get_pointer_byte_size(None) * 8;
+    let spelling = layout.get_data_layout();
+    let spelling = spelling.as_str().to_str().ok()?;
+    let mut selected = None;
+    for component in spelling.split('-') {
+        let Some(pointer) = component.strip_prefix('p') else {
+            continue;
+        };
+        let mut fields = pointer.split(':');
+        let named = match fields.next()? {
+            "" => 0,
+            named => named.parse::<u32>().ok()?,
+        };
+        let size = fields.next()?.parse::<u32>().ok()?;
+        let _abi = fields.next()?;
+        let _preferred = fields.next();
+        let index = match fields.next() {
+            Some(index) => index.parse::<u32>().ok()?,
+            None => size,
+        };
+        if named == 0 {
+            default = index;
+        }
+        if named == space {
+            selected = Some(index);
+        }
+    }
+    Some(selected.unwrap_or(default))
+}
+
 /// The value one gather's lane index is read out of, past the widenings.
 ///
 /// A lane index arrives as a byte and addresses a lane as a word, so the
@@ -43260,14 +43918,11 @@ fn transparent(instruction: InstructionValue<'_>) -> bool {
 /// convention charged for a call that never happens, and it is charged to
 /// every body in this position and not only to a copy.
 ///
-/// Only the four counted runs are read here. The set is the one
-/// [`Lowering::call`] answers before it resolves any callee at all, so a name
-/// that reaches a row cannot reach a record, and a name absent from it keeps
-/// the reading it had. An intrinsic the selection open-codes belongs to the
-/// same statement and is not claimed here: [`Lowering::intrinsic`] decides
-/// that set while lowering, several of its arms answer `false` and fall
-/// through to a record, and a predicate that guessed which is a miscompile
-/// wherever it guessed wrong.
+/// The counted memory runs and packet operations are selected before callee
+/// resolution. Scalar i32/i64 min/max intrinsics also always emit comparison
+/// and selection rows; their exact signatures are checked by a shared
+/// predicate. Other intrinsic arms may fall through to a record, so they
+/// retain the call convention until their full supported subset is known.
 fn answered_by_rows(instruction: InstructionValue<'_>) -> bool {
     let arity = instruction.get_num_operands().saturating_sub(1);
     let Some(BasicValueEnum::PointerValue(pointer)) = instruction
@@ -43278,6 +43933,7 @@ fn answered_by_rows(instruction: InstructionValue<'_>) -> bool {
     };
     let name = pointer.get_name().to_string_lossy().into_owned();
     packet::recognizes(&name)
+        || intrinsic_rows::scalar_min_max(instruction)
         || crate::names_memory_copy(name.as_str())
         || crate::names_memory_move(name.as_str())
         || crate::names_memory_set(name.as_str())
@@ -45697,23 +46353,35 @@ fn is_float_constant(float: ::inkwell::values::FloatValue<'_>) -> bool {
 fn narrow_float_constant(
     float: ::inkwell::values::FloatValue<'_>,
 ) -> Option<i32> {
+    i32::try_from(scalar_float_constant(float, 16)?).ok()
+}
+
+/// Read a floating constant as integer bits, preserving signaling NaNs.
+/// Converting LLVM's numeric double answer to f32 would quiet an f32 NaN.
+fn scalar_float_constant(
+    float: ::inkwell::values::FloatValue<'_>,
+    bits: u32,
+) -> Option<u64> {
     use ::inkwell::values::AsValueRef;
     use ::llvm_sys::core::{
         LLVMConstBitCast, LLVMConstIntGetZExtValue, LLVMGetTypeContext,
-        LLVMInt16TypeInContext, LLVMIsAConstantInt, LLVMTypeOf,
+        LLVMIntTypeInContext, LLVMIsAConstantInt, LLVMTypeOf,
     };
 
+    if !matches!(bits, 16 | 32 | 64) {
+        return None;
+    }
     let held = float.as_value_ref();
     // SAFETY: the value and its type are this module's own, and the cast
     // answers null rather than misreading a value of the wrong kind.
     unsafe {
         let integer =
-            LLVMInt16TypeInContext(LLVMGetTypeContext(LLVMTypeOf(held)));
+            LLVMIntTypeInContext(LLVMGetTypeContext(LLVMTypeOf(held)), bits);
         let cast = LLVMConstBitCast(held, integer);
         if LLVMIsAConstantInt(cast).is_null() {
             return None;
         }
-        i32::try_from(LLVMConstIntGetZExtValue(cast)).ok()
+        Some(LLVMConstIntGetZExtValue(cast))
     }
 }
 

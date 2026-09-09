@@ -12,6 +12,10 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+#[path = "walk/indexed_float_tests.rs"]
+mod indexed_float_tests;
+
 use alloc::vec::Vec;
 
 use crate::analysis::{
@@ -32,7 +36,6 @@ use ::polyasm_format::access::Span;
 /// The census that names it is compiled under `tracing` alone, so the
 /// import is too. Standing in the block above it is an unused name in
 /// every build that does not trace, which is the build this backend ships.
-#[cfg(feature = "tracing")]
 use ::polyasm_format::width::Width;
 use ::polyasm_format::{
     access::{AddressFamily, Direction, RunExtent},
@@ -1542,8 +1545,9 @@ where
         at_cell: &mut at_cell,
     })?;
     let mut loaded = Vec::new();
-    let resident = self::residents(Residing {
+    let (resident, floating) = self::residents(Residing {
         walking,
+        arriving: &arriving,
         loaded: &mut loaded,
     })?;
     #[cfg(feature = "tracing")]
@@ -1557,9 +1561,19 @@ where
         promoted: promoted.is_some(),
     });
     machine.promote(promoted);
+    machine.private_storage(scratch.iter().any(|(_, shape)| {
+        matches!(shape, Shape::IntegerSpill | Shape::IntegerRestore)
+    }));
     machine.resident(Residence { seats: &resident })?;
+    machine.floating_resident(Residence { seats: &floating })?;
     let mut directives = 0_u32;
+    let mut paired = None;
     for (position, (index, shape)) in scratch.iter().enumerate() {
+        if paired == Some(position) {
+            // Keep original directive ordinals for every later landing.
+            directives += shape.directives();
+            continue;
+        }
         let Some(step) = bodies.steps().get(index.to_usize()) else {
             bail!(InvalidData, "a planned step names nothing in the arena")
         };
@@ -1643,6 +1657,22 @@ where
             record: None,
             address: step.address,
         };
+        if let Some(load) = floating_indexed_pair(bodies, scratch, &leaving, position) {
+            let next = &bodies.steps()[scratch[position + 1].0.to_usize()];
+            held::<G>(&Holding {
+                step: next,
+                registers: M::REGISTERS,
+                record: body.record,
+                plugin,
+            })?;
+            machine.live(leaving[position + 1]);
+            if machine.floating_indexed_load(load)? {
+                paired = Some(position + 1);
+                directives += shape.directives();
+                continue;
+            }
+            machine.live(read.leaving);
+        }
         match shape {
             Shape::Folded => {}
             Shape::FrameOpen(framed) => rows::issue(rows::Directing {
@@ -1865,6 +1895,52 @@ where
     }
     machine.close()?;
     Ok(directives)
+}
+
+fn floating_indexed_pair(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    leaving: &[u32],
+    position: usize,
+) -> Option<::polytime_core::machine::FloatingIndexedLoad> {
+    let load = floating_indexed_adjacent(bodies, plan, position)?;
+    let through = bodies.steps().get(plan.get(position)?.0.to_usize())?.regs[0]?;
+    (leaving.get(position + 1)? & (1_u32 << through.number()) == 0).then_some(load)
+}
+
+fn floating_indexed_adjacent(
+    bodies: &Bodies,
+    plan: &[(u32, Shape)],
+    position: usize,
+) -> Option<::polytime_core::machine::FloatingIndexedLoad> {
+    let &(index, shape) = plan.get(position)?;
+    let &(next_index, next_shape) = plan.get(position + 1)?;
+    if !matches!(shape, Shape::Load) || !matches!(next_shape, Shape::Unary) {
+        return None;
+    }
+    let step = bodies.steps().get(index.to_usize())?;
+    let next = bodies.steps().get(next_index.to_usize())?;
+    let (address_width, value_width, bitcast) = match step.opcode {
+        Opcode::XLoad32LeX32 => (Width::Low, Width::Low, Opcode::BitcastFloatFromInt32),
+        Opcode::XLoad64LeX32 => (Width::Low, Width::Whole, Opcode::BitcastFloatFromInt64),
+        Opcode::XLoad32LeX64 => (Width::Whole, Width::Low, Opcode::BitcastFloatFromInt32),
+        Opcode::XLoad64LeX64 => (Width::Whole, Width::Whole, Opcode::BitcastFloatFromInt64),
+        _ => return None,
+    };
+    let through = step.regs[0]?;
+    if next.landed || next.opcode != bitcast || next.regs[1] != Some(through)
+    {
+        return None;
+    }
+    Some(::polytime_core::machine::FloatingIndexedLoad {
+        into: next.regs[0]?,
+        base: step.regs[1]?,
+        index: step.regs[2]?,
+        address_width,
+        value_width,
+        scale: u8::try_from(step.aux).ok()?,
+        displacement: i32::try_from(step.immediate).ok()?,
+    })
 }
 
 /// Everything [`direct`] is handed to walk one body into one machine.
@@ -2614,6 +2690,8 @@ struct Written {
 struct Residing<'a, 'p> {
     /// The plan the seats are computed over, and the file they name.
     walking: Walking<'a>,
+    /// Registers live before each planned step, including every back edge.
+    arriving: &'a [u32],
     /// Filled with whether each step's base was last written by a load.
     loaded: &'p mut Vec<bool>,
 }
@@ -2718,9 +2796,14 @@ fn traffic(named: &Moving<'_>) -> Traffic {
         Shape::Move
         | Shape::Unary
         | Shape::BinaryConstant
-        | Shape::BinaryMaterialised(_)
-        | Shape::Load => Traffic {
+        | Shape::BinaryMaterialised(_) => Traffic {
             reads: bit(1),
+            writes: bit(0),
+        },
+        Shape::Load => Traffic {
+            // Indexed and guarded accesses name more than a base. Bank
+            // metadata excludes floating/vector operands and absent slots.
+            reads: (1..SCHEMA_SLOTS).fold(0, |reads, slot| reads | bit(slot)),
             writes: bit(0),
         },
         Shape::Binary | Shape::Vector | Shape::Shuffle | Shape::Lane => {
@@ -2746,7 +2829,7 @@ fn traffic(named: &Moving<'_>) -> Traffic {
             writes: bit(0),
         },
         Shape::Store => Traffic {
-            reads: bit(0) | bit(1),
+            reads: (0..SCHEMA_SLOTS).fold(0, |reads, slot| reads | bit(slot)),
             writes: 0,
         },
         Shape::EpipeRunHost => Traffic {
@@ -2869,12 +2952,19 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
         let Some(step) = bodies.steps().get(index.to_usize()) else {
             bail!(InvalidData, "a planned step names nothing in the arena")
         };
-        let moved = match surrenders(shape) {
-            true => Traffic {
+        let moved = match shape {
+            Shape::FrameClose(framed) => match framed.banked() {
+                Some(restored) => {
+                    let stack = 1_u32 << STACK_POINTER.number();
+                    Traffic { reads: stack, writes: stack | restored.word() }
+                }
+                None => Traffic { reads: EVERY_REGISTER, writes: 0 },
+            },
+            _ if surrenders(shape) => Traffic {
                 reads: EVERY_REGISTER,
                 writes: 0,
             },
-            false => self::traffic(&Moving {
+            _ => self::traffic(&Moving {
                 directed: Directed { shape, step },
                 width,
             }),
@@ -12538,7 +12628,7 @@ fn reads_memory(opcode: Opcode) -> bool {
 /// whole of one. A judgement written here instead would be a fifth spelling
 /// of a notion the registry already carries, and it would be the spelling
 /// that goes stale.
-fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
+fn residents(named: Residing<'_, '_>) -> Result<(Vec<Seat>, Vec<Seat>)> {
     let Residing {
         walking:
             Walking {
@@ -12546,13 +12636,48 @@ fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
                 plan,
                 width,
             },
+        arriving,
         loaded,
     } = named;
     loaded.clear();
     loaded.resize(plan.len(), false);
     if width == 0 || width > u32::BITS.to_usize() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
+    // A static census otherwise spends the bank on entrance constants and
+    // short-lived temporaries while a loop's counter, accumulator and base
+    // addresses are reloaded on every turn. Rank the values that actually
+    // cross a back edge with a modest bonus. Short-lived values can still
+    // cost more when they are used repeatedly along a dependency chain.
+    // The liveness sets include alternate entries
+    // and exits; the span is only a frequency estimate, never a permission
+    // to omit a load or a store.
+    let indices: Vec<u32> = plan.iter().map(|(index, _)| *index).collect();
+    let mut loop_live = ::alloc::vec![0_u32; plan.len()];
+    let mut repeated = ::alloc::vec![false; plan.len()];
+    let mut next = Vec::new();
+    for tail in 0..plan.len() {
+        self::successors(Successors {
+            bodies,
+            plan,
+            indices: &indices,
+            position: tail,
+            into: &mut next,
+        })?;
+        for &head in next.iter().filter(|&&head| head <= tail) {
+            let Some(live) = arriving.get(head).copied() else {
+                bail!(InvalidData, "a loop header holds no arriving set")
+            };
+            for position in head..=tail {
+                loop_live[position] |= live;
+                repeated[position] = true;
+            }
+        }
+    }
+    let mut carried_counts = ::alloc::vec![0_usize; width];
+    let looping = repeated.iter().any(|&position| position);
+    let mut float_counts = ::alloc::vec![0_usize; width];
+    let mut float_writes = ::alloc::vec![0_u32; width];
     let mut landings = 0_usize;
     let mut entries = 0_usize;
     #[cfg(feature = "tracing")]
@@ -12602,10 +12727,43 @@ fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
         if self::surrenders(shape) {
             continue;
         }
+        let float_writer =
+            passes::writes_cell(step).filter(|cell| cell.bank == Bank::Float);
+        for (slot, &register) in Register::EVERY.iter().take(width).enumerate()
+        {
+            let wrote =
+                float_writer.is_some_and(|cell| cell.register == register);
+            let read = passes::reads_cell(
+                step,
+                Forwarded {
+                    bank: Bank::Float,
+                    register,
+                },
+            );
+            if read || wrote {
+                float_counts[slot] += if repeated[position] { 8 } else { 1 };
+            }
+            float_writes[slot] += u32::from(wrote);
+        }
         let moved = self::traffic(&Moving {
             directed: Directed { shape, step },
             width,
         });
+        // An immediately bitcast load result does not deserve a fixed
+        // integer seat: the pair can read directly into the floating bank,
+        // or forward its short-lived integer temporary through scratch.
+        // Retain all real address reads, including destination/index aliases.
+        let transient_write = floating_indexed_adjacent(bodies, plan, position)
+            .and_then(|_| step.regs[0])
+            .map_or(0, |register| 1_u32 << register.number());
+        let transient_read = position.checked_sub(1)
+            .and_then(|previous| floating_indexed_adjacent(bodies, plan, previous))
+            .and_then(|_| step.regs[1])
+            .map_or(0, |register| 1_u32 << register.number());
+        let valued = Traffic {
+            reads: moved.reads & !transient_read,
+            writes: moved.writes & !transient_write,
+        };
         let base = self::addressed(&Directed { shape, step });
         let wrote = base.and_then(|base| {
             latest.get(usize::from(base.number())).copied().flatten()
@@ -12676,25 +12834,30 @@ fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
             broken = Some(position);
         }
         if self::foreign(shape) {
-            entries += 1;
+            entries += if repeated[position] { 8 } else { 1 };
             continue;
         }
         for register in 0..width {
             let named = u32::try_from_usize(register).is_some_and(|slot| {
-                (moved.reads | moved.writes) & (1_u32 << slot) != 0
+                (valued.reads | valued.writes) & (1_u32 << slot) != 0
             });
             if let (true, Some(count)) = (named, counts.get_mut(register)) {
-                *count += 1;
+                *count += if repeated[position] { 8 } else { 1 };
+            }
+            if u32::try_from_usize(register).is_some_and(|slot| {
+                valued.reads & loop_live[position] & (1_u32 << slot) != 0
+            }) {
+                carried_counts[register] += 1;
             }
         }
     }
     if landings == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let Some(floor) =
         entries.checked_mul(4).and_then(|paid| paid.checked_add(2))
     else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
 
     let mut seats = Vec::new();
@@ -12711,7 +12874,15 @@ fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
             .max_by_key(|(register, count)| {
                 let unwritten = u32::try_from_usize(*register)
                     .is_some_and(|slot| written & (1_u32 << slot) == 0);
-                (unwritten, **count)
+                (
+                    if looping {
+                        **count + carried_counts[*register] * 2
+                    } else {
+                        0
+                    },
+                    unwritten,
+                    **count,
+                )
             })
             .map(|(register, _)| register);
         let Some(slot) = best else {
@@ -12769,7 +12940,24 @@ fn residents(named: Residing<'_, '_>) -> Result<Vec<Seat>> {
         adjacent,
         "offered a machine what to seat",
     );
-    Ok(seats)
+    let mut floating = Vec::new();
+    for (slot, &register) in Register::EVERY.iter().take(width).enumerate() {
+        if !looping || float_counts[slot] <= floor {
+            continue;
+        }
+        let Some(touches) = u32::try_from_usize(float_counts[slot]) else {
+            continue;
+        };
+        floating.push(Seat {
+            register,
+            touches,
+            writes: float_writes[slot],
+            unwritten: float_writes[slot] == 0 && entries == 0,
+            crosses: true,
+        });
+    }
+    floating.sort_unstable_by(|left, right| right.touches.cmp(&left.touches));
+    Ok((seats, floating))
 }
 
 /// Answers the one cell of this record's frame a host register may stand for.

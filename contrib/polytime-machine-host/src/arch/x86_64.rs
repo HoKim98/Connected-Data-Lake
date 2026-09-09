@@ -51,8 +51,14 @@
 //! placed — comes from [`crate::record`] and [`crate::native`], which a
 //! second architecture inherits rather than restates.
 
+mod compare;
 mod emitter;
 mod executable;
+mod float;
+mod indexed;
+mod indexed_literal;
+mod integer;
+mod narrow;
 mod private;
 mod stub;
 
@@ -2677,16 +2683,19 @@ pub(crate) const HELD: [Register; 9] = [
 
 /// Native seats available for the duration of one guest record.
 ///
-/// R10 is caller-saved. The remaining seats are preserved by the record's
-/// ordinary entrance and return. R15 belongs exclusively to invocation-private
-/// storage and cannot hold a guest register, including in records without
-/// slots.
-pub(crate) const RESIDENCE: [Register; 5] = [
+/// R10, R8 and R9 are caller-saved and published and reloaded around calls.
+/// Counted memory and four-argument rows use the ordinary scratch registers.
+/// The remaining seats are preserved by the record's entrance and return.
+/// R15 stays last: records with invocation-private storage exclude that seat.
+pub(crate) const RESIDENCE: [Register; 8] = [
     Register::R10,
     Register::Rbx,
     Register::R12,
     Register::R13,
     Register::R14,
+    Register::R8,
+    Register::R9,
+    Register::R15,
 ];
 
 /// How many guest registers one record may seat.
@@ -4246,6 +4255,8 @@ pub(crate) struct Assembler<'bytes> {
     /// the store slot was empty at every one of those reads and there was
     /// nothing to offer.
     pub(crate) loaded: Option<Held>,
+    /// A linked DataAddress just written by the immediately preceding row.
+    pub(crate) data_literal: Option<indexed_literal::DataLiteral>,
     /// The cell the walk says the step being spelled reads out of the step
     /// spelled before it.
     ///
@@ -4363,6 +4374,8 @@ pub(crate) struct Assembler<'bytes> {
     /// fewer than the pool holds leaves the rest empty and an empty seat is
     /// an absence rather than some reserved register.
     pub(crate) housed: [Option<Housed>; residence()],
+    pub(crate) private_required: bool,
+    pub(crate) floating: [Option<float::FloatSeat>; float::CAPACITY],
 }
 
 impl Assembler<'_> {
@@ -4634,6 +4647,9 @@ impl Assembler<'_> {
             prefixed,
             opcode: prefixed.and_then(|prefixed| self.opcode(prefixed)),
         };
+        if self.floating_address(asking)? {
+            return Ok(());
+        }
         match self.residing(asking)? {
             Residing::Housed(register, written, refill) => {
                 return self.homed(Homing {
@@ -4711,7 +4727,7 @@ impl Assembler<'_> {
         }
         let taken = evened(Evening {
             banking: self.banking,
-            offered: seats.len(),
+            offered: seats.len().min(RESIDENCE.len() - usize::from(self.private_required)),
         });
         for (offer, register) in seats.iter().take(taken).zip(RESIDENCE) {
             let written = match offer.unwritten {
@@ -4744,6 +4760,7 @@ impl Assembler<'_> {
     #[inline]
     pub(crate) fn vacate(&mut self) {
         self.housed = [None; residence()];
+        self.floating = [None; float::CAPACITY];
         self.settling = None;
     }
 
@@ -4840,6 +4857,7 @@ impl Assembler<'_> {
     /// the stack it leaves standing is never read.
     #[inline]
     pub(crate) fn restores(&mut self) -> Result<()> {
+        self.floating_restore()?;
         match self.padding() {
             Padding::Even => (),
             Padding::Odd => self.unstacks(padding())?,
@@ -5107,6 +5125,14 @@ impl Assembler<'_> {
     /// [`Settled::EndedOwing`].
     #[inline]
     pub(crate) fn resumes(&mut self, settling: Settling) -> Result<()> {
+        self.data_literal = None;
+        // Any call can replace a previously narrow guest cell with a full
+        // 64-bit value. Indirect calls do not pass through pending()'s
+        // direct-call invalidation, so discard width proofs at this shared
+        // return boundary before reloading authoritative cells.
+        self.seats = Seats::joined();
+        self.clearings = Clearings::joined();
+        self.floating_reload()?;
         let Settling { leaving, reader } = settling;
         for seat in self.housed {
             let Some(Housed {
@@ -5173,6 +5199,10 @@ impl Assembler<'_> {
     /// cannot name its reader keeps paying exactly what it paid.
     #[inline]
     pub(crate) fn settles(&mut self, settling: Settling) -> Result<()> {
+        self.floating_repair()?;
+        if settling.leaving != Leaving::Landing {
+            self.floating_flush()?;
+        }
         let Settling { leaving, reader } = settling;
         for seat in self.housed {
             let Some(Housed {
@@ -6009,6 +6039,7 @@ impl Assembler<'_> {
     /// the bytes rather than announced here.
     #[inline]
     pub(crate) fn end(&mut self, ended: Ended) {
+        self.data_literal = None;
         self.held = None;
         self.loaded = None;
         self.ended = Some(ended.ending);
@@ -6051,6 +6082,7 @@ impl Assembler<'_> {
     /// register.
     #[inline]
     pub(crate) fn land(&mut self, ended: Ended) {
+        self.data_literal = None;
         self.loaded = None;
         self.ended = Some(ended.ending);
         self.seats = Seats::joined();
@@ -7085,6 +7117,7 @@ mod tests {
             prefixed: None,
             held: None,
             loaded: None,
+            data_literal: None,
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
@@ -7104,6 +7137,8 @@ mod tests {
             folding: Folding::Added,
             settling: None,
             housed: [None; residence()],
+            private_required: true,
+            floating: [None; float::CAPACITY],
         };
         let opened = assembler.byte(Byte {
             value: Primary::JumpRelative.byte(),
@@ -7142,6 +7177,7 @@ mod tests {
             prefixed: None,
             held: None,
             loaded: None,
+            data_literal: None,
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
@@ -7161,6 +7197,8 @@ mod tests {
             folding: Folding::Added,
             settling: None,
             housed: [None; residence()],
+            private_required: true,
+            floating: [None; float::CAPACITY],
         };
         assert!(
             assembler
@@ -7241,6 +7279,7 @@ mod tests {
             prefixed: None,
             held: None,
             loaded: None,
+            data_literal: None,
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
@@ -7260,6 +7299,8 @@ mod tests {
             folding: Folding::Added,
             settling: None,
             housed: [None; residence()],
+            private_required: true,
+            floating: [None; float::CAPACITY],
         };
         assembler.rex(spelling.prefix).ok()?;
         assembler
@@ -7439,6 +7480,7 @@ mod tests {
             prefixed: None,
             held: None,
             loaded: None,
+            data_literal: None,
             forwarded: None,
             stepped: usize::default(),
             vouching: Vouching::Adjacent,
@@ -7458,6 +7500,8 @@ mod tests {
             folding: Folding::Added,
             settling: None,
             housed: [None; residence()],
+            private_required: true,
+            floating: [None; float::CAPACITY],
         };
         let prefixed = assembler.rex(Rex {
             size: OperandSize::Quadword,

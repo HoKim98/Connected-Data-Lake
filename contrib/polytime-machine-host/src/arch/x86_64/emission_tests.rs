@@ -59,12 +59,24 @@ use ::wasm_direct_core::buf::{Buf, BufMut};
 /// Wider than the longest row spelled below, because what a canary is testing
 /// is the spelling and not the refusal a short slice would produce; the row
 /// that runs out of room is held by the alphabet's own canary next door.
-const LENT: usize = 256;
+const LENT: usize = 4_096;
 
 /// How many landings, jumps and entries one canary lends a record.
 const ROOM: usize = 8;
 
 const PAGE: usize = 4_096;
+
+#[path = "integer_tests.rs"]
+mod integer_tests;
+
+#[path = "indexed_float_tests.rs"]
+mod indexed_float_tests;
+
+#[path = "indexed_cache_tests.rs"]
+mod indexed_cache_tests;
+
+#[path = "indexed_literal_tests.rs"]
+mod indexed_literal_tests;
 
 /// Stands one emitter up over the room it is lent and answers what a row
 /// wrote.
@@ -330,77 +342,128 @@ fn scalar_double_results_preserve_bits_aliases_and_other_banks() {
         file: FloatFile,
     };
     let base = crate::file::Region::Floating.slot() as usize;
-    for multiply in [false, true] {
-        for destination in [Guest::R0, Guest::R1, Guest::R2, Guest::R31] {
-            let bytes = spelled(|emission| {
-                if multiply {
-                    emission.emit_Fmul64(&carried::Fmul64 {
-                        into: floating(destination),
-                        lhs: floating(Guest::R0),
-                        rhs: floating(Guest::R1),
-                    })?;
-                } else {
-                    emission.emit_Fadd64(&carried::Fadd64 {
-                        into: floating(destination),
-                        lhs: floating(Guest::R0),
-                        rhs: floating(Guest::R1),
-                    })?;
-                }
-                // A dependent read also checks the emitter's remembered bank.
-                emission.emit_Fadd64(&carried::Fadd64 {
-                    into: floating(Guest::R30),
-                    lhs: floating(destination),
-                    rhs: floating(Guest::R29),
-                })?;
-                emission.emit_Ret(&carried::Ret {})
-            })
-            .expect("scalar arithmetic followed by a dependent read");
-            for lhs in values {
-                for rhs in values {
-                    let mut expected = f64::from_bits(lhs);
-                    let right = f64::from_bits(rhs);
-                    // SAFETY: SSE2 is required on x86_64. Exact instruction
-                    // order gives an independent oracle even for NaN payloads.
-                    unsafe {
-                        if multiply {
-                            ::core::arch::asm!("mulsd {left}, {right}",
-                                left = inout(xmm_reg) expected,
-                                right = in(xmm_reg) right,
-                                options(nostack, nomem));
-                        } else {
-                            ::core::arch::asm!("addsd {left}, {right}",
-                                left = inout(xmm_reg) expected,
-                                right = in(xmm_reg) right,
-                                options(nostack, nomem));
+    for residence in 0..3 {
+        let resident = residence != 0;
+        for right_register in [Guest::R0, Guest::R1] {
+            for multiply in [false, true] {
+                for destination in [Guest::R0, Guest::R1, Guest::R2, Guest::R31]
+                {
+                    let bytes = spelled(|emission| {
+                        if resident {
+                            let registers = if residence == 1 {
+                                [destination; 12]
+                            } else {
+                                [
+                                    Guest::R3,
+                                    Guest::R4,
+                                    Guest::R5,
+                                    Guest::R6,
+                                    Guest::R7,
+                                    Guest::R8,
+                                    Guest::R9,
+                                    Guest::R29,
+                                    Guest::R30,
+                                    Guest::R0,
+                                    Guest::R1,
+                                    destination,
+                                ]
+                            };
+                            let seats = registers.map(|register| {
+                                ::polytime_core::machine::Seat {
+                                    register,
+                                    touches: 20,
+                                    writes: 10,
+                                    unwritten: false,
+                                    crosses: true,
+                                }
+                            });
+                            emission.floating_resident(
+                                ::polytime_core::machine::Residence {
+                                    seats: &seats,
+                                },
+                            )?;
                         }
-                    }
-                    let first_bits = expected.to_bits();
-                    // Match the dependent add without Rust NaN
-                    // canonicalization.
-                    unsafe {
-                        ::core::arch::asm!("addsd {left}, {right}",
+                        if multiply {
+                            emission.emit_Fmul64(&carried::Fmul64 {
+                                into: floating(destination),
+                                lhs: floating(Guest::R0),
+                                rhs: floating(right_register),
+                            })?;
+                        } else {
+                            emission.emit_Fadd64(&carried::Fadd64 {
+                                into: floating(destination),
+                                lhs: floating(Guest::R0),
+                                rhs: floating(right_register),
+                            })?;
+                        }
+                        // A dependent read also checks the emitter's remembered
+                        // bank.
+                        emission.emit_Fadd64(&carried::Fadd64 {
+                            into: floating(Guest::R30),
+                            lhs: floating(destination),
+                            rhs: floating(Guest::R29),
+                        })?;
+                        emission.emit_Ret(&carried::Ret {})
+                    })
+                    .expect("scalar arithmetic followed by a dependent read");
+                    for lhs in values {
+                        for rhs in values {
+                            let mut expected = f64::from_bits(lhs);
+                            let right = f64::from_bits(
+                                if right_register == Guest::R0 {
+                                    lhs
+                                } else {
+                                    rhs
+                                },
+                            );
+                            // SAFETY: SSE2 is required on x86_64. Exact
+                            // instruction
+                            // order gives an independent oracle even for NaN
+                            // payloads.
+                            unsafe {
+                                if multiply {
+                                    ::core::arch::asm!("mulsd {left}, {right}",
+                                left = inout(xmm_reg) expected,
+                                right = in(xmm_reg) right,
+                                options(nostack, nomem));
+                                } else {
+                                    ::core::arch::asm!("addsd {left}, {right}",
+                                left = inout(xmm_reg) expected,
+                                right = in(xmm_reg) right,
+                                options(nostack, nomem));
+                                }
+                            }
+                            let first_bits = expected.to_bits();
+                            // Match the dependent add without Rust NaN
+                            // canonicalization.
+                            unsafe {
+                                ::core::arch::asm!("addsd {left}, {right}",
                             left = inout(xmm_reg) expected,
                             right = in(xmm_reg) 0.0_f64,
                             options(nostack, nomem));
+                            }
+                            let mut file = vec![
+                                0xfeed_1234_dead_beef_u64;
+                                crate::file::register_file_bytes(
+                                ) / 8
+                            ];
+                            file[base] = lhs;
+                            file[base + 1] = rhs;
+                            file[base + 29] = 0;
+                            let mut expected_file = file.clone();
+                            expected_file
+                                [base + usize::from(destination.number())] =
+                                first_bits;
+                            expected_file[base + 30] = expected.to_bits();
+                            let mut linear = [0xa5_u8; 64];
+                            assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+                            assert_eq!(
+                                file, expected_file,
+                                "residence={residence}, rhs_register={right_register:?}, multiply={multiply}, destination={destination:?}, lhs={lhs:x}, rhs={rhs:x}"
+                            );
+                            assert_eq!(linear, [0xa5_u8; 64]);
+                        }
                     }
-                    let mut file = vec![
-                        0xfeed_1234_dead_beef_u64;
-                        crate::file::register_file_bytes() / 8
-                    ];
-                    file[base] = lhs;
-                    file[base + 1] = rhs;
-                    file[base + 29] = 0;
-                    let mut expected_file = file.clone();
-                    expected_file[base + usize::from(destination.number())] =
-                        first_bits;
-                    expected_file[base + 30] = expected.to_bits();
-                    let mut linear = [0xa5_u8; 64];
-                    assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
-                    assert_eq!(
-                        file, expected_file,
-                        "multiply={multiply}, destination={destination:?}, lhs={lhs:x}, rhs={rhs:x}"
-                    );
-                    assert_eq!(linear, [0xa5_u8; 64]);
                 }
             }
         }
@@ -705,28 +768,42 @@ fn a_jump_reaches_a_landing_from_the_end_of_its_own_bytes() {
     );
 }
 
-/// A copy of a counted run is the processor's own repeated byte copy.
-///
-/// The two roles the copy takes are saved around it, the guest's offsets are
-/// added to the memory base before they are handed over, and the direction is
-/// towards the high end because the row promises the runs do not overlap.
+/// Counted copies must preserve all bytes outside the destination and all
+/// guest registers, including across both size boundaries and unaligned tails.
 #[test]
-fn a_memory_copy_is_the_repeated_byte_copy_with_the_roles_saved() {
-    assert_eq!(
-        spelled(|emission| emission.emit_MemoryCopy(&carried::MemoryCopy {
+fn a_counted_memory_copy_preserves_its_bounds_and_registers() {
+    let bytes = spelled(|emission| {
+        emission.emit_MemoryCopy(&carried::MemoryCopy {
             destination: guest(Guest::R1),
             source: guest(Guest::R2),
             count: guest(Guest::R3),
-        })),
-        Some(vec![
-            0x4c, 0x8b, 0xc7, 0x4c, 0x8b, 0xce, 0x48, 0x8b, 0x4f, 0x18, 0x48,
-            0x8b, 0x77, 0x10, 0x49, 0x03, 0xf1, 0x48, 0x8b, 0x7f, 0x08, 0x49,
-            0x03, 0xf9, 0xf3, 0xa4, 0x49, 0x8b, 0xf1, 0x49, 0x8b, 0xf8,
-        ]),
-        "movq %rdi, %r8; movq %rsi, %r9; movq 24(%rdi), %rcx; movq \
-         16(%rdi), %rsi; addq %r9, %rsi; movq 8(%rdi), %rdi; addq %r9, \
-         %rdi; rep movsb; movq %r9, %rsi; movq %r8, %rdi",
-    );
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a counted copy and return");
+    for length in [
+        0, 1, 63, 64, 65, 255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 8191,
+        8192, 8193, 16384,
+    ] {
+        for (source, destination) in [(17, 32771), (32771, 17), (4096, 32832)] {
+            let mut linear: Vec<u8> =
+                (0..65536).map(|n| (n * 37 + n / 251) as u8).collect();
+            let mut expected = linear.clone();
+            expected[destination..destination + length]
+                .copy_from_slice(&linear[source..source + length]);
+            let mut file = [0xa537_91cd_8123_5678_u64; REGISTER_SET_WIDTH];
+            file[1] = destination as u64;
+            file[2] = source as u64;
+            file[3] = length as u64;
+            let before = file;
+            assert_eq!(ran(&bytes, &mut file, &mut linear), 0);
+            assert_eq!(
+                linear, expected,
+                "length={length}, source={source}, destination={destination}"
+            );
+            assert_eq!(file, before);
+        }
+    }
 }
 
 #[test]
@@ -871,13 +948,13 @@ fn a_memory_set_is_the_repeated_byte_store() {
             count: guest(Guest::R3),
         })),
         Some(vec![
-            0x4c, 0x8b, 0xc7, 0x48, 0x8b, 0x4f, 0x18, 0x4c, 0x8b, 0x4f, 0x08,
-            0x4c, 0x03, 0xce, 0x48, 0x8b, 0x47, 0x10, 0x49, 0x8b, 0xf9, 0xfc,
-            0xf3, 0xaa, 0x49, 0x8b, 0xf8,
+            0x48, 0x8b, 0xd7, 0x48, 0x8b, 0x4f, 0x18, 0x4c, 0x8b, 0x5f, 0x08,
+            0x4c, 0x03, 0xde, 0x48, 0x8b, 0x47, 0x10, 0x49, 0x8b, 0xfb, 0xfc,
+            0xf3, 0xaa, 0x48, 0x8b, 0xfa,
         ]),
-        "movq %rdi, %r8; movq 24(%rdi), %rcx; movq 8(%rdi), %r9; \
-         addq %rsi, %r9; movq 16(%rdi), %rax; movq %r9, %rdi; \
-         cld; rep stosb; movq %r8, %rdi",
+        "movq %rdi, %rdx; movq 24(%rdi), %rcx; movq 8(%rdi), %r11; \
+         addq %rsi, %r11; movq 16(%rdi), %rax; movq %r11, %rdi; \
+         cld; rep stosb; movq %rdx, %rdi",
     );
 }
 
@@ -3606,3 +3683,756 @@ fn bswap16_exhaustive_inputs_clear_upper_bits_including_in_place() {
         }
     }
 }
+
+fn floating(register: Guest) -> Banked<FloatFile> {
+    Banked {
+        register,
+        file: FloatFile,
+    }
+}
+
+fn offer_float_seats(emission: &mut NativeEmitter<'_>) -> Result<()> {
+    let seats = [
+        Guest::R0,
+        Guest::R1,
+        Guest::R2,
+        Guest::R3,
+        Guest::R4,
+        Guest::R5,
+        Guest::R6,
+        Guest::R7,
+        Guest::R8,
+        Guest::R9,
+        Guest::R10,
+        Guest::R11,
+    ]
+    .map(|register| ::polytime_core::machine::Seat {
+        register,
+        touches: 20,
+        writes: 10,
+        unwritten: false,
+        crosses: true,
+    });
+    emission.floating_resident(::polytime_core::machine::Residence {
+        seats: &seats,
+    })
+}
+
+#[test]
+fn resident_floats_match_memory_forms_for_mixed_widths_and_conditions() {
+    let sequence = |emission: &mut NativeEmitter<'_>| -> Result<()> {
+        emission.emit_Fadd32(&carried::Fadd32 {
+            into: floating(Guest::R2),
+            lhs: floating(Guest::R0),
+            rhs: floating(Guest::R1),
+        })?;
+        emission.emit_Fmul32(&carried::Fmul32 {
+            into: floating(Guest::R3),
+            lhs: floating(Guest::R2),
+            rhs: floating(Guest::R1),
+        })?;
+        emission.emit_Fsub64(&carried::Fsub64 {
+            into: floating(Guest::R4),
+            lhs: floating(Guest::R0),
+            rhs: floating(Guest::R1),
+        })?;
+        emission.emit_Fdiv64(&carried::Fdiv64 {
+            into: floating(Guest::R5),
+            lhs: floating(Guest::R0),
+            rhs: floating(Guest::R1),
+        })?;
+        emission.emit_Fmaximum32(&carried::Fmaximum32 {
+            into: floating(Guest::R6),
+            lhs: floating(Guest::R2),
+            rhs: floating(Guest::R3),
+        })?;
+        emission.emit_Fminimum64(&carried::Fminimum64 {
+            into: floating(Guest::R7),
+            lhs: floating(Guest::R4),
+            rhs: floating(Guest::R5),
+        })?;
+        emission.emit_Feq32(&carried::Feq32 {
+            into: guest(Guest::R0),
+            lhs: floating(Guest::R0),
+            rhs: floating(Guest::R1),
+        })?;
+        emission.emit_FSelect32(&carried::FSelect32 {
+            into: floating(Guest::R8),
+            condition: guest(Guest::R0),
+            if_true: floating(Guest::R0),
+            if_false: floating(Guest::R1),
+        })?;
+        emission.emit_FSelect64(&carried::FSelect64 {
+            into: floating(Guest::R9),
+            condition: guest(Guest::R0),
+            if_true: floating(Guest::R0),
+            if_false: floating(Guest::R1),
+        })?;
+        emission.emit_Fsqrt64(&carried::Fsqrt64 {
+            into: floating(Guest::R10),
+            from: floating(Guest::R0),
+        })?;
+        emission.emit_Fsqrt32(&carried::Fsqrt32 {
+            into: floating(Guest::R11),
+            from: floating(Guest::R1),
+        })?;
+        emission.emit_F32FromF64(&carried::F32FromF64 {
+            into: floating(Guest::R4),
+            from: floating(Guest::R4),
+        })?;
+        emission.emit_F64FromF32(&carried::F64FromF32 {
+            into: floating(Guest::R5),
+            from: floating(Guest::R4),
+        })?;
+        emission.emit_Ffloor32(&carried::Ffloor32 {
+            into: floating(Guest::R6),
+            from: floating(Guest::R6),
+        })?;
+        emission.emit_Fnearest64(&carried::Fnearest64 {
+            into: floating(Guest::R7),
+            from: floating(Guest::R7),
+        })?;
+        emission.emit_Fabs32(&carried::Fabs32 {
+            into: floating(Guest::R8),
+            from: floating(Guest::R8),
+        })?;
+        emission.emit_Fneg64(&carried::Fneg64 {
+            into: floating(Guest::R9),
+            from: floating(Guest::R9),
+        })?;
+        emission.emit_Flt64(&carried::Flt64 {
+            into: guest(Guest::R1),
+            lhs: floating(Guest::R10),
+            rhs: floating(Guest::R11),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    };
+    let reference = spelled(sequence).expect("mixed floating memory forms");
+    let resident = spelled(|emission| {
+        offer_float_seats(emission)?;
+        sequence(emission)
+    })
+    .expect("mixed floating resident forms");
+    let values = [
+        0_u64,
+        0x8000_0000_8000_0000,
+        1,
+        0x0010_0000_0000_0000,
+        0x3ff0_0000_3f80_0000,
+        0xbff0_0000_bf80_0000,
+        0x7ff0_0000_7f80_0000,
+        0xfff0_0000_ff80_0000,
+        0x7ff8_1234_7fc0_abcd,
+        0x7ff0_0000_7f80_0042,
+        u64::MAX,
+    ];
+    let base = crate::file::Region::Floating.slot() as usize;
+    for lhs in values {
+        for rhs in values {
+            let mut initial = vec![
+                0xfeed_1234_dead_beef;
+                crate::file::register_file_bytes() / 8
+            ];
+            initial[base] = lhs;
+            initial[base + 1] = rhs;
+            let mut expected = initial.clone();
+            let mut actual = initial;
+            let mut linear = [0xa5; 64];
+            assert_eq!(ran(&reference, &mut expected, &mut linear), 0);
+            assert_eq!(ran(&resident, &mut actual, &mut linear), 0);
+            assert_eq!(actual, expected, "lhs={lhs:x}, rhs={rhs:x}");
+            assert_eq!(linear, [0xa5; 64]);
+        }
+    }
+}
+
+#[test]
+fn resident_float_accumulators_survive_branchbacks_and_clobbering_calls() {
+    for returned in [0, 7] {
+        let mut callee = emitted(Emitting {
+            options: NativeMachineOptions {
+                status_returned: returned,
+                ..NativeMachineOptions::default()
+            },
+            row: |emission: &mut NativeEmitter<'_>| {
+                emission.emit_Fadd64(&carried::Fadd64 {
+                    into: floating(Guest::R1),
+                    lhs: floating(Guest::R0),
+                    rhs: floating(Guest::R1),
+                })?;
+                emission.emit_Ret(&carried::Ret {})
+            },
+        })
+        .expect("a callee that consumes the caller's published floating bank");
+        assert_eq!(callee.pop(), Some(0xc3));
+        // PXOR xmmN,xmmN deliberately destroys every caller-saved seat.
+        for vector in 4..16_u8 {
+            callee.push(0x66);
+            if vector >= 8 {
+                callee.push(0x45);
+            }
+            callee.extend_from_slice(&[
+                0x0f,
+                0xef,
+                0xc0 | ((vector & 7) << 3) | (vector & 7),
+            ]);
+        }
+        callee.push(0xc3);
+        let mut mapping =
+            VirtualMemory::anonymous(PAGE).expect("callee memory");
+        for (cell, byte) in mapping.as_mut_slice().iter_mut().zip(callee) {
+            *cell = MaybeUninit::new(byte);
+        }
+        let executable = mapping.into_executable().expect("executable callee");
+        let caller = spelled(|emission| {
+            offer_float_seats(emission)?;
+            emission.emit_label(Labeled { step: 0 })?;
+            emission.emit_Fadd64(&carried::Fadd64 {
+                into: floating(Guest::R0),
+                lhs: floating(Guest::R0),
+                rhs: floating(Guest::R1),
+            })?;
+            emission.emit_CallIndirect(&carried::CallIndirect {
+                target: guest(Guest::R3),
+            })?;
+            emission.emit_Fadd64(&carried::Fadd64 {
+                into: floating(Guest::R2),
+                lhs: floating(Guest::R0),
+                rhs: floating(Guest::R1),
+            })?;
+            emission.emit_Xsub64U8(&carried::Xsub64U8 {
+                into: guest(Guest::R2),
+                from: guest(Guest::R2),
+                immediate: 1,
+            })?;
+            emission.emit_BrIf(&carried::BrIf {
+                condition: guest(Guest::R2),
+                target: 0,
+            })?;
+            emission.emit_Ret(&carried::Ret {})
+        })
+        .expect("resident floating recurrence across calls and a branchback");
+        let base = crate::file::Region::Floating.slot() as usize;
+        let mut file =
+            vec![0xfeed_1234_dead_beef; crate::file::register_file_bytes() / 8];
+        file[base] = 1_f64.to_bits();
+        file[base + 1] = 2_f64.to_bits();
+        file[2] = 4;
+        file[NativeMachineOptions::default().indirect_dispatch_slot as usize] =
+            executable.as_ptr() as usize as u64;
+        let mut expected = file.clone();
+        let mut first = 1_f64;
+        let mut second = 2_f64;
+        for _ in 0..if returned == 0 { 4 } else { 1 } {
+            first += second;
+            second += first;
+            expected[base] = first.to_bits();
+            expected[base + 1] = second.to_bits();
+            if returned == 0 {
+                expected[base + 2] = (first + second).to_bits();
+                expected[2] -= 1;
+            }
+        }
+        assert_eq!(ran(&caller, &mut file, &mut [0_u8; 64]), returned);
+        assert_eq!(file, expected, "callee status {returned}");
+    }
+}
+
+#[test]
+fn resident_float_memory_fallback_preserves_partial_writes_and_immediates() {
+    use super::{
+        Address, ArithmeticExtension, Byte, Extended, FloatingSlot,
+        ImmediateDoubleword, OperandSize, Primary, Rex, floating_slot,
+        register_file,
+    };
+    for read_before_branch in [false, true] {
+        let bytes = spelled(|emission| {
+            offer_float_seats(emission)?;
+            emission.emit_label(Labeled { step: 0 })?;
+            // An intentionally unoptimized ADD imm32,m32 exercises both a
+            // partial-cell write and an immediate that follows the address.
+            emission.assembler.rex(Rex {
+                size: OperandSize::Doubleword,
+                register: Extended::Low,
+                index: Extended::Low,
+                base: register_file().extended(),
+            })?;
+            emission.assembler.byte(Byte {
+                value: Primary::ArithmeticByImmediateDoubleword.byte(),
+            })?;
+            emission.assembler.address(Address {
+                register: ArithmeticExtension::Add.field(),
+                memory: floating_slot(FloatingSlot { guest: Guest::R0 })?,
+            })?;
+            emission
+                .assembler
+                .immediate_doubleword(ImmediateDoubleword { value: 1 })?;
+            if read_before_branch {
+                emission.emit_Fmov(&carried::Fmov {
+                    into: floating(Guest::R1),
+                    from: floating(Guest::R0),
+                })?;
+            }
+            emission.emit_Xsub64U8(&carried::Xsub64U8 {
+                into: guest(Guest::R2),
+                from: guest(Guest::R2),
+                immediate: 1,
+            })?;
+            emission.emit_BrIf(&carried::BrIf {
+                condition: guest(Guest::R2),
+                target: 0,
+            })?;
+            if !read_before_branch {
+                emission.emit_Fmov(&carried::Fmov {
+                    into: floating(Guest::R1),
+                    from: floating(Guest::R0),
+                })?;
+            }
+            emission.emit_Ret(&carried::Ret {})
+        })
+        .expect(
+            "a fallback memory form followed by a resident read and branchback",
+        );
+        let base = crate::file::Region::Floating.slot() as usize;
+        let mut file =
+            vec![0x1234_5678_ffff_fffe; crate::file::register_file_bytes() / 8];
+        file[2] = 4;
+        let mut expected = file.clone();
+        expected[base] = 0x1234_5678_0000_0002;
+        expected[base + 1] = expected[base];
+        expected[2] = 0;
+        assert_eq!(ran(&bytes, &mut file, &mut [0; 64]), 0);
+        assert_eq!(file, expected);
+    }
+}
+
+#[test]
+fn floating_residence_preserves_all_128_native_register_bits() {
+    let bytes = spelled(|emission| {
+        offer_float_seats(emission)?;
+        emission.emit_Fadd64(&carried::Fadd64 {
+            into: floating(Guest::R0),
+            lhs: floating(Guest::R0),
+            rhs: floating(Guest::R1),
+        })?;
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("floating residence with native register preservation");
+    let mut mapping = VirtualMemory::anonymous(PAGE).expect("native memory");
+    for (cell, byte) in mapping.as_mut_slice().iter_mut().zip(bytes) {
+        *cell = MaybeUninit::new(byte);
+    }
+    let executable = mapping
+        .into_executable()
+        .expect("executable floating residence");
+    let mut file =
+        vec![1_f64.to_bits(); crate::file::register_file_bytes() / 8];
+    let mut linear = [0_u8; 64];
+    let sentinel = [0x0123_4567_89ab_cdef_u64, 0xfedc_ba98_7654_3210];
+    let mut observed = [[0_u64; 2]; 13];
+    observed[0] = sentinel;
+    let status: u32;
+    // SAFETY: the code follows this emitter's native entry ABI. R12 keeps
+    // the output buffer across the call; all caller-clobbered registers are
+    // declared, and every load/store stays within the thirteen vector cells.
+    unsafe {
+        ::core::arch::asm!(
+            "movups xmm4, [r12]", "movups xmm5, [r12]",
+            "movups xmm6, [r12]", "movups xmm7, [r12]",
+            "movups xmm8, [r12]", "movups xmm9, [r12]",
+            "movups xmm10, [r12]", "movups xmm11, [r12]",
+            "movups xmm12, [r12]", "movups xmm13, [r12]",
+            "movups xmm14, [r12]", "movups xmm15, [r12]",
+            "call r11",
+            "movups [r12 + 16], xmm4", "movups [r12 + 32], xmm5",
+            "movups [r12 + 48], xmm6", "movups [r12 + 64], xmm7",
+            "movups [r12 + 80], xmm8", "movups [r12 + 96], xmm9",
+            "movups [r12 + 112], xmm10", "movups [r12 + 128], xmm11",
+            "movups [r12 + 144], xmm12", "movups [r12 + 160], xmm13",
+            "movups [r12 + 176], xmm14", "movups [r12 + 192], xmm15",
+            in("r11") executable.as_ptr(), in("r12") observed.as_mut_ptr(),
+            in("rdi") file.as_mut_ptr(), in("rsi") linear.as_mut_ptr(),
+            lateout("eax") status,
+            clobber_abi("C"),
+        );
+    }
+    assert_eq!(status, 0);
+    assert_eq!(observed, [sentinel; 13]);
+    assert_eq!(
+        file[crate::file::Region::Floating.slot() as usize],
+        2_f64.to_bits()
+    );
+}
+
+#[test]
+fn resident_float_fallback_does_not_rewind_an_immediate_as_a_cmov_selector() {
+    use super::{
+        Address, ArithmeticExtension, Byte, Condition, Conditioned, Escaped,
+        Extended, FloatingSlot, ImmediateDoubleword, ModRm, Mode, OperandSize,
+        Primary, Rex, Slot, floating_slot, register_file, scratch, slot,
+    };
+    for high in [0x66_u32, 0xf2, 0xf3] {
+        let bytes = spelled(|emission| {
+            offer_float_seats(emission)?;
+            emission.assembler.rex(Rex { size: OperandSize::Doubleword, register: scratch().extended(), index: Extended::Low, base: scratch().extended() })?;
+            emission.assembler.byte(Byte { value: Primary::ExclusiveOrIntoRegister.byte() })?;
+            emission.assembler.modrm(ModRm { mode: Mode::Direct, register: scratch().field(), memory: scratch().field() })?;
+            emission.assembler.rex(Rex { size: OperandSize::Doubleword, register: Extended::Low, index: Extended::Low, base: register_file().extended() })?;
+            emission.assembler.byte(Byte { value: Primary::ArithmeticByImmediateDoubleword.byte() })?;
+            emission.assembler.address(Address { register: ArithmeticExtension::Add.field(), memory: floating_slot(FloatingSlot { guest: Guest::R0 })? })?;
+            emission.assembler.immediate_doubleword(ImmediateDoubleword { value: (high << 24) as i32 })?;
+            emission.assembler.rex(Rex { size: OperandSize::Quadword, register: scratch().extended(), index: Extended::Low, base: register_file().extended() })?;
+            emission.assembler.escape()?;
+            emission.assembler.byte(Byte { value: Escaped::MoveOnCondition.conditioned(Conditioned { condition: Condition::NotEqual }) })?;
+            emission.assembler.address(Address { register: scratch().field(), memory: floating_slot(FloatingSlot { guest: Guest::R0 })? })?;
+            emission.assembler.rex(Rex { size: OperandSize::Quadword, register: scratch().extended(), index: Extended::Low, base: register_file().extended() })?;
+            emission.assembler.byte(Byte { value: Primary::Store.byte() })?;
+            emission.assembler.address(Address { register: scratch().field(), memory: slot(Slot { guest: Guest::R0 })? })?;
+            emission.emit_Ret(&carried::Ret {})
+        }).expect("an immediate ending in a prefix byte followed by a selector-free CMOV");
+        let mut file =
+            vec![0x1234_5678_0000_0001; crate::file::register_file_bytes() / 8];
+        let mut expected = file.clone();
+        expected[0] += u64::from(high) << 24;
+        expected[crate::file::Region::Floating.slot() as usize] = expected[0];
+        assert_eq!(ran(&bytes, &mut file, &mut [0; 64]), 0);
+        assert_eq!(file, expected, "immediate high byte={high:x}");
+    }
+}
+
+#[test]
+fn floating_moves_preserve_payloads_across_resident_and_memory_cells() {
+    let values = [
+        0,
+        0x8000_0000_0000_0000,
+        1,
+        0x7ff8_1234_5678_abcd,
+        0x7ff0_0000_0000_0042,
+        0xffff_ffff_ffff_ffff,
+    ];
+    let base = crate::file::Region::Floating.slot() as usize;
+    for resident in [false, true] {
+        for source in [Guest::R0, Guest::R11, Guest::R31] {
+            for destination in [source, Guest::R1, Guest::R10, Guest::R30] {
+                let bytes = spelled(|emission| {
+                    if resident { offer_float_seats(emission)?; }
+                    emission.emit_Fmov(&carried::Fmov { into: floating(destination), from: floating(source) })?;
+                    emission.emit_Ret(&carried::Ret {})
+                }).expect("a floating move including high resident and unseated cells");
+                for value in values {
+                    let mut file = vec![
+                        0xfeed_1234_dead_beef;
+                        crate::file::register_file_bytes() / 8
+                    ];
+                    file[base + usize::from(source.number())] = value;
+                    let mut expected = file.clone();
+                    expected[base + usize::from(destination.number())] = value;
+                    assert_eq!(ran(&bytes, &mut file, &mut [0; 64]), 0);
+                    assert_eq!(
+                        file, expected,
+                        "resident={resident}, from={source:?}, into={destination:?}, value={value:x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn last_integer_seat_survives_calls_with_invocation_private_storage() {
+    use ::polyasm_format::spill::Slot as PrivateSlot;
+    use ::polytime_core::machine::{Residence, Seat};
+    let registers = [
+        Guest::R4,
+        Guest::R5,
+        Guest::R6,
+        Guest::R7,
+        Guest::R8,
+        Guest::R9,
+        Guest::R11,
+        Guest::R12,
+    ];
+    let seats = registers.map(|register| Seat {
+        register,
+        touches: 100,
+        writes: 100,
+        unwritten: false,
+        crosses: true,
+    });
+    let private = PrivateSlot { index: 0xabcd };
+    for explicit_private in [false, true] {
+        let callee = spelled(|emission| {
+            // Unspecified storage requirements must be as conservative as
+            // an explicit declaration that this body contains private slots.
+            if explicit_private {
+                emission.private_storage(true);
+            }
+            emission.resident(Residence { seats: &seats })?;
+            assert_eq!(emission.assembler.housed.iter().flatten().count(), 7);
+            assert!(
+                emission
+                    .assembler
+                    .housed
+                    .iter()
+                    .flatten()
+                    .all(|seat| seat.register != super::Register::R15)
+            );
+            emission.emit_XSpill64(&carried::XSpill64 {
+                slot: private,
+                value: guest(Guest::R9),
+            })?;
+            emission.emit_Xconst64(&carried::Xconst64 {
+                into: guest(Guest::R9),
+                immediate: -1,
+            })?;
+            emission.emit_XRestore64(&carried::XRestore64 {
+                slot: private,
+                answer: guest(Guest::R9),
+            })?;
+            emission.emit_XRestore64(&carried::XRestore64 {
+                slot: private,
+                answer: guest(Guest::R10),
+            })?;
+            emission.emit_Xadd64U8(&carried::Xadd64U8 {
+                into: guest(Guest::R9),
+                from: guest(Guest::R9),
+                immediate: 7,
+            })?;
+            emission.emit_Ret(&carried::Ret {})
+        })
+        .expect("a seven-seat callee with invocation-private spill and restore");
+        let mut callee_memory =
+            VirtualMemory::anonymous(PAGE).expect("callee memory");
+        for (cell, byte) in callee_memory.as_mut_slice().iter_mut().zip(callee)
+        {
+            *cell = MaybeUninit::new(byte);
+        }
+        let callee_executable = callee_memory
+            .into_executable()
+            .expect("executable private callee");
+        let caller = spelled(|emission| {
+            emission.private_storage(false);
+            emission.resident(Residence { seats: &seats })?;
+            assert_eq!(emission.assembler.housed.iter().flatten().count(), 8);
+            assert_eq!(
+                emission.assembler.housed[7].unwrap().register,
+                super::Register::R15
+            );
+            // Exercise the extra integer save beside all floating saves,
+            // since their native stack extents must unwind in reverse order.
+            offer_float_seats(emission)?;
+            emission.emit_label(Labeled { step: 0 })?;
+            for (index, register) in registers.into_iter().enumerate() {
+                emission.emit_Xadd64U8(&carried::Xadd64U8 {
+                    into: guest(register),
+                    from: guest(register),
+                    immediate: index as u8 + 1,
+                })?;
+            }
+            emission.emit_Fadd64(&carried::Fadd64 {
+                into: floating(Guest::R0),
+                lhs: floating(Guest::R0),
+                rhs: floating(Guest::R1),
+            })?;
+            emission.emit_CallIndirect(&carried::CallIndirect {
+                target: guest(Guest::R3),
+            })?;
+            emission.emit_Xsub64U8(&carried::Xsub64U8 {
+                into: guest(Guest::R2),
+                from: guest(Guest::R2),
+                immediate: 1,
+            })?;
+            emission.emit_BrIf(&carried::BrIf {
+                condition: guest(Guest::R2),
+                target: 0,
+            })?;
+            emission.emit_Ret(&carried::Ret {})
+        })
+        .expect("an eight-seat loop calling a callee that owns private storage");
+        let mut caller_memory =
+            VirtualMemory::anonymous(PAGE).expect("caller memory");
+        for (cell, byte) in caller_memory.as_mut_slice().iter_mut().zip(caller)
+        {
+            *cell = MaybeUninit::new(byte);
+        }
+        let caller_executable =
+            caller_memory.into_executable().expect("executable caller");
+        let mut file =
+            vec![0x89ab_cdef_ffff_fffd; crate::file::register_file_bytes() / 8];
+        file[2] = 4;
+        file[NativeMachineOptions::default().indirect_dispatch_slot as usize] =
+            callee_executable.as_ptr() as usize as u64;
+        let float_base = crate::file::Region::Floating.slot() as usize;
+        file[float_base] = 1_f64.to_bits();
+        file[float_base + 1] = 2_f64.to_bits();
+        let mut expected = file.clone();
+        for (index, register) in registers.into_iter().enumerate() {
+            expected[usize::from(register.number())] += 4 * (index as u64 + 1);
+        }
+        expected[9] += 4 * 7;
+        expected[10] = expected[9] - 7;
+        expected[2] = 0;
+        expected[float_base] = 9_f64.to_bits();
+        let mut linear = [0xa5_u8; 64];
+        let native_sentinel = 0x7654_3210_fedc_ba98_u64;
+        let observed: u64;
+        let status: u32;
+        // SAFETY: both mapped records follow the native entry ABI. The
+        // explicit R15 operand checks restoration of the external caller's
+        // complete native register after nested private and resident use.
+        unsafe {
+            ::core::arch::asm!(
+                "call r11",
+                in("r11") caller_executable.as_ptr(),
+                in("rdi") file.as_mut_ptr(), in("rsi") linear.as_mut_ptr(),
+                inout("r15") native_sentinel => observed,
+                lateout("eax") status,
+                clobber_abi("C"),
+            );
+        }
+        assert_eq!(status, 0);
+        assert_eq!(observed, native_sentinel);
+        assert_eq!(
+            file, expected,
+            "explicit private requirement={explicit_private}"
+        );
+        assert_eq!(linear, [0xa5; 64]);
+    }
+}
+
+#[test]
+fn counted_copies_preserve_twelve_floating_seats_across_calls_and_tails() {
+    let registers = [
+        Guest::R0,
+        Guest::R1,
+        Guest::R2,
+        Guest::R3,
+        Guest::R4,
+        Guest::R5,
+        Guest::R6,
+        Guest::R7,
+        Guest::R8,
+        Guest::R9,
+        Guest::R10,
+        Guest::R11,
+    ];
+    let snapshots = [
+        Guest::R16,
+        Guest::R17,
+        Guest::R18,
+        Guest::R19,
+        Guest::R20,
+        Guest::R21,
+        Guest::R22,
+        Guest::R23,
+        Guest::R24,
+        Guest::R25,
+        Guest::R26,
+        Guest::R27,
+    ];
+    let values = [
+        0_u64,
+        0x8000_0000_0000_0000,
+        1,
+        0x0010_0000_0000_0000,
+        0x3ff0_0000_0000_0000,
+        0xbff0_0000_0000_0000,
+        0x7ff0_0000_0000_0000,
+        0xfff0_0000_0000_0000,
+        0x7ff8_1234_5678_abcd,
+        0x7ff0_0000_0000_0042,
+        0xffff_ffff_ffff_ffff,
+        0x0123_4567_89ab_cdef,
+    ];
+    let mut callee = spelled(|emission| {
+        for register in registers {
+            emission.emit_Fneg64(&carried::Fneg64 {
+                into: floating(register),
+                from: floating(register),
+            })?;
+        }
+        emission.emit_Ret(&carried::Ret {})
+    })
+    .expect("a callee that consumes and changes the published floating bank");
+    assert_eq!(callee.pop(), Some(0xc3));
+    for vector in 4..16_u8 {
+        // A native callee may clobber every floating seat; the caller must
+        // reload its newly published values before its second counted copy.
+        callee.push(0x66);
+        if vector >= 8 {
+            callee.push(0x45);
+        }
+        callee.extend_from_slice(&[
+            0x0f,
+            0xef,
+            0xc0 | ((vector & 7) << 3) | (vector & 7),
+        ]);
+    }
+    callee.push(0xc3);
+    let mut callee_memory =
+        VirtualMemory::anonymous(PAGE).expect("callee mapping");
+    for (cell, byte) in callee_memory.as_mut_slice().iter_mut().zip(callee) {
+        *cell = MaybeUninit::new(byte);
+    }
+    let callee_executable = callee_memory
+        .into_executable()
+        .expect("executable floating callee");
+    let caller = spelled(|emission| {
+        offer_float_seats(emission)?;
+        for (register, immediate) in registers.into_iter().zip(values) {
+            // Dirty every resident cell before the copy. Returning only
+            // unchanged input cells could conceal a stale canonical bank.
+            emission.emit_FConst64(&carried::FConst64 { into: floating(register), immediate: immediate as i64 })?;
+        }
+        emission.emit_MemoryCopy(&carried::MemoryCopy { destination: guest(Guest::R1), source: guest(Guest::R2), count: guest(Guest::R3) })?;
+        for (source, destination) in registers.into_iter().zip(snapshots) {
+            emission.emit_Fmov(&carried::Fmov { into: floating(destination), from: floating(source) })?;
+        }
+        emission.emit_CallIndirect(&carried::CallIndirect { target: guest(Guest::R4) })?;
+        emission.emit_MemoryCopy(&carried::MemoryCopy { destination: guest(Guest::R1), source: guest(Guest::R2), count: guest(Guest::R3) })?;
+        emission.emit_Ret(&carried::Ret {})
+    }).expect("two counted copies around a floating callee with twelve resident cells");
+    let base = crate::file::Region::Floating.slot() as usize;
+    for length in [
+        0, 127, 128, 129, 255, 256, 257, 383, 384, 385, 4095, 4096, 4097, 4223,
+        4224, 4225, 8191, 8192, 8193,
+    ] {
+        for (source, destination) in [(17, 32771), (32771, 17), (4096, 32832)] {
+            let mut linear: Vec<u8> =
+                (0..65536).map(|n| (n * 37 + n / 251) as u8).collect();
+            let mut expected_linear = linear.clone();
+            expected_linear[destination..destination + length]
+                .copy_from_slice(&linear[source..source + length]);
+            let mut file = vec![
+                0xa537_91cd_8123_5678_u64;
+                crate::file::register_file_bytes() / 8
+            ];
+            file[1] = destination as u64;
+            file[2] = source as u64;
+            file[3] = length as u64;
+            file[NativeMachineOptions::default().indirect_dispatch_slot
+                as usize] = callee_executable.as_ptr() as usize as u64;
+            let mut expected_file = file.clone();
+            for (index, value) in values.into_iter().enumerate() {
+                expected_file[base + index] = value ^ 0x8000_0000_0000_0000;
+                expected_file[base + 16 + index] = value;
+            }
+            assert_eq!(ran(&caller, &mut file, &mut linear), 0);
+            assert_eq!(
+                file, expected_file,
+                "length={length}, source={source}, destination={destination}"
+            );
+            assert_eq!(
+                linear, expected_linear,
+                "length={length}, source={source}, destination={destination}"
+            );
+        }
+    }
+}
+
+#[path = "eight_seats_tests.rs"]
+mod eight_seats_tests;
+
+
+#[path = "compare_tests.rs"]
+mod compare_tests;

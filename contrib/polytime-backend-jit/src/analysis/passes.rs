@@ -2220,16 +2220,17 @@ struct Branched {
 /// other reader the pair is that row.
 ///
 /// [`::polyasm_format::compose::branch_form`] is what names it, and this pass
-/// never spells the relation itself: twelve comparisons answer their branch
+/// never spells the relation itself: the scalar comparisons answer their branch
 /// and everything else answers nothing, held over the whole tag space by the
 /// format's own judge rather than by a table here that would go short the day
 /// a comparison is added.
 ///
 /// # What is asked before a pair is fused
 ///
-/// * the branch is [`Opcode::BrIf`], which takes its transfer when the register
-///   it names holds something — the fused rows take theirs when the comparison
-///   holds, so the two agree without an inversion;
+/// * the branch is [`Opcode::BrIf`] or [`Opcode::BrIfNot`]. The second takes
+///   its transfer when the comparison is false, so its fused row uses the
+///   inverse relation the registry declares. A branch folded over a jump can
+///   acquire this polarity before this pass runs;
 /// * **nothing lands on the branch**, because a fused row recomputes the
 ///   comparison where the pair read a register somebody else may have filled,
 ///   and a path that reached the branch without running the comparison would be
@@ -2263,7 +2264,9 @@ pub fn fuse_branched_comparisons(named: Passing<'_>) {
     for body in bodies.bodies() {
         let range = Bodies::range(body);
         let carries = bodies.window(body).iter().any(|step| {
-            step.live && step.opcode == Opcode::BrIf && !step.landed
+            step.live
+                && matches!(step.opcode, Opcode::BrIf | Opcode::BrIfNot)
+                && !step.landed
         });
         if !carries {
             continue;
@@ -2281,7 +2284,9 @@ pub fn fuse_branched_comparisons(named: Passing<'_>) {
             }
             let tested = behind;
             behind = Some(at);
-            if step.opcode != Opcode::BrIf || step.landed {
+            if !matches!(step.opcode, Opcode::BrIf | Opcode::BrIfNot)
+                || step.landed
+            {
                 continue;
             }
             let Some(condition) = step.regs[0] else {
@@ -2297,6 +2302,15 @@ pub fn fuse_branched_comparisons(named: Passing<'_>) {
                 ::polyasm_format::compose::branch_form(compared.opcode)
             else {
                 continue;
+            };
+            let fused = if step.opcode == Opcode::BrIfNot {
+                let Some(inverse) = ::polyasm_format::transfer::inverse(fused)
+                else {
+                    continue;
+                };
+                inverse
+            } else {
+                fused
             };
             if self::writes_integer(compared) != Some(condition) {
                 continue;
@@ -2340,7 +2354,8 @@ pub fn fuse_branched_comparisons(named: Passing<'_>) {
         let Some(step) = bodies.steps().get(branch) else {
             continue;
         };
-        if !step.live || step.opcode != Opcode::BrIf {
+        if !step.live || !matches!(step.opcode, Opcode::BrIf | Opcode::BrIfNot)
+        {
             continue;
         }
         let immediate = step.immediate;

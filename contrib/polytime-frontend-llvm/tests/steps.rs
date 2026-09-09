@@ -479,7 +479,22 @@ const BODIES: usize = 665;
 /// and need neither a frame word nor a promised register.
 /// Whole-half projections use a move, preserving pointer provenance and
 /// avoiding scalar shift temporaries throughout this fixture set.
-const STEPS: usize = 20_394;
+///
+/// Power-of-two GEP scaling removes one constant row from each of
+/// `data-relative-address.ll`, `gep-scaled.ll` and `operands-that-die.ll`:
+/// one shift replaces the constant and multiplication without changing any
+/// frame or register promise.
+/// The nine scalar min/max bodies in `chosen-and-saturated.ll` and
+/// `wide-choices.ll` are leaves, removing two argument moves and two frame
+/// rows apiece.
+/// Loop carry coalescing removes twelve repeated copies across ten bodies:
+/// the allocator/copy/pattern loops, two comparison loops and two vector
+/// loops. The carried vectors retain their existing treatment; their scalar
+/// counters and addresses share their update seats.
+/// Two-block loops remove one counter copy from `narrow-widths.ll` and one
+/// from `vector-lane-late-block.ll`.
+/// Typed readers of constant inbounds GEPs remove twenty-two address rows.
+const STEPS: usize = 20_319;
 
 /// How many frame words they write between them.
 ///
@@ -496,7 +511,8 @@ const STEPS: usize = 20_394;
 /// folded one holds two vector registers and a pointer and wants a frame for
 /// nothing else, and it writes the row all the same because it holds a
 /// register the file speaks for.
-const FRAME_WORDS: usize = 373;
+/// The nine scalar min/max leaves need no frame.
+const FRAME_WORDS: usize = 364;
 
 /// How many bank registers those words promise between them.
 ///
@@ -520,7 +536,11 @@ const FRAME_WORDS: usize = 373;
 ///
 /// The newly covered boundaries leave three more promised registers in the
 /// complete set, while the frame-word count beside this remains unchanged.
-const PROMISED: usize = 2_751;
+/// Removing the false call convention from nine scalar min/max leaves saves
+/// four promised registers per body.
+/// Sharing loop update seats removes one more promised register.
+/// Folding those constant addresses removes three more promised seats.
+const PROMISED: usize = 2_711;
 
 /// How many of those bodies promise every register the file can hand out.
 ///

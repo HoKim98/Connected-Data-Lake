@@ -517,9 +517,26 @@ impl LlvmFrontend {
                     target_offset: 0,
                 });
             }
-            let alignment = self.options.frame_align.max(1);
+            let mut alignment =
+                self.options.frame_align.max(global.get_alignment()).max(1);
+            let page = self.options.readonly_page_align;
+            if global.is_constant()
+                && page != 0
+                && global.get_initializer().is_some_and(|initializer| {
+                    layout.get_abi_size(&initializer.get_type())
+                        >= u64::from(page)
+                })
+            {
+                alignment = alignment.max(page);
+            }
+            let Some(alignment) = alignment.checked_next_power_of_two() else {
+                bail!(
+                    InvalidInput,
+                    "a data alignment exceeds the format's range"
+                );
+            };
             image.push_data(Data {
-                alignment: Some(alignment.next_power_of_two()),
+                alignment: Some(alignment),
                 bytes,
                 linkage: Linkage::Local,
                 name: name.clone(),

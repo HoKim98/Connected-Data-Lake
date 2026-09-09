@@ -5434,3 +5434,152 @@ fn every_argument_answers_what_llvms_own_evaluator_answers() {
         otherwise.len()
     );
 }
+
+/// Non-inbounds address arithmetic: negative and wrapping indices remain
+/// defined because the computed pointers are never dereferenced.
+#[test]
+fn gep_scale_matches_llvm_for_negative_narrow_and_wrapping_indices() {
+    const CASES: &[u64] = &[
+        0,
+        1,
+        u64::MAX,
+        0x8000_0000_0000_0000,
+        0x7fff_ffff_ffff_ffff,
+        0x1234_5678_89ab_cdef,
+    ];
+    for stride in [0_u64, 1, 2, 3, 4, 8, 16, 1 << 31, 1 << 62] {
+        for width in [8, 16, 32, 64] {
+            let index = if width == 64 {
+                String::new()
+            } else {
+                format!("%index = trunc i64 %raw to i{width}\n")
+            };
+            let name = if width == 64 { "raw" } else { "index" };
+            let source = format!(
+                "target datalayout = \"e-p:64:64\"\n\
+                 define i64 @scaled(i64 %raw) {{\n\
+                 {index}\
+                 %p = getelementptr [{stride} x i8], ptr null, i{width} %{name}\n\
+                 %value = ptrtoint ptr %p to i64\n\
+                 ret i64 %value\n}}\n"
+            );
+            let subject = Subject {
+                source: Box::leak(source.into_boxed_str()),
+                entry: "scaled",
+                widths: &[Width::Wide],
+                answer: Width::Wide,
+                cases: &[],
+            };
+            for &raw in CASES {
+                let args = [raw];
+                let actual = polytime_answer(&subject, &args).unwrap();
+                assert_eq!(
+                    actual,
+                    lli_answer(&subject, &args),
+                    "stride={stride} width={width} raw={raw:#x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_extended_gep_indices_match_llvm_at_signed_boundaries() {
+    for (source_bits, index_bits) in
+        [(8, 16), (8, 32), (16, 32), (8, 64), (16, 64), (32, 64)]
+    {
+        for stride in [1_u64, 2, 3, 4, 8, 1 << 31, 1 << 62] {
+            let source = format!(
+                "target datalayout = \"e-p:64:64\"\n\
+                 define i64 @scaled_zero_extended(i64 %raw) {{\n\
+                 %narrow = trunc i64 %raw to i{source_bits}\n\
+                 %index = zext i{source_bits} %narrow to i{index_bits}\n\
+                 %p = getelementptr [{stride} x i8], ptr null, i{index_bits} %index\n\
+                 %value = ptrtoint ptr %p to i64\n\
+                 ret i64 %value\n}}\n"
+            );
+            let subject = Subject {
+                source: Box::leak(source.into_boxed_str()),
+                entry: "scaled_zero_extended",
+                widths: &[Width::Wide],
+                answer: Width::Wide,
+                cases: &[],
+            };
+            for raw in
+                [0, 1, 127, 128, 255, 32768, 65535, 0x8000_0000, u64::MAX]
+            {
+                let args = [raw];
+                assert_eq!(
+                    polytime_answer(&subject, &args).unwrap(),
+                    lli_answer(&subject, &args),
+                    "source={source_bits} index={index_bits} stride={stride} raw={raw:#x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_bitwise_inputs_match_llvm_with_full_width_and_shared_values() {
+    const CASES: &[[u64; 2]] = &[
+        [0, 0],
+        [u64::MAX, 0],
+        [0, u64::MAX],
+        [u64::MAX, u64::MAX],
+        [0x80, 0x7f],
+        [0x8000, 0x7fff],
+        [0x1234_5678_89ab_cdef, 0xfedc_ba98_7654_3210],
+        [0xffff_ffff_0000_0100, 0x8000_0000_0001_0000],
+    ];
+    for bits in [8, 16] {
+        for operation in ["and", "or", "xor"] {
+            for kind in [
+                "sole",
+                "shared_truncation",
+                "shared_bitwise",
+                "control_reader",
+            ] {
+                let answer = match kind {
+                    "shared_truncation" => format!(
+                        "%other = zext i{bits} %left to i64\n\
+                         %answer = xor i64 %wide, %other\nret i64 %answer"
+                    ),
+                    "shared_bitwise" => format!(
+                        "%other = sext i{bits} %mixed to i64\n\
+                         %answer = xor i64 %wide, %other\nret i64 %answer"
+                    ),
+                    "control_reader" => format!(
+                        "%negative = icmp slt i{bits} %mixed, 0\n\
+                         br i1 %negative, label %yes, label %no\n\
+                         yes:\nret i64 %wide\nno:\nret i64 %noise"
+                    ),
+                    _ => "%answer = xor i64 %wide, %noise\nret i64 %answer"
+                        .to_owned(),
+                };
+                let source = format!(
+                    "define i64 @narrow_bitwise_values(i64 %a, i64 %b) {{\n\
+                     %left = trunc i64 %a to i{bits}\n\
+                     %right = trunc i64 %b to i{bits}\n\
+                     %noise = add i64 %b, 9223372036854775791\n\
+                     %mixed = {operation} i{bits} %left, %right\n\
+                     %wide = zext i{bits} %mixed to i64\n\
+                     {answer}\n}}\n"
+                );
+                let subject = Subject {
+                    source: Box::leak(source.into_boxed_str()),
+                    entry: "narrow_bitwise_values",
+                    widths: &[Width::Wide, Width::Wide],
+                    answer: Width::Wide,
+                    cases: &[],
+                };
+                for args in CASES {
+                    assert_eq!(
+                        polytime_answer(&subject, args).unwrap(),
+                        lli_answer(&subject, args),
+                        "bits={bits}, operation={operation}, kind={kind}, args={args:x?}"
+                    );
+                }
+            }
+        }
+    }
+}

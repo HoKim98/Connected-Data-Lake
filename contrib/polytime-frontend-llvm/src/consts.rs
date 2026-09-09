@@ -550,6 +550,12 @@ pub(crate) const FUSE_COUNTED_BRANCHES: bool = true;
 /// this alignment holds anything without the layout having to ask what.
 pub(crate) const FRAME_ALIGNMENT: u32 = 16;
 
+/// Boundary used for read-only objects at least one such page in size.
+///
+/// Large immutable arrays are common copy sources. Keeping their first byte
+/// at a page boundary avoids a partial leading page on every traversal.
+pub(crate) const READONLY_PAGE_ALIGNMENT: u32 = 4096;
+
 /// The symbol prefix an embedder puts its generated lifecycle records under.
 ///
 /// Which prefix that is belongs to the embedder, not to the bytecode format,

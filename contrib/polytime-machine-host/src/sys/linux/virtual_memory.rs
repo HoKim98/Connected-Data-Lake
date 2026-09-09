@@ -386,6 +386,7 @@ enum Syscall {
     #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
     FlushInstructionCache,
     Mlock,
+    Madvise,
     Mmap,
     Mprotect,
     Munmap,
@@ -398,6 +399,7 @@ const fn syscall_number(syscall: Syscall) -> usize {
         Syscall::Mprotect => 10,
         Syscall::Munmap => 11,
         Syscall::Mlock => 149,
+        Syscall::Madvise => 28,
     }
 }
 
@@ -413,6 +415,7 @@ const fn syscall_number(syscall: Syscall) -> usize {
         Syscall::Mmap => 222,
         Syscall::Mprotect => 226,
         Syscall::Mlock => 228,
+        Syscall::Madvise => 233,
     }
 }
 
@@ -634,6 +637,23 @@ impl GuestMapping {
     /// nothing guarantees is free.
     pub fn map(len: usize) -> Result<Self> {
         let reserved = self::reserve(len)?;
+        // Dense guest heaps can span thousands of base pages. Let Linux
+        // back suitable ranges with transparent huge pages to reduce address
+        // translation misses. This advisory call neither commits pages nor
+        // changes permissions, and unsupported kernels keep ordinary pages.
+        const MADV_HUGEPAGE: usize = 14;
+        // SAFETY: this page-aligned, live anonymous reservation is owned here.
+        let _advised = unsafe {
+            syscall6(
+                syscall_number(Syscall::Madvise),
+                reserved.base().addr(),
+                reserved.len(),
+                MADV_HUGEPAGE,
+                0,
+                0,
+                0,
+            )
+        };
         crate::global::publish_linear_memory_base(reserved.base().addr());
         Ok(Self { reserved })
     }

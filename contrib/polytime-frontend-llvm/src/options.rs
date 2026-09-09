@@ -317,6 +317,17 @@ pub struct LlvmFrontendOptions {
     )]
     pub frame_align: u32,
 
+    /// Align read-only globals at least this large to this byte boundary.
+    ///
+    /// Zero disables the additional alignment. LLVM's explicit alignment
+    /// and the ordinary data alignment remain lower bounds.
+    #[arg(
+        long = "llvm-readonly-page-align",
+        env = "POLYTIME_LLVM_READONLY_PAGE_ALIGN",
+        default_value_t = crate::consts::READONLY_PAGE_ALIGNMENT
+    )]
+    pub readonly_page_align: u32,
+
     /// Byte alignment every emitted record is given.
     #[arg(
         long = "llvm-record-align",

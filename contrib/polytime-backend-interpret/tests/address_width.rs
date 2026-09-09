@@ -1,6 +1,8 @@
 //! Opcode address widths govern execution, memory windows and packet proofs.
 
 mod fixture;
+#[path = "address_width/indexed_provenance.rs"]
+mod indexed_provenance;
 
 use fixture::{Body, Guest, OPERAND_OFFSET};
 use polyasm_format::{
@@ -1451,4 +1453,127 @@ fn packet_atomic_reads_require_the_prefix_and_no_store_can_borrow_a_memory_twin(
         }
     }
     assert_eq!(executions, 64);
+}
+
+#[test]
+fn indexed_accesses_scale_both_widths_and_preserve_written_values() {
+    for wide in [false, true] {
+        for shape in [ShapeOptions::inert(), ShapeOptions::default()] {
+            let value = integer(Register::R0);
+            let base = integer(Register::R1);
+            let index = integer(Register::R2);
+            let scale = 2;
+            let displacement = -4;
+            let instructions = if wide {
+                vec![
+                    OpCode::XStore32LeX64(operands::XStore32LeX64 {
+                        value,
+                        base,
+                        index,
+                        scale,
+                        displacement,
+                    }),
+                    OpCode::XLoad32LeX64(operands::XLoad32LeX64 {
+                        value,
+                        base,
+                        index,
+                        scale,
+                        displacement,
+                    }),
+                ]
+            } else {
+                vec![
+                    OpCode::XStore32LeX32(operands::XStore32LeX32 {
+                        value,
+                        base,
+                        index,
+                        scale,
+                        displacement,
+                    }),
+                    OpCode::XLoad32LeX32(operands::XLoad32LeX32 {
+                        value,
+                        base,
+                        index,
+                        scale,
+                        displacement,
+                    }),
+                ]
+            };
+            let program = program(Program {
+                instructions: &instructions,
+                observe: None,
+                shape,
+            });
+            let mut lent = Lent::default();
+            lent.registers[0] = 0x1234_5678_91ab_cdef;
+            lent.registers[1] = HIGH + 64;
+            lent.registers[2] = if wide { 3 } else { HIGH + 3 };
+            let address = if wide { HIGH + 72 } else { 72 };
+            lent.windows.push(Window {
+                base: address,
+                bytes: vec![0; 4],
+                writable: true,
+            });
+            execute(Execution {
+                program: &program,
+                environment: &mut lent,
+            })
+            .unwrap();
+            assert_eq!(lent.registers[0], 0x91ab_cdef);
+            assert_eq!(lent.windows[0].bytes, 0x91ab_cdef_u32.to_le_bytes());
+            assert_eq!(
+                lent.reads.iter().map(|read| read.at).collect::<Vec<_>>(),
+                [address]
+            );
+            assert_eq!(
+                lent.writes.iter().map(|write| write.at).collect::<Vec<_>>(),
+                [address]
+            );
+        }
+    }
+}
+
+#[test]
+fn indexed_packet_loads_still_require_a_range_proof() {
+    for proven in [false, true] {
+        let mut instructions = boundaries();
+        if proven {
+            instructions.push(OpCode::PacketDataRange(
+                operands::PacketDataRange {
+                    answer: integer(Register::R3),
+                    start: integer(Register::R1),
+                    end: integer(Register::R2),
+                    length: 8,
+                },
+            ));
+        }
+        instructions.push(OpCode::XLoad32LeX64(operands::XLoad32LeX64 {
+            value: integer(Register::R0),
+            base: integer(Register::R1),
+            index: integer(Register::R4),
+            scale: 2,
+            displacement: 0,
+        }));
+        let program = program(Program {
+            instructions: &instructions,
+            observe: None,
+            shape: ShapeOptions::inert(),
+        });
+        let mut lent = Lent {
+            packet_address: Some(HIGH + 64),
+            ..Default::default()
+        };
+        lent.registers[4] = 1;
+        lent.registers[6] = PACKET_CONTEXT.value;
+        let result = execute(Execution {
+            program: &program,
+            environment: &mut lent,
+        });
+        assert_eq!(result.is_ok(), proven);
+        if proven {
+            assert_eq!(lent.registers[0], 0x9696_9696);
+        }
+        assert!(lent.reads.is_empty());
+        assert!(lent.writes.is_empty());
+    }
 }

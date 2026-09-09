@@ -70,7 +70,7 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    address::Offset,
+    address::{Indexed, Offset},
     consts::{
         ADDRESS_SLOT, ARGUMENT_WINDOW, ATOMIC_SOURCE_SLOT, VALUE_SLOT,
         WIDEST_HOST_CALL,
@@ -329,19 +329,32 @@ where
         access.atomic.is_none()
             && matches!(
                 access.family,
-                AddressFamily::Offset | AddressFamily::Zero
+                AddressFamily::Offset
+                    | AddressFamily::Zero
+                    | AddressFamily::Indexed
             )
             && matches!(access.value, Value::Integer { .. } | Value::Float)
             && !matches!(access.order, Some(ByteOrder::Big))
     }) {
         let span = access.width;
         let base = read_slot::<E>(environment, step, ADDRESS_SLOT)?;
-        let resolved = Offset {
-            access,
-            base,
-            displacement: step.immediate,
-        }
-        .resolve()?;
+        let resolved = if matches!(access.family, AddressFamily::Indexed) {
+            Indexed {
+                access,
+                base,
+                index: read_slot::<E>(environment, step, 2)?,
+                scale: step.aux,
+                displacement: step.immediate,
+            }
+            .resolve()?
+        } else {
+            Offset {
+                access,
+                base,
+                displacement: step.immediate,
+            }
+            .resolve()?
+        };
         let at = resolved.address;
         let pointer = step.regs[ADDRESS_SLOT].and_then(|register| {
             captured[usize::from(register.number())].pointer
@@ -2252,10 +2265,10 @@ enum Family {
 
 /// Answers which comparison one branch row performs, or nothing.
 ///
-/// Fifty-two rows and nothing else, and **only the comparison**. The width
+/// Sixty rows and nothing else, and **only the comparison**. The width
 /// each row reads its operands at stood here too, in a second half that
 /// doubled every arm, because `polyasm_format::width::width` answered nothing
-/// for any of these rows. It answers all fifty-two now, so the width is asked
+/// for any of these rows. It answers all sixty now, so the width is asked
 /// of the registry at the one place that needs it and the halves that said
 /// `32` and `64` in this table are gone. What is left is the one thing the
 /// registry still does not state: which of ten comparisons a row is.
@@ -2291,11 +2304,15 @@ const fn comparison(opcode: Opcode) -> Option<Family> {
         | Opcode::BrIfXslteq32I32
         | Opcode::BrIfXslteq64I8
         | Opcode::BrIfXslteq64I32 => Family::LessOrEqualSigned,
-        Opcode::BrIfXsgt32I8
+        Opcode::BrIfXsgt32
+        | Opcode::BrIfXsgt64
+        | Opcode::BrIfXsgt32I8
         | Opcode::BrIfXsgt32I32
         | Opcode::BrIfXsgt64I8
         | Opcode::BrIfXsgt64I32 => Family::GreaterSigned,
-        Opcode::BrIfXsgteq32I8
+        Opcode::BrIfXsgteq32
+        | Opcode::BrIfXsgteq64
+        | Opcode::BrIfXsgteq32I8
         | Opcode::BrIfXsgteq32I32
         | Opcode::BrIfXsgteq64I8
         | Opcode::BrIfXsgteq64I32 => Family::GreaterOrEqualSigned,
@@ -2311,11 +2328,15 @@ const fn comparison(opcode: Opcode) -> Option<Family> {
         | Opcode::BrIfXulteq32U32
         | Opcode::BrIfXulteq64U8
         | Opcode::BrIfXulteq64U32 => Family::LessOrEqualUnsigned,
-        Opcode::BrIfXugt32U8
+        Opcode::BrIfXugt32
+        | Opcode::BrIfXugt64
+        | Opcode::BrIfXugt32U8
         | Opcode::BrIfXugt32U32
         | Opcode::BrIfXugt64U8
         | Opcode::BrIfXugt64U32 => Family::GreaterUnsigned,
-        Opcode::BrIfXugteq32U8
+        Opcode::BrIfXugteq32
+        | Opcode::BrIfXugteq64
+        | Opcode::BrIfXugteq32U8
         | Opcode::BrIfXugteq32U32
         | Opcode::BrIfXugteq64U8
         | Opcode::BrIfXugteq64U32 => Family::GreaterOrEqualUnsigned,
@@ -2834,6 +2855,15 @@ fn floated<E>(opcode: Opcode, step: &Step, environment: &mut E) -> Result<bool>
 where
     E: Environment + ?Sized,
 {
+    if matches!(opcode, Opcode::FConst32 | Opcode::FConst64) {
+        let value = if opcode == Opcode::FConst32 {
+            u64::from(step.aux)
+        } else {
+            unsigned(step.immediate)
+        };
+        write_slot(environment, step, 0, value)?;
+        return Ok(true);
+    }
     if opcode == Opcode::Fmov {
         let source = read_slot(environment, step, 1)?;
         write_slot(environment, step, 0, source)?;
@@ -4024,6 +4054,14 @@ fn paired(opcode: Opcode, left: u64, right: u64) -> Result<Option<u64>> {
         Opcode::Xslt64 => held_by(signed(left) < signed(right)),
         Opcode::Xslteq32 => held_by(narrow.to_signed() <= other.to_signed()),
         Opcode::Xslteq64 => held_by(signed(left) <= signed(right)),
+        Opcode::Xugt32 => held_by(narrow > other),
+        Opcode::Xugt64 => held_by(left > right),
+        Opcode::Xugteq32 => held_by(narrow >= other),
+        Opcode::Xugteq64 => held_by(left >= right),
+        Opcode::Xsgt32 => held_by(narrow.to_signed() > other.to_signed()),
+        Opcode::Xsgt64 => held_by(signed(left) > signed(right)),
+        Opcode::Xsgteq32 => held_by(narrow.to_signed() >= other.to_signed()),
+        Opcode::Xsgteq64 => held_by(signed(left) >= signed(right)),
         _ => return Ok(None),
     }))
 }

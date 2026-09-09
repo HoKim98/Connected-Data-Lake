@@ -111,27 +111,11 @@ pub const NO_FRAME_BYTES: u32 = 0;
 /// edge into a landing agrees about it by construction and the landing needs
 /// no write-back at all.
 ///
-/// Six, because a machine has to keep enough of its cache free to spell a
-/// three-operand step out of registers nothing is holding, and every host
-/// this crate emits for has a held bank in the single digits. Offering more
-/// than a machine can take costs nothing (it takes what it can), and offering
-/// fewer than the hottest few would leave the write-backs this removes in
-/// place.
-///
-/// It was four, and four was the number that was offered while the machine
-/// held six: `polytime-machine-host`'s `RESIDENCE` is a `[Register; 6]` and
-/// its `house` binds the offer to it with `seats.iter().zip(RESIDENCE)`,
-/// which stops at the shorter of the two. So the fifth and sixth host
-/// registers of the pool were never bound to anything at all, in any record,
-/// and the shortfall was this number rather than anything the machine or the
-/// walk refused. In `Dlmalloc::free` the two that stood next in line are R5
-/// at 156 touches and R29 at 112; in `Dlmalloc::malloc` they are R7 at 394
-/// and R31 at 126.
-///
-/// It is a ceiling on an offer and not a claim about a host. A machine with a
-/// narrower pool still takes what it can hold, which is what made widening
-/// this safe to do without asking every machine first.
-pub const RESIDENT_BANK: usize = 6;
+/// Offer up to eight registers so a host can use its full resident bank.
+/// The native x86 machine reserves its arithmetic and address scratch
+/// registers separately, leaving eight seats when private storage is absent.
+/// A machine with fewer seats still takes only what it can hold.
+pub const RESIDENT_BANK: usize = 8;
 
 /// The saved-register set of a frame that preserves nothing.
 ///
