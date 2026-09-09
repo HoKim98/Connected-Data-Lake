@@ -6,11 +6,11 @@
 //! PolyASM constant this machine reads comes from `polyasm-format`, which is
 //! where the bytecode specification lives.
 
-/// The address width this unit's calling convention forms.
+/// The address width the shared O32 lowering forms.
 ///
-/// Four. A guest address is materialised into a register in a four-byte form,
-/// so an eight-byte access is refused at [`crate::emit::access`] rather than
-/// emitted as arithmetic that would drop the upper half.
+/// Four. Eight-byte addresses remain refused at [`crate::emit::access`].
+/// `XLoad64LeO64` and `XStore64LeO64` use their dedicated typed emitters,
+/// which preserve the full base before adding the registered window.
 ///
 /// It is named here so the restriction reads as a decision about this
 /// machine and not as a number sitting in a filter.

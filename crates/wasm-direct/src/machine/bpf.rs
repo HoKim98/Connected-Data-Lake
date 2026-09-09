@@ -23,10 +23,17 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
         bodies: &allocated.program,
         machine: &mut machine,
     })?;
+    for placement in &program.data_placements {
+        machine.bind_data(polytime_machine_ebpf::DataBinding {
+            target_index: placement.record.ordinal,
+            base_offset: placement.start.address,
+        })?;
+    }
     if !machine.symbol_relocations().is_empty() {
         bail!(
             InvalidData,
-            "eBPF data symbols have no linked object placement"
+            "eBPF data symbols have no linked object placement: {:?}",
+            machine.symbol_relocations()
         )
     }
     let bytes = relocate(Relocating {

@@ -12,7 +12,9 @@ use alloc::vec::Vec;
 
 use ::polyasm_format::bank::Bank;
 use ::polyasm_format::bank::SCHEMA_SLOTS;
-use ::polyasm_format::executable::{Opcode, STACK_POINTER};
+use ::polyasm_format::executable::{self, Opcode, Relocation, RelocationKind, RelocationTarget, STACK_POINTER};
+use ::polyasm_format::ir::Site;
+use ::polyasm_format::SectionKind;
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::polytime_core::portable::{container, decode, link};
@@ -348,6 +350,8 @@ pub struct Body {
 #[derive(Clone, Debug, Default)]
 pub struct Bodies {
     bodies: Vec<Body>,
+    /// Immutable input provenance, indexed by original instruction site.
+    address_relocations: Vec<AddressRelocation>,
     data: Vec<u8>,
     names: Vec<u8>,
     steps: Vec<Step>,
@@ -369,6 +373,12 @@ pub struct Bodies {
 }
 
 impl Bodies {
+    /// Input provenance at original sites; this does not describe later rewrites.
+    #[inline]
+    pub fn address_relocations(&self) -> &[AddressRelocation] {
+        &self.address_relocations
+    }
+
     /// Opens one container's records into the form the passes read.
     ///
     /// The envelope is read through [`container::decode`] and not by taking
@@ -447,6 +457,16 @@ impl Bodies {
                 bail!(InvalidData, "the image will not link: {refused}")
             }
         };
+        let section = sections.iter().find(|section| {
+            section.standardized_kind() == SectionKind::PolytimeExecutable
+        }).ok_or_else(|| ::wasm_direct_core::error::Error::from_kind(
+            ::wasm_direct_core::error::ErrorKind::InvalidData,
+        ))?;
+        let original = executable::decode(section).map_err(|_| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidData,
+            )
+        })?;
         let decoded = match decode::decode(&linked.functions) {
             Ok(decoded) => decoded,
             Err(refused) => {
@@ -465,6 +485,11 @@ impl Bodies {
             let Some(function) = decoded.function_by_record(raw.record) else {
                 bail!(InvalidData, "linked body the decoder never named")
             };
+            let source = original.functions().get(raw.record as usize)
+                .ok_or_else(|| ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::InvalidData,
+                ))?;
+            let mut originals = source.instructions();
             let first = opened.step_count()?;
             let name = opened.push_name(&raw.name)?;
             for offset in 0..function.count {
@@ -491,16 +516,65 @@ impl Bodies {
                     opcode: instruction.opcode,
                     value: instruction.mask,
                 })?;
+                let Some(original_instruction) = originals.next() else {
+                    bail!(InvalidData, "original body ends before linked body")
+                };
+                if original_instruction.opcode() != instruction.opcode {
+                    bail!(InvalidData, "linking changed the instruction opcode")
+                }
+                let mut relocation = Relocated {
+                    target_index: instruction.address_target_index,
+                    target_offset: instruction.address_target_offset,
+                    address: instruction.address,
+                };
+                let namespace = match instruction.opcode {
+                    Opcode::DataAddress => Some(RelocationTarget::Data),
+                    Opcode::FunctionAddress => Some(RelocationTarget::Function),
+                    _ => None,
+                };
+                if let Some(namespace) = namespace {
+                    let wire = original_instruction.operands().as_ptr().addr()
+                        .checked_sub(source.code().as_ptr().addr())
+                        .and_then(|offset| offset.checked_add(1))
+                        .and_then(|offset| u32::try_from(offset).ok())
+                        .ok_or_else(|| ::wasm_direct_core::error::Error::from_kind(
+                            ::wasm_direct_core::error::ErrorKind::InvalidData,
+                        ))?;
+                    if let Some(named) = source.relocations().iter()
+                        .find(|named| named.offset == wire)
+                    {
+                        if named.target != namespace || !matches!(named.kind,
+                            RelocationKind::Absolute32 | RelocationKind::Absolute64)
+                        {
+                            bail!(InvalidData, "address operand has an incompatible relocation")
+                        }
+                        let effective = i128::from(named.target_offset)
+                            + i128::from(named.addend);
+                        let Ok(effective) = u32::try_from(effective) else {
+                            bail!(InvalidData, "address displacement leaves its record")
+                        };
+                        relocation = Relocated {
+                            target_index: named.target_index,
+                            target_offset: effective,
+                            address: instruction.address_target_index,
+                        };
+                        opened.address_relocations.push(AddressRelocation {
+                            site: Site { record: raw.record, index: offset },
+                            relocation: named.clone(),
+                            effective_address: instruction.address_target_index,
+                        });
+                    }
+                }
                 opened.push_step(Step {
                     opcode: instruction.opcode,
                     regs: instruction.regs,
                     immediate: instruction.immediate,
                     aux: instruction.aux,
-                    target_index: instruction.address_target_index,
-                    target_offset: instruction.address_target_offset,
+                    target_index: relocation.target_index,
+                    target_offset: relocation.target_offset,
                     step: instruction.step,
                     target: instruction.target_index,
-                    address: instruction.address,
+                    address: relocation.address,
                     table,
                     table_len,
                     mask,
@@ -1027,6 +1101,30 @@ pub(crate) struct Masking {
     pub opcode: Opcode,
     /// The wide immediate itself.
     pub value: u128,
+}
+
+/// The exact input relocation and linked address at an original wire site.
+///
+/// This is immutable source provenance. Rewrites and allocation consume the
+/// effective symbolic operands, whose unsigned distance includes the addend.
+/// The linker bounds both data and function relocations to their named record,
+/// so every accepted effective distance fits the existing operand contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressRelocation {
+    /// Original function record and instruction ordinal.
+    pub site: Site,
+    /// Original wire offset, namespace, ordinal, distance and signed addend.
+    pub relocation: Relocation,
+    /// Linked effective address, distinct from the original symbol ordinal.
+    pub effective_address: u32,
+}
+
+/// Symbolic emission operands beside their linked effective address.
+#[derive(Copy, Clone, Debug)]
+struct Relocated {
+    target_index: u32,
+    target_offset: u32,
+    address: u32,
 }
 
 /// One step of the arena, and the row it is being rewritten into.

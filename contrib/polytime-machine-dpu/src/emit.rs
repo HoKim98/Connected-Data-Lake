@@ -15,6 +15,7 @@ use polyasm_format::{
     executable::{
         AtomicOperation, ByteOrder, Opcode, OperandLayout, STACK_SLOT_BYTES,
     },
+    register::Register,
     saved,
     width::{Extension, extension},
 };
@@ -47,19 +48,43 @@ pub fn named(operation: u32) -> Result<Opcode> {
         .ok_or_else(|| error!(Unsupported, "no opcode is tagged {operation}"))
 }
 
+/// One allocated guest register and the file that must hold it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Admission {
+    /// The number of registers exposed by this machine instance.
+    pub held_registers: u32,
+
+    /// The allocated integer register, before native instruction encoding.
+    pub register: Register,
+}
+
 /// Refuses a register this convention has no room for.
-pub fn admits(registers: u32, register: u8) -> Result<()> {
-    if u32::from(register) >= registers {
+///
+/// The width asked about is the machine's own guest file and never the
+/// record's: a record naming registers past this file is not refused into
+/// silence upstream, it is register-allocated into the file before any
+/// directive reaches an emitter, so a number arriving here that is still too
+/// wide is an allocation this machine was never given.
+#[inline]
+pub fn admits(admission: Admission) -> Result<()> {
+    let Admission {
+        held_registers,
+        register,
+    } = admission;
+    if u32::from(register.number()) >= held_registers {
         bail!(
             InvalidInput,
-            "x{register} is past the {registers} registers this body holds"
+            "x{} is past the {held_registers} registers this machine's \
+             guest file holds, and no allocation placed it inside the file",
+            register.number()
         )
     }
-    if register >= REGISTERS {
+    if register.number() >= REGISTERS {
         bail!(
             InvalidInput,
-            "x{register} is spoken for by the window, the scratch pair or \
-             the frame pointer"
+            "x{} is spoken for by the window, the scratch pair or \
+             the frame pointer",
+            register.number()
         )
     }
     Ok(())
@@ -1281,7 +1306,10 @@ pub fn push_frame_save(sink: &mut Sink<'_>, saving: FrameSave) -> Result<()> {
                 "a frame promises bit {bit}, which names no preservable register"
             )
         };
-        admits(registers, register.number())?;
+        admits(Admission {
+            held_registers: registers,
+            register,
+        })?;
         let Some(displacement) = saved::slot(ordinal) else {
             bail!(Unsupported, "a saved-register slot is not addressable")
         };
@@ -1337,7 +1365,10 @@ pub fn pop_frame_restore(
                 "a frame restores bit {bit}, which names no preservable register"
             )
         };
-        admits(registers, register.number())?;
+        admits(Admission {
+            held_registers: registers,
+            register,
+        })?;
         let Some(displacement) = saved::slot(ordinal) else {
             bail!(Unsupported, "a restored-register slot is not addressable")
         };

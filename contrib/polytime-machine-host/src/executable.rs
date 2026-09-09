@@ -7,6 +7,7 @@
 use alloc::{vec, vec::Vec};
 use polyasm_format::{
     ir::{Program as _, Site},
+    operands::OpCode,
     plugin::Role,
 };
 use polytime_backend_jit::{
@@ -16,7 +17,6 @@ use polytime_backend_jit::{
 use polytime_core::{
     Result,
     capability::Capabilities,
-    ir::{Image, LinkedBytes},
     machine::Machine,
     plugin::{Guard, Refused},
     portable::{container, link},
@@ -87,11 +87,9 @@ impl Build<'_> {
         if linked.data.len() as u64 > memory_bytes {
             bail!(InvalidData, "CPU image data does not fit declared memory")
         }
-        let image = Image::try_linked(LinkedBytes {
-            bytes: self.container.to_vec(),
-            heap_end: Some(memory_bytes),
-        })?;
-        let mut bodies = Bodies::from_ir(&image)?;
+        // Preserve symbolic function ordinals from the original relocations.
+        // Process data below uses the explicitly sized link performed above.
+        let mut bodies = Bodies::open(self.container)?;
         bodies.mark_landings();
         let mut records = vec![entry];
         let mut next = 0;
@@ -108,7 +106,25 @@ impl Build<'_> {
                     )
                 })?;
             for index in 0..body.count {
-                if let Some(callee) = bodies.callee(Site { record, index }) {
+                let site = Site { record, index };
+                let callee = match bodies.at(site) {
+                    Some(OpCode::FunctionAddress(address)) => {
+                        if address.target_offset != 0 {
+                            bail!(
+                                Unsupported,
+                                "standalone function addresses require a record entry"
+                            )
+                        }
+                        Some(address.target_index)
+                    }
+                    Some(OpCode::Xpcadd(address)) => linked
+                        .functions
+                        .iter()
+                        .find(|function| function.start == address.address)
+                        .map(|function| function.record),
+                    _ => bodies.callee(site),
+                };
+                if let Some(callee) = callee {
                     if !records.contains(&callee) {
                         records.push(callee);
                     }
@@ -120,6 +136,15 @@ impl Build<'_> {
             records,
             entry,
             data: linked.data,
+            data_placements: linked.data_placements,
+            function_entries: linked
+                .functions
+                .iter()
+                .map(|function| FunctionEntry {
+                    record: function.record,
+                    address: function.start,
+                })
+                .collect(),
             memory_bytes,
         };
         match self.architecture {
@@ -144,7 +169,19 @@ pub(crate) struct Plan {
     pub(crate) records: Vec<u32>,
     pub(crate) entry: u32,
     pub(crate) data: Vec<u8>,
+    pub(crate) data_placements: Vec<link::DataPlacement>,
+    pub(crate) function_entries: Vec<FunctionEntry>,
     pub(crate) memory_bytes: u64,
+}
+
+pub(crate) struct FunctionEntry {
+    pub(crate) record: u32,
+    pub(crate) address: u32,
+}
+
+pub(crate) struct IndirectAddress {
+    pub(crate) key: u64,
+    pub(crate) entry: u64,
 }
 
 pub(crate) struct Storage {

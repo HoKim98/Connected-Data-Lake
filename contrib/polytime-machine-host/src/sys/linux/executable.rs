@@ -8,6 +8,7 @@ use wasm_direct_core::error::error;
 
 const PAGE: usize = 4096;
 const LOAD_ADDRESS: u64 = 0x0040_0000;
+pub(crate) const TEXT_ADDRESS: u64 = LOAD_ADDRESS + PAGE as u64;
 pub(crate) const EXIT_X86_64: u64 = 60;
 pub(crate) const EXIT_AARCH64: u64 = 93;
 pub(crate) const EXIT_RISCV64: u64 = 93;
@@ -39,12 +40,14 @@ pub(crate) struct Packing<'a> {
     pub(crate) plan: &'a Plan,
     pub(crate) text: &'a [u8],
     pub(crate) architecture: Architecture,
+    pub(crate) dispatcher: usize,
 }
 pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
     let Packing {
         plan,
         text,
         architecture,
+        dispatcher,
     } = packing;
     let layout = Layout::after(text.len())?;
     let linear_offset = usize::try_from(layout.linear_memory - LOAD_ADDRESS)
@@ -57,7 +60,7 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
         .filter(|bytes| layout.register_file.checked_add(*bytes).is_some())
         .ok_or_else(|| error!(OutOfMemory, "ELF memory extent overflowed"))?;
     let mut elf = vec![0; length];
-    elf[..16].copy_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
+    elf[..16].copy_from_slice(b"\x7fELF\x02\x01\x01\x03\0\0\0\0\0\0\0\0");
     elf[16..18].copy_from_slice(&2_u16.to_le_bytes());
     let machine: u16 = match architecture {
         Architecture::X86_64 => 62,
@@ -103,6 +106,10 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
         layout.file_offset + usize::from(Register::R30.number()) * 8;
     elf[stack_slot..stack_slot + 8]
         .copy_from_slice(&(plan.memory_bytes & !15).to_le_bytes());
+    let dispatch_slot =
+        layout.file_offset + crate::file::Region::IndirectDispatch.offset();
+    elf[dispatch_slot..dispatch_slot + 8]
+        .copy_from_slice(&(TEXT_ADDRESS + dispatcher as u64).to_le_bytes());
     elf[linear_offset..].copy_from_slice(&plan.data);
     Ok(elf)
 }

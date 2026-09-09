@@ -21,6 +21,7 @@ use std::{
 };
 
 mod bswap;
+mod function_address;
 
 const VALUE: u64 = 0xfedc_ba98_7654_322a;
 const SLOT: Slot = Slot { index: 0xffff };
@@ -156,7 +157,11 @@ fn image(records: Vec<Vec<Row>>) -> Vec<u8> {
             .filter_map(|(index, row)| {
                 row.call.map(|target| Relocation {
                     addend: 0,
-                    kind: RelocationKind::PcRelative32,
+                    kind: if row.opcode == Opcode::FunctionAddress {
+                        RelocationKind::Absolute32
+                    } else {
+                        RelocationKind::PcRelative32
+                    },
                     name: format!("record-{target:04}"),
                     offset: stream
                         .operand_wire_offset(OperandSite {
@@ -217,6 +222,7 @@ fn run(running: Running<'_>) {
         }
         .build()
         .unwrap();
+        assert_eq!(bytes[7], 3, "{cpu:?} ELF must declare the Linux ABI");
         let path = std::env::temp_dir().join(format!(
             "polytime-host-private-{}-{}-{:?}.elf",
             std::process::id(),

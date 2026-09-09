@@ -38,6 +38,13 @@ use crate::{
     record::{Transfer, Waiting},
 };
 
+/// The linker-owned data placements used while emitting symbolic addresses.
+#[derive(Copy, Clone, Debug)]
+pub struct NativeDataBindings<'lent> {
+    /// Guest offsets indexed by original data record identity.
+    pub placements: &'lent [::polytime_core::portable::link::DataPlacement],
+}
+
 /// Everything the native machine borrows while emitting an image.
 #[derive(Debug)]
 pub struct NativeMachineInput<'lent> {

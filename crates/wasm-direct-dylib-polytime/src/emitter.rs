@@ -198,6 +198,9 @@ fn spelled_at(
 pub(crate) struct Linked {
     /// The initialized linear-memory image.
     pub(crate) data: ::alloc::vec::Vec<u8>,
+    /// The actual linker placement of every symbolic data record.
+    pub(crate) data_placements:
+        ::alloc::vec::Vec<::polytime_core::portable::link::DataPlacement>,
     /// The work table, naming the record behind each lifecycle role.
     pub(crate) lifecycle: ::polyasm_format::work::Table,
     /// The width every guest address of this image is spelled at.
@@ -245,6 +248,7 @@ pub(crate) fn linked_program(
             },
         ))?;
     let data = linked.data;
+    let data_placements = linked.data_placements;
     let pointer_width = linked.pointer_width;
     let Some(lifecycle) = linked.lifecycle else {
         refuse!(
@@ -258,6 +262,7 @@ pub(crate) fn linked_program(
     )?;
     Ok(Linked {
         data,
+        data_placements,
         lifecycle,
         pointer_width,
         program,
@@ -325,15 +330,15 @@ pub(crate) fn compile_shared_object(
     use ::polytime_backend_aot::{
         AheadOfTime, Capabilities, JitBackend, options::AotBackendOptions,
     };
-    use ::polytime_backend_jit::analysis::{Metrics, shape_ir};
+    use ::polytime_backend_jit::analysis::{Metrics, shape as shape_container};
     use ::polytime_backend_jit::options::JitOptions;
     use ::polytime_backend_jit::walk::Directing;
     use ::polytime_backend_jit::walk::direct;
     use ::wasm_direct_core::primitive::Primitive;
 
     use ::polytime_machine_host::{
-        NativeMachine, NativeMachineInput, Waiting, native::Pending,
-        options::NativeMachineOptions,
+        NativeDataBindings, NativeMachine, NativeMachineInput, Waiting,
+        native::Pending, options::NativeMachineOptions,
     };
 
     use crate::{
@@ -345,13 +350,15 @@ pub(crate) fn compile_shared_object(
         object::Placement,
     };
 
+    let bytes = ::std::fs::read(poly)?;
     let Linked {
         data: _,
+        data_placements,
         lifecycle,
         pointer_width,
-        program,
+        program: _,
     } = self::linked_program(
-        &::std::fs::read(poly)?,
+        &bytes,
         ::polytime_machine_host::portable::memory::stack_base(),
     )?;
     let backend = AheadOfTime::new(
@@ -366,7 +373,9 @@ pub(crate) fn compile_shared_object(
     );
     let options = backend.jit().options();
     let mut metrics = Metrics::default();
-    let bodies = shape_ir(&program, &options.shape, &mut metrics)?;
+    // The container retains the original relocation ordinals. A decoded
+    // linked operand already holds an address and cannot name a data record.
+    let bodies = shape_container(&bytes, &options.shape, &mut metrics)?;
     let records = bodies.bodies().len();
     let lent = records.max(1);
 
@@ -398,6 +407,10 @@ pub(crate) fn compile_shared_object(
         pending_relocations: &mut pending,
         waiting_transfers: &mut transfers,
     })?;
+
+    machine.bind_data(NativeDataBindings {
+        placements: &data_placements,
+    });
 
     let here = usize::from(::polytime_core::consts::DEFAULT_MACHINE);
     // The trial walk, the counting walk and the walk that writes bytes are
@@ -450,6 +463,9 @@ pub(crate) fn compile_shared_object(
             pending_relocations: &mut trial_pending,
             waiting_transfers: &mut trial_transfers,
         })?;
+        attempt.bind_data(NativeDataBindings {
+            placements: &data_placements,
+        });
         let spelling = match shaped {
             Ok(_) => direct(Directing {
                 bodies: &bodies,

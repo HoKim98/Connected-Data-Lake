@@ -1145,14 +1145,16 @@ mod tests {
             recorder.record(0),
             Some(
                 [
-                    Directive::Directed {
-                        opcode: Opcode::DataAddress,
-                        reached: None,
-                    },
-                    Directive::Directed {
-                        opcode: Opcode::FunctionAddress,
-                        reached: None,
-                    },
+                    Directive::DataAddress(::polyasm_format::operands::DataAddress {
+                        into: Banked { register: Register::R3, file: IntegerFile },
+                        target_index: 101,
+                        target_offset: 202,
+                    }),
+                    Directive::FunctionAddress(::polyasm_format::operands::FunctionAddress {
+                        into: Banked { register: Register::R5, file: IntegerFile },
+                        target_index: 303,
+                        target_offset: 404,
+                    }),
                 ]
                 .as_slice(),
             ),
@@ -1333,6 +1335,8 @@ mod tests {
                 .iter()
                 .filter_map(|directive| match directive {
                     Directive::Directed { opcode, .. } => Some(*opcode),
+                    Directive::DataAddress(..) => Some(Opcode::DataAddress),
+                    Directive::FunctionAddress(..) => Some(Opcode::FunctionAddress),
                     Directive::Label { .. }
                     | Directive::Foreign { .. }
                     | Directive::Trap { .. }

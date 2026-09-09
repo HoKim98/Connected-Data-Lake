@@ -398,13 +398,23 @@ impl Selection {
                 Ok(machine.emitted().to_vec())
             }
             Target::Dpu => {
+                let allocated = polytime_backend_jit::allocation::allocate(
+                    polytime_backend_jit::allocation::Allocating {
+                        program: program.bodies(),
+                        target: polytime_backend_jit::allocation::Target::Dpu,
+                        entry: program.entry,
+                    },
+                )?;
                 let mut object = vec![0; 16 * 1024 * 1024];
                 let mut machine =
-                    polytime_machine_dpu::DpuMachine::<16, 1024>::new(
+                    polytime_machine_dpu::DpuMachine::<19, 1024>::new(
                         &mut object,
                         polytime_machine_dpu::DpuMachineOptions::default(),
                     )?;
-                program.emit(&mut machine)?;
+                program.emit_bodies(program::Emission {
+                    bodies: &allocated.program,
+                    machine: &mut machine,
+                })?;
                 machine.emit_table()?;
                 Ok(machine.emitted().to_vec())
             }

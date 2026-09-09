@@ -117,6 +117,8 @@ pub struct Emission<'lent> {
 
     /// What this emitter is told about how to spell what it writes.
     pub(crate) options: NativeMachineOptions,
+    pub(crate) data_placements:
+        &'lent [::polytime_core::portable::link::DataPlacement],
 
     /// What this machine can do, as whoever assembled it answers.
     pub(crate) capabilities: Capabilities,
@@ -164,6 +166,12 @@ pub struct Emission<'lent> {
 }
 
 impl<'lent> Emission<'lent> {
+    /// Binds symbolic data ordinals to the guest image's actual placements.
+    #[inline]
+    pub fn bind_data(&mut self, binding: crate::NativeDataBindings<'lent>) {
+        self.data_placements = binding.placements;
+    }
+
     /// Creates this architecture's native machine from one named command.
     #[inline]
     pub fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
@@ -223,6 +231,7 @@ impl<'lent> Emission<'lent> {
                 .max(fetch_window()),
         };
         Ok(Self {
+            data_placements: &[],
             private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
@@ -973,6 +982,40 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: answer().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: ArithmeticExtension::Compare.field(),
+            memory: answer().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_le_bytes(
+                self.options.status_returned.to_le_bytes(),
+            ),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned {
+                condition: Condition::Equal,
+            }),
+        })?;
+        let returned = self.assembler.pending()?;
+        self.assembler.restores()?;
+        self.assembler.byte(Byte {
+            value: Primary::Return.byte(),
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: returned,
+            landing: self.assembler.written,
+        })?;
         self.assembler.returns()
     }
 
@@ -1047,6 +1090,40 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: answer().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: ArithmeticExtension::Compare.field(),
+            memory: answer().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_le_bytes(
+                self.options.status_returned.to_le_bytes(),
+            ),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned {
+                condition: Condition::Equal,
+            }),
+        })?;
+        let returned = self.assembler.pending()?;
+        self.assembler.restores()?;
+        self.assembler.byte(Byte {
+            value: Primary::Return.byte(),
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: returned,
+            landing: self.assembler.written,
+        })?;
         self.assembler.returns()
     }
 
@@ -1149,6 +1226,40 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: answer().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: ArithmeticExtension::Compare.field(),
+            memory: answer().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_le_bytes(
+                self.options.status_returned.to_le_bytes(),
+            ),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned {
+                condition: Condition::Equal,
+            }),
+        })?;
+        let returned = self.assembler.pending()?;
+        self.assembler.restores()?;
+        self.assembler.byte(Byte {
+            value: Primary::Return.byte(),
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: returned,
+            landing: self.assembler.written,
+        })?;
         self.assembler.returns()
     }
 
@@ -1282,6 +1393,40 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: answer().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: ArithmeticExtension::Compare.field(),
+            memory: answer().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_le_bytes(
+                self.options.status_returned.to_le_bytes(),
+            ),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned {
+                condition: Condition::Equal,
+            }),
+        })?;
+        let returned = self.assembler.pending()?;
+        self.assembler.restores()?;
+        self.assembler.byte(Byte {
+            value: Primary::Return.byte(),
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: returned,
+            landing: self.assembler.written,
+        })?;
         self.assembler.returns()
     }
 
@@ -1480,6 +1625,40 @@ impl Emitter for Emission<'_> {
             transfer,
             entered: Entered::Record(record),
         });
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: answer().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: ArithmeticExtension::Compare.field(),
+            memory: answer().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_le_bytes(
+                self.options.status_returned.to_le_bytes(),
+            ),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned {
+                condition: Condition::Equal,
+            }),
+        })?;
+        let returned = self.assembler.pending()?;
+        self.assembler.restores()?;
+        self.assembler.byte(Byte {
+            value: Primary::Return.byte(),
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: returned,
+            landing: self.assembler.written,
+        })?;
         self.assembler.returns()
     }
 
@@ -2747,6 +2926,40 @@ impl Emitter for Emission<'_> {
                 base: register_file(),
                 displacement,
             },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: answer().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::ArithmeticByImmediateDoubleword.byte(),
+        })?;
+        self.assembler.modrm(ModRm {
+            mode: Mode::Direct,
+            register: ArithmeticExtension::Compare.field(),
+            memory: answer().field(),
+        })?;
+        self.assembler.immediate_doubleword(ImmediateDoubleword {
+            value: i32::from_le_bytes(
+                self.options.status_returned.to_le_bytes(),
+            ),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned {
+                condition: Condition::Equal,
+            }),
+        })?;
+        let returned = self.assembler.pending()?;
+        self.assembler.restores()?;
+        self.assembler.byte(Byte {
+            value: Primary::Return.byte(),
+        })?;
+        self.assembler.resolve(Resolved {
+            transfer: returned,
+            landing: self.assembler.written,
         })?;
         self.assembler.returns()
     }
@@ -60643,8 +60856,13 @@ impl Emitter for Emission<'_> {
         let carried::DataAddress {
             into,
             target_index,
-            target_offset: _,
+            target_offset,
         } = *operands;
+        let address = self.data_placements.iter()
+            .find(|placement| placement.record.ordinal == target_index)
+            .and_then(|placement| placement.start.address.checked_add(target_offset)
+                .filter(|address| *address <= placement.end.address))
+            .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
             register: scratch().extended(),
@@ -60657,7 +60875,7 @@ impl Emitter for Emission<'_> {
             }),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: i32::from_le_bytes(target_index.to_le_bytes()),
+            value: i32::from_le_bytes(address.to_le_bytes()),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,

@@ -860,11 +860,25 @@ fn record_calls_preserve_ra_and_propagate_traps() {
 #[test]
 fn linked_data_addresses_keep_their_linear_memory_offset() {
     let bytes = record(|emission| {
+        emission.bind_data(crate::NativeDataBindings {
+            placements: &[::polytime_core::portable::link::DataPlacement {
+                record: ::polytime_core::portable::link::DataOrdinal {
+                    ordinal: 7,
+                },
+                start: ::polytime_core::portable::link::LinkedAddress {
+                    address: 0xfffe_00e3,
+                },
+                end: ::polytime_core::portable::link::LinkedAddress {
+                    address: 0xfffe_00e3 + 64,
+                },
+                writable: false,
+            }],
+        });
         emission.emit(&polyasm_format::operands::OpCode::DataAddress(
             carried::DataAddress {
                 into: integer(Guest::R0),
-                target_index: 0xfffe_0100,
-                target_offset: 0,
+                target_index: 7,
+                target_offset: 29,
             },
         ))
     });

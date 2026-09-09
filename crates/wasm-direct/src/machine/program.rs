@@ -24,6 +24,7 @@ pub(super) struct Opening<'a> {
 pub(super) struct Program {
     bodies: Bodies,
     pub code: Vec<u8>,
+    pub data_placements: Vec<link::DataPlacement>,
     pub entry: u32,
     pub linked_data_bytes: usize,
     pub memory: Vec<u8>,
@@ -207,6 +208,7 @@ impl Program {
         Ok(Self {
             bodies,
             code,
+            data_placements: linked.data_placements,
             entry,
             linked_data_bytes: linked.data.len(),
             memory: linear,

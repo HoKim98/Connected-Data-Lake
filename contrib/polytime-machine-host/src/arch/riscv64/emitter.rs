@@ -50,6 +50,8 @@ pub struct Emission<'lent> {
     pub(super) private: crate::private::Layout,
     pub(crate) assembler: Assembler<'lent>,
     pub(crate) options: NativeMachineOptions,
+    pub(crate) data_placements:
+        &'lent [::polytime_core::portable::link::DataPlacement],
     capabilities: Capabilities,
     linear: &'lent mut [u8],
     file: &'lent mut [u64],
@@ -63,6 +65,12 @@ pub struct Emission<'lent> {
 }
 
 impl<'lent> Emission<'lent> {
+    /// Binds symbolic data ordinals to the guest image's actual placements.
+    #[inline]
+    pub fn bind_data(&mut self, binding: crate::NativeDataBindings<'lent>) {
+        self.data_placements = binding.placements;
+    }
+
     /// Creates one RV64GC native machine from named borrowed storage.
     #[inline]
     pub fn create(creating: NativeMachineInput<'lent>) -> Result<Self> {
@@ -87,6 +95,7 @@ impl<'lent> Emission<'lent> {
                 error!(Unsupported, "the register file is too wide")
             })?;
         Ok(Self {
+            data_placements: &[],
             private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
@@ -42917,11 +42926,16 @@ impl Emitter for Emission<'_> {
         let carried::DataAddress {
             into,
             target_index,
-            target_offset: _,
+            target_offset,
         } = *operands;
+        let address = self.data_placements.iter()
+            .find(|placement| placement.record.ordinal == target_index)
+            .and_then(|placement| placement.start.address.checked_add(target_offset)
+                .filter(|address| *address <= placement.end.address))
+            .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: u64::from(target_index),
+            value: u64::from(address),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,

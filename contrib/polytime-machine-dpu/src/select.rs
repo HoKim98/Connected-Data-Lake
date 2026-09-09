@@ -249,6 +249,26 @@ pub(crate) fn dedicated(
         file: IntegerFile,
     });
     Ok(Some(match selected.opcode()? {
+        Opcode::XLoad64LeO64 => OpCode::XLoad64LeO64(typed::XLoad64LeO64 {
+            value: held[0],
+            base: held[1],
+            displacement: i32::try_from(selected.immediate).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected O64 displacement is outside its signed word"
+                )
+            })?,
+        }),
+        Opcode::XStore64LeO64 => OpCode::XStore64LeO64(typed::XStore64LeO64 {
+            value: held[0],
+            base: held[1],
+            displacement: i32::try_from(selected.immediate).map_err(|_| {
+                ::wasm_direct_core::error::error!(
+                    InvalidData,
+                    "the selected O64 displacement is outside its signed word"
+                )
+            })?,
+        }),
         Opcode::Bswap16 => OpCode::Bswap16(typed::Bswap16 {
             into: held[0],
             from: held[1],
@@ -446,7 +466,10 @@ fn admitted(
                 vector::admits(register.number(), options)?;
             }
             Some(Bank::Integer) => {
-                emit::admits(registers, register.number())?;
+                emit::admits(emit::Admission {
+                    held_registers: registers,
+                    register: *register,
+                })?;
             }
             None => {}
         }
@@ -665,6 +688,8 @@ pub(crate) fn lower(
         | Opcode::Bswap64
         | Opcode::XSpill64
         | Opcode::XRestore64
+        | Opcode::XLoad64LeO64
+        | Opcode::XStore64LeO64
         | Opcode::Xpcadd
         | Opcode::Ret
         | Opcode::Call

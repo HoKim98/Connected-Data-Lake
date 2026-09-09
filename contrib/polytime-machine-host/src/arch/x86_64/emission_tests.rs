@@ -534,7 +534,8 @@ fn a_two_argument_call_places_a_crossed_pair_in_parallel() {
         }),
         Some(vec![
             0x48, 0x8b, 0x47, 0x08, 0x48, 0x8b, 0x0f, 0x48, 0x89, 0x07, 0x48,
-            0x89, 0x4f, 0x08, 0xe8, 0x00, 0x00, 0x00, 0x00,
+            0x89, 0x4f, 0x08, 0xe8, 0x00, 0x00, 0x00, 0x00, 0x81, 0xf8, 0, 0,
+            0, 0, 0x0f, 0x84, 1, 0, 0, 0, 0xc3,
         ]),
         "movq 8(%rdi), %rax; movq (%rdi), %rcx; movq %rax, (%rdi); movq \
          %rcx, 8(%rdi); call 0",
@@ -1468,10 +1469,7 @@ fn the_narrow_two_operand_rows_name_six_operations_and_no_two_agree() {
     );
 }
 
-/// A call the guest computed is refused and never written to somewhere.
-///
-/// The refusal is the body: this emitter is lent no table of placements, and
-/// a call assembled here would enter whatever the number happened to name.
+/// A computed call uses the installed dispatcher and propagates its status.
 #[test]
 fn a_computed_call_reaches_the_dispatcher_the_host_installed() {
     assert_eq!(
@@ -1481,7 +1479,8 @@ fn a_computed_call_reaches_the_dispatcher_the_host_installed() {
             }
         )),
         Some(vec![
-            0x4c, 0x8b, 0x5f, 0x08, 0xff, 0x97, 0x00, 0x04, 0x00, 0x00,
+            0x4c, 0x8b, 0x5f, 0x08, 0xff, 0x97, 0x00, 0x04, 0x00, 0x00, 0x81,
+            0xf8, 0, 0, 0, 0, 0x0f, 0x84, 1, 0, 0, 0, 0xc3,
         ]),
         "movq 8(%rdi), %r11; callq *1024(%rdi)",
     );
@@ -1533,11 +1532,25 @@ fn a_data_address_writes_its_linked_guest_address() {
             waiting_transfers: &mut transfers,
         })
         .expect("the native emitter");
+        emission.bind_data(crate::NativeDataBindings {
+            placements: &[::polytime_core::portable::link::DataPlacement {
+                record: ::polytime_core::portable::link::DataOrdinal {
+                    ordinal: 7,
+                },
+                start: ::polytime_core::portable::link::LinkedAddress {
+                    address: 0xfedc_ba7b,
+                },
+                end: ::polytime_core::portable::link::LinkedAddress {
+                    address: 0xfedc_ba7b + 64,
+                },
+                writable: false,
+            }],
+        });
         emission.open(0).expect("the open record");
         emission
             .emit_DataAddress(&carried::DataAddress {
                 into: guest(Guest::R0),
-                target_index: 0xfedc_ba98,
+                target_index: 7,
                 target_offset: 29,
             })
             .expect("the data address");

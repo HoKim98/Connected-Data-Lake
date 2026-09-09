@@ -1104,3 +1104,233 @@ fn word_addresses_wrap_before_the_registered_window_and_preserve_wide_values() {
         }
     }
 }
+
+#[test]
+fn o64_addresses_keep_high_bits_and_signed_displacements_on_both_roads() {
+    let expected = 0xfedc_ba98_7654_3210_u64;
+    let offset = 0x1_0000_0081_u64;
+    for (index, displacement) in [0, 8, -8, 65535, -65536, i32::MIN, i32::MAX]
+        .into_iter()
+        .enumerate()
+    {
+        let base = offset.checked_add_signed(-i64::from(displacement)).unwrap();
+        let rows = [
+            Constant {
+                register: Register::R1,
+                value: base,
+            }
+            .opcode(),
+            Constant {
+                register: Register::R2,
+                value: expected,
+            }
+            .opcode(),
+            OpCode::XStore64LeO64(carried::XStore64LeO64 {
+                value: integer(Register::R2),
+                base: integer(Register::R1),
+                displacement,
+            }),
+            OpCode::XLoad64LeO64(carried::XLoad64LeO64 {
+                value: integer(Register::R1),
+                base: integer(Register::R1),
+                displacement,
+            }),
+            RETURN,
+        ];
+        let bodies = [Body {
+            record: 0,
+            rows: &rows,
+            landings: &[],
+        }];
+        // Reserve virtual address space, touching only two pages. Both offsets
+        // are mapped: truncating O64 therefore corrupts a detectable low cell.
+        let startup = format!(
+            "    mov x0, #0\n    ldr x1, =0x100001000\n    mov x2, #3\n    mov x3, #0x4022\n    mov x4, #-1\n    mov x5, #0\n    mov x8, #222\n    svc #0\n    tbnz x0, #63, .Lfailed\n    mov x19, x0\n    ldr x20, =0x0123456789abcdef\n    str x20, [x19, #129]\n    ldr x21, ={offset}\n    add x21, x19, x21\n    mov x20, #0\n    str x20, [x21, #-1]\n    str x20, [x21, #7]\n    bl native_r0\n    ldr x20, ={expected}\n    cmp x1, x20\n    b.ne .Lfailed\n    cmp x2, x20\n    b.ne .Lfailed\n    ldr x21, ={offset}\n    add x21, x19, x21\n    ldr x22, [x21]\n    cmp x22, x20\n    b.ne .Lfailed\n    ldrb w22, [x21, #-1]\n    cbnz w22, .Lfailed\n    ldrb w22, [x21, #8]\n    cbnz w22, .Lfailed\n    ldr x20, [x19, #129]\n    ldr x21, =0x0123456789abcdef\n    cmp x20, x21\n    b.ne .Lfailed\n    mov x0, #0\n    b .Lexit\n.Lfailed:\n    mov x0, #1\n.Lexit:\n    mov x8, #93\n    svc #0\n"
+        );
+        for road in [Road::Direct, Road::Selected] {
+            let assembly = image(Image {
+                bodies: &bodies,
+                road,
+                startup: &startup,
+            });
+            let result = execute(Execution {
+                name: &format!("o64-high-{index}-{road:?}"),
+                assembly: &assembly,
+            });
+            assert!(
+                result.status.success(),
+                "{road:?} displacement={displacement}: {:?}",
+                result.status
+            );
+        }
+    }
+}
+
+#[test]
+fn o64_load_and_store_preserve_every_guest_register_pair_including_aliases() {
+    let mut rows = Vec::new();
+    let mut startup = String::new();
+    for value_register in Register::EVERY.into_iter().take(19) {
+        for base_register in Register::EVERY.into_iter().take(19) {
+            let value = value_register.number();
+            let base = base_register.number();
+            rows.push([
+                OpCode::XStore64LeO64(carried::XStore64LeO64 {
+                    value: integer(value_register),
+                    base: integer(base_register),
+                    displacement: -8,
+                }),
+                OpCode::XLoad64LeO64(carried::XLoad64LeO64 {
+                    value: integer(value_register),
+                    base: integer(base_register),
+                    displacement: -8,
+                }),
+                RETURN,
+            ]);
+            let record = u32::from(value) * 19 + u32::from(base);
+            let expected = if value == base {
+                136
+            } else {
+                0xfedc_ba98_7654_3210_u64
+            };
+            startup.push_str(&format!("    ldr x{value}, ={expected}\n    mov x{base}, #136\n    bl native_r{record}\n    ldr x20, ={expected}\n    cmp x{value}, x20\n    b.ne .Lfailed\n    ldr x21, [x19, #128]\n    cmp x21, x20\n    b.ne .Lfailed\n"));
+            if value != base {
+                startup.push_str(&format!(
+                    "    cmp x{base}, #136\n    b.ne .Lfailed\n"
+                ));
+            }
+        }
+    }
+    startup.push_str("    mov x0, #0\n    b .Lexit\n.Lfailed:\n    mov x0, #1\n.Lexit:\n    mov x8, #93\n    svc #0\n");
+    let bodies: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(record, rows)| Body {
+            record: u32::try_from(record).unwrap(),
+            rows,
+            landings: &[],
+        })
+        .collect();
+    for road in [Road::Direct, Road::Selected] {
+        let assembly = image(Image {
+            bodies: &bodies,
+            road,
+            startup: &startup,
+        });
+        let result = execute(Execution {
+            name: &format!("o64-registers-{road:?}"),
+            assembly: &assembly,
+        });
+        assert!(result.status.success(), "{road:?}: {:?}", result.status);
+    }
+}
+
+#[test]
+fn o64_rejects_unheld_registers_and_malformed_selected_displacements() {
+    for row in [
+        OpCode::XLoad64LeO64(carried::XLoad64LeO64 {
+            value: integer(Register::R19),
+            base: integer(Register::R0),
+            displacement: 0,
+        }),
+        OpCode::XStore64LeO64(carried::XStore64LeO64 {
+            value: integer(Register::R0),
+            base: integer(Register::R19),
+            displacement: 0,
+        }),
+    ] {
+        let mut bytes = [0; 16384];
+        let mut machine =
+            DpuMachine::<19, 1>::new(&mut bytes, DpuMachineOptions::default())
+                .unwrap();
+        machine.open(0).unwrap();
+        let before = machine.emitted().len();
+        assert!(machine.emit(&row).is_err());
+        assert_eq!(machine.emitted().len(), before);
+        let mut selected = [Selected::default()];
+        machine
+            .select(Selecting {
+                opcode: &row,
+                into: &mut selected,
+            })
+            .unwrap();
+        let mut output = [0xa5; 4096];
+        assert!(
+            machine
+                .finish(Finishing {
+                    emits: &selected,
+                    into: &mut output
+                })
+                .is_err()
+        );
+        assert!(output.iter().all(|byte| *byte == 0xa5));
+        selected[0].registers = [Register::R0; polyasm_format::SCHEMA_SLOTS];
+        for displacement in [
+            i64::MIN,
+            i64::from(i32::MIN) - 1,
+            i64::from(i32::MAX) + 1,
+            i64::MAX,
+        ] {
+            selected[0].immediate = displacement;
+            assert!(
+                machine
+                    .finish(Finishing {
+                        emits: &selected,
+                        into: &mut output
+                    })
+                    .is_err()
+            );
+            assert!(output.iter().all(|byte| *byte == 0xa5));
+        }
+    }
+}
+
+#[test]
+fn o64_loads_replace_poison_for_every_guest_register_pair() {
+    let expected = 0x8123_4567_89ab_cdef_u64;
+    let mut rows = Vec::new();
+    let mut startup = String::new();
+    for value_register in Register::EVERY.into_iter().take(19) {
+        for base_register in Register::EVERY.into_iter().take(19) {
+            rows.push([
+                OpCode::XLoad64LeO64(carried::XLoad64LeO64 {
+                    value: integer(value_register),
+                    base: integer(base_register),
+                    displacement: -8,
+                }),
+                RETURN,
+            ]);
+            let value = value_register.number();
+            let base = base_register.number();
+            let record = u32::from(value) * 19 + u32::from(base);
+            startup.push_str(&format!("    ldr x20, ={expected}\n    str x20, [x19, #128]\n    mov x{value}, #0\n    mov x{base}, #136\n    bl native_r{record}\n    ldr x20, ={expected}\n    cmp x{value}, x20\n    b.ne .Lfailed\n"));
+            if value_register != base_register {
+                startup.push_str(&format!(
+                    "    cmp x{base}, #136\n    b.ne .Lfailed\n"
+                ));
+            }
+        }
+    }
+    startup.push_str("    mov x0, #0\n    b .Lexit\n.Lfailed:\n    mov x0, #1\n.Lexit:\n    mov x8, #93\n    svc #0\n");
+    let bodies: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(record, rows)| Body {
+            record: u32::try_from(record).unwrap(),
+            rows,
+            landings: &[],
+        })
+        .collect();
+    for road in [Road::Direct, Road::Selected] {
+        let assembly = image(Image {
+            bodies: &bodies,
+            road,
+            startup: &startup,
+        });
+        let result = execute(Execution {
+            name: &format!("o64-load-registers-{road:?}"),
+            assembly: &assembly,
+        });
+        assert!(result.status.success(), "{road:?}: {:?}", result.status);
+    }
+}

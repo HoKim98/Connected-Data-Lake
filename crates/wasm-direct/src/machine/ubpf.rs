@@ -9,6 +9,7 @@ pub(super) struct ProgramExecution<'a> {
 }
 
 pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
+    let symbols = program.data_symbols()?;
     let allocated = allocation::allocate(Allocating {
         program: program.bodies(),
         target: allocation::Target::IndependentBpf,
@@ -29,6 +30,9 @@ pub(super) fn artifact(program: &Program) -> Result<Vec<u8>> {
         address: polytime_core::geometry::stack_base()
             .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?,
         bytes: &mut stack,
+    })?;
+    machine.bind_data_symbols(polytime_machine_ubpf::DataSymbols {
+        symbols: &symbols,
     })?;
     program.emit_bodies(program::Emission {
         bodies: &allocated.program,
@@ -63,12 +67,34 @@ pub(super) struct Execution<'a> {
     pub samples: usize,
 }
 
+impl Program {
+    fn data_symbols(&self) -> Result<Vec<polytime_machine_ubpf::DataSymbol>> {
+        self.data_placements
+            .iter()
+            .map(|placement| {
+                Ok(polytime_machine_ubpf::DataSymbol {
+                    target_index: placement.record.ordinal,
+                    guest_address: placement.start.address,
+                    byte_length: placement
+                        .end
+                        .address
+                        .checked_sub(placement.start.address)
+                        .ok_or_else(|| {
+                            Error::from_kind(ErrorKind::InvalidData)
+                        })?,
+                })
+            })
+            .collect()
+    }
+}
+
 impl Selection {
     pub(super) fn execute_ubpf(
         &self,
         execution: ProgramExecution<'_>,
     ) -> Result<Vec<f64>> {
         let ProgramExecution { program, samples } = execution;
+        let symbols = program.data_symbols()?;
         if self
             .machine_expect
             .iter()
@@ -139,6 +165,9 @@ impl Selection {
             address: polytime_core::geometry::stack_base()
                 .ok_or_else(|| Error::from_kind(ErrorKind::Unsupported))?,
             bytes: &mut stack,
+        })?;
+        machine.bind_data_symbols(polytime_machine_ubpf::DataSymbols {
+            symbols: &symbols,
         })?;
         program.emit_bodies(program::Emission {
             bodies: &allocated.program,

@@ -41,6 +41,10 @@ use ::wasm_direct_core::{
 /// One directive a backend issued.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Directive {
+    /// Exact symbolic operands issued by the backend.
+    DataAddress(::polyasm_format::operands::DataAddress),
+    /// Exact symbolic function address issued by the backend.
+    FunctionAddress(::polyasm_format::operands::FunctionAddress),
     /// One complete private integer value snapshot.
     XSpill64(::polyasm_format::operands::XSpill64),
     /// One complete private integer value restoration.
@@ -176,7 +180,9 @@ impl Directive {
             Self::Directed { opcode, .. } => {
                 transfer::branches(*opcode) || self.unconditional()
             }
-            Self::Label { .. }
+            Self::DataAddress(..)
+            | Self::FunctionAddress(..)
+            | Self::Label { .. }
             | Self::Foreign { .. }
             | Self::Trap { .. }
             | Self::PacketDataLoad8Abs(..)
@@ -237,7 +243,9 @@ impl Directive {
         }
         match self {
             Self::Directed { reached, .. } => *reached,
-            Self::Label { .. }
+            Self::DataAddress(..)
+            | Self::FunctionAddress(..)
+            | Self::Label { .. }
             | Self::Foreign { .. }
             | Self::Trap { .. }
             | Self::PacketDataLoad8Abs(..)
@@ -11971,17 +11979,13 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::DataAddress<'_>,
     ) -> Result<()> {
-        let _ = operands;
         self.open.as_ref().ok_or_else(|| {
             ::wasm_direct_core::error::Error::from_kind(
                 ::wasm_direct_core::error::ErrorKind::InvalidInput,
             )
         })?;
         self.steps += 1;
-        self.directives.push(Directive::Directed {
-            opcode: Opcode::DataAddress,
-            reached: None,
-        });
+        self.directives.push(Directive::DataAddress(*operands));
         Ok(())
     }
 
@@ -11990,17 +11994,13 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()> {
-        let _ = operands;
         self.open.as_ref().ok_or_else(|| {
             ::wasm_direct_core::error::Error::from_kind(
                 ::wasm_direct_core::error::ErrorKind::InvalidInput,
             )
         })?;
         self.steps += 1;
-        self.directives.push(Directive::Directed {
-            opcode: Opcode::FunctionAddress,
-            reached: None,
-        });
+        self.directives.push(Directive::FunctionAddress(*operands));
         Ok(())
     }
 

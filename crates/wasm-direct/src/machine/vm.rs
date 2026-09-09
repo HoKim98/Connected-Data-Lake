@@ -94,6 +94,38 @@ pub(super) struct Validation {
     pub external_runner: bool,
 }
 impl Options {
+    pub(super) fn validate_linux_entry(&self) -> Result<()> {
+        if self.machine_executor == Some(Executor::QemuSystem) {
+            bail!(
+                InvalidInput,
+                "CPU .poly entries use Linux syscalls; select qemu-user or native"
+            )
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_stdout(&self, source: &Path) -> Result<()> {
+        let Some(output) = &self.machine_stdout else {
+            return Ok(());
+        };
+        let source_path = std::fs::canonicalize(source)?;
+        if std::fs::canonicalize(output).is_ok_and(|path| path == source_path) {
+            bail!(InvalidInput, "guest stdout must not replace its input")
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let source_metadata = std::fs::metadata(source)?;
+            if std::fs::metadata(output).is_ok_and(|metadata| {
+                metadata.dev() == source_metadata.dev()
+                    && metadata.ino() == source_metadata.ino()
+            }) {
+                bail!(InvalidInput, "guest stdout must not replace its input")
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(&self, validation: Validation) -> Result<()> {
         let Validation {
             target,
@@ -140,6 +172,11 @@ impl Options {
         }
         if self.machine_timeout_ms == 0 {
             bail!(InvalidInput, "a guest deadline must be positive")
+        }
+        if self.machine_sysroot.is_some()
+            && self.machine_executor.unwrap_or_default() != Executor::QemuUser
+        {
+            bail!(InvalidInput, "--machine-sysroot requires qemu-user")
         }
         if self
             .machine_boot
@@ -195,6 +232,7 @@ impl Options {
             target,
             samples,
         } = execution;
+        self.validate_stdout(source)?;
         let architecture = match target {
             Target::X86_64 => Architecture::X86_64,
             Target::Aarch64 => Architecture::Aarch64,
@@ -208,6 +246,8 @@ impl Options {
                 source: &source,
                 target,
             })?;
+        } else {
+            validate_system_image(&source)?;
         }
         if executor == Executor::Native {
             let native = match std::env::consts::ARCH {
@@ -377,15 +417,42 @@ struct Elf<'a> {
     source: &'a Path,
     target: Target,
 }
+fn validate_system_image(source: &Path) -> Result<()> {
+    use std::io::Read;
+    let mut identity = Vec::with_capacity(8);
+    std::fs::File::open(source)?
+        .take(8)
+        .read_to_end(&mut identity)?;
+    // Linux process images need a syscall provider. Their ELF identity must
+    // survive renaming and artifact reuse; raw boot images have no ELF ABI.
+    if identity.starts_with(b"\x7fELF") && identity.get(7) == Some(&3) {
+        bail!(
+            InvalidInput,
+            "Linux ELF entries use Linux syscalls; select qemu-user or native"
+        )
+    }
+    Ok(())
+}
 fn validate_elf(elf: Elf<'_>) -> Result<()> {
     use std::io::Read;
-    let mut header = [0; 20];
+    let mut header = [0; 64];
     std::fs::File::open(elf.source)?.read_exact(&mut header)?;
     if &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
         bail!(
             InvalidInput,
             "CPU execution requires a little-endian 64-bit ELF executable"
         )
+    }
+    let version = u32::from_le_bytes(header[20..24].try_into().unwrap());
+    let header_bytes = u16::from_le_bytes([header[52], header[53]]);
+    if header[6] != 1 || version != 1 || header_bytes != 64 {
+        bail!(InvalidInput, "CPU ELF header version or size is invalid")
+    }
+    // ET_EXEC and ET_DYN cover fixed-address and position-independent
+    // process images. Relocatable objects and core dumps are not entries.
+    let kind = u16::from_le_bytes([header[16], header[17]]);
+    if !matches!(kind, 2 | 3) {
+        bail!(InvalidInput, "CPU ELF input is not an executable image")
     }
     let machine = u16::from_le_bytes([header[18], header[19]]);
     let expected = match elf.target {

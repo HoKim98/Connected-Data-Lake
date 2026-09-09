@@ -15223,26 +15223,51 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
     ) -> Result<()> {
-        let selected = Selected {
-            private_slot: None,
-            operation: u32::from(Opcode::XLoad64LeO64.tag()),
-            registers: [
-                operands.value.register,
-                operands.base.register,
-                Register::R0,
-                Register::R0,
-                Register::R0,
-                Register::R0,
-            ],
-            immediate: i64::from(operands.displacement),
-            auxiliary: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        };
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        (usize::from(operands.value.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the value register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.base.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the base register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        // O64 retains the full base and sign-extends its signed displacement.
+        // x20 is outside the guest file, including when value aliases base.
+        sink.text("    movz x20, #")?;
+        sink.decimal(u64::from(
+            operands.displacement.cast_unsigned() & 0xffff,
+        ))?;
+        sink.text("\n    movk x20, #")?;
+        sink.decimal(u64::from(operands.displacement.cast_unsigned() >> 16))?;
+        sink.text(", lsl #16\n    sxtw x20, w20\n    add x20, x")?;
+        sink.decimal(u64::from(operands.base.register.number()))?;
+        sink.text(", x20\n    add x20, x19, x20\n    ldr x")?;
+        sink.decimal(u64::from(operands.value.register.number()))?;
+        sink.text(", [x20]\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -15331,26 +15356,51 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
     ) -> Result<()> {
-        let selected = Selected {
-            private_slot: None,
-            operation: u32::from(Opcode::XStore64LeO64.tag()),
-            registers: [
-                operands.value.register,
-                operands.base.register,
-                Register::R0,
-                Register::R0,
-                Register::R0,
-                Register::R0,
-            ],
-            immediate: i64::from(operands.displacement),
-            auxiliary: 0,
-            target: None,
-            callee: None,
-            pc: 0,
-        };
-        self.write(|sink, options| {
-            select::lower(sink, options, Self::held_registers(), &selected)
-        })
+        (usize::from(operands.value.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the value register is outside this DPU guest file"
+                )
+            })?;
+        (usize::from(operands.base.register.number()) < REGISTERS)
+            .then_some(())
+            .ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "the base register is outside this DPU guest file"
+                )
+            })?;
+        self.open.ok_or_else(|| {
+            ::wasm_direct_core::error::error!(
+                InvalidInput,
+                "a directive arrived with no record open"
+            )
+        })?;
+        let mut sink = Sink::new(
+            self.object.get_mut(self.emitted..).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    StorageFull,
+                    "the object buffer is already full"
+                )
+            })?,
+        );
+        // O64 retains the full base and sign-extends its signed displacement.
+        // x20 is outside the guest file, including when value aliases base.
+        sink.text("    movz x20, #")?;
+        sink.decimal(u64::from(
+            operands.displacement.cast_unsigned() & 0xffff,
+        ))?;
+        sink.text("\n    movk x20, #")?;
+        sink.decimal(u64::from(operands.displacement.cast_unsigned() >> 16))?;
+        sink.text(", lsl #16\n    sxtw x20, w20\n    add x20, x")?;
+        sink.decimal(u64::from(operands.base.register.number()))?;
+        sink.text(", x20\n    add x20, x19, x20\n    str x")?;
+        sink.decimal(u64::from(operands.value.register.number()))?;
+        sink.text(", [x20]\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]

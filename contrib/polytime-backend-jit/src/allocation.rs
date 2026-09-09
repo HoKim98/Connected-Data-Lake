@@ -24,6 +24,9 @@ pub enum Target {
     LinuxEbpf,
     /// X0..X9 occupy native R0..R9; R10 remains the native frame pointer.
     IndependentBpf,
+    /// X0..X18 occupy native x0..x18; x19 holds the window base, x20 and x21
+    /// are the directive scratch pair and x29 is the native frame pointer.
+    Dpu,
 }
 
 impl Target {
@@ -52,6 +55,27 @@ impl Target {
                 Register::R7,
                 Register::R8,
                 Register::R9,
+            ],
+            Self::Dpu => &[
+                Register::R0,
+                Register::R1,
+                Register::R2,
+                Register::R3,
+                Register::R4,
+                Register::R5,
+                Register::R6,
+                Register::R7,
+                Register::R8,
+                Register::R9,
+                Register::R10,
+                Register::R11,
+                Register::R12,
+                Register::R13,
+                Register::R14,
+                Register::R15,
+                Register::R16,
+                Register::R17,
+                Register::R18,
             ],
         }
     }
@@ -894,6 +918,9 @@ fn place(named: Placing<'_>) -> Result<Placement> {
     let parameters = match target {
         Target::LinuxEbpf => &target.registers()[..5],
         Target::IndependentBpf => target.registers(),
+        // A DPU record is entered by `bl` and its callers place at most the
+        // four arguments `Call4` names into x0..x3.
+        Target::Dpu => &target.registers()[..4],
     };
     if incoming.count() as usize > parameters.len() {
         bail!(

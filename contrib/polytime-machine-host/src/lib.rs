@@ -119,8 +119,8 @@ pub type NativeMachine<'lent> = self::arch::riscv64::Machine<'lent>;
 pub use self::{
     file::Region,
     native::{
-        NativeEntryStub, NativeIndirectStub, NativeMachineInput,
-        NativeMachineOutput, NativeManifestLengthStub,
+        NativeDataBindings, NativeEntryStub, NativeIndirectStub,
+        NativeMachineInput, NativeMachineOutput, NativeManifestLengthStub,
         NativeManifestPointerStub, NativeRefusalStub, NativeStub,
         NativeStubAbi, NativeStubRelocation, NativeStubTarget,
     },

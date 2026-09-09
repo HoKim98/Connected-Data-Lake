@@ -5,8 +5,8 @@ use crate::{
         self, Architecture, Layout, Lowering, Packing, Plan, STARTUP_BYTES,
         Storage,
     },
-    native::Entered,
-    record::Resolved,
+    native::{Entered, NativeIndirectStub, NativeStubTarget},
+    record::{Resolved, Transfer},
 };
 use alloc::vec::Vec;
 use polytime_core::Result;
@@ -23,6 +23,9 @@ impl super::Machine<'_> {
                 ..Default::default()
             },
         ))?;
+        machine.bind_data(crate::NativeDataBindings {
+            placements: &plan.data_placements,
+        });
         machine.assembler.written = STARTUP_BYTES;
         let mut placements = Vec::new();
         for &record in &plan.records {
@@ -44,12 +47,21 @@ impl super::Machine<'_> {
             .copied()
             .collect::<Vec<_>>();
         for relocation in pending {
-            let Entered::Record(record) = relocation.entered else {
-                bail!(
+            let record = match relocation.entered {
+                Entered::Record(record) => record,
+                Entered::Function {
+                    target_index,
+                    target_offset: 0,
+                } => target_index,
+                Entered::Function { .. } => bail!(
+                    Unsupported,
+                    "standalone function addresses require a record entry"
+                ),
+                _ => bail!(
                     Unsupported,
                     "standalone CPU image needs an external service: {:?}",
                     relocation.entered
-                )
+                ),
             };
             let landing = placements
                 .iter()
@@ -63,6 +75,77 @@ impl super::Machine<'_> {
                 landing,
             })?;
         }
+        let stub = machine.emit_indirect_stub(NativeIndirectStub {
+            indexed_records: u32::try_from(placements.len() * 2).map_err(
+                |_| error!(OutOfMemory, "CPU indirect index is too large"),
+            )?,
+        })?;
+        let dispatcher = machine.assembler.written;
+        let index = (dispatcher + stub.code.len()).next_multiple_of(8);
+        let end = index
+            .checked_add(placements.len() * 32)
+            .filter(|end| *end <= machine.assembler.into.len())
+            .ok_or_else(|| {
+                error!(OutOfMemory, "CPU indirect index does not fit")
+            })?;
+        machine.assembler.into[dispatcher..dispatcher + stub.code.len()]
+            .copy_from_slice(&stub.code);
+        for relocation in stub.relocations {
+            if relocation.target != NativeStubTarget::IndirectIndex {
+                bail!(
+                    InvalidData,
+                    "CPU indirect dispatcher names an external symbol"
+                )
+            }
+            let patch = dispatcher
+                + usize::try_from(relocation.offset).map_err(|_| {
+                    error!(InvalidData, "CPU stub offset is too large")
+                })?;
+            machine.assembler.resolve(Resolved {
+                transfer: Transfer {
+                    patch,
+                    after: patch + 4,
+                },
+                landing: index,
+            })?;
+        }
+        let mut addresses = Vec::new();
+        for (record, offset) in &placements {
+            let native =
+                crate::sys::linux::executable::TEXT_ADDRESS + *offset as u64;
+            let guest = plan
+                .function_entries
+                .iter()
+                .find(|function| function.record == *record)
+                .map(|function| u64::from(function.address))
+                .ok_or_else(|| {
+                    error!(InvalidData, "CPU function has no linked entry")
+                })?;
+            addresses.push(executable::IndirectAddress {
+                key: guest,
+                entry: native,
+            });
+            addresses.push(executable::IndirectAddress {
+                key: native,
+                entry: native,
+            });
+        }
+        addresses.sort_unstable_by_key(|address| address.key);
+        for pair in addresses.windows(2) {
+            if pair[0].key == pair[1].key && pair[0].entry != pair[1].entry {
+                bail!(InvalidData, "CPU indirect address identities collide")
+            }
+        }
+        for (position, executable::IndirectAddress { key, entry }) in
+            addresses.into_iter().enumerate()
+        {
+            let row = index + position * 16;
+            machine.assembler.into[row..row + 8]
+                .copy_from_slice(&key.to_le_bytes());
+            machine.assembler.into[row + 8..row + 16]
+                .copy_from_slice(&entry.to_le_bytes());
+        }
+        machine.assembler.written = end;
         let entry = placements
             .iter()
             .find(|(record, _)| *record == plan.entry)
@@ -80,6 +163,7 @@ impl super::Machine<'_> {
             plan,
             text: machine.output().code,
             architecture: Architecture::X86_64,
+            dispatcher,
         })
     }
 }

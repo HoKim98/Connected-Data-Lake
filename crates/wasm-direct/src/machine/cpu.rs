@@ -53,6 +53,27 @@ pub(super) fn build(building: Building<'_>) -> Result<()> {
         target,
         entry,
     } = building;
+    let source_path = std::fs::canonicalize(source)?;
+    if std::fs::canonicalize(output).is_ok_and(|path| path == source_path) {
+        bail!(
+            InvalidInput,
+            "CPU output must not replace its PolyASM source"
+        )
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let source_metadata = std::fs::metadata(source)?;
+        if std::fs::metadata(output).is_ok_and(|metadata| {
+            metadata.dev() == source_metadata.dev()
+                && metadata.ino() == source_metadata.ino()
+        }) {
+            bail!(
+                InvalidInput,
+                "CPU output must not replace its PolyASM source"
+            )
+        }
+    }
     let image = compile(Compiling {
         source,
         target,
@@ -72,10 +93,12 @@ pub(super) fn execute(execution: Execution<'_>) -> Result<Vec<f64>> {
         entry,
         vm,
     } = execution;
+    vm.validate_stdout(source)?;
     if source
         .extension()
         .is_some_and(|extension| extension == "poly")
     {
+        vm.validate_linux_entry()?;
         let temporary = tempfile::tempdir()?;
         let output = temporary.path().join("guest.elf");
         build(Building {

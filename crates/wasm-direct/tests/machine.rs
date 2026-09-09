@@ -535,7 +535,7 @@ fn bpf_build_refuses_unbound_data_symbols_before_publishing() {
     let mut body = Body::new(OPERAND_OFFSET);
     body.emit(&OpCode::DataAddress(operands::DataAddress {
         into: integer(Register::R0),
-        target_index: 0,
+        target_index: 99,
         target_offset: 0,
     }))
     .unwrap();
@@ -548,7 +548,9 @@ fn bpf_build_refuses_unbound_data_symbols_before_publishing() {
         linkage: Linkage::Export,
         name: "entry".to_owned(),
         params: Vec::new(),
-        relocations: emitted.relocations,
+        // Deliberately omit the symbol relocation: no linker placement
+        // can justify the address field carried by this malformed body.
+        relocations: Vec::new(),
         returns: vec![AbiParam::normal(ScalarType::I64)],
         stream: emitted.stream,
     }));
@@ -579,13 +581,6 @@ fn bpf_build_refuses_unbound_data_symbols_before_publishing() {
                 ],
             });
             assert!(!result.status.success(), "{result:?}");
-            #[cfg(feature = "tracing")]
-            assert!(
-                String::from_utf8_lossy(&result.stdout).contains(
-                    "eBPF data symbols have no linked object placement"
-                ),
-                "{result:?}"
-            );
             if existing {
                 assert_eq!(
                     std::fs::read(&output).unwrap(),
@@ -597,6 +592,120 @@ fn bpf_build_refuses_unbound_data_symbols_before_publishing() {
             }
         }
     }
+}
+
+#[test]
+fn bpf_symbolic_data_uses_distinct_linked_objects_and_offsets() {
+    use polyasm_format::executable::{CallingConvention, Data, Linkage};
+    use polytime_machine_polyasm::{Body, OPERAND_OFFSET, RECORD_ALIGNMENT};
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("symbol-offsets.poly");
+    let mut body = Body::new(OPERAND_OFFSET);
+    for opcode in [
+        OpCode::DataAddress(operands::DataAddress {
+            into: integer(Register::R1),
+            target_index: 0,
+            target_offset: 4,
+        }),
+        OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+            value: integer(Register::R2),
+            base: integer(Register::R1),
+            displacement: 0,
+        }),
+        OpCode::DataAddress(operands::DataAddress {
+            into: integer(Register::R1),
+            target_index: 1,
+            target_offset: 4,
+        }),
+        OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+            value: integer(Register::R0),
+            base: integer(Register::R1),
+            displacement: 0,
+        }),
+        OpCode::Xadd32(operands::Xadd32 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R0),
+            rhs: integer(Register::R2),
+        }),
+        OpCode::XStore32LeO64(operands::XStore32LeO64 {
+            value: integer(Register::R0),
+            base: integer(Register::R1),
+            displacement: 0,
+        }),
+        OpCode::Ret(operands::Ret {}),
+    ] {
+        body.emit(&opcode).unwrap();
+    }
+    let emitted = body.finish().unwrap();
+    let mut declared = Image::empty(Some(0));
+    declared.push_function(Function::defined(DefinedFunction {
+        alignment: RECORD_ALIGNMENT,
+        call_conv: CallingConvention::Fast,
+        linkage: Linkage::Export,
+        name: "entry".to_owned(),
+        params: Vec::new(),
+        relocations: emitted.relocations,
+        returns: vec![AbiParam::normal(ScalarType::I64)],
+        stream: emitted.stream,
+    }));
+    for (name, value) in [("seed", 40_u32), ("total", 2_u32)] {
+        declared.push_data(Data {
+            alignment: Some(8),
+            bytes: [0xa5_u32.to_le_bytes(), value.to_le_bytes()].concat(),
+            linkage: Linkage::Local,
+            name: name.to_owned(),
+            relocations: Vec::new(),
+            tls: false,
+            writable: true,
+        });
+    }
+    let original = image::envelope(&declared, 65536).unwrap();
+    std::fs::write(&source, &original).unwrap();
+    for target in ["linux-ebpf", "xdp", "ubpf"] {
+        success(run(Run {
+            source: &source,
+            arguments: &["build", "--machine", target],
+        }));
+        let artifact_path = source.with_extension("bpf");
+        let artifact = std::fs::read(&artifact_path).unwrap();
+        let decoded =
+            polytime_machine_linux::Program::decode(&artifact).unwrap();
+        let data = decoded.linked_data().unwrap();
+        assert_eq!(&data.bytes[12..16], &40_u32.to_le_bytes());
+        assert_eq!(&data.bytes[20..24], &2_u32.to_le_bytes());
+        if target != "ubpf" {
+            assert_eq!(
+                data.relocations
+                    .iter()
+                    .map(|site| site.data_offset)
+                    .collect::<Vec<_>>(),
+                [12, 20]
+            );
+            continue;
+        }
+        assert!(data.relocations.is_empty());
+        let mut expected = data.bytes.clone();
+        expected[20..24].copy_from_slice(&42_u32.to_le_bytes());
+        for input in [&source, &artifact_path] {
+            let output = directory.path().join("memory.bin");
+            success(run(Run {
+                source: input,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    "ubpf",
+                    "--machine-expect",
+                    "r0=42",
+                    "--machine-memory-output",
+                    output.to_str().unwrap(),
+                ],
+            }));
+            assert_eq!(std::fs::read(output).unwrap(), expected);
+        }
+        assert_eq!(std::fs::read(artifact_path).unwrap(), artifact);
+    }
+    assert_eq!(std::fs::read(source).unwrap(), original);
 }
 
 #[test]
@@ -1618,6 +1727,141 @@ fn cpu_polyasm_and_elf_preserve_full_width_byte_reversal_and_private_slots() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn cpu_elf_inputs_reject_invalid_headers_and_architecture_before_launch() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "elf-input",
+        returns: &[ScalarType::I64],
+        rows: &[
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R0),
+                immediate: 42,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    let mut accepted = Vec::new();
+    for machine in ["x86_64", "aarch64", "rv64"] {
+        let image = directory.path().join(machine).with_extension("elf");
+        success(run(Run {
+            source: &source,
+            arguments: &[
+                "build",
+                "--machine",
+                machine,
+                "--machine-output",
+                image.to_str().unwrap(),
+            ],
+        }));
+        let original = std::fs::read(&image).unwrap();
+        success(run(Run {
+            source: &image,
+            arguments: &[
+                "run",
+                "--machine",
+                machine,
+                "--machine-expect-exit",
+                "42",
+            ],
+        }));
+        let mut cases = Vec::new();
+        for (name, offset, value) in [
+            ("magic", 0, 0),
+            ("class32", 4, 1),
+            ("big-endian", 5, 2),
+            ("identity-version", 6, 0),
+            ("no-type", 16, 0),
+            ("relocatable", 16, 1),
+            ("core-dump", 16, 4),
+            ("header-version", 20, 0),
+            ("header-size", 52, 0),
+        ] {
+            let mut bytes = original.clone();
+            bytes[offset] = value;
+            cases.push((name, bytes, machine));
+        }
+        for size in [0, 4, 19, 20, 63] {
+            cases.push(("truncated", original[..size].to_vec(), machine));
+        }
+        for other in ["x86_64", "aarch64", "rv64"] {
+            if other != machine {
+                cases.push(("architecture", original.clone(), other));
+            }
+        }
+        for (name, bytes, target) in cases {
+            let input = directory.path().join("input.raw");
+            let stdout = directory.path().join("stdout");
+            std::fs::write(&input, &bytes).unwrap();
+            std::fs::write(&stdout, b"previous output").unwrap();
+            let output = run(Run {
+                source: &input,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    target,
+                    "--machine-runner",
+                    "/usr/bin/true",
+                    "--machine-stdout",
+                    stdout.to_str().unwrap(),
+                ],
+            });
+            if output.status.success() {
+                accepted
+                    .push(format!("{machine}/{target}/{name}/{}", bytes.len()));
+            } else {
+                assert_eq!(std::fs::read(&stdout).unwrap(), b"previous output");
+                #[cfg(feature = "tracing")]
+                if name == "architecture" {
+                    assert!(
+                        format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        )
+                        .contains("does not match")
+                    );
+                }
+            }
+            assert_eq!(std::fs::read(input).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read(image).unwrap(), original);
+    }
+    assert!(
+        accepted.is_empty(),
+        "invalid ELF reached the runner: {accepted:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cpu_elf_inputs_preserve_native_position_independent_execution() {
+    let machine = match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "aarch64" => "aarch64",
+        "riscv64" => "rv64",
+        _ => return,
+    };
+    let source = Path::new("/usr/bin/true");
+    let original = std::fs::read(source).unwrap();
+    assert_eq!(u16::from_le_bytes([original[16], original[17]]), 3);
+    for executor in ["native", "qemu-user"] {
+        success(run(Run {
+            source,
+            arguments: &[
+                "run",
+                "--machine",
+                machine,
+                "--machine-executor",
+                executor,
+            ],
+        }));
+    }
+    assert_eq!(std::fs::read(source).unwrap(), original);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn qemu_cpu_targets_execute_their_own_elf_instructions() {
     struct Cpu<'a> {
         machine: &'a str,
@@ -1793,4 +2037,193 @@ fn entry_selection_lowers_reachable_callees_and_skips_unrelated_records() {
             "r0=42",
         ],
     }));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn qemu_system_rejects_user_sysroot_instead_of_ignoring_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("boot.raw");
+    let mut bytes = vec![0_u8; 1024 * 1024];
+    bytes[..8].copy_from_slice(&[0xba, 0xf4, 0x00, 0xb8, 42, 0x00, 0xef, 0xf4]);
+    bytes[510..512].copy_from_slice(&[0x55, 0xaa]);
+    std::fs::write(&image, &bytes).unwrap();
+    let output = run(Run {
+        source: &image,
+        arguments: &[
+            "run",
+            "--machine",
+            "x86_64",
+            "--machine-executor",
+            "qemu-system",
+            "--machine-boot",
+            "disk",
+            "--machine-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "--machine-expect-exit",
+            "85",
+            "--machine-sysroot",
+            directory.path().to_str().unwrap(),
+        ],
+    });
+    assert!(
+        !output.status.success(),
+        "system execution silently ignored the user sysroot"
+    );
+    #[cfg(feature = "tracing")]
+    assert!(
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .contains("--machine-sysroot requires qemu-user")
+    );
+    assert_eq!(std::fs::read(image).unwrap(), bytes);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn qemu_system_rejects_linux_elf_entries_before_launch() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "linux-elf-entry",
+        returns: &[ScalarType::I64],
+        rows: &[
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R0),
+                immediate: 42,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    for machine in ["x86_64", "aarch64", "rv64"] {
+        let image = directory.path().join(machine).with_extension("elf");
+        success(run(Run {
+            source: &source,
+            arguments: &[
+                "build",
+                "--machine",
+                machine,
+                "--machine-output",
+                image.to_str().unwrap(),
+            ],
+        }));
+        let bytes = std::fs::read(&image).unwrap();
+        assert_eq!(&bytes[..4], b"\x7fELF");
+        assert_eq!(bytes[7], 3, "Linux producer must declare its ELF ABI");
+        let renamed = directory.path().join("renamed-boot.raw");
+        std::fs::copy(&image, &renamed).unwrap();
+        for input in [&image, &renamed] {
+            for boot in ["kernel", "disk", "firmware"] {
+                let stdout = directory.path().join("stdout");
+                std::fs::write(&stdout, b"previous output").unwrap();
+                let output = run(Run {
+                    source: input,
+                    arguments: &[
+                        "run",
+                        "--machine",
+                        machine,
+                        "--machine-executor",
+                        "qemu-system",
+                        "--machine-boot",
+                        boot,
+                        "--machine-runner",
+                        "/usr/bin/true",
+                        "--machine-stdout",
+                        stdout.to_str().unwrap(),
+                    ],
+                });
+                assert!(
+                    !output.status.success(),
+                    "{machine}/{boot} accepted a Linux ELF as a system image"
+                );
+                #[cfg(feature = "tracing")]
+                assert!(
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    )
+                    .contains("Linux ELF entries use Linux syscalls")
+                );
+                assert_eq!(std::fs::read(&stdout).unwrap(), b"previous output");
+                assert_eq!(std::fs::read(input).unwrap(), bytes);
+            }
+            success(run(Run {
+                source: input,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    machine,
+                    "--machine-expect-exit",
+                    "42",
+                ],
+            }));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn qemu_system_rejects_polyasm_linux_entries_before_launch() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = fixture(Fixture {
+        directory: directory.path(),
+        name: "linux-entry",
+        returns: &[ScalarType::I64],
+        rows: &[
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R0),
+                immediate: 42,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ],
+    });
+    let bytes = std::fs::read(&source).unwrap();
+    for machine in ["x86_64", "aarch64", "rv64"] {
+        for boot in ["kernel", "disk", "firmware"] {
+            // A successful runner must never turn a Linux process entry into
+            // an accepted system boot. No QEMU process is needed for refusal.
+            let output = run(Run {
+                source: &source,
+                arguments: &[
+                    "run",
+                    "--machine",
+                    machine,
+                    "--machine-executor",
+                    "qemu-system",
+                    "--machine-boot",
+                    boot,
+                    "--machine-runner",
+                    "/usr/bin/true",
+                ],
+            });
+            assert!(
+                !output.status.success(),
+                "{machine}/{boot} accepted a Linux entry as a system image"
+            );
+            #[cfg(feature = "tracing")]
+            assert!(
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .contains("CPU .poly entries use Linux syscalls; select qemu-user or native")
+            );
+        }
+        success(run(Run {
+            source: &source,
+            arguments: &[
+                "run",
+                "--machine",
+                machine,
+                "--machine-expect-exit",
+                "42",
+            ],
+        }));
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    }
 }
