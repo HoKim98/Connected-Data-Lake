@@ -8,7 +8,7 @@ use polytime_core::packet::{
 #[derive(Debug, Args)]
 #[group(skip)]
 pub(super) struct Options {
-    /// Packet supplied to Linux eBPF/XDP or the independent uBPF runtime.
+    /// Packet supplied to eBPF/XDP, uBPF or a standalone x86_64 invocation.
     #[arg(long, value_name = "FILE")]
     machine_packet: Option<PathBuf>,
     /// Save packet bytes after successful execution.
@@ -18,13 +18,21 @@ pub(super) struct Options {
 
 impl Options {
     pub(super) fn validate(&self, target: Target) -> Result<()> {
-        if (self.machine_packet.is_some() || self.output_selected())
-            && !matches!(target, Target::Ebpf | Target::Xdp | Target::Ubpf)
+        if self.machine_packet.is_some()
+            && !matches!(
+                target,
+                Target::Ebpf | Target::Xdp | Target::Ubpf | Target::X86_64
+            )
         {
             bail!(
                 InvalidInput,
-                "packet input/output requires ebpf, xdp or ubpf"
+                "packet input requires ebpf, xdp, ubpf or x86_64"
             )
+        }
+        if self.output_selected()
+            && !matches!(target, Target::Ebpf | Target::Xdp | Target::Ubpf)
+        {
+            bail!(InvalidInput, "packet output requires ebpf, xdp or ubpf")
         }
         if target == Target::Ubpf
             && self.output_selected()
@@ -41,6 +49,10 @@ impl Options {
 
     pub(super) fn input_selected(&self) -> bool {
         self.machine_packet.is_some()
+    }
+
+    pub(super) fn source(&self) -> Option<&Path> {
+        self.machine_packet.as_deref()
     }
 
     pub(super) fn read(&self) -> Result<Option<Vec<u8>>> {

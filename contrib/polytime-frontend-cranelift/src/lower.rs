@@ -38,6 +38,28 @@ use crate::{
     options::Options,
 };
 
+macro_rules! integer_access {
+    (body: $body:expr, address: $address:expr,
+        value: $value:expr, base: $base:expr, displacement: $displacement:expr,
+        narrow: $narrow:ident, wide: $wide:ident) => {
+        match $address {
+            types::I32 => ::polytime_core::machine::Emitter::emit(
+                &mut $body,
+                &OpCode::$narrow(operands::$narrow {
+                    value: $value, base: $base, displacement: $displacement,
+                }),
+            ),
+            types::I64 => ::polytime_core::machine::Emitter::emit(
+                &mut $body,
+                &OpCode::$wide(operands::$wide {
+                    value: $value, base: $base, displacement: $displacement,
+                }),
+            ),
+            _ => bail!(Unsupported, "an integer address must be i32 or i64"),
+        }
+    };
+}
+
 /// Answers a wire-format refusal in the failure vocabulary every crate here
 /// shares, so nothing below defines a second one.
 pub fn wire<T>(answer: ::polyasm_format::result::Result<T>) -> Result<T> {
@@ -786,6 +808,33 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     file: FloatFile,
                 };
                 match (opcode, source, answer) {
+                    (ClifOpcode::Bswap, types::I16, types::I16) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Bswap16(operands::Bswap16 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Bswap, types::I32, types::I32) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Bswap32(operands::Bswap32 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
+                    (ClifOpcode::Bswap, types::I64, types::I64) => {
+                        ::polytime_core::machine::Emitter::emit(
+                            &mut self.body,
+                            &OpCode::Bswap64(operands::Bswap64 {
+                                into: integer_into,
+                                from: integer_from,
+                            }),
+                        )
+                    }
                     (ClifOpcode::Uextend, types::I8, _) => {
                         ::polytime_core::machine::Emitter::emit(
                             &mut self.body,
@@ -2201,78 +2250,67 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         )
                     }
                     (ClifOpcode::Load, _, true) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(arg),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XLoad64LeO32, wide: XLoad64LeO64
+                        }
                     }
                     (ClifOpcode::Load, _, false) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(arg),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XLoad32LeO32, wide: XLoad32LeO64
+                        }
                     }
                     (ClifOpcode::Uload8, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(arg),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XLoad8U32O32, wide: XLoad8U32O64
+                        }
                     }
                     (ClifOpcode::Sload8, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad8S32O32(operands::XLoad8S32O32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(arg),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XLoad8S32O32, wide: XLoad8S32O64
+                        }
                     }
                     (ClifOpcode::Uload16, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad16LeU32O32(
-                                operands::XLoad16LeU32O32 {
-                                    value: integer_value,
-                                    base,
-                                    displacement,
-                                },
-                            ),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(arg),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XLoad16LeU32O32, wide: XLoad16LeU32O64
+                        }
                     }
                     (ClifOpcode::Sload16, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad16LeS32O32(
-                                operands::XLoad16LeS32O32 {
-                                    value: integer_value,
-                                    base,
-                                    displacement,
-                                },
-                            ),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(arg),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XLoad16LeS32O32, wide: XLoad16LeS32O64
+                        }
                     }
                     (ClifOpcode::Uload32 | ClifOpcode::Sload32, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(arg),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XLoad32LeO32, wide: XLoad32LeO64
+                        }
                     }
                     _ => {
                         bail!(Unsupported, "an access has no PolyASM spelling")
@@ -2331,54 +2369,49 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         )
                     }
                     (ClifOpcode::Store, _, true) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XStore64LeO32(operands::XStore64LeO32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(address_value),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XStore64LeO32, wide: XStore64LeO64
+                        }
                     }
                     (ClifOpcode::Store, _, false) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(address_value),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XStore32LeO32, wide: XStore32LeO64
+                        }
                     }
                     (ClifOpcode::Istore8, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XStore8O32(operands::XStore8O32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(address_value),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XStore8O32, wide: XStore8O64
+                        }
                     }
                     (ClifOpcode::Istore16, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XStore16LeO32(operands::XStore16LeO32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(address_value),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XStore16LeO32, wide: XStore16LeO64
+                        }
                     }
                     (ClifOpcode::Istore32, _, _) => {
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::XStore32LeO32(operands::XStore32LeO32 {
-                                value: integer_value,
-                                base,
-                                displacement,
-                            }),
-                        )
+                        integer_access! {
+                            body: self.body,
+                            address: self.function.dfg.value_type(address_value),
+                            value: integer_value, base: base,
+                            displacement: displacement,
+                            narrow: XStore32LeO32, wide: XStore32LeO64
+                        }
                     }
                     _ => {
                         bail!(Unsupported, "an access has no PolyASM spelling")

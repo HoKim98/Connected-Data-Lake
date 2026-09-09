@@ -26571,6 +26571,16 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             };
             transfer.offset = distance;
         }
+        let mut addresses = [false; STEPS];
+        for at in self.data_relocations[..self.data_relocation_count]
+            .iter().map(|site| site.at)
+            .chain(self.symbol_relocations[..self.symbol_relocation_count].iter().map(|site| site.at))
+        {
+            let slot = addresses.get_mut(at as usize).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(InvalidData, "a data address leaves its instruction arena")
+            })?;
+            *slot = true;
+        }
         let protect_borrowed = self.private_spills[..self.written]
             .iter()
             .chain(&self.private_restores[..self.written])
@@ -26587,6 +26597,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                     code: &mut self.code[first..end],
                     spills: &self.private_spills[first..end],
                     restores: &self.private_restores[first..end],
+                    addresses: &addresses[first..end],
                     frame_peak: previous.frame_bytes,
                     ceiling: self.options.stack_bytes.min(448),
                     protect_borrowed,
@@ -26599,6 +26610,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 spills: &self.private_spills[self.record_slot..self.written],
                 restores: &self.private_restores
                     [self.record_slot..self.written],
+                addresses: &addresses[self.record_slot..self.written],
                 frame_peak: self.frame_peak,
                 ceiling: self.options.stack_bytes.min(448),
                 protect_borrowed,

@@ -144,6 +144,28 @@ impl CostClass {
             | Opcode::Trap => CostClass::Control,
 
             Opcode::XLoad8U32O32
+            | Opcode::XSpill64
+            | Opcode::XRestore64
+            | Opcode::PacketDataLoad8Abs
+            | Opcode::PacketDataLoad16BeAbs
+            | Opcode::PacketDataLoad32BeAbs
+            | Opcode::PacketDataLoad8Ind
+            | Opcode::PacketDataLoad16BeInd
+            | Opcode::PacketDataLoad32BeInd
+            | Opcode::PacketMacLoad8Abs
+            | Opcode::PacketMacLoad16BeAbs
+            | Opcode::PacketMacLoad32BeAbs
+            | Opcode::PacketMacLoad8Ind
+            | Opcode::PacketMacLoad16BeInd
+            | Opcode::PacketMacLoad32BeInd
+            | Opcode::PacketNetworkLoad8Abs
+            | Opcode::PacketNetworkLoad16BeAbs
+            | Opcode::PacketNetworkLoad32BeAbs
+            | Opcode::PacketNetworkLoad8Ind
+            | Opcode::PacketNetworkLoad16BeInd
+            | Opcode::PacketNetworkLoad32BeInd
+            | Opcode::PacketDataStart
+            | Opcode::PacketDataEnd
             | Opcode::XLoad8S32O32
             | Opcode::XLoad16LeU32O32
             | Opcode::XLoad16LeS32O32
@@ -624,7 +646,9 @@ impl CostClass {
             | Opcode::XmovFp
             | Opcode::XmovLr
             | Opcode::Bswap32
+            | Opcode::Bswap16
             | Opcode::Bswap64
+            | Opcode::PacketDataRange
             | Opcode::Xadd32UoverflowTrap
             | Opcode::Xadd64UoverflowTrap
             | Opcode::XMulHi64S

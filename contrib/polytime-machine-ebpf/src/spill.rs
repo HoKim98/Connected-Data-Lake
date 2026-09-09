@@ -20,6 +20,7 @@ pub(crate) struct Resolving<'a> {
     pub code: &'a mut [Insn],
     pub spills: &'a [Option<Slot>],
     pub restores: &'a [Option<Slot>],
+    pub addresses: &'a [bool],
     pub frame_peak: u32,
     pub ceiling: u32,
     pub protect_borrowed: bool,
@@ -31,6 +32,9 @@ enum Address {
     Other,
     Constant(i16),
     Borrowed(i16),
+    // The borrowed alternative retains its exact displacement; the other
+    // alternative is a scalar whose access is checked by the native verifier.
+    MaybeBorrowed(i16),
     Stack(i16),
     UnknownBorrowed,
     UnknownStack,
@@ -46,6 +50,22 @@ impl Address {
     fn join(self, incoming: Self) -> Self {
         if self == incoming {
             self
+        } else if let Some(offset) = match (self, incoming) {
+            (
+                Self::Borrowed(offset) | Self::MaybeBorrowed(offset),
+                Self::Other | Self::Constant(_),
+            )
+            | (
+                Self::Other | Self::Constant(_),
+                Self::Borrowed(offset) | Self::MaybeBorrowed(offset),
+            ) => Some(offset),
+            (
+                Self::Borrowed(left) | Self::MaybeBorrowed(left),
+                Self::Borrowed(right) | Self::MaybeBorrowed(right),
+            ) if left == right => Some(left),
+            _ => None,
+        } {
+            Self::MaybeBorrowed(offset)
         } else if matches!(self, Self::Other | Self::Constant(_))
             && matches!(incoming, Self::Other | Self::Constant(_))
         {
@@ -55,12 +75,14 @@ impl Address {
             Self::Other
                 | Self::Constant(_)
                 | Self::Borrowed(_)
+                | Self::MaybeBorrowed(_)
                 | Self::UnknownBorrowed
         ) && matches!(
             incoming,
             Self::Other
                 | Self::Constant(_)
                 | Self::Borrowed(_)
+                | Self::MaybeBorrowed(_)
                 | Self::UnknownBorrowed
         ) {
             Self::UnknownBorrowed
@@ -78,6 +100,11 @@ impl Address {
                 .checked_add(displacement)
                 .and_then(|value| i16::try_from(value).ok())
                 .map(Self::Borrowed)
+                .unwrap_or(Self::UnknownBorrowed),
+            Self::MaybeBorrowed(offset) => i64::from(offset)
+                .checked_add(displacement)
+                .and_then(|value| i16::try_from(value).ok())
+                .map(Self::MaybeBorrowed)
                 .unwrap_or(Self::UnknownBorrowed),
             Self::Stack(offset) => i64::from(offset)
                 .checked_add(displacement)
@@ -281,7 +308,9 @@ fn access(accessing: Accessing<'_>) -> Result<()> {
                 // inaccessible slots below it.
                 *peak = (*peak).max(u32::from(offset.unsigned_abs()));
             }
-            Address::Borrowed(offset) if offset < 0 => {
+            Address::Borrowed(offset) | Address::MaybeBorrowed(offset)
+                if offset < 0 =>
+            {
                 bail!(
                     Unsupported,
                     "a stored pointer precedes its borrowed guest object"
@@ -314,7 +343,7 @@ fn access(accessing: Accessing<'_>) -> Result<()> {
                 "private storage requires a bounded displacement from a borrowed pointer"
             )
         }
-        Address::Borrowed(offset) => {
+        Address::Borrowed(offset) | Address::MaybeBorrowed(offset) => {
             if offset < 0 {
                 bail!(
                     Unsupported,
@@ -477,12 +506,14 @@ fn advance(advancing: Advancing<'_>) -> Result<()> {
                         Address::Other
                             | Address::Constant(_)
                             | Address::Borrowed(_)
+                            | Address::MaybeBorrowed(_)
                             | Address::UnknownBorrowed
                     ) && matches!(
                         incoming,
                         Address::Other
                             | Address::Constant(_)
                             | Address::Borrowed(_)
+                            | Address::MaybeBorrowed(_)
                             | Address::UnknownBorrowed
                     ) {
                         Address::UnknownBorrowed
@@ -499,10 +530,15 @@ fn advance(advancing: Advancing<'_>) -> Result<()> {
                     Address::Stack(offset) => {
                         *peak = (*peak).max(u32::from(offset.unsigned_abs()))
                     }
-                    Address::Borrowed(offset) if *offset < 0 => bail!(
-                        Unsupported,
-                        "a call passes a pointer preceding its borrowed guest object"
-                    ),
+                    Address::Borrowed(offset)
+                    | Address::MaybeBorrowed(offset)
+                        if *offset < 0 =>
+                    {
+                        bail!(
+                            Unsupported,
+                            "a call passes a pointer preceding its borrowed guest object"
+                        )
+                    }
                     Address::UnknownStack | Address::UnknownBorrowed => bail!(
                         Unsupported,
                         "private storage requires bounded pointer arguments"
@@ -532,6 +568,7 @@ pub(crate) fn resolve<const STEPS: usize>(
         code,
         spills,
         restores,
+        addresses,
         mut frame_peak,
         ceiling,
         protect_borrowed,
@@ -600,7 +637,10 @@ pub(crate) fn resolve<const STEPS: usize>(
                 // LD_IMM64 owns both instruction words. Only a literal whose
                 // complete value fits a displacement can refine an address;
                 // pseudo map and symbol loads are not numeric constants.
-                if instruction.opcode == 0x18 && instruction.source() == 0 {
+                if instruction.opcode == 0x18
+                    && instruction.source() == 0
+                    && !addresses.get(index).copied().unwrap_or(false)
+                {
                     let upper = code
                         .get(index + 1)
                         .filter(|upper| upper.opcode == 0)
@@ -788,6 +828,7 @@ mod tests {
                 code: &mut code,
                 spills: &[None; 7],
                 restores: &[None; 7],
+                addresses: &[false; 7],
                 frame_peak: 32,
                 ceiling: 32,
                 protect_borrowed: true,
@@ -864,6 +905,51 @@ mod tests {
                 peak: &mut 0,
             });
             assert_eq!(read.is_ok(), offset >= 0);
+        }
+    }
+    #[test]
+    fn mixed_scalar_paths_preserve_each_borrowed_boundary() {
+        for scalar in
+            [Address::Other, Address::Constant(0), Address::Constant(-1)]
+        {
+            for offset in [-8_i16, 0, 8] {
+                let pointer = Address::Borrowed(offset);
+                let joined = pointer.join(scalar);
+                assert_eq!(joined, Address::MaybeBorrowed(offset));
+                assert_eq!(scalar.join(pointer), joined);
+                assert_eq!(joined.join(pointer), joined);
+                assert_eq!(
+                    joined.join(Address::Borrowed(offset + 1)),
+                    Address::UnknownBorrowed
+                );
+                assert_eq!(
+                    joined.join(Address::Stack(-8)),
+                    Address::UnknownStack
+                );
+                for displacement in [-9_i16, 0, 9] {
+                    let mut state = State::ENTRY;
+                    state.registers[1] = joined;
+                    let result = advance(Advancing {
+                        instruction: Insn::new(0x71, 0, 1, displacement, 0),
+                        state: &mut state,
+                        peak: &mut 0,
+                    });
+                    assert_eq!(
+                        result.is_ok(),
+                        i32::from(offset) + i32::from(displacement) >= 0
+                    );
+                }
+                let mut state = State::ENTRY;
+                state.registers[1] = joined;
+                state.registers[2] = Address::Other;
+                advance(Advancing {
+                    instruction: Insn::new(0x0f, 1, 2, 0, 0),
+                    state: &mut state,
+                    peak: &mut 0,
+                })
+                .unwrap();
+                assert_eq!(state.registers[1], Address::UnknownBorrowed);
+            }
         }
     }
 }

@@ -650,7 +650,10 @@ impl Program {
 /// the same bytes for the same reason: a record ordinal read from the image
 /// the backend opened cannot disagree with the ordinal that backend sees.
 pub fn program() -> Program {
-    let recipes = recipes();
+    from_recipes(recipes())
+}
+
+pub fn from_recipes(recipes: Vec<Recipe>) -> Program {
     let mut starts = Vec::new();
     let mut placed = 0_u32;
     for recipe in &recipes {

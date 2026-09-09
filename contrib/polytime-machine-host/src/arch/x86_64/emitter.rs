@@ -111,6 +111,7 @@ pub(crate) struct Opened {
 /// byte zero is a real answer that a zero-filled cell could not be told from.
 #[derive(Debug)]
 pub struct Emission<'lent> {
+    pub(crate) packet: Option<crate::executable::packet::Bound>,
     pub(super) private: crate::private::Layout,
     /// The bytes this emitter writes into, and how many it has spent.
     pub(crate) assembler: Assembler<'lent>,
@@ -232,6 +233,7 @@ impl<'lent> Emission<'lent> {
         };
         Ok(Self {
             data_placements: &[],
+            packet: None,
             private: crate::private::Layout::default(),
             assembler: Assembler {
                 into: code,
@@ -62041,9 +62043,89 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_PacketDataLoad8Abs(
         &mut self,
-        _operands: &carried::PacketDataLoad8Abs<'_>,
+        operands: &carried::PacketDataLoad8Abs<'_>,
     ) -> Result<()> {
-        bail!(Unsupported, "x86_64 host code has no packet-context ABI")
+        let carried::PacketDataLoad8Abs { answer, context, displacement } = *operands;
+        let packet = self.packet.ok_or_else(|| {
+            error!(Unsupported, "x86_64 host code has no packet-context ABI")
+        })?;
+        self.assembler.leaves(Settling {
+            leaving: Leaving::Flow,
+            reader: Reader::Whole,
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded { register: scratch() }),
+        })?;
+        self.assembler.immediate_quadword(ImmediateQuadword {
+            value: packet.token.cast_signed(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte { value: Primary::CompareWithRegister.byte() })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot { guest: context.register })?,
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte {
+            value: Escaped::JumpOnCondition.conditioned(Conditioned { condition: Condition::Equal }),
+        })?;
+        let valid = self.assembler.pending()?;
+        self.packet_exit(super::packet::Exiting { status: 125 })?;
+        self.assembler.resolve(Resolved {
+            transfer: valid,
+            landing: self.assembler.written,
+        })?;
+        let Some(offset) = packet.data_start.checked_add_signed(i64::from(displacement))
+            .filter(|offset| *offset < packet.length)
+        else {
+            return self.packet_exit(super::packet::Exiting { status: 0 });
+        };
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: Extended::Low,
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.byte(Byte {
+            value: Primary::LoadImmediateIntoRegister.folded(Folded { register: scratch() }),
+        })?;
+        self.assembler.immediate_quadword(ImmediateQuadword {
+            value: (crate::executable::packet::ADDRESS + offset).cast_signed(),
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Doubleword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: scratch().extended(),
+        })?;
+        self.assembler.escape()?;
+        self.assembler.byte(Byte { value: Escaped::LoadZeroExtendedByte.byte() })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: Memory { base: scratch(), displacement: 0 },
+        })?;
+        self.assembler.rex(Rex {
+            size: OperandSize::Quadword,
+            register: scratch().extended(),
+            index: Extended::Low,
+            base: register_file().extended(),
+        })?;
+        self.assembler.byte(Byte { value: Primary::Store.byte() })?;
+        self.assembler.address(Address {
+            register: scratch().field(),
+            memory: slot(Slot { guest: answer.register })?,
+        })
     }
 
     #[inline]

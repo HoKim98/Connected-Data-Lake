@@ -101,35 +101,25 @@ impl Shape {
 }
 
 const fn is_load(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::XLoad8U32O32
-            | Opcode::XLoad8S32O32
-            | Opcode::XLoad16LeU32O32
-            | Opcode::XLoad16LeS32O32
-            | Opcode::XLoad32LeO32
-            | Opcode::XLoad64LeO32
-            | Opcode::XLoad8U32Z
-            | Opcode::XLoad8S32Z
-            | Opcode::XLoad16LeU32Z
-            | Opcode::XLoad16LeS32Z
-            | Opcode::XLoad32LeZ
-            | Opcode::XLoad64LeZ
-    )
+    match ::polyasm_format::access::access(opcode) {
+        Some(access) => matches!(
+            access.direction,
+            ::polyasm_format::access::Direction::Read
+                | ::polyasm_format::access::Direction::ReadModifyWrite
+        ),
+        None => false,
+    }
 }
 
 const fn is_store(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::XStore8O32
-            | Opcode::XStore16LeO32
-            | Opcode::XStore32LeO32
-            | Opcode::XStore64LeO32
-            | Opcode::XStore8Z
-            | Opcode::XStore16LeZ
-            | Opcode::XStore32LeZ
-            | Opcode::XStore64LeZ
-    )
+    match ::polyasm_format::access::access(opcode) {
+        Some(access) => matches!(
+            access.direction,
+            ::polyasm_format::access::Direction::Write
+                | ::polyasm_format::access::Direction::ReadModifyWrite
+        ),
+        None => false,
+    }
 }
 
 const fn is_frame(opcode: Opcode) -> bool {

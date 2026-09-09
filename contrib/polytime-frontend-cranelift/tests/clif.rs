@@ -1990,3 +1990,44 @@ block0(v0: i64, v1: i64):
         assert!(lowered.relocations.is_empty());
     }
 }
+
+#[test]
+fn clif_byte_reversal_keeps_its_declared_width() {
+    let options = options();
+    for (width, opcode) in [
+        (16, Opcode::Bswap16),
+        (32, Opcode::Bswap32),
+        (64, Opcode::Bswap64),
+    ] {
+        let expression = if width == 64 {
+            "v1 = bswap v0\nreturn v1".to_owned()
+        } else {
+            format!(
+                "v1 = ireduce.i{width} v0\nv2 = bswap v1\nv3 = uextend.i64 v2\nreturn v3"
+            )
+        };
+        let source = format!(
+            "function %reverse(i64) -> i64 {{\nblock0(v0: i64):\n{expression}\n}}"
+        );
+        let function = parse_functions(&source).unwrap().remove(0);
+        let bytes = container(&function, &options);
+        assert_eq!(census(&loaded(&bytes), opcode), 1);
+        for input in [
+            0,
+            1,
+            -1,
+            i64::MIN,
+            i64::MAX,
+            0x1234_5678_abcd_ef01,
+            0x8000,
+            0x8000_0000,
+            0x10000,
+        ] {
+            assert_eq!(
+                polytime_answer(&bytes, &options, input),
+                cranelift_answer(&function, input),
+                "width={width} input={input:#018x}"
+            );
+        }
+    }
+}

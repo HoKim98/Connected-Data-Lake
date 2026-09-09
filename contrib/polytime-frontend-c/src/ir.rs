@@ -167,6 +167,9 @@ macro_rules! capture_operand {
     ($step:ident, $capture:ident, $value:expr, (unsigned)) => {
         $step.auxiliary = u32::from($value);
     };
+    ($step:ident, $capture:ident, $value:expr, (spill_slot)) => {
+        $step.auxiliary = u32::from($value.index);
+    };
     ($step:ident, $capture:ident, $value:expr, (step)) => {
         $step.step = $value;
     };

@@ -1079,7 +1079,15 @@ pub(crate) fn lower(
                 operation,
                 *first,
                 *second,
-                folded(selected.immediate, selected.auxiliary, opcode)?,
+                if opcode.operand_layout() == OperandLayout::TwoRegistersU8 {
+                    // The carried signature places this byte in the signed
+                    // field, while the wire decoder uses its auxiliary.
+                    i64::from(u8::try_from(selected.immediate).map_err(|_| {
+                        error!(InvalidData, "the folded constant exceeds one byte")
+                    })?)
+                } else {
+                    folded(selected.immediate, selected.auxiliary, opcode)?
+                },
             ),
             OperandLayout::PackedU6 => emit::binary_constant(
                 sink,

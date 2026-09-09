@@ -29,15 +29,18 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
+
 use ::polyasm_format::width::extension;
 use ::polyasm_format::{
     executable::{Opcode, OperandLayout},
     register::Register,
+    spill::Slot,
 };
 use ::polytime_backend_jit::analysis::steps::{Bodies, Step};
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
-    error::bail,
+    error::{bail, error},
     primitive::{
         BigPrimitive, Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
         UnsignedPrimitive,
@@ -161,8 +164,8 @@ pub struct InterpreterConfiguration<'a, 'o> {
 
 /// The environment that reaches a body by stepping it.
 ///
-/// Every buffer is either a const-generic array or a slice the caller lent,
-/// so a run holds exactly what it is given and nothing grows underneath it.
+/// Registers and call frames have fixed capacities. Private values are keyed
+/// by invocation depth and semantic slot, separately from guest memory.
 #[derive(Debug)]
 pub struct Interpreter<'a, const REGISTERS: usize, const DEPTH: usize> {
     bodies: &'a Bodies,
@@ -170,6 +173,7 @@ pub struct Interpreter<'a, const REGISTERS: usize, const DEPTH: usize> {
     registers: [u64; REGISTERS],
     suspended: [Suspended; DEPTH],
     saved: [u64; DEPTH],
+    slots: BTreeMap<(usize, Slot), u64>,
     depth: usize,
     frames: usize,
     stack: u64,
@@ -203,6 +207,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
             registers: [0; REGISTERS],
             suspended: [Suspended::default(); DEPTH],
             saved: [0; DEPTH],
+            slots: BTreeMap::new(),
             depth: 0,
             frames: 0,
             stack: top,
@@ -278,6 +283,7 @@ impl<'a, const REGISTERS: usize, const DEPTH: usize>
             bail!(InvalidData, "record {record} carries no step to enter")
         }
         self.depth = 0;
+        self.slots.clear();
         self.taken = 0;
         loop {
             let Some(at) = self.at else {
@@ -545,6 +551,7 @@ impl<const REGISTERS: usize, const DEPTH: usize>
             Opcode::Nop => self.onward(at),
             Opcode::Trap => Ok(Went::Stop),
             Opcode::Ret => {
+                drop(self.slots.split_off(&(self.depth, Slot { index: 0 })));
                 if self.depth == 0 {
                     return Ok(Went::Out);
                 }
@@ -559,6 +566,38 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                 Ok(Went::On)
             }
             Opcode::Jump => self.land(step.target),
+            Opcode::XSpill64 => {
+                let slot = Slot {
+                    index: u16::try_from(step.aux).map_err(|_| {
+                        error!(InvalidData, "a private slot exceeds u16")
+                    })?,
+                };
+                let value = self.read(RegisterReading {
+                    register: step.regs[0],
+                })?;
+                self.slots.insert((self.depth, slot), value);
+                self.onward(at)
+            }
+            Opcode::XRestore64 => {
+                let slot = Slot {
+                    index: u16::try_from(step.aux).map_err(|_| {
+                        error!(InvalidData, "a private slot exceeds u16")
+                    })?,
+                };
+                let value = self.slots.get(&(self.depth, slot)).copied()
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "a restore reads undefined private slot {}",
+                            slot.index
+                        )
+                    })?;
+                self.write(RegisterWriting {
+                    register: step.regs[0],
+                    value,
+                })?;
+                self.onward(at)
+            }
             Opcode::Call
             | Opcode::Call1
             | Opcode::Call2
@@ -1365,6 +1404,12 @@ impl<const REGISTERS: usize, const DEPTH: usize>
                     register: step.regs[1],
                 })?
                 .count_ones(),
+            ),
+            Opcode::Bswap16 => u64::from(
+                lowest_half_word(self.read(RegisterReading {
+                    register: step.regs[1],
+                })?)
+                .swap_bytes(),
             ),
             Opcode::Bswap32 => wide(
                 low(self.read(RegisterReading {

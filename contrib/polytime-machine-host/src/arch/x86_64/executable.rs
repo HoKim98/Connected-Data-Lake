@@ -26,6 +26,7 @@ impl super::Machine<'_> {
         machine.bind_data(crate::NativeDataBindings {
             placements: &plan.data_placements,
         });
+        machine.packet = plan.packet.as_ref().map(|packet| packet.bound);
         machine.assembler.written = STARTUP_BYTES;
         let mut placements = Vec::new();
         for &record in &plan.records {

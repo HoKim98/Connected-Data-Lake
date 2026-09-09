@@ -431,3 +431,29 @@ fn a_price_is_named_by_the_environment_or_falls_back_to_its_default() {
         .expect("a price nothing names falls back to its default");
     assert_eq!(unnamed, CostOptions::default());
 }
+
+#[test]
+fn packet_and_private_operations_enforce_the_configured_budget() {
+    let plugin = CostPlugin::new(CostOptions {
+        entry_price: 0,
+        scalar_price: 3,
+        memory_price: 7,
+        budget: Some(34),
+        ..CostOptions::default()
+    });
+    assert!(plugin.admits_record(0));
+    for opcode in [
+        Opcode::PacketDataStart,
+        Opcode::PacketDataLoad16BeAbs,
+        Opcode::Bswap16,
+        Opcode::XSpill64,
+        Opcode::XRestore64,
+        Opcode::PacketDataRange,
+    ] {
+        assert!(plugin.admits_opcode(opcode));
+    }
+    assert_eq!(plugin.spent(), 34);
+    assert!(!plugin.admits_opcode(Opcode::PacketDataEnd));
+    assert_eq!(plugin.spent(), 41);
+    assert_eq!(plugin.refusal(), Some(CostRefusal::Budget(41)));
+}

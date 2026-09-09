@@ -59,6 +59,7 @@ mod indexed;
 mod indexed_literal;
 mod integer;
 mod narrow;
+mod packet;
 mod private;
 mod stub;
 
@@ -1566,6 +1567,8 @@ pub(crate) const fn escape() -> u8 {
 )]
 #[repr(u8)]
 pub(crate) enum Escaped {
+    /// Enters the Linux process service ABI.
+    SystemCall = 0x05,
     /// Moves a vector register aligned, reading the memory field.
     VectorLoadAligned = 0x28,
     /// Moves a vector register aligned, writing the memory field.

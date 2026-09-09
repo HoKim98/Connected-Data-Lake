@@ -4,7 +4,7 @@ use crate::executable::{Architecture, Plan};
 use alloc::{vec, vec::Vec};
 use polyasm_format::register::Register;
 use polytime_core::Result;
-use wasm_direct_core::error::error;
+use wasm_direct_core::error::{bail, error};
 
 const PAGE: usize = 4096;
 const LOAD_ADDRESS: u64 = 0x0040_0000;
@@ -59,7 +59,23 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
         .checked_add(plan.memory_bytes)
         .filter(|bytes| layout.register_file.checked_add(*bytes).is_some())
         .ok_or_else(|| error!(OutOfMemory, "ELF memory extent overflowed"))?;
-    let mut elf = vec![0; length];
+    let packet_offset = length.checked_next_multiple_of(PAGE).ok_or_else(|| {
+        error!(OutOfMemory, "ELF packet offset overflowed")
+    })?;
+    let file_length = match &plan.packet {
+        Some(packet) => {
+            if layout.register_file + mapped_memory_bytes
+                > crate::executable::packet::ADDRESS
+            {
+                bail!(InvalidInput, "linear memory overlaps the packet segment")
+            }
+            packet_offset.checked_add(packet.bytes.len().max(1)).ok_or_else(|| {
+                error!(OutOfMemory, "ELF packet length overflowed")
+            })?
+        }
+        None => length,
+    };
+    let mut elf = vec![0; file_length];
     elf[..16].copy_from_slice(b"\x7fELF\x02\x01\x01\x03\0\0\0\0\0\0\0\0");
     elf[16..18].copy_from_slice(&2_u16.to_le_bytes());
     let machine: u16 = match architecture {
@@ -73,7 +89,9 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
     elf[32..40].copy_from_slice(&64_u64.to_le_bytes());
     elf[52..54].copy_from_slice(&64_u16.to_le_bytes());
     elf[54..56].copy_from_slice(&56_u16.to_le_bytes());
-    elf[56..58].copy_from_slice(&2_u16.to_le_bytes());
+    elf[56..58].copy_from_slice(
+        &(if plan.packet.is_some() { 3_u16 } else { 2_u16 }).to_le_bytes(),
+    );
     // Both load segments have the same file-to-address mapping; text is RX,
     // register banks and linear memory are RW. BSS is zeroed by the loader.
     for (header, offset, file_bytes, memory_bytes, flags) in [
@@ -102,6 +120,29 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
             .copy_from_slice(&(PAGE as u64).to_le_bytes());
     }
     elf[PAGE..PAGE + text.len()].copy_from_slice(text);
+    if let Some(packet) = &plan.packet {
+        let header = 176;
+        let address = crate::executable::packet::ADDRESS;
+        let size = packet.bytes.len().max(1) as u64;
+        elf[header..header + 4].copy_from_slice(&1_u32.to_le_bytes());
+        elf[header + 4..header + 8].copy_from_slice(&4_u32.to_le_bytes());
+        elf[header + 8..header + 16]
+            .copy_from_slice(&(packet_offset as u64).to_le_bytes());
+        elf[header + 16..header + 24].copy_from_slice(&address.to_le_bytes());
+        elf[header + 24..header + 32].copy_from_slice(&address.to_le_bytes());
+        elf[header + 32..header + 40].copy_from_slice(&size.to_le_bytes());
+        elf[header + 40..header + 48].copy_from_slice(&size.to_le_bytes());
+        elf[header + 48..header + 56]
+            .copy_from_slice(&(PAGE as u64).to_le_bytes());
+        elf[packet_offset..packet_offset + packet.bytes.len()]
+            .copy_from_slice(&packet.bytes);
+        elf[layout.file_offset..layout.file_offset + 8]
+            .copy_from_slice(&packet.bound.token.to_le_bytes());
+        for (register, value) in &packet.registers {
+            let offset = layout.file_offset + usize::from(register.number()) * 8;
+            elf[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        }
+    }
     let stack_slot =
         layout.file_offset + usize::from(Register::R30.number()) * 8;
     elf[stack_slot..stack_slot + 8]
@@ -110,6 +151,6 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
         layout.file_offset + crate::file::Region::IndirectDispatch.offset();
     elf[dispatch_slot..dispatch_slot + 8]
         .copy_from_slice(&(TEXT_ADDRESS + dispatcher as u64).to_le_bytes());
-    elf[linear_offset..].copy_from_slice(&plan.data);
+    elf[linear_offset..length].copy_from_slice(&plan.data);
     Ok(elf)
 }

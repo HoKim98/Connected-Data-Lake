@@ -1525,3 +1525,105 @@ fn dead_private_values_share_a_word_below_the_guest_frame() {
         "eight overlapping values require eight words"
     );
 }
+
+#[test]
+fn relocated_data_addresses_keep_their_private_snapshot() {
+    if !privileged("relocated_data_addresses_keep_their_private_snapshot") {
+        return;
+    }
+    let mut attribute = [0_u8; 160];
+    attribute[..4].copy_from_slice(&2_u32.to_ne_bytes());
+    attribute[4..8].copy_from_slice(&4_u32.to_ne_bytes());
+    attribute[8..12].copy_from_slice(&8_u32.to_ne_bytes());
+    attribute[12..16].copy_from_slice(&1_u32.to_ne_bytes());
+    // SAFETY: the fixed attribute buffer describes one owned array value.
+    let descriptor = unsafe {
+        libc::syscall(libc::SYS_bpf, 0, attribute.as_ptr(), attribute.len())
+    };
+    assert!(descriptor >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: MAP_CREATE returned this new descriptor to the test.
+    let map = unsafe { OwnedFd::from_raw_fd(descriptor as i32) };
+    for symbolic in [false, true] {
+        let mut machine = Machine::default();
+        machine.open(0).unwrap();
+        let address = if symbolic {
+            OpCode::DataAddress(operands::DataAddress {
+                into: integer(Register::R0),
+                target_index: 0,
+                target_offset: 0,
+            })
+        } else {
+            OpCode::Xpcadd(operands::Xpcadd {
+                into: integer(Register::R0),
+                address: 0,
+            })
+        };
+        let slot = polyasm_format::spill::Slot { index: u16::MAX };
+        for opcode in [
+            address,
+            OpCode::XSpill64(operands::XSpill64 {
+                value: integer(Register::R0),
+                slot,
+            }),
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R0),
+                immediate: 0,
+            }),
+            OpCode::XRestore64(operands::XRestore64 {
+                answer: integer(Register::R0),
+                slot,
+            }),
+            OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
+                value: integer(Register::R0),
+                base: integer(Register::R0),
+                displacement: 0,
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ] {
+            machine.emit(&opcode).unwrap();
+        }
+        machine.close().unwrap();
+        if symbolic {
+            machine
+                .bind_data(polytime_machine_ebpf::DataBinding {
+                    target_index: 0,
+                    base_offset: 0,
+                })
+                .unwrap();
+        }
+        let mut words = machine.instructions().to_vec();
+        let site = machine.data_relocations()[0].at as usize;
+        words[site].registers |= 2 << 4;
+        words[site].immediate = map.as_raw_fd();
+        let program = load(Loading {
+            words: &words,
+            program_type: ProgramType::Xdp,
+        })
+        .unwrap();
+        for value in [42_u64, 100] {
+            let key = 0_u32;
+            let mut update = [0_u8; 160];
+            update[..4]
+                .copy_from_slice(&(map.as_raw_fd() as u32).to_ne_bytes());
+            update[8..16].copy_from_slice(
+                &(std::ptr::from_ref(&key).addr() as u64).to_ne_bytes(),
+            );
+            update[16..24].copy_from_slice(
+                &(std::ptr::from_ref(&value).addr() as u64).to_ne_bytes(),
+            );
+            // SAFETY: key and value live through this synchronous update.
+            let status = unsafe {
+                libc::syscall(libc::SYS_bpf, 2, update.as_ptr(), update.len())
+            };
+            assert_eq!(status, 0, "{}", io::Error::last_os_error());
+            assert_eq!(
+                run(Running {
+                    program: &program,
+                    packet: &[0; 64],
+                    linear_bytes: None
+                }),
+                value as u32
+            );
+        }
+    }
+}

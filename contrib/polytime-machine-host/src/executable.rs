@@ -4,6 +4,10 @@
 //! the selected record, and exits with the low byte of integer register R0.
 //! Guest host-service imports require a service runtime and are refused here.
 
+pub(crate) mod packet;
+
+pub use packet::Input as PacketInput;
+
 use alloc::{vec, vec::Vec};
 use polyasm_format::{
     ir::{Program as _, Site},
@@ -48,6 +52,18 @@ pub struct Build<'a> {
 impl Build<'_> {
     /// Compiles every reachable record and links a static executable.
     pub fn build(self) -> Result<Vec<u8>> {
+        self.compile(None)
+    }
+
+    /// Binds independently owned packet storage and initial scalar arguments.
+    pub fn with_packet(self, input: PacketInput<'_>) -> Result<Vec<u8>> {
+        if self.architecture != Architecture::X86_64 {
+            bail!(Unsupported, "this CPU has no standalone packet ABI")
+        }
+        self.compile(Some(packet::Owned::new(input)?))
+    }
+
+    fn compile(self, packet: Option<packet::Owned>) -> Result<Vec<u8>> {
         let opened = container::decode(self.container).map_err(|failure| {
             error!(InvalidData, "invalid PolyASM container: {failure}")
         })?;
@@ -146,6 +162,7 @@ impl Build<'_> {
                 })
                 .collect(),
             memory_bytes,
+            packet,
         };
         match self.architecture {
             Architecture::X86_64 => {
@@ -172,6 +189,7 @@ pub(crate) struct Plan {
     pub(crate) data_placements: Vec<link::DataPlacement>,
     pub(crate) function_entries: Vec<FunctionEntry>,
     pub(crate) memory_bytes: u64,
+    pub(crate) packet: Option<packet::Owned>,
 }
 
 pub(crate) struct FunctionEntry {

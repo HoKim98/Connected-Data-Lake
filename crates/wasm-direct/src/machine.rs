@@ -195,12 +195,12 @@ impl Selection {
         if !self.machine_register.is_empty()
             && !matches!(
                 target,
-                Target::Ubpf | Target::Verilog | Target::Shader
+                Target::Ubpf | Target::Verilog | Target::Shader | Target::X86_64
             )
         {
             bail!(
                 InvalidInput,
-                "initial register values require ubpf, verilog or shader"
+                "initial register values require ubpf, verilog, shader or an x86_64 packet invocation"
             )
         }
         if (self.machine_memory.is_some()
@@ -331,6 +331,10 @@ impl Selection {
                     output: &output,
                     target,
                     entry: self.machine_record,
+                    inputs: cpu::Inputs {
+                        packet: &self.packet,
+                        registers: &self.machine_register,
+                    },
                 })?;
                 continue;
             }
@@ -441,6 +445,10 @@ impl Selection {
                     samples: 1,
                     entry: self.machine_record,
                     vm: &self.vm,
+                    inputs: cpu::Inputs {
+                        packet: &self.packet,
+                        registers: &self.machine_register,
+                    },
                 })?;
                 continue;
             }
@@ -730,6 +738,10 @@ impl Selection {
                         samples,
                         entry: self.machine_record,
                         vm: &self.vm,
+                        inputs: cpu::Inputs {
+                            packet: &self.packet,
+                            registers: &self.machine_register,
+                        },
                     })?,
                     "process-including-startup".to_string(),
                 )

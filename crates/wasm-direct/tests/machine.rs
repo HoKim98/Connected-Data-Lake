@@ -2283,3 +2283,62 @@ fn qemu_system_rejects_polyasm_linux_entries_before_launch() {
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn x86_packet_loads_distinguish_aliases_bounds_and_invalid_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let packet = directory.path().join("packet.bin");
+    std::fs::write(&packet, [0xfd]).unwrap();
+    for (name, displacement, invalidate, expected) in [
+        ("aliased", 0, false, "253"),
+        ("past-end", 1, false, "0"),
+        ("negative", -1, false, "0"),
+        ("wrong-context", 0, true, "125"),
+    ] {
+        let mut rows = vec![OpCode::Xmov(operands::Xmov {
+            into: integer(Register::R7),
+            from: integer(Register::R0),
+        })];
+        if invalidate {
+            rows.push(OpCode::Xzero(operands::Xzero {
+                into: integer(Register::R7),
+            }));
+        }
+        rows.extend([
+            OpCode::PacketDataLoad8Abs(operands::PacketDataLoad8Abs {
+                answer: integer(Register::R7),
+                context: integer(Register::R7),
+                displacement,
+            }),
+            OpCode::Xmov(operands::Xmov {
+                into: integer(Register::R0),
+                from: integer(Register::R7),
+            }),
+            OpCode::Ret(operands::Ret {}),
+        ]);
+        let source = fixture(Fixture {
+            directory: directory.path(),
+            name,
+            returns: &[ScalarType::I64],
+            rows: &rows,
+        });
+        let artifact = directory.path().join(name).with_extension("elf");
+        success(run(Run {
+            source: &source,
+            arguments: &["build", "--machine", "x86_64", "--machine-packet",
+                packet.to_str().unwrap(), "--machine-output", artifact.to_str().unwrap()],
+        }));
+        success(run(Run {
+            source: &artifact,
+            arguments: &["run", "--machine", "x86_64", "--machine-expect-exit", expected],
+        }));
+        if displacement != 0 {
+            assert!(!run(Run {
+                source: &artifact,
+                arguments: &["run", "--machine", "x86_64", "--machine-expect-exit", "253"],
+            }).status.success());
+        }
+        assert_eq!(std::fs::read(&packet).unwrap(), [0xfd]);
+    }
+}
