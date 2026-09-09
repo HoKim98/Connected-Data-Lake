@@ -589,7 +589,7 @@ fn private_capacity_counts_distinct_identities_and_the_complete_frame_peak() {
         machine
             .emit(&OpCode::Xconst64(operands::Xconst64 {
                 into: integer(Register::R0),
-                immediate: 2,
+                immediate: 0x1_0000_0002,
             }))
             .unwrap();
         machine
@@ -609,6 +609,18 @@ fn private_capacity_counts_distinct_identities_and_the_complete_frame_peak() {
                         index: u16::MAX - identity,
                     },
                     value: integer(Register::R0),
+                }))
+                .unwrap();
+        }
+        // Keep every identity live until all stores have completed. Dead
+        // values can share a word, but this complete snapshot cannot.
+        for identity in 0..count {
+            machine
+                .emit(&OpCode::XRestore64(operands::XRestore64 {
+                    slot: polyasm_format::spill::Slot {
+                        index: u16::MAX - identity,
+                    },
+                    answer: integer(Register::R0),
                 }))
                 .unwrap();
         }
@@ -734,7 +746,7 @@ fn native_call_depth_and_combined_private_capacity_are_admitted_before_loading()
             machine
                 .emit(&OpCode::Xconst64(operands::Xconst64 {
                     into: integer(Register::R0),
-                    immediate: 2,
+                    immediate: 0x1_0000_0002,
                 }))
                 .unwrap();
             machine
@@ -1347,4 +1359,169 @@ fn caller_owned_window_and_private_slots_are_disjoint() {
             if length < 16 { 1 } else { 2 }
         );
     }
+}
+
+#[test]
+fn conditional_moves_preserve_all_input_aliases_and_condition_widths() {
+    if !privileged(
+        "conditional_moves_preserve_all_input_aliases_and_condition_widths",
+    ) {
+        return;
+    }
+    let values = [0_u64, 1, 1_u64 << 32, 0x7123_4567_89ab_cdef];
+    for wide in [false, true] {
+        for into in 0..4 {
+            for condition in 0..4 {
+                for when_true in 0..4 {
+                    for when_false in 0..4 {
+                        for rotation in 0..4 {
+                            let value =
+                                |index: usize| values[(index + rotation) % 4];
+                            let active = if wide {
+                                value(condition) != 0
+                            } else {
+                                value(condition) as u32 != 0
+                            };
+                            let expected = value(if active {
+                                when_true
+                            } else {
+                                when_false
+                            });
+                            let register =
+                                |index: usize| integer(Register::EVERY[index]);
+                            let mut rows = (0..4)
+                                .map(|index| {
+                                    OpCode::Xconst64(operands::Xconst64 {
+                                        into: register(index),
+                                        immediate: value(index) as i64,
+                                    })
+                                })
+                                .collect::<Vec<_>>();
+                            rows.push(if wide {
+                                OpCode::XSelect64(operands::XSelect64 {
+                                    into: register(into),
+                                    condition: register(condition),
+                                    if_true: register(when_true),
+                                    if_false: register(when_false),
+                                })
+                            } else {
+                                OpCode::XSelect32(operands::XSelect32 {
+                                    into: register(into),
+                                    condition: register(condition),
+                                    if_true: register(when_true),
+                                    if_false: register(when_false),
+                                })
+                            });
+                            rows.extend([
+                                OpCode::Xconst64(operands::Xconst64 {
+                                    into: integer(Register::R8),
+                                    immediate: expected as i64,
+                                }),
+                                OpCode::Xeq64(operands::Xeq64 {
+                                    into: integer(Register::R0),
+                                    lhs: register(into),
+                                    rhs: integer(Register::R8),
+                                }),
+                                OpCode::Ret(operands::Ret {}),
+                            ]);
+                            let words = emitted(&rows);
+                            assert_eq!(selected(&rows), words);
+                            let program = load(Loading {
+                                words: &words,
+                                program_type: ProgramType::Xdp,
+                            })
+                            .unwrap();
+                            assert_eq!(
+                                run(Running {
+                                    program: &program,
+                                    packet: &[2; 64],
+                                    linear_bytes: None,
+                                }),
+                                1,
+                                "wide={wide}, into={into}, condition={condition}, true={when_true}, false={when_false}, rotation={rotation}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dead_private_values_share_a_word_below_the_guest_frame() {
+    if !privileged("dead_private_values_share_a_word_below_the_guest_frame") {
+        return;
+    }
+    let mut rows = vec![
+        OpCode::StackAlloc32(operands::StackAlloc32 { word: 440 }),
+        OpCode::Xconst64(operands::Xconst64 {
+            into: integer(Register::R0),
+            immediate: 0,
+        }),
+    ];
+    for index in 0..8 {
+        let slot = polyasm_format::spill::Slot { index };
+        rows.extend([
+            OpCode::Xconst64(operands::Xconst64 {
+                into: integer(Register::R1),
+                immediate: 0x1_0000_0000 + i64::from(index) + 1,
+            }),
+            OpCode::XSpill64(operands::XSpill64 {
+                value: integer(Register::R1),
+                slot,
+            }),
+            OpCode::XRestore64(operands::XRestore64 {
+                answer: integer(Register::R2),
+                slot,
+            }),
+            OpCode::Xadd64(operands::Xadd64 {
+                into: integer(Register::R0),
+                lhs: integer(Register::R0),
+                rhs: integer(Register::R2),
+            }),
+        ]);
+    }
+    rows.push(OpCode::Ret(operands::Ret {}));
+    let words = emitted(&rows);
+    assert_eq!(selected(&rows), words);
+    let program = load(Loading {
+        words: &words,
+        program_type: ProgramType::Xdp,
+    })
+    .unwrap();
+    assert_eq!(
+        run(Running {
+            program: &program,
+            packet: &[2; 64],
+            linear_bytes: None,
+        }),
+        36
+    );
+
+    let mut machine = Machine::default();
+    machine.open(0).unwrap();
+    machine.emit(&rows[0]).unwrap();
+    machine.emit(&rows[2]).unwrap();
+    for index in 0..8 {
+        machine
+            .emit(&OpCode::XSpill64(operands::XSpill64 {
+                value: integer(Register::R1),
+                slot: polyasm_format::spill::Slot { index },
+            }))
+            .unwrap();
+    }
+    for index in 0..8 {
+        machine
+            .emit(&OpCode::XRestore64(operands::XRestore64 {
+                answer: integer(Register::R2),
+                slot: polyasm_format::spill::Slot { index },
+            }))
+            .unwrap();
+    }
+    machine.emit(&OpCode::Ret(operands::Ret {})).unwrap();
+    assert!(
+        machine.close().is_err(),
+        "eight overlapping values require eight words"
+    );
 }

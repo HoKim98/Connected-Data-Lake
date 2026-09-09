@@ -326,6 +326,15 @@ pub trait Program {
     /// against the one the row states for the one row that states one.
     fn counter(&self, site: Site) -> Option<u32>;
 
+    /// Answers a linked address separately from its symbolic record identity.
+    ///
+    /// Zero is a valid address. None means the program has not resolved this
+    /// site; changing its target must invalidate the previous resolution.
+    #[inline]
+    fn linked_address(&self, _site: Site) -> Option<u32> {
+        None
+    }
+
     /// Writes one step back over the one at that index.
     ///
     /// The other half of a rewrite, and the only method that changes the

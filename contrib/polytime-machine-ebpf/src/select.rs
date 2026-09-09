@@ -1425,6 +1425,34 @@ impl<'a, S: Sink> Assembler<'a, S> {
         if when_true == when_false {
             return self.stage(into, when_true);
         }
+        if into == condition {
+            // Test the original condition before either answer overwrites it.
+            // The two moves are on exclusive paths, so an answer may also
+            // alias either source without requiring a scratch register.
+            self.put(Insn::new(
+                class | OP_JNE | SOURCE_IMMEDIATE,
+                condition,
+                0,
+                2,
+                0,
+            ))?;
+            self.put(Insn::new(
+                ALU64 | OP_MOV | SOURCE_REGISTER,
+                into,
+                when_false,
+                0,
+                0,
+            ))?;
+            self.put(Insn::new(JMP | OP_JA, 0, 0, 1, 0))?;
+            self.put(Insn::new(
+                ALU64 | OP_MOV | SOURCE_REGISTER,
+                into,
+                when_true,
+                0,
+                0,
+            ))?;
+            return Ok(());
+        }
         let (first, skipped, transfer) = if into == when_false {
             (when_false, when_true, OP_JEQ)
         } else {

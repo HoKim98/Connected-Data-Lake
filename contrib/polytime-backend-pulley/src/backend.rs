@@ -629,6 +629,7 @@ mod tests {
             step: 0,
             target: None,
             address: 0,
+            address_resolved: false,
             table: 0,
             table_len: 0,
             mask: 0,

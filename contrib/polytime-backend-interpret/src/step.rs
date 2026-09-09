@@ -1726,11 +1726,17 @@ where
             Next::Onward
         }
         Opcode::DataAddress => {
-            write(environment, step.regs[0], u64::from(step.target_index))?;
+            if !step.address_resolved {
+                bail!(InvalidData, "a data address has no linked placement")
+            }
+            write(environment, step.regs[0], u64::from(step.address))?;
             Next::Onward
         }
         Opcode::FunctionAddress => {
-            write(environment, step.regs[0], u64::from(step.target_index))?;
+            if !step.address_resolved {
+                bail!(InvalidData, "a function address has no linked placement")
+            }
+            write(environment, step.regs[0], u64::from(step.address))?;
             Next::Onward
         }
         Opcode::MemoryCopy => {

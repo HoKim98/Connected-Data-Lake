@@ -199,8 +199,12 @@ fn check(case: &Case) {
         assert_ne!(start, 1);
         assert_eq!(named.effective_address, start + expected);
         assert_eq!(bodies.steps()[1].address, start + expected);
+        assert_eq!(bodies.linked_address(site), Some(start + expected));
+        assert_eq!(Bodies::from_ir(&bodies).unwrap().linked_address(site),
+            Some(start + expected));
     } else {
         assert!(original.is_empty());
+        assert_eq!(bodies.linked_address(site), None);
     }
     let row = bodies.at(site).unwrap();
     match row {
@@ -295,6 +299,7 @@ fn check(case: &Case) {
     };
     replaced.replace(site, &replacement).unwrap();
     assert_eq!(replaced.at(site), Some(replacement));
+    assert_eq!(replaced.linked_address(site), None);
     assert_eq!(replaced.address_relocations(), original);
     let roundtrip = Bodies::from_ir(&replaced).unwrap();
     assert_eq!(roundtrip.at(site), Some(replacement));
@@ -398,7 +403,15 @@ fn actual_llvm_address_operands_equal_original_relocations() {
             i128::from(original.target_offset) + i128::from(original.addend),
         )
         .unwrap();
-        let (ordinal, offset) = match bodies.at(named.site).unwrap() {
+        // Provenance names the original image record. Program sites index
+        // defined bodies, so imports may separate these two numberings.
+        let site = Site {
+            record: u32::try_from(bodies.bodies().iter()
+                .position(|body| body.record == named.site.record).unwrap()).unwrap(),
+            index: named.site.index,
+        };
+        assert_eq!(bodies.linked_address(site), Some(named.effective_address));
+        let (ordinal, offset) = match bodies.at(site).unwrap() {
             OpCode::DataAddress(row) => (row.target_index, row.target_offset),
             OpCode::FunctionAddress(row) => {
                 functions += 1;

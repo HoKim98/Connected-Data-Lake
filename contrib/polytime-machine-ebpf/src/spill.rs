@@ -29,6 +29,7 @@ pub(crate) struct Resolving<'a> {
 enum Address {
     #[default]
     Other,
+    Constant(i16),
     Borrowed(i16),
     Stack(i16),
     UnknownBorrowed,
@@ -36,15 +37,31 @@ enum Address {
 }
 
 impl Address {
+    fn constant(value: i64) -> Self {
+        i16::try_from(value)
+            .map(Self::Constant)
+            .unwrap_or(Self::Other)
+    }
+
     fn join(self, incoming: Self) -> Self {
         if self == incoming {
             self
+        } else if matches!(self, Self::Other | Self::Constant(_))
+            && matches!(incoming, Self::Other | Self::Constant(_))
+        {
+            Self::Other
         } else if matches!(
             self,
-            Self::Other | Self::Borrowed(_) | Self::UnknownBorrowed
+            Self::Other
+                | Self::Constant(_)
+                | Self::Borrowed(_)
+                | Self::UnknownBorrowed
         ) && matches!(
             incoming,
-            Self::Other | Self::Borrowed(_) | Self::UnknownBorrowed
+            Self::Other
+                | Self::Constant(_)
+                | Self::Borrowed(_)
+                | Self::UnknownBorrowed
         ) {
             Self::UnknownBorrowed
         } else {
@@ -54,6 +71,9 @@ impl Address {
 
     fn adjusted(self, displacement: i64) -> Self {
         match self {
+            Self::Constant(value) => {
+                Self::constant(i64::from(value).wrapping_add(displacement))
+            }
             Self::Borrowed(offset) => i64::from(offset)
                 .checked_add(displacement)
                 .and_then(|value| i16::try_from(value).ok())
@@ -108,6 +128,111 @@ struct Arrival<'a> {
     states: &'a mut [Option<State>],
     destination: usize,
     state: State,
+}
+
+struct Following<'a> {
+    code: &'a [Insn],
+    index: usize,
+}
+
+fn next_steps(following: Following<'_>) -> Result<[Option<usize>; 2]> {
+    let Following { code, index } = following;
+    let instruction = code[index];
+    let operation = instruction.opcode & 0xf0;
+    let jump = matches!(instruction.opcode & 7, 5 | 6);
+    if jump && operation == 0x90 {
+        return Ok([None; 2]);
+    }
+    let mut next = [(index + 1 < code.len()).then_some(index + 1), None];
+    if jump && operation != 0x80 {
+        let displacement = if instruction.opcode == 0x06 {
+            i64::from(instruction.immediate)
+        } else {
+            i64::from(instruction.offset)
+        };
+        let destination = usize::try_from(index as i64 + 1 + displacement)
+            .ok()
+            .filter(|destination| *destination < code.len())
+            .ok_or_else(|| {
+                error!(InvalidInput, "private storage branch leaves its record")
+            })?;
+        next[1] = Some(destination);
+        if operation == 0 {
+            next[0] = None;
+        }
+    }
+    Ok(next)
+}
+
+struct Packing<'a> {
+    stored: &'a [Option<usize>],
+    restored: &'a [Option<usize>],
+    successors: &'a [[Option<usize>; 2]],
+    count: usize,
+}
+
+/// Reuse an inaccessible word only after its previous value is dead on
+/// every outgoing path. Semantic slot identities and initialization proofs
+/// stay separate; only the final native displacements share storage.
+fn pack<const STEPS: usize>(packing: Packing<'_>) -> ([u8; PRIVATE_SLOTS], u8) {
+    let Packing {
+        stored,
+        restored,
+        successors,
+        count,
+    } = packing;
+    if stored.iter().chain(restored).all(Option::is_none) {
+        return ([0; PRIVATE_SLOTS], 0);
+    }
+    let mut live = [0_u64; STEPS];
+    let mut conflicts = [0_u64; PRIVATE_SLOTS];
+    loop {
+        let mut changed = false;
+        for index in (0..stored.len()).rev() {
+            let mut before = successors[index]
+                .iter()
+                .flatten()
+                .fold(0_u64, |held, next| held | live[*next]);
+            if let Some(slot) = stored[index] {
+                let others = before & !(1_u64 << slot);
+                conflicts[slot] |= others;
+                for (other, conflict) in
+                    conflicts.iter_mut().enumerate().take(count)
+                {
+                    if others & (1_u64 << other) != 0 {
+                        *conflict |= 1_u64 << slot;
+                    }
+                }
+                before &= !(1_u64 << slot);
+            }
+            if let Some(slot) = restored[index] {
+                before |= 1_u64 << slot;
+            }
+            changed |= live[index] != before;
+            live[index] = before;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut colors = [u8::MAX; PRIVATE_SLOTS];
+    let mut words = 0;
+    for _ in 0..count {
+        let slot = (0..count)
+            .filter(|slot| colors[*slot] == u8::MAX)
+            .max_by_key(|slot| conflicts[*slot].count_ones())
+            .unwrap();
+        let mut unavailable = 0_u64;
+        for (other, color) in colors.iter().enumerate().take(count) {
+            if conflicts[slot] & (1_u64 << other) != 0 && *color != u8::MAX {
+                unavailable |= 1_u64 << color;
+            }
+        }
+        let color = unavailable.trailing_ones() as u8;
+        colors[slot] = color;
+        words = words.max(color + 1);
+    }
+    (colors, words)
 }
 
 fn arrive(arrival: Arrival<'_>) -> Result<bool> {
@@ -172,7 +297,7 @@ fn access(accessing: Accessing<'_>) -> Result<()> {
         }
     }
     match state.registers[base].adjusted(i64::from(instruction.offset)) {
-        Address::Other => {
+        Address::Other | Address::Constant(_) => {
             if load {
                 state.registers[destination] = Address::Other;
             }
@@ -263,10 +388,33 @@ fn advance(advancing: Advancing<'_>) -> Result<()> {
         4 | 7 => {
             let value = match instruction.opcode {
                 0xbf => state.registers[source],
+                0xb7 => Address::constant(i64::from(instruction.immediate)),
+                0xb4 => {
+                    Address::constant(i64::from(instruction.immediate as u32))
+                }
                 0x07 => state.registers[destination]
                     .adjusted(i64::from(instruction.immediate)),
                 0x17 => state.registers[destination]
                     .adjusted(-i64::from(instruction.immediate)),
+                0x0f | 0x1f
+                    if matches!(
+                        state.registers[source],
+                        Address::Constant(_)
+                    ) =>
+                {
+                    let Address::Constant(value) = state.registers[source]
+                    else {
+                        unreachable!()
+                    };
+                    let displacement = i64::from(value);
+                    state.registers[destination].adjusted(
+                        if instruction.opcode == 0x1f {
+                            -displacement
+                        } else {
+                            displacement
+                        },
+                    )
+                }
                 _ if instruction.opcode & 0xf0 == 0xb0 => Address::Other,
                 _ => {
                     let held = state.registers[destination];
@@ -275,16 +423,23 @@ fn advance(advancing: Advancing<'_>) -> Result<()> {
                     } else {
                         Address::Other
                     };
-                    if held == Address::Other && incoming == Address::Other {
+                    if matches!(held, Address::Other | Address::Constant(_))
+                        && matches!(
+                            incoming,
+                            Address::Other | Address::Constant(_)
+                        )
+                    {
                         Address::Other
                     } else if matches!(
                         held,
                         Address::Other
+                            | Address::Constant(_)
                             | Address::Borrowed(_)
                             | Address::UnknownBorrowed
                     ) && matches!(
                         incoming,
                         Address::Other
+                            | Address::Constant(_)
                             | Address::Borrowed(_)
                             | Address::UnknownBorrowed
                     ) {
@@ -366,6 +521,7 @@ pub(crate) fn resolve<const STEPS: usize>(
         restored[index] = restore
             .and_then(|slot| names.iter().position(|name| *name == Some(slot)));
     }
+    let mut successors = [[None; 2]; STEPS];
     let mut states = [None; STEPS];
     states[0] = Some(State::ENTRY);
     loop {
@@ -383,51 +539,46 @@ pub(crate) fn resolve<const STEPS: usize>(
                 state.registers[usize::from(instruction.destination())] =
                     state.private[slot];
             } else {
-                advance(Advancing {
+                let advanced = advance(Advancing {
                     instruction,
                     state: &mut state,
                     peak: &mut frame_peak,
-                })?;
-            }
-            let operation = instruction.opcode & 0xf0;
-            let jump = matches!(instruction.opcode & 7, 5 | 6);
-            if jump && operation == 0x90 {
-                continue;
-            }
-            if jump && operation != 0x80 {
-                let displacement = if instruction.opcode == 0x06 {
-                    i64::from(instruction.immediate)
-                } else {
-                    i64::from(instruction.offset)
-                };
-                let destination = usize::try_from(
-                    index as i64 + 1 + displacement,
-                )
-                .map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "private storage branch precedes its record"
-                    )
-                })?;
-                if destination >= code.len() {
-                    bail!(
-                        InvalidInput,
-                        "private storage branch leaves its record"
-                    )
+                });
+                #[cfg(feature = "tracing")]
+                if let Err(error) = &advanced {
+                    ::tracing::debug!(
+                        index,
+                        ?instruction,
+                        registers = ?state.registers,
+                        ?error,
+                        "private storage address proof failed"
+                    );
                 }
+                advanced?;
+                // LD_IMM64 owns both instruction words. Only a literal whose
+                // complete value fits a displacement can refine an address;
+                // pseudo map and symbol loads are not numeric constants.
+                if instruction.opcode == 0x18 && instruction.source() == 0 {
+                    let upper = code
+                        .get(index + 1)
+                        .filter(|upper| upper.opcode == 0)
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidInput,
+                                "a wide constant has no second word"
+                            )
+                        })?;
+                    let value = u64::from(instruction.immediate as u32)
+                        | (u64::from(upper.immediate as u32) << 32);
+                    state.registers[usize::from(instruction.destination())] =
+                        Address::constant(value as i64);
+                }
+            }
+            successors[index] = next_steps(Following { code, index })?;
+            for destination in successors[index].into_iter().flatten() {
                 changed |= arrive(Arrival {
                     states: &mut states[..code.len()],
                     destination,
-                    state,
-                })?;
-                if operation == 0 {
-                    continue;
-                }
-            }
-            if index + 1 < code.len() {
-                changed |= arrive(Arrival {
-                    states: &mut states[..code.len()],
-                    destination: index + 1,
                     state,
                 })?;
             }
@@ -446,6 +597,37 @@ pub(crate) fn resolve<const STEPS: usize>(
             }
         }
     }
+    // A restore whose reaching stores all carry the same complete literal
+    // needs no native stack read. Keep its instruction slot so branches and
+    // relocations retain their original destinations.
+    for index in 0..code.len() {
+        if let (Some(slot), Some(state)) = (restored[index], states[index])
+            && let Address::Constant(value) = state.private[slot]
+        {
+            code[index] = Insn::new(
+                0xb7,
+                code[index].destination(),
+                0,
+                0,
+                i32::from(value),
+            );
+            restored[index] = None;
+        }
+    }
+    for index in 0..code.len() {
+        if let Some(slot) = stored[index]
+            && !restored[..code.len()].contains(&Some(slot))
+        {
+            code[index] = Insn::new(0x05, 0, 0, 0, 0);
+            stored[index] = None;
+        }
+    }
+    let (colors, words) = pack::<STEPS>(Packing {
+        stored: &stored[..code.len()],
+        restored: &restored[..code.len()],
+        successors: &successors[..code.len()],
+        count,
+    });
     let base = frame_peak
         .checked_add(7)
         .map(|bytes| bytes & !7)
@@ -455,12 +637,13 @@ pub(crate) fn resolve<const STEPS: usize>(
                 "the native frame extent overflowed before private storage"
             )
         })?;
-    let peak = base.checked_add(count as u32 * 8).filter(|peak| *peak <= ceiling).ok_or_else(|| {
-        error!(Unsupported, "guest frame, call arguments and private slots exceed the native stack capacity")
+    let peak = base.checked_add(u32::from(words) * 8).filter(|peak| *peak <= ceiling).ok_or_else(|| {
+        error!(Unsupported, "guest frame ({base} bytes), call arguments and private slots ({words} words) exceed the native stack capacity ({ceiling} bytes)")
     })?;
     for index in 0..code.len() {
         if let Some(slot) = stored[index].or(restored[index]) {
-            code[index].offset = -((base + (slot as u32 + 1) * 8) as i16);
+            code[index].offset =
+                -((base + (u32::from(colors[slot]) + 1) * 8) as i16);
         }
     }
     Ok(peak)
@@ -539,4 +722,51 @@ pub(crate) fn calls(calls: Calls<'_>) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_width_literals_refine_frame_displacements() {
+        for (low, high, admitted) in
+            [(16, 0, true), (16, 1, false), (-16, -1, false)]
+        {
+            let mut code = [
+                Insn::new(0xbf, 1, 10, 0, 0),
+                Insn::new(0x07, 1, 0, 0, -32),
+                Insn::new(0x18, 2, 0, 0, low),
+                Insn::new(0, 0, 0, 0, high),
+                Insn::new(0x0f, 1, 2, 0, 0),
+                Insn::new(0x7a, 1, 0, 0, 42),
+                Insn::new(0x95, 0, 0, 0, 0),
+            ];
+            let result = resolve::<7>(Resolving {
+                code: &mut code,
+                spills: &[None; 7],
+                restores: &[None; 7],
+                frame_peak: 32,
+                ceiling: 32,
+                protect_borrowed: true,
+            });
+            assert_eq!(result.is_ok(), admitted, "literal {high}:{low}");
+        }
+    }
+
+    #[test]
+    fn differing_scalar_constants_cannot_prove_a_pointer_displacement() {
+        let joined = Address::Constant(8).join(Address::Constant(16));
+        assert_eq!(joined, Address::Other);
+        let mut state = State::ENTRY;
+        state.registers[1] = Address::Stack(-32);
+        state.registers[2] = joined;
+        advance(Advancing {
+            instruction: Insn::new(0x0f, 1, 2, 0, 0),
+            state: &mut state,
+            peak: &mut 32,
+        })
+        .unwrap();
+        assert_eq!(state.registers[1], Address::UnknownStack);
+    }
 }

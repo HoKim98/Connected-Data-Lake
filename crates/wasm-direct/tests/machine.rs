@@ -295,6 +295,18 @@ fn independent_bpf_packet_context_survives_artifact_roundtrips() {
                 arguments: &arguments,
             }));
             assert_eq!(std::fs::read(&output).unwrap(), bytes);
+            #[cfg(feature = "bench")]
+            {
+                let measurements = directory.path().join("PERF.csv");
+                let mut benchmarking = arguments.clone();
+                benchmarking[0] = "bench";
+                benchmarking.extend_from_slice(&[
+                    "--sample-size", "3", "--machine-perf",
+                    measurements.to_str().unwrap(),
+                ]);
+                success(run(Run { source, arguments: &benchmarking }));
+                assert_eq!(std::fs::read(&output).unwrap(), bytes);
+            }
             arguments.extend_from_slice(&["--machine-register", "r0=0"]);
             assert!(
                 !run(Run {
@@ -364,7 +376,32 @@ fn independent_bpf_artifacts_preserve_inputs_and_memory() {
         arguments: &arguments,
     }));
     bytes[8..].copy_from_slice(&42_u64.to_le_bytes());
-    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    let actual = std::fs::read(&output).unwrap();
+    let artifact_bytes = std::fs::read(&artifact).unwrap();
+    let decoded = polytime_machine_linux::Program::decode(&artifact_bytes).unwrap();
+    let mut expected = decoded.linked_data().unwrap().bytes.clone();
+    expected[..bytes.len()].copy_from_slice(&bytes);
+    assert_eq!(actual.len(), expected.len());
+    assert!(actual == expected, "the full owned window must preserve its prefix and tail");
+    success(run(Run {
+        source: &source,
+        arguments: &arguments,
+    }));
+    assert!(std::fs::read(&output).unwrap() == actual,
+        "direct and artifact execution must save the same window");
+    #[cfg(feature = "bench")]
+    for input in [&source, &artifact] {
+        let measurements = directory.path().join("PERF.csv");
+        let mut benchmarking = arguments.clone();
+        benchmarking[0] = "bench";
+        benchmarking.extend_from_slice(&[
+            "--sample-size", "3", "--machine-perf",
+            measurements.to_str().unwrap(),
+        ]);
+        success(run(Run { source: input, arguments: &benchmarking }));
+        assert!(std::fs::read(&output).unwrap() == expected,
+            "each sample must restart from the initial memory");
+    }
     let malformed = directory.path().join("incomplete.bpf");
     let mut raw = std::fs::read(&artifact).unwrap();
     raw.pop();
@@ -976,6 +1013,25 @@ fn dpu_runs_real_aarch64_code_in_qemu() {
         source: &source,
         arguments: &["run", "--machine", "dpu", "--machine-expect-exit", "42"],
     }));
+    #[cfg(feature = "bench")]
+    {
+        let measurements = directory.path().join("PERF.csv");
+        success(run(Run {
+            source: &source,
+            arguments: &[
+                "bench", "--machine", "dpu", "--machine-expect-exit", "42",
+                "--sample-size", "3", "--machine-perf",
+                measurements.to_str().unwrap(),
+            ],
+        }));
+        let csv = std::fs::read_to_string(measurements).unwrap();
+        let mut lines = csv.lines();
+        let header: Vec<_> = lines.next().unwrap().split(',').collect();
+        let row: Vec<_> = lines.next().unwrap().split(',').collect();
+        assert_eq!(row.len(), header.len());
+        assert_eq!(row[header.iter().position(|column| *column == "samples").unwrap()], "3");
+        assert!(lines.next().is_none());
+    }
 }
 
 #[test]

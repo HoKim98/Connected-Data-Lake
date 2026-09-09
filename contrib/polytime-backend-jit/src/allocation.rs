@@ -259,6 +259,7 @@ pub fn allocate<P: Program + ?Sized>(
                 flow: &flows[ordinal],
                 placement: plan,
                 callees: &placements,
+                target,
             })?
         } else {
             let mut calls = Vec::new();
@@ -976,6 +977,7 @@ struct Rewriting<'a> {
     flow: &'a Flow,
     placement: Placement,
     callees: &'a [Placement],
+    target: Target,
 }
 struct Rewritten {
     steps: Vec<Step>,
@@ -985,6 +987,28 @@ struct Rewritten {
     record: Record,
 }
 
+fn inline_register_results(named: Rewriting<'_>) -> Result<Rewritten> {
+    let steps = named.source.window(named.body);
+    if steps.len() > 64
+        || steps.last().is_none_or(|step| step.opcode != Opcode::Ret)
+        || !steps[..steps.len().saturating_sub(1)].iter().all(|step| {
+            matches!(step.opcode,
+                Opcode::Nop | Opcode::Xmov | Opcode::Xconst32 | Opcode::Xconst64
+                | Opcode::Xult64 | Opcode::XSelect32 | Opcode::XSelect64
+                | Opcode::PacketDataStart | Opcode::PacketDataEnd)
+                && !step.regs.contains(&Some(STACK_POINTER))
+        })
+    {
+        bail!(Unsupported, "Linux local calls have one native return register; this multi-result body needs a memory return ABI");
+    }
+    let mut rewritten = rewrite(named)?;
+    if rewritten.steps.iter().any(|step| matches!(step.opcode, Opcode::XSpill64 | Opcode::XRestore64)) {
+        bail!(Unsupported, "inline register results require a private-slot-free leaf body");
+    }
+    rewritten.steps.pop();
+    Ok(rewritten)
+}
+
 fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
     let Rewriting {
         source,
@@ -992,6 +1016,7 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         flow,
         mut placement,
         callees,
+        target,
     } = named;
     let mut output = Rewritten {
         steps: Vec::new(),
@@ -1062,6 +1087,26 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         });
     }
     let steps = source.window(body);
+    // Pure register helpers can carry a frontend's reserved spill arena
+    // without ever naming it. Native caller snapshots have their own private
+    // slots, so that unobservable reservation need not consume Linux's small
+    // combined call stack. Keep every frame that exposes an address or has an
+    // operation outside this conservative register-only vocabulary.
+    let unobserved_frame = target == Target::LinuxEbpf
+        && steps.iter().all(|step| {
+            !step.regs.contains(&Some(STACK_POINTER))
+                && matches!(
+                    step.opcode,
+                    Opcode::Nop | Opcode::Xmov | Opcode::Xconst32 | Opcode::Xconst64
+                        | Opcode::Bswap16 | Opcode::Bswap32 | Opcode::Bswap64
+                        | Opcode::PushFrame | Opcode::PopFrame
+                        | Opcode::PushFrameSave | Opcode::PopFrameRestore
+                        | Opcode::StackAlloc32 | Opcode::StackFree32
+                        | Opcode::Call | Opcode::Call1 | Opcode::Call2
+                        | Opcode::Call3 | Opcode::Call4
+                        | Opcode::Ret | Opcode::Trap
+                )
+        });
     let mut frame_slots = vec![[None; Register::WIDTH]; steps.len()];
     for (position, step) in steps.iter().enumerate() {
         if step.opcode == Opcode::PushFrameSave {
@@ -1081,6 +1126,12 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
             continue;
         }
         let mut step = source_step.clone();
+        if unobserved_frame
+            && matches!(step.opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore
+                | Opcode::StackAlloc32 | Opcode::StackFree32)
+        {
+            step.immediate = 0;
+        }
         if crate::schema::schema(step.opcode).enters_a_record {
             let callee_record = source.entered(&step)?;
             let ordinal = source
@@ -1089,6 +1140,26 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                 .position(|body| body.record == callee_record)
                 .ok_or_else(|| error!(InvalidData, "call has no allocation"))?;
             let callee = &callees[ordinal];
+            let callee_body = &source.bodies()[ordinal];
+            let expanded = if target == Target::LinuxEbpf
+                && callee_body.answers.is_some_and(|answers| answers > 1)
+            {
+                let callee_flow = self::flow(Flowing {
+                    source,
+                    body: callee_body,
+                    entries: &[],
+                })?;
+                Some(inline_register_results(Rewriting {
+                    source,
+                    body: callee_body,
+                    flow: &callee_flow,
+                    placement: callee.clone(),
+                    callees,
+                    target,
+                })?)
+            } else {
+                None
+            };
             let returned = flow.traffic[position].writes;
             let kept = RegisterSet::from_word(
                 flow.leaving[position].word() & !returned.word(),
@@ -1173,18 +1244,52 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                     mask: 0,
                 });
             }
-            step.opcode = Opcode::Call;
-            step.regs = [None; SCHEMA_SLOTS];
-            output.calls.push(LocalCall {
-                position: output.steps.len(),
-                record: callee_record,
-            });
-            append(Appending {
-                output: &mut output,
-                step: step.clone(),
-                table: &[],
-                mask: 0,
-            });
+            if target == Target::LinuxEbpf {
+                // Only the callee's proven inputs cross this boundary. Every
+                // live caller value already has a private snapshot above;
+                // leave no unrelated caller frame pointer in a register the
+                // callee could otherwise observe or return.
+                for register in target.registers().iter().copied() {
+                    if callee.inputs.iter().any(|input| input.register == register) {
+                        continue;
+                    }
+                    let mut cleared = source_step.clone();
+                    cleared.opcode = Opcode::Xconst64;
+                    cleared.regs = [None; SCHEMA_SLOTS];
+                    cleared.regs[0] = Some(register);
+                    cleared.target = None;
+                    cleared.immediate = 0;
+                    cleared.aux = 0;
+                    cleared.step = 0;
+                    append(Appending {
+                        output: &mut output,
+                        step: cleared,
+                        table: &[],
+                        mask: 0,
+                    });
+                }
+            }
+            if let Some(expanded) = expanded {
+                // Linux preserves only native R0 across a local return.
+                // Inline a proven straight-line register leaf while the
+                // caller's other live values are already snapshotted.
+                for step in expanded.steps {
+                    append(Appending { output: &mut output, step, table: &[], mask: 0 });
+                }
+            } else {
+                step.opcode = Opcode::Call;
+                step.regs = [None; SCHEMA_SLOTS];
+                output.calls.push(LocalCall {
+                    position: output.steps.len(),
+                    record: callee_record,
+                });
+                append(Appending {
+                    output: &mut output,
+                    step: step.clone(),
+                    table: &[],
+                    mask: 0,
+                });
+            }
             for value in kept.iter() {
                 let index = usize::from(value.number());
                 if let Some(answer) = placement.colors[index] {
@@ -1539,6 +1644,7 @@ fn spilled(named: Spilling) -> Step {
         step: 0,
         target: None,
         address: 0,
+        address_resolved: false,
         table: 0,
         table_len: 0,
         mask: 0,
@@ -1566,6 +1672,7 @@ fn restored(named: Restoring) -> Step {
         step: 0,
         target: None,
         address: 0,
+        address_resolved: false,
         table: 0,
         table_len: 0,
         mask: 0,

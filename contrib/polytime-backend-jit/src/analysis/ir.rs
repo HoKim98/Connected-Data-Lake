@@ -138,6 +138,7 @@ impl Bodies {
                     step: 0,
                     target: None,
                     address: 0,
+                    address_resolved: false,
                     table: 0,
                     table_len: 0,
                     mask: 0,
@@ -151,6 +152,11 @@ impl Bodies {
                     opcode: &opcode,
                     window: held,
                 })?;
+                step.address_resolved = step.opcode == ::polyasm_format::executable::Opcode::Xpcadd;
+                if let Some(address) = program.linked_address(site) {
+                    step.address = address;
+                    step.address_resolved = true;
+                }
                 if let Some(counter) = program.counter(site) {
                     step.pc = counter;
                 }
@@ -498,6 +504,13 @@ impl Program for Bodies {
         Some(self.steps().get(at)?.pc)
     }
 
+    fn linked_address(&self, site: Site) -> Option<u32> {
+        let body = self.body_at(site.record)?;
+        let at = self.standing(body, site.index)?;
+        let step = self.steps().get(at)?;
+        step.address_resolved.then_some(step.address)
+    }
+
     /// Writes one step back over the one at that index.
     ///
     /// What a pass owns is not written back: liveness, landings and the jump
@@ -533,12 +546,16 @@ impl Program for Bodies {
         let Some(held) = self.steps_mut().get_mut(at) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
+        let prior = (held.opcode, held.target_index, held.target_offset);
         held.opcode = opcode.opcode();
         self::written(Writing {
             held,
             opcode,
             window,
         })?;
+        if prior != (held.opcode, held.target_index, held.target_offset) {
+            held.address_resolved = held.opcode == ::polyasm_format::executable::Opcode::Xpcadd;
+        }
         // The row handed in states its landing in the numbering this door
         // answers, which counts the standing steps; `written` rebased it
         // against the arena, which still holds the removed ones. The two part

@@ -1104,3 +1104,38 @@ fn byte_reversal_preserves_the_source_when_both_values_remain_live() {
         }
     }
 }
+
+#[test]
+fn linux_register_leaf_returns_keep_both_results_and_caller_live_values() {
+    let fixture = Fixture {
+        records: vec![
+            vec![
+                OpCode::Xconst64(op::Xconst64 { into: integer(Register::R0), immediate: 10 }),
+                OpCode::Xconst64(op::Xconst64 { into: integer(Register::R1), immediate: 32 }),
+                OpCode::Xconst64(op::Xconst64 { into: integer(Register::R3), immediate: 7 }),
+                OpCode::Call2(op::Call2 {
+                    argument0: integer(Register::R1),
+                    argument1: integer(Register::R0),
+                    record: 1,
+                }),
+                OpCode::Xadd64(op::Xadd64 { into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R1) }),
+                OpCode::Xadd64(op::Xadd64 { into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R3) }),
+                RET,
+            ],
+            vec![
+                OpCode::Xmov(op::Xmov { into: integer(Register::R2), from: integer(Register::R0) }),
+                OpCode::Xmov(op::Xmov { into: integer(Register::R0), from: integer(Register::R1) }),
+                OpCode::Xmov(op::Xmov { into: integer(Register::R1), from: integer(Register::R2) }),
+                RET,
+            ],
+        ],
+    };
+    let mut program = Bodies::from_ir(&fixture).unwrap();
+    program.bodies_mut()[1].answers = Some(2);
+    for target in [Target::LinuxEbpf, Target::IndependentBpf] {
+        let allocated = allocate(Allocating { program: &program, target, entry: 0 }).unwrap();
+        let mut registers = [0; Register::WIDTH];
+        execute(Executing { program: &allocated.program, record: 0, registers: &mut registers, fuel: &mut 1000 });
+        assert_eq!(registers[0], 49, "{target:?}");
+    }
+}

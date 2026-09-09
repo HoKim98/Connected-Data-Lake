@@ -140,6 +140,8 @@ pub struct Step {
     /// immediate. A row that names no address never looks, exactly as a row
     /// carrying no wide immediate never looks at [`Step::mask`].
     pub address: u32,
+    /// Whether the linked address is available, including address zero.
+    pub address_resolved: bool,
     /// Where this step's jump table begins in the table arena.
     pub table: u32,
     /// How many arms this step's jump table carries.
@@ -522,6 +524,7 @@ impl Bodies {
                 if original_instruction.opcode() != instruction.opcode {
                     bail!(InvalidData, "linking changed the instruction opcode")
                 }
+                let mut address_resolved = instruction.opcode == Opcode::Xpcadd;
                 let mut relocation = Relocated {
                     target_index: instruction.address_target_index,
                     target_offset: instruction.address_target_offset,
@@ -553,6 +556,7 @@ impl Bodies {
                         let Ok(effective) = u32::try_from(effective) else {
                             bail!(InvalidData, "address displacement leaves its record")
                         };
+                        address_resolved = true;
                         relocation = Relocated {
                             target_index: named.target_index,
                             target_offset: effective,
@@ -575,6 +579,7 @@ impl Bodies {
                     step: instruction.step,
                     target: instruction.target_index,
                     address: relocation.address,
+                    address_resolved,
                     table,
                     table_len,
                     mask,
@@ -901,6 +906,11 @@ impl Bodies {
         let Some(step) = self.steps.get_mut(index) else {
             return;
         };
+        if (step.opcode, step.target_index, step.target_offset)
+            != (into.opcode, into.target_index, into.target_offset)
+        {
+            step.address_resolved = false;
+        }
         step.opcode = into.opcode;
         step.regs = into.regs;
         step.immediate = into.immediate;

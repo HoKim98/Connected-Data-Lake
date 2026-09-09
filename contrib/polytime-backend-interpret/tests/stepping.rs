@@ -243,128 +243,134 @@ fn a_body_of_arithmetic_leaves_its_answer_in_the_file() {
 
 #[test]
 fn a_data_address_places_the_linked_object_address_in_its_register() {
-    let mut body = Body::new(OPERAND_OFFSET);
-    Emitter::emit(
-        &mut body,
-        &OpCode::DataAddress(operands::DataAddress {
-            into: Banked {
-                register: Register::R5,
-                file: IntegerFile,
-            },
-            target_index: 1,
-            target_offset: 3,
-        }),
-    )
-    .expect("a data address");
-    Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
-
-    let mut guest = Guest::default();
-    let first = guest.data(Data {
-        alignment: Some(1),
-        bytes: vec![0; 5],
-        linkage: Linkage::Local,
-        name: "stepping/data-first".to_owned(),
-        relocations: Vec::new(),
-        tls: false,
-        writable: true,
-    });
-    let target = guest.data(Data {
-        alignment: Some(8),
-        bytes: vec![0; 16],
-        linkage: Linkage::Local,
-        name: "stepping/data-target".to_owned(),
-        relocations: Vec::new(),
-        tls: false,
-        writable: true,
-    });
-    assert_eq!(first, 0);
-    assert_eq!(target, 1);
-    let entry = guest.record("stepping/data-address", body);
-    guest.enter(entry);
-    let program = guest.build().expect("a guest that will not be written");
-    let bodies = Bodies::open(&program).expect("a program opened");
-    let addressed = bodies
-        .steps()
-        .iter()
-        .find(|step| step.opcode == Opcode::DataAddress)
-        .expect("the data-address step");
-    assert_eq!(addressed.target_index, 11);
-    assert_eq!(addressed.target_offset, 3);
-    assert_eq!(addressed.address, 0);
-    let mut lent = Lent::default();
-    InterpretBackend::default()
-        .perform::<Lent>(
-            &bodies,
-            Reach::Entered(bodies.entry().expect("an entry record")),
-            &mut lent,
+    for (index, offset, expected) in [(0_u32, 0_u32, 1_u32), (1, 3, 11)] {
+        let mut body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(
+            &mut body,
+            &OpCode::DataAddress(operands::DataAddress {
+                into: Banked {
+                    register: Register::R5,
+                    file: IntegerFile,
+                },
+                target_index: index,
+                target_offset: offset,
+            }),
         )
-        .expect("a data address that will be placed");
-    assert_eq!(lent.registers[usize::from(Register::R5.number())], 11);
+        .expect("a data address");
+        Emitter::emit(&mut body, &OpCode::Ret(operands::Ret {})).expect("a return");
+
+        let mut guest = Guest::default();
+        let first = guest.data(Data {
+            alignment: Some(1),
+            bytes: vec![0; 5],
+            linkage: Linkage::Local,
+            name: "stepping/data-first".to_owned(),
+            relocations: Vec::new(),
+            tls: false,
+            writable: true,
+        });
+        let target = guest.data(Data {
+            alignment: Some(8),
+            bytes: vec![0; 16],
+            linkage: Linkage::Local,
+            name: "stepping/data-target".to_owned(),
+            relocations: Vec::new(),
+            tls: false,
+            writable: true,
+        });
+        assert_eq!(first, 0);
+        assert_eq!(target, 1);
+        let entry = guest.record("stepping/data-address", body);
+        guest.enter(entry);
+        let program = guest.build().expect("a guest that will not be written");
+        let bodies = Bodies::open(&program).expect("a program opened");
+        let addressed = bodies
+            .steps()
+            .iter()
+            .find(|step| step.opcode == Opcode::DataAddress)
+            .expect("the data-address step");
+        assert_eq!(addressed.target_index, index);
+        assert_eq!(addressed.target_offset, offset);
+        assert_eq!(addressed.address, expected);
+        let mut lent = Lent::default();
+        lent.registers[usize::from(Register::R5.number())] = u64::MAX;
+        InterpretBackend::default()
+            .perform::<Lent>(
+                &bodies,
+                Reach::Entered(bodies.entry().expect("an entry record")),
+                &mut lent,
+            )
+            .expect("a data address that will be placed");
+        assert_eq!(lent.registers[usize::from(Register::R5.number())], u64::from(expected));
+    }
 }
 
 #[test]
 fn a_function_address_places_the_linked_body_address_in_its_register() {
-    let mut entry_body = Body::new(OPERAND_OFFSET);
-    Emitter::emit(
-        &mut entry_body,
-        &OpCode::FunctionAddress(operands::FunctionAddress {
-            into: Banked {
-                register: Register::R6,
-                file: IntegerFile,
-            },
-            target_index: 2,
-            target_offset: 3,
-        }),
-    )
-    .expect("a function address");
-    Emitter::emit(&mut entry_body, &OpCode::Ret(operands::Ret {}))
-        .expect("a return");
-
-    let mut middle_body = Body::new(OPERAND_OFFSET);
-    Emitter::emit(&mut middle_body, &OpCode::Ret(operands::Ret {}))
-        .expect("a return");
-    let mut target_body = Body::new(OPERAND_OFFSET);
-    Emitter::emit(&mut target_body, &OpCode::Nop(operands::Nop {}))
-        .expect("a no-operation");
-    Emitter::emit(&mut target_body, &OpCode::Ret(operands::Ret {}))
-        .expect("a return");
-
-    let mut guest = Guest::default();
-    let entry = guest.record("stepping/function-address-entry", entry_body);
-    let middle = guest.record("stepping/function-address-middle", middle_body);
-    let target = guest.record("stepping/function-address-target", target_body);
-    assert_eq!(entry, 0);
-    assert_eq!(middle, 1);
-    assert_eq!(target, 2);
-    guest.enter(entry);
-    let program = guest.build().expect("a guest that will not be written");
-    let bodies = Bodies::open(&program).expect("a program opened");
-    let target_start = bodies
-        .bodies()
-        .iter()
-        .find(|body| body.record == 2)
-        .map(|body| body.pc)
-        .expect("the addressed body");
-    let addressed = bodies
-        .steps()
-        .iter()
-        .find(|step| step.opcode == Opcode::FunctionAddress)
-        .expect("the function-address step");
-    assert_eq!(addressed.target_index, target_start + 3);
-    assert_eq!(addressed.target_offset, 3);
-    assert_eq!(addressed.address, 0);
-    let mut lent = Lent::default();
-    InterpretBackend::default()
-        .perform::<Lent>(
-            &bodies,
-            Reach::Entered(bodies.entry().expect("an entry record")),
-            &mut lent,
+    for (index, offset) in [(0_u32, 0_u32), (2, 3)] {
+        let mut entry_body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(
+            &mut entry_body,
+            &OpCode::FunctionAddress(operands::FunctionAddress {
+                into: Banked {
+                    register: Register::R6,
+                    file: IntegerFile,
+                },
+                target_index: index,
+                target_offset: offset,
+            }),
         )
-        .expect("a function address that will be placed");
-    assert_eq!(
-        lent.registers[usize::from(Register::R6.number())],
-        u64::from(target_start + 3),
-    );
+        .expect("a function address");
+        Emitter::emit(&mut entry_body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
+
+        let mut middle_body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut middle_body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
+        let mut target_body = Body::new(OPERAND_OFFSET);
+        Emitter::emit(&mut target_body, &OpCode::Nop(operands::Nop {}))
+            .expect("a no-operation");
+        Emitter::emit(&mut target_body, &OpCode::Ret(operands::Ret {}))
+            .expect("a return");
+
+        let mut guest = Guest::default();
+        let entry = guest.record("stepping/function-address-entry", entry_body);
+        let middle = guest.record("stepping/function-address-middle", middle_body);
+        let target = guest.record("stepping/function-address-target", target_body);
+        assert_eq!(entry, 0);
+        assert_eq!(middle, 1);
+        assert_eq!(target, 2);
+        guest.enter(entry);
+        let program = guest.build().expect("a guest that will not be written");
+        let bodies = Bodies::open(&program).expect("a program opened");
+        let target_start = bodies
+            .bodies()
+            .iter()
+            .find(|body| body.record == index)
+            .map(|body| body.pc)
+            .expect("the addressed body");
+        let addressed = bodies
+            .steps()
+            .iter()
+            .find(|step| step.opcode == Opcode::FunctionAddress)
+            .expect("the function-address step");
+        assert_eq!(addressed.target_index, index);
+        assert_eq!(addressed.target_offset, offset);
+        assert_eq!(addressed.address, target_start + offset);
+        let mut lent = Lent::default();
+        lent.registers[usize::from(Register::R6.number())] = u64::MAX;
+        InterpretBackend::default()
+            .perform::<Lent>(
+                &bodies,
+                Reach::Entered(bodies.entry().expect("an entry record")),
+                &mut lent,
+            )
+            .expect("a function address that will be placed");
+        assert_eq!(
+            lent.registers[usize::from(Register::R6.number())],
+            u64::from(target_start + offset),
+        );
+    }
 }
 
 /// The value the caller below puts in the register it names first.

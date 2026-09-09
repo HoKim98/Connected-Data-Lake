@@ -1028,12 +1028,14 @@ fn every_floating_row_is_either_spelled_or_named() {
 #[test]
 fn every_floating_row_leaves_zeroes_above_its_answer() {
     let mut asked_rows = 0_usize;
+    let mut refused_opcodes = Vec::new();
     let mut refused = Vec::new();
     let mut unwritten = Vec::new();
     let mut wrong = Vec::new();
     for one in &asked() {
         let answers = (native(one), interpreted(one));
         let (Some(here), Some(there)) = answers else {
+            refused_opcodes.push(one.opcode());
             refused.push(format!(
                 "{:?}: this host {}, the interpreter {}",
                 one.opcode(),
@@ -1082,7 +1084,7 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
          written at"
     );
     assert_eq!(
-        asked_rows, 31,
+        asked_rows, 33,
         "the floating rows *both* machines spell reach a number this judge \
          does not expect, so a zero it answered would be a zero about \
          nothing. This counted `asked_rows + refused.len()` against \
@@ -1093,13 +1095,22 @@ fn every_floating_row_leaves_zeroes_above_its_answer() {
     );
     assert_eq!(
         refused.len(),
-        16,
+        14,
         "a number of floating rows one of the two machines refuses that this \
-         judge does not expect: sixteen of the forty-seven stand refused, \
-         twelve because the interpreter performs no such step and four \
-         because neither machine does, and a row that stopped being refused \
-         has to be judged rather than counted: {refused:?}"
+         judge does not expect: fourteen of the forty-seven stand refused; \
+         FConst32 and FConst64 are supported and must be judged: {refused:?}"
     );
+    let mut expected_refusals = vec![
+        Opcode::Fmaximum32, Opcode::Fminimum32, Opcode::Fmaximum64,
+        Opcode::Fminimum64, Opcode::Ftrunc32, Opcode::Ffloor32,
+        Opcode::Fceil32, Opcode::Fnearest32, Opcode::Fsqrt32,
+        Opcode::Ftrunc64, Opcode::Ffloor64, Opcode::Fceil64,
+        Opcode::Fnearest64, Opcode::Fsqrt64,
+    ];
+    refused_opcodes.sort_by_key(|opcode| format!("{opcode:?}"));
+    expected_refusals.sort_by_key(|opcode| format!("{opcode:?}"));
+    assert_eq!(refused_opcodes, expected_refusals,
+        "support changes must identify the affected floating rows");
     assert!(
         unwritten.is_empty(),
         "of {asked_rows} rows both machines spell, these leave their answer \
@@ -1140,7 +1151,7 @@ fn the_two_machines_leave_the_same_thing_above_a_floating_answer() {
         }
     }
     assert_eq!(
-        agreed, 31,
+        agreed, 33,
         "the floating rows the two machines are actually compared at reach a \
          number this judge does not expect. This counted \
          `agreed + apart.len() + refused` against forty-seven, and the walk \
