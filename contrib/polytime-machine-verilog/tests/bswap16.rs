@@ -47,19 +47,21 @@ fn every_low_sixteen_bit_value_discards_source_and_destination_poison() {
             encoder.emit(operation).unwrap();
         }
         let encoded = encoder.finish().unwrap();
-        let bodies = [[
-            0,
-            u32::try_from(encoded.stream.bytes().len()).unwrap(),
-            encoded.stream.code_size(),
-        ]];
+        let bodies = [::polytime_machine_verilog::machine::Body {
+            offset: 0,
+            length: u32::try_from(encoded.stream.bytes().len()).unwrap(),
+            code_size: encoded.stream.code_size(),
+        }];
         let mut linear = [0xa5; 32];
         let mut object = [0; 16384];
         let mut machine = VerilogMachine::<32>::new(
-            encoded.stream.bytes(),
-            &bodies,
-            &mut linear,
-            &mut object,
-            VerilogMachineOptions::default(),
+            ::polytime_machine_verilog::machine::Creating {
+                code: encoded.stream.bytes(),
+                bodies: &bodies,
+                linear: &mut linear,
+                object: &mut object,
+                options: VerilogMachineOptions::default(),
+            },
         )
         .unwrap();
         for poison in POISON {
@@ -97,19 +99,21 @@ fn all_integer_register_pairs_preserve_every_unwritten_register() {
                 .unwrap();
             encoder.emit(&OpCode::Ret(Ret {})).unwrap();
             let encoded = encoder.finish().unwrap();
-            let bodies = [[
-                0,
-                u32::try_from(encoded.stream.bytes().len()).unwrap(),
-                encoded.stream.code_size(),
-            ]];
+            let bodies = [::polytime_machine_verilog::machine::Body {
+                offset: 0,
+                length: u32::try_from(encoded.stream.bytes().len()).unwrap(),
+                code_size: encoded.stream.code_size(),
+            }];
             let mut memory = [];
             let mut object = [];
             let mut machine = VerilogMachine::<32>::new(
-                encoded.stream.bytes(),
-                &bodies,
-                &mut memory,
-                &mut object,
-                VerilogMachineOptions::default(),
+                ::polytime_machine_verilog::machine::Creating {
+                    code: encoded.stream.bytes(),
+                    bodies: &bodies,
+                    linear: &mut memory,
+                    object: &mut object,
+                    options: VerilogMachineOptions::default(),
+                },
             )
             .unwrap();
             for poison in POISON {
@@ -133,11 +137,17 @@ fn synthesized_byte_wiring_matches_every_input_and_poison_pattern() {
         let mut linear = [];
         let mut object = [0; 32768];
         let mut machine = VerilogMachine::<32>::new(
-            &[],
-            &[[0, 0, 0]],
-            &mut linear,
-            &mut object,
-            VerilogMachineOptions::default(),
+            ::polytime_machine_verilog::machine::Creating {
+                code: &[],
+                bodies: &[::polytime_machine_verilog::machine::Body {
+                    offset: 0,
+                    length: 0,
+                    code_size: 0,
+                }],
+                linear: &mut linear,
+                object: &mut object,
+                options: VerilogMachineOptions::default(),
+            },
         )
         .unwrap();
         machine.open(0).unwrap();
@@ -229,21 +239,23 @@ fn entering_another_record_discards_all_previous_private_slots() {
         encoder.emit(&operation).unwrap();
         encoder.emit(&OpCode::Ret(Ret {})).unwrap();
         let encoded = encoder.finish().unwrap();
-        bodies.push([
-            u32::try_from(code.len()).unwrap(),
-            u32::try_from(encoded.stream.bytes().len()).unwrap(),
-            encoded.stream.code_size(),
-        ]);
+        bodies.push(::polytime_machine_verilog::machine::Body {
+            offset: u32::try_from(code.len()).unwrap(),
+            length: u32::try_from(encoded.stream.bytes().len()).unwrap(),
+            code_size: encoded.stream.code_size(),
+        });
         code.extend_from_slice(encoded.stream.bytes());
     }
     let mut linear = [];
     let mut object = [];
     let mut machine = VerilogMachine::<32>::new(
-        &code,
-        &bodies,
-        &mut linear,
-        &mut object,
-        VerilogMachineOptions::default(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &code,
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: VerilogMachineOptions::default(),
+        },
     )
     .unwrap();
     machine.registers()[31] = u64::MAX;
@@ -290,19 +302,21 @@ fn every_private_slot_identity_retains_a_distinct_complete_value() {
     }
     encoder.emit(&OpCode::Ret(Ret {})).unwrap();
     let encoded = encoder.finish().unwrap();
-    let bodies = [[
-        0,
-        u32::try_from(encoded.stream.bytes().len()).unwrap(),
-        encoded.stream.code_size(),
-    ]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0,
+        length: u32::try_from(encoded.stream.bytes().len()).unwrap(),
+        code_size: encoded.stream.code_size(),
+    }];
     let mut linear = [0x5a; 32];
     let mut object = [];
     let mut machine = VerilogMachine::<32>::new(
-        encoded.stream.bytes(),
-        &bodies,
-        &mut linear,
-        &mut object,
-        VerilogMachineOptions::default(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: encoded.stream.bytes(),
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: VerilogMachineOptions::default(),
+        },
     )
     .unwrap();
     machine.enter(0).unwrap();
@@ -328,11 +342,11 @@ fn narrow_register_files_cannot_silently_truncate_private_values() {
             encoder.emit(&operation).unwrap();
             encoder.emit(&OpCode::Ret(Ret {})).unwrap();
             let encoded = encoder.finish().unwrap();
-            let bodies = [[
-                0,
-                u32::try_from(encoded.stream.bytes().len()).unwrap(),
-                encoded.stream.code_size(),
-            ]];
+            let bodies = [::polytime_machine_verilog::machine::Body {
+                offset: 0,
+                length: u32::try_from(encoded.stream.bytes().len()).unwrap(),
+                code_size: encoded.stream.code_size(),
+            }];
             let options = VerilogMachineOptions {
                 register_bits: bits,
                 ..Default::default()
@@ -341,20 +355,28 @@ fn narrow_register_files_cannot_silently_truncate_private_values() {
             let mut object = [0; 16384];
             assert!(
                 VerilogMachine::<32>::new(
-                    encoded.stream.bytes(),
-                    &bodies,
-                    &mut linear,
-                    &mut object,
-                    options.clone()
+                    ::polytime_machine_verilog::machine::Creating {
+                        code: encoded.stream.bytes(),
+                        bodies: &bodies,
+                        linear: &mut linear,
+                        object: &mut object,
+                        options: options.clone()
+                    }
                 )
                 .is_err()
             );
             let mut machine = VerilogMachine::<32>::new(
-                &[],
-                &[[0, 0, 0]],
-                &mut linear,
-                &mut object,
-                options,
+                ::polytime_machine_verilog::machine::Creating {
+                    code: &[],
+                    bodies: &[::polytime_machine_verilog::machine::Body {
+                        offset: 0,
+                        length: 0,
+                        code_size: 0,
+                    }],
+                    linear: &mut linear,
+                    object: &mut object,
+                    options: options,
+                },
             )
             .unwrap();
             machine.open(0).unwrap();
@@ -395,11 +417,11 @@ fn byte_reversal_requires_the_same_width_in_execution_and_emission() {
         encoder.emit(&operation).unwrap();
         encoder.emit(&OpCode::Ret(Ret {})).unwrap();
         let encoded = encoder.finish().unwrap();
-        let bodies = [[
-            0,
-            u32::try_from(encoded.stream.bytes().len()).unwrap(),
-            encoded.stream.code_size(),
-        ]];
+        let bodies = [::polytime_machine_verilog::machine::Body {
+            offset: 0,
+            length: u32::try_from(encoded.stream.bytes().len()).unwrap(),
+            code_size: encoded.stream.code_size(),
+        }];
         let options = VerilogMachineOptions {
             register_bits: bits,
             ..Default::default()
@@ -408,20 +430,28 @@ fn byte_reversal_requires_the_same_width_in_execution_and_emission() {
         let mut object = [0; 16384];
         assert!(
             VerilogMachine::<32>::new(
-                encoded.stream.bytes(),
-                &bodies,
-                &mut linear,
-                &mut object,
-                options.clone()
+                ::polytime_machine_verilog::machine::Creating {
+                    code: encoded.stream.bytes(),
+                    bodies: &bodies,
+                    linear: &mut linear,
+                    object: &mut object,
+                    options: options.clone()
+                }
             )
             .is_err()
         );
         let mut machine = VerilogMachine::<32>::new(
-            &[],
-            &[[0, 0, 0]],
-            &mut linear,
-            &mut object,
-            options,
+            ::polytime_machine_verilog::machine::Creating {
+                code: &[],
+                bodies: &[::polytime_machine_verilog::machine::Body {
+                    offset: 0,
+                    length: 0,
+                    code_size: 0,
+                }],
+                linear: &mut linear,
+                object: &mut object,
+                options: options,
+            },
         )
         .unwrap();
         machine.open(0).unwrap();
@@ -462,11 +492,17 @@ fn selected_and_direct_arms_are_identical_for_byte_reversal_and_private_slots()
     let mut linear = [];
     let mut object = [0; 32768];
     let mut machine = VerilogMachine::<32>::new(
-        &[],
-        &[[0, 0, 0]],
-        &mut linear,
-        &mut object,
-        VerilogMachineOptions::default(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &[],
+            bodies: &[::polytime_machine_verilog::machine::Body {
+                offset: 0,
+                length: 0,
+                code_size: 0,
+            }],
+            linear: &mut linear,
+            object: &mut object,
+            options: VerilogMachineOptions::default(),
+        },
     )
     .unwrap();
     machine.open(0).unwrap();

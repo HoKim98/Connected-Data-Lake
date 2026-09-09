@@ -460,12 +460,28 @@ pub(crate) fn folded(
 /// an ordinary zero and not an absence: the comparison against a register
 /// reads no immediate at all.
 #[inline]
-fn compared(selected: &Selected, opcode: Opcode) -> i64 {
-    match opcode.operand_layout() {
-        OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target => selected.immediate,
+fn compared(selected: &Selected, opcode: Opcode) -> Result<i64> {
+    let signed = opcode.immediate() == Some(Immediate::Signed);
+    Ok(match opcode.operand_layout() {
+        OperandLayout::RegisterImmediate8Target => {
+            let byte = u8::try_from(selected.auxiliary).map_err(|_| {
+                error!(InvalidData, "the branch immediate exceeds one byte")
+            })?;
+            if signed {
+                i64::from(byte.cast_signed())
+            } else {
+                i64::from(byte)
+            }
+        }
+        OperandLayout::RegisterImmediate32Target => {
+            if signed {
+                i64::from(selected.auxiliary.cast_signed())
+            } else {
+                i64::from(selected.auxiliary)
+            }
+        }
         _ => 0,
-    }
+    })
 }
 
 /// The frame width one frame step reserves or releases.
@@ -609,7 +625,7 @@ pub(crate) fn lower(
             operation,
             *first,
             *second,
-            compared(selected, opcode),
+            compared(selected, opcode)?,
             target,
         );
     }

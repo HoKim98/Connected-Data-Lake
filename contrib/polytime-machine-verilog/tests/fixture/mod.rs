@@ -259,13 +259,13 @@ pub struct Named {
 /// for a real image, so a body these tests agree about is a body the format
 /// can carry.
 pub struct Program {
-    bodies: Vec<[u32; 3]>,
+    bodies: Vec<::polytime_machine_verilog::machine::Body>,
     code: Vec<u8>,
     named: Vec<Named>,
 }
 
 impl Program {
-    pub fn bodies(&self) -> &[[u32; 3]] {
+    pub fn bodies(&self) -> &[::polytime_machine_verilog::machine::Body] {
         &self.bodies
     }
 
@@ -392,7 +392,11 @@ pub fn program() -> Program {
         let length = u32::try_from_usize(function.code().len())
             .expect("a body fits one address space");
         code.extend_from_slice(function.code());
-        bodies.push([start, length, function.code_size()]);
+        bodies.push(::polytime_machine_verilog::machine::Body {
+            offset: start,
+            length: length,
+            code_size: function.code_size(),
+        });
         named.push(Named {
             accesses,
             name,

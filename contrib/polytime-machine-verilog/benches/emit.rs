@@ -29,7 +29,12 @@ const DIRECTIVES: u32 = 64;
 /// One record whose window is empty, because this benchmark emits rather than
 /// runs: the module is opened for record zero and nothing here reads its
 /// instruction image.
-const ONE_EMPTY_BODY: &[[u32; 3]] = &[[0, 0, 0]];
+const ONE_EMPTY_BODY: &[::polytime_machine_verilog::machine::Body] =
+    &[::polytime_machine_verilog::machine::Body {
+        offset: 0,
+        length: 0,
+        code_size: 0,
+    }];
 
 /// Names an integer register operand without erasing its bank.
 fn integer(register: Register) -> Banked<IntegerFile> {
@@ -54,11 +59,15 @@ fn emit(criterion: &mut Criterion) {
             },
             |(linear, object, options)| {
                 let mut design = VerilogMachine::<REGISTERS>::new(
-                    &[],
-                    ONE_EMPTY_BODY,
-                    linear,
-                    object,
-                    options.take().expect("the benchmark options are present"),
+                    ::polytime_machine_verilog::machine::Creating {
+                        code: &[],
+                        bodies: ONE_EMPTY_BODY,
+                        linear: linear,
+                        object: object,
+                        options: options
+                            .take()
+                            .expect("the benchmark options are present"),
+                    },
                 )
                 .expect("the benchmark design is valid");
                 black_box(Emitter::open(&mut design, 0))
@@ -90,11 +99,15 @@ fn emit(criterion: &mut Criterion) {
             },
             |(linear, object, options)| {
                 let mut design = VerilogMachine::<REGISTERS>::new(
-                    &[],
-                    ONE_EMPTY_BODY,
-                    linear,
-                    object,
-                    options.take().expect("the benchmark options are present"),
+                    ::polytime_machine_verilog::machine::Creating {
+                        code: &[],
+                        bodies: ONE_EMPTY_BODY,
+                        linear: linear,
+                        object: object,
+                        options: options
+                            .take()
+                            .expect("the benchmark options are present"),
+                    },
                 )
                 .expect("the benchmark design is valid");
                 Emitter::open(&mut design, 0).expect("the record opens");
@@ -123,11 +136,15 @@ fn emit(criterion: &mut Criterion) {
             },
             |(linear, object, options)| {
                 let mut design = VerilogMachine::<REGISTERS>::new(
-                    &[],
-                    ONE_EMPTY_BODY,
-                    linear,
-                    object,
-                    options.take().expect("the benchmark options are present"),
+                    ::polytime_machine_verilog::machine::Creating {
+                        code: &[],
+                        bodies: ONE_EMPTY_BODY,
+                        linear: linear,
+                        object: object,
+                        options: options
+                            .take()
+                            .expect("the benchmark options are present"),
+                    },
                 )
                 .expect("the benchmark design is valid");
                 Emitter::open(&mut design, 0).expect("the record opens");

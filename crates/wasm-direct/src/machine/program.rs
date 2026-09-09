@@ -202,7 +202,7 @@ impl Program {
             }
             let length = u32::try_from(stream.bytes().len())
                 .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
-            records.push([offset, length, stream.code_size()]);
+            records.push(::polytime_machine_verilog::machine::Body { offset: offset, length: length, code_size: stream.code_size() });
             code.extend_from_slice(stream.bytes());
         }
         Ok(Self {

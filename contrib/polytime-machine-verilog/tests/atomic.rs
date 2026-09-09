@@ -282,12 +282,12 @@ fn every_atomic_row_executes_with_its_width_order_and_operation() {
                 Opcode::from_tag(tag).expect("the atomic run is closed");
             let stream = program(opcode, OLD, OPERAND);
             let code = stream.bytes().to_vec();
-            let bodies = [[
-                0,
-                u32::try_from_usize(code.len())
+            let bodies = [::polytime_machine_verilog::machine::Body {
+                offset: 0,
+                length: u32::try_from_usize(code.len())
                     .expect("the record fits a body"),
-                stream.code_size(),
-            ]];
+                code_size: stream.code_size(),
+            }];
             let mut linear = vec![0_u8; LINEAR_BYTES];
             let mut object = vec![0_u8; OBJECT_BYTES];
 
@@ -328,11 +328,13 @@ fn every_atomic_row_executes_with_its_width_order_and_operation() {
             };
 
             let mut machine = VerilogMachine::<REGISTERS>::new(
-                &code,
-                &bodies,
-                &mut linear,
-                &mut object,
-                options(target.target()),
+                ::polytime_machine_verilog::machine::Creating {
+                    code: &code,
+                    bodies: &bodies,
+                    linear: &mut linear,
+                    object: &mut object,
+                    options: options(target.target()),
+                },
             )
             .expect("the target accepts the atomic record");
             machine.enter(0).expect("the atomic record runs");
@@ -382,21 +384,23 @@ fn every_compare_and_swap_spelling_preserves_memory_when_comparison_fails() {
             let expected = old ^ 1;
             let stream = program(opcode, expected, operand);
             let code = stream.bytes().to_vec();
-            let bodies = [[
-                0,
-                u32::try_from_usize(code.len())
+            let bodies = [::polytime_machine_verilog::machine::Body {
+                offset: 0,
+                length: u32::try_from_usize(code.len())
                     .expect("the record fits a body"),
-                stream.code_size(),
-            ]];
+                code_size: stream.code_size(),
+            }];
             let mut linear = vec![0_u8; LINEAR_BYTES];
             memory_write(&mut linear, ADDRESS, width, order, old);
             let mut object = vec![0_u8; OBJECT_BYTES];
             let mut machine = VerilogMachine::<REGISTERS>::new(
-                &code,
-                &bodies,
-                &mut linear,
-                &mut object,
-                options(target.target()),
+                ::polytime_machine_verilog::machine::Creating {
+                    code: &code,
+                    bodies: &bodies,
+                    linear: &mut linear,
+                    object: &mut object,
+                    options: options(target.target()),
+                },
             )
             .expect("the target accepts the compare-and-swap record");
             machine.enter(0).expect("compare-and-swap runs");
@@ -428,13 +432,19 @@ fn every_compare_and_swap_spelling_preserves_memory_when_comparison_fails() {
 fn all_atomic_design(board: &FpgaBoard) -> String {
     let mut linear = vec![0_u8; LINEAR_BYTES];
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let bodies = [[0_u32, 0, 0]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0_u32,
+        length: 0,
+        code_size: 0,
+    }];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &[],
-        &bodies,
-        &mut linear,
-        &mut object,
-        options(board.target()),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &[],
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(board.target()),
+        },
     )
     .expect("the registered target resolves");
     Emitter::open(&mut machine, 0).expect("the record opens");
@@ -500,13 +510,19 @@ fn every_atomic_row_elaborates_for_every_registered_fpga_target() {
 fn representative_design(board: &FpgaBoard) -> String {
     let mut linear = vec![0_u8; LINEAR_BYTES];
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let bodies = [[0_u32, 0, 0]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0_u32,
+        length: 0,
+        code_size: 0,
+    }];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &[],
-        &bodies,
-        &mut linear,
-        &mut object,
-        options(board.target()),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &[],
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(board.target()),
+        },
     )
     .expect("the registered target resolves");
     Emitter::open(&mut machine, 0).expect("the record opens");
@@ -543,13 +559,19 @@ fn single_atomic_design(
 ) -> String {
     let mut linear = vec![0_u8; LINEAR_BYTES];
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let bodies = [[0_u32, 0, 0]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0_u32,
+        length: 0,
+        code_size: 0,
+    }];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &[],
-        &bodies,
-        &mut linear,
-        &mut object,
-        options(board.target()),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &[],
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(board.target()),
+        },
     )
     .expect("the registered target resolves");
     Emitter::open(&mut machine, 0).expect("the record opens");
@@ -982,13 +1004,19 @@ fn capabilities_name_the_selected_board_clock_and_atomic_ordering() {
     for (board, period) in FPGA_BOARDS.iter().zip(periods) {
         let mut linear = vec![0_u8; LINEAR_BYTES];
         let mut object = vec![0_u8; OBJECT_BYTES];
-        let bodies = [[0_u32, 0, 0]];
+        let bodies = [::polytime_machine_verilog::machine::Body {
+            offset: 0_u32,
+            length: 0,
+            code_size: 0,
+        }];
         let machine = VerilogMachine::<REGISTERS>::new(
-            &[],
-            &bodies,
-            &mut linear,
-            &mut object,
-            options(board.target()),
+            ::polytime_machine_verilog::machine::Creating {
+                code: &[],
+                bodies: &bodies,
+                linear: &mut linear,
+                object: &mut object,
+                options: options(board.target()),
+            },
         )
         .expect("the registered target resolves");
         assert_eq!(machine.board(), board);
@@ -1017,13 +1045,19 @@ fn a_generic_or_unknown_fpga_target_is_refused() {
     for target in ["generic-fpga", "unknown-fpga"] {
         let mut linear = vec![0_u8; LINEAR_BYTES];
         let mut object = vec![0_u8; OBJECT_BYTES];
-        let bodies = [[0_u32, 0, 0]];
+        let bodies = [::polytime_machine_verilog::machine::Body {
+            offset: 0_u32,
+            length: 0,
+            code_size: 0,
+        }];
         let answer = VerilogMachine::<REGISTERS>::new(
-            &[],
-            &bodies,
-            &mut linear,
-            &mut object,
-            options(target),
+            ::polytime_machine_verilog::machine::Creating {
+                code: &[],
+                bodies: &bodies,
+                linear: &mut linear,
+                object: &mut object,
+                options: options(target),
+            },
         );
         assert!(answer.is_err(), "{target} is not a board target");
     }

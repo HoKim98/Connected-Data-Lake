@@ -29,6 +29,7 @@ pub mod emit;
 mod global;
 pub mod machine;
 pub mod options;
+mod rtl;
 pub mod select;
 mod sink;
 
@@ -39,5 +40,7 @@ pub use ::polytime_core::{
 };
 
 pub use self::{
-    machine::VerilogMachine, options::VerilogMachineOptions, select::Selected,
+    machine::{Body, Creating, VerilogMachine},
+    options::VerilogMachineOptions,
+    select::Selected,
 };

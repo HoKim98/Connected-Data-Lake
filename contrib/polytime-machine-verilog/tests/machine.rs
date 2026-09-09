@@ -74,11 +74,13 @@ fn run(
     let mut object = vec![0; OBJECT_BYTES];
     linear[..4096].fill(FILLER);
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options,
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options,
+        },
     )
     .expect("the design takes the image");
     let record = program.record(name).expect("the record is there");
@@ -92,15 +94,21 @@ fn evaluate(built: &[Built]) -> Result<(u32, [u64; REGISTERS]), ErrorKind> {
     let code = stream.bytes().to_vec();
     let length = u32::try_from_usize(code.len())
         .expect("the hand-sized record fits its body window");
-    let bodies = [[0, length, stream.code_size()]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0,
+        length: length,
+        code_size: stream.code_size(),
+    }];
     let mut linear = vec![0; 1 << 16];
     let mut object = vec![0; OBJECT_BYTES];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &code,
-        &bodies,
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &code,
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the hand-sized record");
     let status = machine.enter(0).map_err(|error| *error.kind())?;
@@ -169,15 +177,21 @@ fn a_record_reads_the_typed_integer_registers_its_host_prepared() {
     let code = stream.bytes().to_vec();
     let length = u32::try_from_usize(code.len())
         .expect("the hand-sized record fits its body window");
-    let bodies = [[0, length, stream.code_size()]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0,
+        length: length,
+        code_size: stream.code_size(),
+    }];
     let mut linear = vec![0; 1 << 16];
     let mut object = vec![0; OBJECT_BYTES];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &code,
-        &bodies,
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &code,
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the record");
     let registers = Environment::registers(&mut machine);
@@ -210,17 +224,27 @@ fn a_direct_call_places_typed_arguments_and_returns_to_its_caller() {
     let mut code = caller.bytes().to_vec();
     code.extend_from_slice(callee.bytes());
     let bodies = [
-        [0, caller_length, caller.code_size()],
-        [caller_length, callee_length, callee.code_size()],
+        ::polytime_machine_verilog::machine::Body {
+            offset: 0,
+            length: caller_length,
+            code_size: caller.code_size(),
+        },
+        ::polytime_machine_verilog::machine::Body {
+            offset: caller_length,
+            length: callee_length,
+            code_size: callee.code_size(),
+        },
     ];
     let mut linear = vec![0; 1 << 16];
     let mut object = vec![0; OBJECT_BYTES];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &code,
-        &bodies,
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &code,
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes both records");
     let registers = Environment::registers(&mut machine);
@@ -256,21 +280,23 @@ fn the_software_design_masks_every_write_to_the_synthesised_register_width() {
         Built::Plain(Opcode::Ret, Vec::new()),
     ]);
     let code = stream.bytes().to_vec();
-    let bodies = [[
-        0,
-        u32::try_from_usize(code.len()).expect("the record fits"),
-        stream.code_size(),
-    ]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0,
+        length: u32::try_from_usize(code.len()).expect("the record fits"),
+        code_size: stream.code_size(),
+    }];
     let mut linear = vec![0_u8; 1 << 16];
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut configured = options();
     configured.register_bits = 32;
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &code,
-        &bodies,
-        &mut linear,
-        &mut object,
-        configured,
+        ::polytime_machine_verilog::machine::Creating {
+            code: &code,
+            bodies: &bodies,
+            linear: &mut linear,
+            object: &mut object,
+            options: configured,
+        },
     )
     .expect("the design takes the record");
     assert_eq!(machine.enter(0).expect("the record runs"), 1);
@@ -384,11 +410,13 @@ fn a_record_this_design_has_not_is_refused() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     assert!(
@@ -407,11 +435,13 @@ fn a_host_call_answers_into_the_slice_it_was_given_or_refuses() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let mut answers = [u64::MAX; 4];
@@ -602,13 +632,15 @@ fn arms(text: &str) -> usize {
 /// business, which is exactly what keeps them out of the machine.
 fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
     let body = program.bodies()[record.to_usize()];
-    let start = body[0].to_usize();
-    let bytes = &program.code()[start..start + body[1].to_usize()];
+    let start = body.offset.to_usize();
+    let bytes = &program.code()[start..start + body.length.to_usize()];
 
     let mut positions = Vec::new();
     let mut pc = 0_u32;
     let mut position = 0_u32;
-    for frame in instructions(bytes, body[2]).expect("the body is framed") {
+    for frame in
+        instructions(bytes, body.code_size).expect("the body is framed")
+    {
         positions.push((pc, position));
         position += 1;
         pc += u32::from(frame.advance());
@@ -623,7 +655,9 @@ fn walk(program: &Program, record: u32, machine: &mut impl Machine) -> usize {
 
     Emitter::open(&mut *machine, record).expect("the record opens");
     let mut pc = 0_u32;
-    for frame in instructions(bytes, body[2]).expect("the body is framed") {
+    for frame in
+        instructions(bytes, body.code_size).expect("the body is framed")
+    {
         let fields = fields(frame, pc).expect("the operands read");
         let [first, second, _, _] = fields.regs;
         let first = integer(first);
@@ -702,11 +736,13 @@ fn one_directive_stream_reaches_the_design_and_rejects_host_owned_rows() {
     let mut synthesized = vec![0; program.linear_bytes()];
     let mut synthesized_object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut synthesized,
-        &mut synthesized_object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut synthesized,
+            object: &mut synthesized_object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
 
@@ -782,11 +818,13 @@ fn a_record_walked_from_polyasm_becomes_one_arm_for_each_directive() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let record = program.record("copy-one-word").expect("it is there");
@@ -819,11 +857,13 @@ fn nothing_unsynthesizable_is_written() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let record = program.record("copy-one-cache-line").expect("it is there");
@@ -855,11 +895,13 @@ fn a_load_drives_the_registered_port_in_two_phases() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -901,11 +943,13 @@ fn a_guard_becomes_a_signal_rather_than_a_transfer() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -942,11 +986,13 @@ fn a_host_call_names_the_ordinal_it_hands_the_host() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -998,16 +1044,18 @@ fn the_shape_of_the_design_is_the_shape_the_options_named() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        VerilogMachineOptions {
-            address_bits: 16,
-            module_prefix: "acme".into(),
-            register_bits: 32,
-            reset_active_high: false,
-            ..options()
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: VerilogMachineOptions {
+                address_bits: 16,
+                module_prefix: "acme".into(),
+                register_bits: 32,
+                reset_active_high: false,
+                ..options()
+            },
         },
     )
     .expect("the design takes the image");
@@ -1054,11 +1102,13 @@ fn a_register_file_this_design_has_not_is_refused_on_the_directive_road() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -1154,11 +1204,13 @@ fn a_register_the_design_has_not_is_refused() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<4>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -1233,11 +1285,13 @@ fn a_buffer_that_cannot_hold_the_design_is_refused() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; 64];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     assert!(Emitter::open(&mut design, 0).is_err());
@@ -1252,11 +1306,13 @@ fn the_same_record_is_emitted_the_same_way_twice() {
         let mut linear = vec![0; program.linear_bytes()];
         let mut object = vec![0; OBJECT_BYTES];
         let mut design = VerilogMachine::<REGISTERS>::new(
-            program.code(),
-            program.bodies(),
-            &mut linear,
-            &mut object,
-            options(),
+            ::polytime_machine_verilog::machine::Creating {
+                code: program.code(),
+                bodies: program.bodies(),
+                linear: &mut linear,
+                object: &mut object,
+                options: options(),
+            },
         )
         .expect("the design takes the image");
         let record =
@@ -1275,14 +1331,16 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        VerilogMachineOptions {
-            address_bits: 24,
-            register_bits: 32,
-            ..options()
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: VerilogMachineOptions {
+                address_bits: 24,
+                register_bits: 32,
+                ..options()
+            },
         },
     )
     .expect("the design takes the image");
@@ -1329,11 +1387,13 @@ fn a_branch_carries_its_own_comparator_rather_than_reading_a_predicate() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -1405,11 +1465,13 @@ fn a_folded_constant_becomes_a_literal_in_the_arm_it_is_read_in() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -1445,11 +1507,13 @@ fn a_landing_writes_no_arm_and_is_held_to_the_arm_it_stands_before() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -1487,11 +1551,13 @@ fn the_frame_pointer_a_guest_reads_is_the_stack_pointer_the_module_holds() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -1530,11 +1596,13 @@ fn a_narrow_load_widens_the_way_its_tag_asks_and_no_other_way() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
@@ -1599,7 +1667,12 @@ const SELECTION_BYTES: usize = 1 << 14;
 /// One record whose window is empty, because these fixtures emit rather than
 /// run: the module a selection is spliced into is opened for record zero and
 /// nothing reads its instruction image.
-const ONE_EMPTY_BODY: &[[u32; 3]] = &[[0, 0, 0]];
+const ONE_EMPTY_BODY: &[::polytime_machine_verilog::machine::Body] =
+    &[::polytime_machine_verilog::machine::Body {
+        offset: 0,
+        length: 0,
+        code_size: 0,
+    }];
 
 /// The typed register slots used for a registry-wide selection census.
 const CENSUS_REGISTERS: [Option<Register>; SCHEMA_SLOTS] = [
@@ -1708,11 +1781,13 @@ fn one_design() -> String {
     let mut linear = vec![0_u8; 1 << 16];
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        &[],
-        ONE_EMPTY_BODY,
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &[],
+            bodies: ONE_EMPTY_BODY,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
 
@@ -1776,11 +1851,13 @@ fn refuses_a_floating_point_step_rather_than_assigning_an_integer_register() {
     let mut linear = vec![0_u8; 1 << 16];
     let mut object = vec![0_u8; OBJECT_BYTES];
     let design = VerilogMachine::<REGISTERS>::new(
-        &[],
-        ONE_EMPTY_BODY,
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &[],
+            bodies: ONE_EMPTY_BODY,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let mut emits = [Selected::default(); 1];
@@ -1834,11 +1911,13 @@ fn refuses_indirect_calls_and_host_owned_runtime_rows_by_their_own_contracts() {
     let mut linear = vec![0_u8; 1 << 16];
     let mut object = vec![0_u8; OBJECT_BYTES];
     let design = VerilogMachine::<REGISTERS>::new(
-        &[],
-        ONE_EMPTY_BODY,
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: &[],
+            bodies: ONE_EMPTY_BODY,
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let mut emits = [Selected::default(); 1];
@@ -2115,11 +2194,13 @@ fn what_this_design_demands_of_a_chain_is_what_its_emission_cannot_state() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let capabilities = machine.capabilities();
@@ -2180,11 +2261,13 @@ fn the_registry_rows_this_design_writes_are_counted_so_a_loss_is_visible() {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let machine = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
 

@@ -61,11 +61,23 @@ use crate::{
 
 /// Where one record's instructions live and how far its program counter runs.
 ///
-/// Three numbers (the byte the record's frames start at, how many bytes they
-/// take, and the virtual size its program counters advance over), so the
-/// machine is handed a table of them without either side naming a type the
-/// other owns. This is the instruction memory image the design is loaded with.
-pub type Body = [u32; 3];
+/// Encoded byte windows and virtual program-counter extents have different
+/// units and are named separately at the instruction-memory boundary.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Body {
+    pub offset: u32,
+    pub length: u32,
+    pub code_size: u32,
+}
+
+/// The instruction image, writable memories, and policy of one design.
+pub struct Creating<'a> {
+    pub code: &'a [u8],
+    pub bodies: &'a [Body],
+    pub linear: &'a mut [u8],
+    pub object: &'a mut [u8],
+    pub options: VerilogMachineOptions,
+}
 
 /// What one clock edge settled the program counter on.
 enum Edge {
@@ -160,18 +172,13 @@ pub struct VerilogMachine<'a, const REGISTERS: usize> {
 
 impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
     /// Loads this design with one instruction image and its memory.
-    pub fn new(
-        code: &'a [u8],
-        bodies: &'a [Body],
-        linear: &'a mut [u8],
-        object: &'a mut [u8],
-        options: VerilogMachineOptions,
-    ) -> Result<Self> {
+    pub fn new(creating: Creating<'a>) -> Result<Self> {
+        let Creating { code, bodies, linear, object, options } = creating;
         for body in bodies {
-            let end = usize::try_from(body[0])
+            let end = usize::try_from(body.offset)
                 .ok()
                 .and_then(|start| {
-                    start.checked_add(usize::try_from(body[1]).ok()?)
+                    start.checked_add(usize::try_from(body.length).ok()?)
                 })
                 .ok_or_else(|| error!(InvalidInput, "a body overflowed"))?;
             if end > code.len() {
@@ -193,13 +200,13 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         }
         let mut private_slots = BTreeMap::new();
         for body in bodies {
-            let start = usize::try_from(body[0]).map_err(|_| {
+            let start = usize::try_from(body.offset).map_err(|_| {
                 error!(InvalidInput, "body address exceeds the host")
             })?;
-            let length = usize::try_from(body[1]).map_err(|_| {
+            let length = usize::try_from(body.length).map_err(|_| {
                 error!(InvalidInput, "body length exceeds the host")
             })?;
-            for instruction in frames(&code[start..start + length], body[2])? {
+            for instruction in frames(&code[start..start + length], body.code_size)? {
                 let required = match instruction.opcode() {
                     Opcode::Bswap16 => 16,
                     Opcode::Bswap32 => 32,
@@ -383,11 +390,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
             .ok()
             .and_then(|record| self.bodies.get(record))
             .ok_or_else(|| error!(NotFound, "no record {record}"))?;
-        let (Some(&start), Some(&length), Some(&code_size)) =
-            (body.first(), body.get(1), body.get(2))
-        else {
-            bail!(InvalidData, "record {record} names no body window")
-        };
+        let Body { offset: start, length, code_size } = *body;
         let (Some(start), Some(length)) =
             (usize::try_from(start).ok(), usize::try_from(length).ok())
         else {
@@ -1688,1085 +1691,275 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })
     }
 
-    #[inline]
-    fn emit_BrIf(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIf<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIf.tag()),
-                operands.condition.register,
-                operands.condition.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIf, BrIf, condition, zero(condition),
+        64, false, " != "
+    );
 
-    #[inline]
-    fn emit_BrIfNot(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfNot<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfNot.tag()),
-                operands.condition.register,
-                operands.condition.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfNot, BrIfNot, condition, zero(condition),
+        64, false, " == "
+    );
 
-    #[inline]
-    fn emit_BrIfXeq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXeq32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXeq32, BrIfXeq32, lhs, register(rhs),
+        32, false, " == "
+    );
 
-    #[inline]
-    fn emit_BrIfXneq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXneq32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXneq32, BrIfXneq32, lhs, register(rhs),
+        32, false, " != "
+    );
 
-    #[inline]
-    fn emit_BrIfXslt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslt32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslt32, BrIfXslt32, lhs, register(rhs),
+        32, true, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXslteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslteq32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslteq32, BrIfXslteq32, lhs, register(rhs),
+        32, true, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXult32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXult32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXult32, BrIfXult32, lhs, register(rhs),
+        32, false, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXulteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXulteq32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXulteq32, BrIfXulteq32, lhs, register(rhs),
+        32, false, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXeq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXeq64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXeq64, BrIfXeq64, lhs, register(rhs),
+        64, false, " == "
+    );
 
-    #[inline]
-    fn emit_BrIfXneq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXneq64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXneq64, BrIfXneq64, lhs, register(rhs),
+        64, false, " != "
+    );
 
-    #[inline]
-    fn emit_BrIfXslt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslt64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslt64, BrIfXslt64, lhs, register(rhs),
+        64, true, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXslteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslteq64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslteq64, BrIfXslteq64, lhs, register(rhs),
+        64, true, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXult64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXult64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXult64, BrIfXult64, lhs, register(rhs),
+        64, false, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXulteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXulteq64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXulteq64, BrIfXulteq64, lhs, register(rhs),
+        64, false, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXeq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXeq32I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs.cast_signed()),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXeq32I8, BrIfXeq32I8, lhs, signed_constant(rhs),
+        32, true, " == "
+    );
 
-    #[inline]
-    fn emit_BrIfXeq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXeq32I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXeq32I32, BrIfXeq32I32, lhs, signed_constant(rhs),
+        32, true, " == "
+    );
 
-    #[inline]
-    fn emit_BrIfXneq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXneq32I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXneq32I8, BrIfXneq32I8, lhs, signed_constant(rhs),
+        32, true, " != "
+    );
 
-    #[inline]
-    fn emit_BrIfXneq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXneq32I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXneq32I32, BrIfXneq32I32, lhs, signed_constant(rhs),
+        32, true, " != "
+    );
 
-    #[inline]
-    fn emit_BrIfXslt32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslt32I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslt32I8, BrIfXslt32I8, lhs, signed_constant(rhs),
+        32, true, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXslt32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslt32I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslt32I32, BrIfXslt32I32, lhs, signed_constant(rhs),
+        32, true, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgt32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgt32I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgt32I8, BrIfXsgt32I8, lhs, signed_constant(rhs),
+        32, true, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgt32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgt32I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgt32I32, BrIfXsgt32I32, lhs, signed_constant(rhs),
+        32, true, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXslteq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslteq32I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslteq32I8, BrIfXslteq32I8, lhs, signed_constant(rhs),
+        32, true, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXslteq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslteq32I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslteq32I32, BrIfXslteq32I32, lhs, signed_constant(rhs),
+        32, true, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgteq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgteq32I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgteq32I8, BrIfXsgteq32I8, lhs, signed_constant(rhs),
+        32, true, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgteq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgteq32I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgteq32I32, BrIfXsgteq32I32, lhs, signed_constant(rhs),
+        32, true, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXult32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXult32U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXult32U8, BrIfXult32U8, lhs, constant(rhs),
+        32, false, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXult32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXult32U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXult32U32, BrIfXult32U32, lhs, constant(rhs),
+        32, false, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXulteq32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXulteq32U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXulteq32U8, BrIfXulteq32U8, lhs, constant(rhs),
+        32, false, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXulteq32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXulteq32U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXulteq32U32, BrIfXulteq32U32, lhs, constant(rhs),
+        32, false, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXugt32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugt32U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugt32U8, BrIfXugt32U8, lhs, constant(rhs),
+        32, false, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXugt32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugt32U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugt32U32, BrIfXugt32U32, lhs, constant(rhs),
+        32, false, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXugteq32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugteq32U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugteq32U8, BrIfXugteq32U8, lhs, constant(rhs),
+        32, false, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXugteq32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugteq32U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugteq32U32, BrIfXugteq32U32, lhs, constant(rhs),
+        32, false, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXeq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXeq64I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXeq64I8, BrIfXeq64I8, lhs, signed_constant(rhs),
+        64, true, " == "
+    );
 
-    #[inline]
-    fn emit_BrIfXeq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXeq64I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs.cast_signed()),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXeq64I32, BrIfXeq64I32, lhs, signed_constant(rhs),
+        64, true, " == "
+    );
 
-    #[inline]
-    fn emit_BrIfXneq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXneq64I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXneq64I8, BrIfXneq64I8, lhs, signed_constant(rhs),
+        64, true, " != "
+    );
 
-    #[inline]
-    fn emit_BrIfXneq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXneq64I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXneq64I32, BrIfXneq64I32, lhs, signed_constant(rhs),
+        64, true, " != "
+    );
 
-    #[inline]
-    fn emit_BrIfXslt64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslt64I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslt64I8, BrIfXslt64I8, lhs, signed_constant(rhs),
+        64, true, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXslt64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslt64I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslt64I32, BrIfXslt64I32, lhs, signed_constant(rhs),
+        64, true, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgt64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgt64I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgt64I8, BrIfXsgt64I8, lhs, signed_constant(rhs),
+        64, true, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgt64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgt64I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgt64I32, BrIfXsgt64I32, lhs, signed_constant(rhs),
+        64, true, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXslteq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslteq64I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslteq64I8, BrIfXslteq64I8, lhs, signed_constant(rhs),
+        64, true, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXslteq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXslteq64I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXslteq64I32, BrIfXslteq64I32, lhs, signed_constant(rhs),
+        64, true, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgteq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgteq64I8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgteq64I8, BrIfXsgteq64I8, lhs, signed_constant(rhs),
+        64, true, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgteq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgteq64I32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgteq64I32, BrIfXsgteq64I32, lhs, signed_constant(rhs),
+        64, true, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXult64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXult64U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXult64U8, BrIfXult64U8, lhs, constant(rhs),
+        64, false, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXult64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXult64U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXult64U32, BrIfXult64U32, lhs, constant(rhs),
+        64, false, " < "
+    );
 
-    #[inline]
-    fn emit_BrIfXulteq64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXulteq64U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXulteq64U8, BrIfXulteq64U8, lhs, constant(rhs),
+        64, false, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXulteq64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXulteq64U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXulteq64U32, BrIfXulteq64U32, lhs, constant(rhs),
+        64, false, " <= "
+    );
 
-    #[inline]
-    fn emit_BrIfXugt64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugt64U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugt64U8, BrIfXugt64U8, lhs, constant(rhs),
+        64, false, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXugt64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugt64U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugt64U32, BrIfXugt64U32, lhs, constant(rhs),
+        64, false, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXugteq64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugteq64U8.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugteq64U8, BrIfXugteq64U8, lhs, constant(rhs),
+        64, false, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXugteq64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugteq64U32.tag()),
-                operands.lhs.register,
-                operands.lhs.register,
-                i64::from(operands.rhs),
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugteq64U32, BrIfXugteq64U32, lhs, constant(rhs),
+        64, false, " >= "
+    );
 
     #[inline]
     fn emit_BrTable32(
@@ -10267,165 +9460,45 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         })
     }
 
-    #[inline]
-    fn emit_BrIfXsgt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgt32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgt32, BrIfXsgt32, lhs, register(rhs),
+        32, true, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgteq32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgteq32, BrIfXsgteq32, lhs, register(rhs),
+        32, true, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXugt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugt32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugt32, BrIfXugt32, lhs, register(rhs),
+        32, false, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXugteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugteq32.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugteq32, BrIfXugteq32, lhs, register(rhs),
+        32, false, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgt64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgt64, BrIfXsgt64, lhs, register(rhs),
+        64, true, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXsgteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXsgteq64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXsgteq64, BrIfXsgteq64, lhs, register(rhs),
+        64, true, " >= "
+    );
 
-    #[inline]
-    fn emit_BrIfXugt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugt64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugt64, BrIfXugt64, lhs, register(rhs),
+        64, false, " > "
+    );
 
-    #[inline]
-    fn emit_BrIfXugteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
-    ) -> Result<()> {
-        self.arm(|sink, options, position| {
-            emit::branch(
-                sink,
-                options,
-                position,
-                register_width::<REGISTERS>(),
-                u32::from(Opcode::BrIfXugteq64.tag()),
-                operands.lhs.register,
-                operands.rhs.register,
-                0,
-                operands.target,
-            )
-        })
-    }
+    crate::rtl::branch!(
+        emit_BrIfXugteq64, BrIfXugteq64, lhs, register(rhs),
+        64, false, " >= "
+    );
 
     #[inline]
     fn emit_MemoryCopy(

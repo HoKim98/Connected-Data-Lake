@@ -55,7 +55,11 @@ fn every_body_the_image_carries_is_framed_to_its_own_end() {
     let program = program();
     assert!(!program.named().is_empty(), "the image holds records");
     for (body, named) in program.bodies().iter().zip(program.named()) {
-        let [start, length, size] = *body;
+        let ::polytime_machine_verilog::machine::Body {
+            offset: start,
+            length,
+            code_size: size,
+        } = *body;
         let window = program
             .code()
             .get(start.to_usize()..start.to_usize() + length.to_usize())
@@ -86,11 +90,13 @@ fn every_record_the_image_carries_runs_and_answers_what_it_places() {
     let mut object = vec![0; OBJECT_BYTES];
     linear[..4096].fill(FILLER);
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     for (record, named) in program.named().iter().enumerate() {
@@ -117,11 +123,13 @@ fn a_copying_record_moves_the_bytes_it_names_and_nothing_beside_them() {
     let mut object = vec![0; OBJECT_BYTES];
     linear[..4096].fill(FILLER);
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let record = program
@@ -154,11 +162,13 @@ fn a_filling_record_writes_the_words_it_names_and_reads_none() {
     let mut object = vec![0; OBJECT_BYTES];
     linear.fill(FILLER);
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let record = program
@@ -191,11 +201,13 @@ fn a_record_that_stores_nothing_leaves_every_byte_of_memory_alone() {
     linear[..4096].fill(FILLER);
     let untouched = linear.clone();
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     let record = program
@@ -220,11 +232,13 @@ fn a_record_that_loops_retires_one_pass_of_instructions_for_each_pass() {
     let mut object = vec![0; OBJECT_BYTES];
     linear[..4096].fill(FILLER);
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
 
@@ -297,11 +311,13 @@ fn cost(
     let mut object = vec![0; OBJECT_BYTES];
     linear[..4096].fill(FILLER);
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options,
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options,
+        },
     )
     .expect("the design takes the image");
     let record = program.record(name).expect("the record is there");

@@ -60,7 +60,9 @@ impl Default for Case {
     }
 }
 
-fn streams(records: &[Vec<OpCode<'_>>]) -> (Vec<u8>, Vec<[u32; 3]>) {
+fn streams(
+    records: &[Vec<OpCode<'_>>],
+) -> (Vec<u8>, Vec<::polytime_machine_verilog::machine::Body>) {
     let mut bytes = Vec::new();
     let mut bodies = Vec::new();
     for record in records {
@@ -104,11 +106,11 @@ fn streams(records: &[Vec<OpCode<'_>>]) -> (Vec<u8>, Vec<[u32; 3]>) {
                 .collect();
         let stream = InstructionStream::try_encoded(&instructions)
             .expect("the relocated instruction stream is valid");
-        bodies.push([
-            u32::try_from(bytes.len()).unwrap(),
-            u32::try_from(stream.bytes().len()).unwrap(),
-            stream.code_size(),
-        ]);
+        bodies.push(::polytime_machine_verilog::machine::Body {
+            offset: u32::try_from(bytes.len()).unwrap(),
+            length: u32::try_from(stream.bytes().len()).unwrap(),
+            code_size: stream.code_size(),
+        });
         bytes.extend_from_slice(stream.bytes());
     }
     (bytes, bodies)
@@ -125,11 +127,13 @@ fn evaluate(case: Case) {
     let mut memory = case.memory;
     let mut object = vec![0; 4 << 20];
     let mut machine = VerilogMachine::<REGISTERS>::new(
-        &code,
-        &bodies,
-        &mut memory,
-        &mut object,
-        options,
+        ::polytime_machine_verilog::machine::Creating {
+            code: &code,
+            bodies: &bodies,
+            linear: &mut memory,
+            object: &mut object,
+            options: options,
+        },
     )
     .expect("the design is valid");
     machine.registers().copy_from_slice(&case.initial);

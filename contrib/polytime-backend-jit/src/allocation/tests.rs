@@ -1110,22 +1110,48 @@ fn linux_register_leaf_returns_keep_both_results_and_caller_live_values() {
     let fixture = Fixture {
         records: vec![
             vec![
-                OpCode::Xconst64(op::Xconst64 { into: integer(Register::R0), immediate: 10 }),
-                OpCode::Xconst64(op::Xconst64 { into: integer(Register::R1), immediate: 32 }),
-                OpCode::Xconst64(op::Xconst64 { into: integer(Register::R3), immediate: 7 }),
+                OpCode::Xconst64(op::Xconst64 {
+                    into: integer(Register::R0),
+                    immediate: 10,
+                }),
+                OpCode::Xconst64(op::Xconst64 {
+                    into: integer(Register::R1),
+                    immediate: 32,
+                }),
+                OpCode::Xconst64(op::Xconst64 {
+                    into: integer(Register::R3),
+                    immediate: 7,
+                }),
                 OpCode::Call2(op::Call2 {
                     argument0: integer(Register::R1),
                     argument1: integer(Register::R0),
                     record: 1,
                 }),
-                OpCode::Xadd64(op::Xadd64 { into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R1) }),
-                OpCode::Xadd64(op::Xadd64 { into: integer(Register::R0), lhs: integer(Register::R0), rhs: integer(Register::R3) }),
+                OpCode::Xadd64(op::Xadd64 {
+                    into: integer(Register::R0),
+                    lhs: integer(Register::R0),
+                    rhs: integer(Register::R1),
+                }),
+                OpCode::Xadd64(op::Xadd64 {
+                    into: integer(Register::R0),
+                    lhs: integer(Register::R0),
+                    rhs: integer(Register::R3),
+                }),
                 RET,
             ],
             vec![
-                OpCode::Xmov(op::Xmov { into: integer(Register::R2), from: integer(Register::R0) }),
-                OpCode::Xmov(op::Xmov { into: integer(Register::R0), from: integer(Register::R1) }),
-                OpCode::Xmov(op::Xmov { into: integer(Register::R1), from: integer(Register::R2) }),
+                OpCode::Xmov(op::Xmov {
+                    into: integer(Register::R2),
+                    from: integer(Register::R0),
+                }),
+                OpCode::Xmov(op::Xmov {
+                    into: integer(Register::R0),
+                    from: integer(Register::R1),
+                }),
+                OpCode::Xmov(op::Xmov {
+                    into: integer(Register::R1),
+                    from: integer(Register::R2),
+                }),
                 RET,
             ],
         ],
@@ -1133,9 +1159,129 @@ fn linux_register_leaf_returns_keep_both_results_and_caller_live_values() {
     let mut program = Bodies::from_ir(&fixture).unwrap();
     program.bodies_mut()[1].answers = Some(2);
     for target in [Target::LinuxEbpf, Target::IndependentBpf] {
-        let allocated = allocate(Allocating { program: &program, target, entry: 0 }).unwrap();
+        let allocated = allocate(Allocating {
+            program: &program,
+            target,
+            entry: 0,
+        })
+        .unwrap();
         let mut registers = [0; Register::WIDTH];
-        execute(Executing { program: &allocated.program, record: 0, registers: &mut registers, fuel: &mut 1000 });
+        execute(Executing {
+            program: &allocated.program,
+            record: 0,
+            registers: &mut registers,
+            fuel: &mut 1000,
+        });
         assert_eq!(registers[0], 49, "{target:?}");
     }
+}
+
+#[test]
+fn linux_nested_multiple_results_keep_private_values_and_both_return_edges() {
+    let constant = |register, immediate| {
+        OpCode::Xconst64(op::Xconst64 {
+            into: integer(register),
+            immediate,
+        })
+    };
+    let add = |right| {
+        OpCode::Xadd64(op::Xadd64 {
+            into: integer(Register::R0),
+            lhs: integer(Register::R0),
+            rhs: integer(right),
+        })
+    };
+    let fixture = Fixture {
+        records: vec![
+            vec![
+                constant(Register::R1, 32),
+                constant(Register::R3, 7),
+                constant(Register::R4, 11),
+                OpCode::Call2(op::Call2 {
+                    argument0: integer(Register::R0),
+                    argument1: integer(Register::R1),
+                    record: 1,
+                }),
+                add(Register::R1),
+                add(Register::R3),
+                add(Register::R4),
+                RET,
+            ],
+            vec![
+                OpCode::PushFrame(op::PushFrame {}),
+                constant(Register::R3, 100),
+                OpCode::Call2(op::Call2 {
+                    argument0: integer(Register::R0),
+                    argument1: integer(Register::R1),
+                    record: 2,
+                }),
+                add(Register::R3),
+                OpCode::PopFrame(op::PopFrame {}),
+                RET,
+            ],
+            vec![
+                OpCode::BrIfXeq64I8(op::BrIfXeq64I8 {
+                    lhs: integer(Register::R0),
+                    rhs: 0,
+                    target: 4,
+                }),
+                constant(Register::R0, 10),
+                constant(Register::R1, 20),
+                RET,
+                constant(Register::R0, 30),
+                constant(Register::R1, 40),
+                RET,
+            ],
+        ],
+    };
+    let mut program = Bodies::from_ir(&fixture).unwrap();
+    program.bodies_mut()[1].answers = Some(2);
+    program.bodies_mut()[2].answers = Some(2);
+    let allocated = allocate(Allocating {
+        program: &program,
+        target: Target::LinuxEbpf,
+        entry: 0,
+    })
+    .unwrap();
+    assert!(allocated.records[0].private_slots > 2);
+    for input in [0, 1, u64::MAX] {
+        let mut registers = [0; Register::WIDTH];
+        for binding in &allocated.records[0].inputs {
+            assert_eq!(binding.value, Register::R0);
+            registers[usize::from(binding.register.number())] = input;
+        }
+        execute(Executing {
+            program: &allocated.program,
+            record: 0,
+            registers: &mut registers,
+            fuel: &mut 1000,
+        });
+        assert_eq!(registers[0], if input == 0 { 188 } else { 148 });
+    }
+}
+
+#[test]
+fn recursive_multiple_result_expansion_has_a_finite_refusal() {
+    let fixture = Fixture {
+        records: vec![vec![
+            OpCode::Call1(op::Call1 {
+                argument0: integer(Register::R0),
+                record: 0,
+            }),
+            RET,
+        ]],
+    };
+    let mut program = Bodies::from_ir(&fixture).unwrap();
+    program.bodies_mut()[0].answers = Some(2);
+    let error = allocate(Allocating {
+        program: &program,
+        target: Target::LinuxEbpf,
+        entry: 0,
+    })
+    .err()
+    .expect("recursive expansion refuses");
+    assert!(matches!(
+        error.kind(),
+        wasm_direct_core::error::ErrorKind::Unsupported
+    ));
 }

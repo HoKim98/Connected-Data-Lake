@@ -375,13 +375,7 @@ impl Selection {
                 let mut object = vec![0; 16 * 1024 * 1024];
                 let mut memory = program.memory.clone();
                 let mut machine =
-                    polytime_machine_verilog::VerilogMachine::<32>::new(
-                        &program.code,
-                        &program.records,
-                        &mut memory,
-                        &mut object,
-                        self.verilog_options(),
-                    )?;
+                    polytime_machine_verilog::VerilogMachine::<32>::new(::polytime_machine_verilog::machine::Creating { code: &program.code, bodies: &program.records, linear: &mut memory, object: &mut object, options: self.verilog_options() })?;
                 program.emit(&mut machine)?;
                 machine.emit_top()?;
                 Ok(machine.emitted().to_vec())
@@ -549,13 +543,7 @@ impl Selection {
             Target::Verilog => {
                 let mut object = vec![0; 16 * 1024 * 1024];
                 let mut machine =
-                    polytime_machine_verilog::VerilogMachine::<32>::new(
-                        &program.code,
-                        &program.records,
-                        &mut memory,
-                        &mut object,
-                        self.verilog_options(),
-                    )?;
+                    polytime_machine_verilog::VerilogMachine::<32>::new(::polytime_machine_verilog::machine::Creating { code: &program.code, bodies: &program.records, linear: &mut memory, object: &mut object, options: self.verilog_options() })?;
                 let measured = self.measure(Measuring {
                     machine: &mut machine,
                     entry: program.entry,

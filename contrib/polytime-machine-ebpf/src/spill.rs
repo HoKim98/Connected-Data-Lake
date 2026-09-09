@@ -415,6 +415,48 @@ fn advance(advancing: Advancing<'_>) -> Result<()> {
                         },
                     )
                 }
+                0x0f if matches!(
+                    state.registers[destination],
+                    Address::Constant(_)
+                ) =>
+                {
+                    let Address::Constant(offset) =
+                        state.registers[destination]
+                    else {
+                        unreachable!()
+                    };
+                    state.registers[source].adjusted(i64::from(offset))
+                }
+                0x24 | 0x27 | 0x2c | 0x2f
+                    if matches!(
+                        state.registers[destination],
+                        Address::Constant(_)
+                    ) && (instruction.opcode & 8 == 0
+                        || matches!(
+                            state.registers[source],
+                            Address::Constant(_)
+                        )) =>
+                {
+                    let Address::Constant(left) = state.registers[destination]
+                    else {
+                        unreachable!()
+                    };
+                    let right = if instruction.opcode & 8 == 0 {
+                        i64::from(instruction.immediate)
+                    } else {
+                        let Address::Constant(right) = state.registers[source]
+                        else {
+                            unreachable!()
+                        };
+                        i64::from(right)
+                    };
+                    let product = i64::from(left).wrapping_mul(right);
+                    Address::constant(if instruction.opcode & 7 == 4 {
+                        i64::from(product as u32)
+                    } else {
+                        product
+                    })
+                }
                 _ if instruction.opcode & 0xf0 == 0xb0 => Address::Other,
                 _ => {
                     let held = state.registers[destination];
@@ -768,5 +810,60 @@ mod tests {
         })
         .unwrap();
         assert_eq!(state.registers[1], Address::UnknownStack);
+    }
+
+    #[test]
+    fn constant_products_keep_the_native_alu_width() {
+        for (opcode, expected) in [
+            (0x2f, Address::Constant(-6)),
+            (0x2c, Address::Other),
+            (0x27, Address::Constant(-6)),
+            (0x24, Address::Other),
+        ] {
+            let mut state = State::ENTRY;
+            state.registers[1] = Address::Constant(-2);
+            state.registers[2] = Address::Constant(3);
+            advance(Advancing {
+                instruction: Insn::new(opcode, 1, 2, 0, 3),
+                state: &mut state,
+                peak: &mut 0,
+            })
+            .unwrap();
+            assert_eq!(state.registers[1], expected);
+        }
+        let mut state = State::ENTRY;
+        state.registers[1] = Address::Constant(0);
+        state.registers[2] = Address::Stack(-16);
+        advance(Advancing {
+            instruction: Insn::new(0x2f, 1, 2, 0, 0),
+            state: &mut state,
+            peak: &mut 16,
+        })
+        .unwrap();
+        assert_eq!(state.registers[1], Address::UnknownStack);
+    }
+
+    #[test]
+    fn scalar_plus_pointer_retains_the_displacement_and_private_boundary() {
+        for (offset, expected) in
+            [(12, Address::Borrowed(12)), (-4, Address::Borrowed(-4))]
+        {
+            let mut state = State::ENTRY;
+            state.registers[1] = Address::Constant(offset);
+            state.registers[2] = Address::Borrowed(0);
+            advance(Advancing {
+                instruction: Insn::new(0x0f, 1, 2, 0, 0),
+                state: &mut state,
+                peak: &mut 0,
+            })
+            .unwrap();
+            assert_eq!(state.registers[1], expected);
+            let read = advance(Advancing {
+                instruction: Insn::new(0x71, 0, 1, 0, 0),
+                state: &mut state,
+                peak: &mut 0,
+            });
+            assert_eq!(read.is_ok(), offset >= 0);
+        }
     }
 }

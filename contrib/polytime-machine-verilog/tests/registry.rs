@@ -163,12 +163,18 @@ fn instruction_of(opcode: Opcode) -> Option<OpCode<'static>> {
 /// The design every walk directs, over the code and bodies it is lent.
 fn walked<'a>(
     code: &'a [u8],
-    bodies: &'a [[u32; 3]],
+    bodies: &'a [::polytime_machine_verilog::machine::Body],
     linear: &'a mut [u8],
     object: &'a mut [u8],
 ) -> VerilogMachine<'a, REGISTERS> {
-    VerilogMachine::new(code, bodies, linear, object, options())
-        .expect("the design takes an image of one record")
+    VerilogMachine::new(::polytime_machine_verilog::machine::Creating {
+        code: code,
+        bodies: bodies,
+        linear: linear,
+        object: object,
+        options: options(),
+    })
+    .expect("the design takes an image of one record")
 }
 
 /// Answers whether this design writes the arm one row becomes.
@@ -179,7 +185,11 @@ fn walked<'a>(
 fn writes(opcode: Opcode) -> bool {
     let mut linear = vec![0_u8; LINEAR_BYTES];
     let mut object = vec![0_u8; OBJECT_BYTES];
-    let bodies = [[0_u32, 0, 0]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0_u32,
+        length: 0,
+        code_size: 0,
+    }];
     let machine = walked(&[], &bodies, &mut linear, &mut object);
     let mut emits = [Selected::default(); 8];
     let Some(instruction) = instruction_of(opcode) else {
@@ -271,7 +281,11 @@ fn refuses_to_walk(opcode: Opcode) -> bool {
     let Some(length) = u32::try_from_usize(code.len()) else {
         return false;
     };
-    let bodies = [[0_u32, length, stream.code_size()]];
+    let bodies = [::polytime_machine_verilog::machine::Body {
+        offset: 0_u32,
+        length: length,
+        code_size: stream.code_size(),
+    }];
     let mut linear = vec![0_u8; LINEAR_BYTES];
     let mut object = vec![0_u8; OBJECT_BYTES];
     let mut machine = walked(&code, &bodies, &mut linear, &mut object);

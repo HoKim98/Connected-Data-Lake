@@ -17,6 +17,8 @@ use wasm_direct_core::error::{bail, error};
 
 use crate::analysis::steps::{Bodies, Body, Masking, Opening, Step};
 
+mod inlining;
+
 /// The integer file and entry convention of the selected native machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -260,6 +262,7 @@ pub fn allocate<P: Program + ?Sized>(
                 placement: plan,
                 callees: &placements,
                 target,
+                inline_depth: 0,
             })?
         } else {
             let mut calls = Vec::new();
@@ -978,6 +981,7 @@ struct Rewriting<'a> {
     placement: Placement,
     callees: &'a [Placement],
     target: Target,
+    inline_depth: u8,
 }
 struct Rewritten {
     steps: Vec<Step>,
@@ -985,28 +989,6 @@ struct Rewritten {
     masks: Vec<u128>,
     calls: Vec<LocalCall>,
     record: Record,
-}
-
-fn inline_register_results(named: Rewriting<'_>) -> Result<Rewritten> {
-    let steps = named.source.window(named.body);
-    if steps.len() > 64
-        || steps.last().is_none_or(|step| step.opcode != Opcode::Ret)
-        || !steps[..steps.len().saturating_sub(1)].iter().all(|step| {
-            matches!(step.opcode,
-                Opcode::Nop | Opcode::Xmov | Opcode::Xconst32 | Opcode::Xconst64
-                | Opcode::Xult64 | Opcode::XSelect32 | Opcode::XSelect64
-                | Opcode::PacketDataStart | Opcode::PacketDataEnd)
-                && !step.regs.contains(&Some(STACK_POINTER))
-        })
-    {
-        bail!(Unsupported, "Linux local calls have one native return register; this multi-result body needs a memory return ABI");
-    }
-    let mut rewritten = rewrite(named)?;
-    if rewritten.steps.iter().any(|step| matches!(step.opcode, Opcode::XSpill64 | Opcode::XRestore64)) {
-        bail!(Unsupported, "inline register results require a private-slot-free leaf body");
-    }
-    rewritten.steps.pop();
-    Ok(rewritten)
 }
 
 fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
@@ -1017,6 +999,7 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         mut placement,
         callees,
         target,
+        inline_depth,
     } = named;
     let mut output = Rewritten {
         steps: Vec::new(),
@@ -1149,13 +1132,14 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                     body: callee_body,
                     entries: &[],
                 })?;
-                Some(inline_register_results(Rewriting {
+                Some(inlining::rewrite(Rewriting {
                     source,
                     body: callee_body,
                     flow: &callee_flow,
                     placement: callee.clone(),
                     callees,
                     target,
+                    inline_depth: inline_depth + 1,
                 })?)
             } else {
                 None
@@ -1270,12 +1254,11 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                 }
             }
             if let Some(expanded) = expanded {
-                // Linux preserves only native R0 across a local return.
-                // Inline a proven straight-line register leaf while the
-                // caller's other live values are already snapshotted.
-                for step in expanded.steps {
-                    append(Appending { output: &mut output, step, table: &[], mask: 0 });
-                }
+                inlining::append(inlining::Appending {
+                    output: &mut output,
+                    placement: &mut placement,
+                    expanded,
+                })?;
             } else {
                 step.opcode = Opcode::Call;
                 step.regs = [None; SCHEMA_SLOTS];

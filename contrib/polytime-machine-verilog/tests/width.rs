@@ -56,11 +56,13 @@ fn arm(opcode: Opcode) -> String {
     let mut linear = vec![0; program.linear_bytes()];
     let mut object = vec![0; OBJECT_BYTES];
     let mut design = VerilogMachine::<REGISTERS>::new(
-        program.code(),
-        program.bodies(),
-        &mut linear,
-        &mut object,
-        options(),
+        ::polytime_machine_verilog::machine::Creating {
+            code: program.code(),
+            bodies: program.bodies(),
+            linear: &mut linear,
+            object: &mut object,
+            options: options(),
+        },
     )
     .expect("the design takes the image");
     Emitter::open(&mut design, 0).expect("the record opens");
